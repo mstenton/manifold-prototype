@@ -1,0 +1,9 @@
+[package]
+name = "manifold-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-vocab = { path = "../manifold-vocab" }
+manifold-provider = { path = "../manifold-provider" }
+manifold-adapter = { path = "../manifold-adapter" }
