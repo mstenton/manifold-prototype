@@ -36,7 +36,7 @@ the pipeline is complete.
 
 ## Commit and command
 
-- Commit: `00e5797` (`core, cli: latency harness for the §1.2 budget`) —
+- Commit: (`core, cli: latency harness for the §1.2 budget`) —
   the binary measured below was built from the working tree that became
   this commit, before this note existed; adding a markdown file changes
   nothing compiled, so the measured binary is exactly what this commit
