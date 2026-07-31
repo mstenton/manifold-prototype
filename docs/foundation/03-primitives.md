@@ -50,7 +50,25 @@ The same music, seen through two Providers, has different facets — and should.
 
 Facets are not a description of what a thing is. They are a description of what can be done with it.
 
+#### Attributes are typed
+
+**Attributes are typed.** An attribute holds text or an integer carrying its unit — never a bare string standing in for either. A bare string for every value forces each consumer to parse it back, and consumers disagree: a duration stored as `245` is seconds to one reader and milliseconds to another, with no error raised on either guess. The unit travels with the value, so there is nothing to infer.
+
+*Revisit if* a domain produces a scalar attribute that is neither text nor a unit-carrying integer.
+
+**Fractional values are fixed-point.** A rating of four and a half is `45 Tenths`; a percentage is `4750 BasisPoints`. Floating point is excluded: it cannot represent most decimals exactly, and `NaN` is not equal to itself, which makes ordering unreliable in a system whose central operation is ranking.
+
+**There is no boolean attribute. Predicates are facets.** `container` is already the worked example of a predicate carrying no value — present or absent. A boolean attribute would express the same thing a second way, and `false` and absent would both mean no, which is the double vocabulary this model exists to prevent.
+
+**Lists are not yet a value kind.** No domain in stage one produces one, and a list whose element shape is unspecified cannot satisfy the registry's contract guarantee (below) — a capability matching a list attribute would have no way to know what it is a list *of*. It is added when a real consumer needs it, at which point that consumer determines whether the element shape must be declared.
+
+**The attribute test.** An attribute is what an action reads to build an invocation. If nothing reads a value to construct a call, it is likely presentation (§9) or a reference (§13.3) rather than an attribute.
+
+**Units are undecided.** Whether a unit is a registered name, checked the way a facet or an attribute name is, or a closed set fixed by the framework, is open. A registered unit catches a typo — `Second` against `Seconds` — at load time; a closed set requires editing the framework for every new unit a domain introduces. Neither is chosen.
+
 #### The registry
+
+**Names are open; kinds are closed.** A vocabulary of *names* — a facet, an attribute name — is extensible at runtime by whoever registers first, because no framework author can enumerate in advance what a Provider or Adapter will need to say is true. A vocabulary of *kinds* — the shapes a value may take (above), the set of arrangements (§10.3) — is framework-owned and closed, because these are decisions about how invocation and presentation *work*, not decisions any one domain gets to make for itself. Open names have no compiler checking them; the registry supplies the check a closed kind already gets for free from the type system.
 
 **Core holds the registry. Core owns nothing in it.**
 
@@ -63,6 +81,8 @@ A registry is a symbol table: it knows a name has been registered and can reject
 The purpose is not scarcity. It is that an Adapter matching `text` against a Provider declaring `text-content` would otherwise produce no error, no warning, and an action that silently never appears. Registration makes that a load-time failure.
 
 This does not breach §5.2. Provider and Adapter both reference the facet, not each other — the same coordination-through-a-shared-name that lets three capabilities bid on one URL.
+
+**Registration is a static declaration, never a query.** What a Provider or Adapter registers is known before it runs and costs nothing to state — it is written once, at startup, not discovered by asking the world a question. A role that discovers what it might register has confused registration with a premise (§11.1), and would put discovery in the load path the latency budget (§1.2) governs.
 
 **Facets are declared, never inferred.** The Provider states what is true. Core inferring "has a path, therefore a file" would be Core reasoning about domains.
 
