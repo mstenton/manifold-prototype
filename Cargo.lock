@@ -29,6 +29,7 @@ dependencies = [
  "manifold-frontend",
  "manifold-frontend-cli",
  "manifold-provider",
+ "manifold-provider-files",
  "manifold-provider-stdin",
  "manifold-vocab",
 ]
@@ -62,6 +63,14 @@ dependencies = [
 name = "manifold-provider"
 version = "0.1.0"
 dependencies = [
+ "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-provider-files"
+version = "0.1.0"
+dependencies = [
+ "manifold-provider",
  "manifold-vocab",
 ]
 

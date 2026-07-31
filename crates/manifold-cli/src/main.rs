@@ -7,26 +7,40 @@ use std::time::Instant;
 
 use manifold_core::{Core, QueryTimings};
 use manifold_frontend_cli::CliFrontend;
+use manifold_provider::Provider;
+use manifold_provider_files::FilesProvider;
 use manifold_provider_stdin::StdinProvider;
 
 fn main() {
     // Process start, as early as this function can record it (§1.2).
     let process_start = Instant::now();
 
-    let provider = StdinProvider::from_stdin().unwrap_or_else(|err| {
-        eprintln!("failed to read standard input: {err}");
-        std::process::exit(1);
-    });
+    // Crude provider selection, not a configuration system: MANIFOLD_PROVIDER=files
+    // lists $HOME instead of reading stdin. Core never sees this choice —
+    // it only ever holds a Box<dyn Provider>.
+    let provider: Box<dyn Provider> = if std::env::var("MANIFOLD_PROVIDER").as_deref() == Ok("files")
+    {
+        Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
+            eprintln!("failed to read home directory: {err}");
+            std::process::exit(1);
+        }))
+    } else {
+        Box::new(StdinProvider::from_stdin().unwrap_or_else(|err| {
+            eprintln!("failed to read standard input: {err}");
+            std::process::exit(1);
+        }))
+    };
 
-    // No argument means match everything: an empty string, which the
-    // stdin Provider's own matching treats as matching unconditionally.
+    // No argument means match everything: an empty string, which each
+    // Provider's own matching treats as matching unconditionally.
     let query = std::env::args().nth(1).unwrap_or_default();
 
-    let core = Core::new(vec![Box::new(provider)], Vec::new(), Box::new(CliFrontend))
-        .unwrap_or_else(|conflict| {
+    let core = Core::new(vec![provider], Vec::new(), Box::new(CliFrontend)).unwrap_or_else(
+        |conflict| {
             eprintln!("registration conflict at startup: {conflict:?}");
             std::process::exit(1);
-        });
+        },
+    );
     let core_constructed = core.constructed_at();
 
     let timings = core.query(&query);
@@ -68,4 +82,40 @@ fn report_timing(process_start: Instant, core_constructed: Instant, timings: Que
     eprintln!(
         "manifold_timing core_construct_us={core_construct_us} provider_search_us={provider_search_us} cardspec_build_us={cardspec_build_us} frontend_render_us={frontend_render_us} total_us={total_us}"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use manifold_core::Core;
+    use manifold_frontend_cli::CliFrontend;
+    use manifold_provider::Provider;
+    use manifold_provider_files::FilesProvider;
+    use manifold_provider_stdin::StdinProvider;
+
+    /// The files Provider is the first to register anything; the stdin
+    /// Provider registers nothing. Constructing Core with both present at
+    /// once is the actual claim this task makes ("both Providers
+    /// registering into the same registry must not conflict") — checked
+    /// directly, not just asserted in prose.
+    #[test]
+    fn stdin_and_files_providers_register_without_conflict() {
+        let stdin = StdinProvider::from_reader(&b""[..]).unwrap();
+
+        let dir = std::env::temp_dir().join(format!(
+            "manifold-cli-registration-check-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = FilesProvider::from_dir(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let providers: Vec<Box<dyn Provider>> = vec![Box::new(stdin), Box::new(files)];
+        let result = Core::new(providers, Vec::new(), Box::new(CliFrontend));
+
+        assert!(
+            result.is_ok(),
+            "expected no registration conflict, got {:?}",
+            result.err()
+        );
+    }
 }

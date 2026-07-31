@@ -1,0 +1,290 @@
+//! The files Provider (§17: Files is stage one). First slice: listing
+//! only, no navigation, no drill-in — a directory becomes an Item marked
+//! `container`, and nothing acts on that yet (§8.2 is not this).
+
+use std::collections::BTreeSet;
+use std::io;
+use std::path::Path;
+
+use manifold_provider::{Provider, SearchResult};
+use manifold_vocab::{
+    Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, PresentationHints,
+    Registrations,
+};
+
+const PROVENANCE: &str = "files";
+const DIRECTORY_GLYPH: &str = "d";
+const FILE_GLYPH: &str = "f";
+
+const PATH_ATTRIBUTE: &str = "path";
+const PATH_FACET: &str = "path";
+const CONTAINER_FACET: &str = "container";
+
+/// Lists one directory, once, at construction — the same "read once, hold
+/// what was read" shape as `manifold-provider-stdin`. No navigation: a
+/// directory becomes an Item, not a place `search` can descend into.
+pub struct FilesProvider {
+    items: Vec<Item>,
+}
+
+impl FilesProvider {
+    /// Lists `dir`. A failure to open `dir` itself (missing, permission
+    /// denied) is returned to the caller rather than panicking. A failure
+    /// reading one *entry* inside an otherwise-readable directory (a
+    /// racing delete, a permission oddity on a single inode) is skipped
+    /// rather than aborting the whole listing — flagged here because the
+    /// alternative (fail the whole directory for one bad entry) seemed
+    /// worse for a lister, but nothing surfaces that a listing was
+    /// partial. §11.5's unavailability type is the eventual home for that
+    /// signal; wiring it through is not this task.
+    pub fn from_dir(dir: impl AsRef<Path>) -> io::Result<Self> {
+        let dir = dir.as_ref();
+        let mut items = Vec::new();
+
+        for entry in std::fs::read_dir(dir)? {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+
+            let path = entry.path();
+            let identity = path.to_string_lossy().into_owned();
+            let name = entry.file_name().to_string_lossy().into_owned();
+
+            // §3.2's test: can the Provider know this from work it was
+            // already doing? Reading the directory already told us
+            // whether each entry is a directory; anything further (does
+            // a symlink point at one) is a per-entry stat this stage
+            // does not pay for. A symlink is therefore classed as a
+            // file here, matching what `file_type()` reports without
+            // following it.
+            let is_directory = file_type.is_dir();
+
+            let mut facets = BTreeSet::new();
+            facets.insert(Facet(PATH_FACET.to_string()));
+            if is_directory {
+                facets.insert(Facet(CONTAINER_FACET.to_string()));
+            }
+
+            let mut attributes = std::collections::BTreeMap::new();
+            attributes.insert(
+                AttributeName::new(PATH_ATTRIBUTE),
+                Attribute::Text(identity.clone()),
+            );
+
+            items.push(Item {
+                identity,
+                // Placeholder: kind's only mechanical job is supplying a
+                // default action (§3.2), and no actions exist yet. "File"
+                // / "Directory" is simply the cheapest true label
+                // available from `file_type()` — not a considered taxonomy.
+                kind: if is_directory { "Directory" } else { "File" }.to_string(),
+                facets,
+                attributes,
+                provenance: PROVENANCE.to_string(),
+                presentation_hints: PresentationHints {
+                    glyph: if is_directory { DIRECTORY_GLYPH } else { FILE_GLYPH }.to_string(),
+                    primary: name,
+                },
+            });
+        }
+
+        Ok(Self { items })
+    }
+
+    /// Lists the user's home directory. Fixed, not configurable, and not
+    /// the current working directory — `$HOME`, read directly, since
+    /// this project is Linux-first and `std::env::home_dir` is not it
+    /// (no external crate for a well-behaved lookup is in scope here).
+    pub fn from_home() -> io::Result<Self> {
+        let home = std::env::var("HOME").map_err(|_| {
+            io::Error::new(io::ErrorKind::NotFound, "HOME is not set in the environment")
+        })?;
+        Self::from_dir(home)
+    }
+}
+
+impl Provider for FilesProvider {
+    /// Case-insensitive substring match against the entry name (§10.6:
+    /// "A Provider supplies weight. Match quality is its own business").
+    /// A trivial stand-in for real weight-based matching, same as
+    /// `manifold-provider-stdin` — there is no weight yet, only
+    /// membership.
+    fn search(&self, query: &str) -> SearchResult {
+        let query = query.to_lowercase();
+        let items = self
+            .items
+            .iter()
+            .filter(|item| {
+                query.is_empty()
+                    || item.presentation_hints.primary.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect();
+        SearchResult {
+            items,
+            reason: None,
+        }
+    }
+
+    /// This Provider is the first to register anything (§3.2): `path`
+    /// obliges a `path` text attribute, `container` obliges nothing, and
+    /// the `path` attribute name itself is declared as `Text`. Nothing
+    /// speculative — no facet is registered ahead of something that
+    /// matches it.
+    fn registrations(&self) -> Registrations {
+        Registrations {
+            facets: vec![
+                (
+                    Facet(PATH_FACET.to_string()),
+                    FacetContract::RequiresAttribute {
+                        name: AttributeName::new(PATH_ATTRIBUTE),
+                        shape: AttributeShape::Text,
+                    },
+                ),
+                (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
+            ],
+            attribute_names: vec![(AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Text)],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// A uniquely-named directory under the OS temp dir, built and torn
+    /// down by the test itself. A test that lists a real machine's home
+    /// directory is not a test — its contents are whatever the machine
+    /// happens to have.
+    struct TempDir {
+        path: std::path::PathBuf,
+    }
+
+    impl TempDir {
+        fn new() -> Self {
+            let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "manifold-provider-files-test-{}-{unique}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn item_named<'a>(items: &'a [Item], name: &str) -> &'a Item {
+        items
+            .iter()
+            .find(|item| item.presentation_hints.primary == name)
+            .unwrap_or_else(|| panic!("no item named {name}"))
+    }
+
+    #[test]
+    fn a_directory_of_known_entries_produces_one_item_per_entry() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("a.txt"), b"").unwrap();
+        std::fs::write(dir.path.join("b.txt"), b"").unwrap();
+        std::fs::create_dir(dir.path.join("sub")).unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let result = provider.search("");
+
+        assert_eq!(result.items.len(), 3);
+        let mut names: Vec<_> = result
+            .items
+            .iter()
+            .map(|item| item.presentation_hints.primary.clone())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a.txt", "b.txt", "sub"]);
+    }
+
+    #[test]
+    fn directory_items_carry_container_and_path_file_items_carry_only_path() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("a.txt"), b"").unwrap();
+        std::fs::create_dir(dir.path.join("sub")).unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let result = provider.search("");
+
+        let file_item = item_named(&result.items, "a.txt");
+        assert!(file_item.facets.contains(&Facet(PATH_FACET.to_string())));
+        assert!(!file_item.facets.contains(&Facet(CONTAINER_FACET.to_string())));
+
+        let dir_item = item_named(&result.items, "sub");
+        assert!(dir_item.facets.contains(&Facet(PATH_FACET.to_string())));
+        assert!(dir_item.facets.contains(&Facet(CONTAINER_FACET.to_string())));
+    }
+
+    #[test]
+    fn every_item_carries_a_path_attribute_matching_its_identity() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("a.txt"), b"").unwrap();
+        std::fs::create_dir(dir.path.join("sub")).unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let result = provider.search("");
+
+        for item in &result.items {
+            let path_attribute = item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE));
+            assert_eq!(path_attribute, Some(&Attribute::Text(item.identity.clone())));
+        }
+    }
+
+    #[test]
+    fn query_matches_expected_subset_case_insensitively() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("Documentation.md"), b"").unwrap();
+        std::fs::write(dir.path.join("readme.txt"), b"").unwrap();
+        std::fs::write(dir.path.join("DOCKERFILE"), b"").unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let result = provider.search("doc");
+
+        let mut names: Vec<_> = result
+            .items
+            .iter()
+            .map(|item| item.presentation_hints.primary.clone())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["DOCKERFILE", "Documentation.md"]);
+    }
+
+    #[test]
+    fn declared_registrations_match_the_spec() {
+        let dir = TempDir::new();
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let registrations = provider.registrations();
+
+        assert_eq!(
+            registrations.facets,
+            vec![
+                (
+                    Facet(PATH_FACET.to_string()),
+                    FacetContract::RequiresAttribute {
+                        name: AttributeName::new(PATH_ATTRIBUTE),
+                        shape: AttributeShape::Text,
+                    },
+                ),
+                (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
+            ]
+        );
+        assert_eq!(
+            registrations.attribute_names,
+            vec![(AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Text)]
+        );
+    }
+}

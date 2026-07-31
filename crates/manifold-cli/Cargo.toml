@@ -10,4 +10,5 @@ manifold-adapter = { path = "../manifold-adapter" }
 manifold-frontend = { path = "../manifold-frontend" }
 manifold-frontend-cli = { path = "../manifold-frontend-cli" }
 manifold-provider-stdin = { path = "../manifold-provider-stdin" }
+manifold-provider-files = { path = "../manifold-provider-files" }
 manifold-core = { path = "../manifold-core" }

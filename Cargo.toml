@@ -9,5 +9,6 @@ members = [
     "crates/manifold-frontend",
     "crates/manifold-frontend-cli",
     "crates/manifold-provider-stdin",
+    "crates/manifold-provider-files",
     "crates/manifold-cli",
 ]
