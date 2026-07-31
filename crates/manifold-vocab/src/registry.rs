@@ -59,6 +59,17 @@ pub enum RegistryError {
     },
 }
 
+/// What a Provider or Adapter declares it needs registered (§3.2:
+/// "whoever needs a facet first registers it"). Narrow on purpose: only
+/// the facets and attribute names this role needs, with their contracts.
+/// Not a Scope (§8) — this carries no sections, qualifiers, or completion
+/// sources, only what the registry itself checks.
+#[derive(Debug, Clone, Default)]
+pub struct Registrations {
+    pub facets: Vec<(Facet, FacetContract)>,
+    pub attribute_names: Vec<(AttributeName, AttributeShape)>,
+}
+
 /// The registry itself (§3.2): a symbol table. It knows a name has been
 /// registered and can reject a conflicting one, without knowing what the
 /// name means — it stores contracts, it does not interpret them.

@@ -4,5 +4,11 @@
 use manifold_core::Core;
 
 fn main() {
-    let _core = Core::new(Vec::new(), Vec::new());
+    match Core::new(Vec::new(), Vec::new()) {
+        Ok(_core) => {}
+        Err(conflict) => {
+            eprintln!("registration conflict at startup: {conflict:?}");
+            std::process::exit(1);
+        }
+    }
 }

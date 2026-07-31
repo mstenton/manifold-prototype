@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 mod registry;
-pub use registry::{AttributeShape, FacetContract, Registry, RegistryError};
+pub use registry::{AttributeShape, FacetContract, Registrations, Registry, RegistryError};
 
 /// A facet name (§3.2). Facets are registered at runtime by whoever needs
 /// them first — a Provider or an Adapter — so this is a newtype over a
@@ -41,6 +41,16 @@ pub struct Item {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AttributeName(String);
+
+impl AttributeName {
+    /// The field is private so only this crate can construct one from a
+    /// bare string; a role registering an attribute name still needs to
+    /// name it, so a public constructor is required for the registration
+    /// mechanism (§3.2) to compile outside this crate.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Unit(String);
