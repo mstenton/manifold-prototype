@@ -9,7 +9,7 @@ use manifold_adapter::Adapter;
 use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_file::FileAdapter;
 use manifold_core::{Core, QueryTimings};
-use manifold_frontend::Frontend;
+use manifold_frontend::{Frontend, PresentedCard};
 use manifold_frontend_cli::CliFrontend;
 use manifold_provider::Provider;
 use manifold_provider_files::FilesProvider;
@@ -98,11 +98,19 @@ fn run_actions_scaffold(core: &Core, name: &str) {
     };
 
     let actions = core.actions_for(&item);
-    let specs: Vec<CardSpec> = actions
+    // Neither the Cursor nor the Selection has any meaning over an action
+    // list built outside `Core::query` (§4.4, §9.5) — this scaffold has no
+    // Selection View to place either in, so both flags are honestly false
+    // rather than guessed.
+    let specs: Vec<PresentedCard> = actions
         .iter()
-        .map(|action| CardSpec {
-            glyph: action.glyph.clone(),
-            primary: action.label.clone(),
+        .map(|action| PresentedCard {
+            spec: CardSpec {
+                glyph: action.glyph.clone(),
+                primary: action.label.clone(),
+            },
+            cursor: false,
+            selected: false,
         })
         .collect();
 

@@ -60,6 +60,7 @@ dependencies = [
  "manifold-adapter-container",
  "manifold-adapter-file",
  "manifold-frontend",
+ "manifold-frontend-recording",
  "manifold-provider",
  "manifold-provider-files",
  "manifold-vocab",
@@ -74,6 +75,14 @@ dependencies = [
 
 [[package]]
 name = "manifold-frontend-cli"
+version = "0.1.0"
+dependencies = [
+ "manifold-frontend",
+ "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-frontend-recording"
 version = "0.1.0"
 dependencies = [
  "manifold-frontend",

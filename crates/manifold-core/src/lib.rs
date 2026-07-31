@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use manifold_adapter::Adapter;
-use manifold_frontend::Frontend;
+use manifold_frontend::{Frontend, PresentedCard};
 use manifold_provider::Provider;
 use manifold_vocab::{Action, CardSpec, Identity, Item, Registry, RegistryError};
 
@@ -157,10 +157,23 @@ impl Core {
         let items = self.search_all(query);
         let providers_searched = Instant::now();
 
-        let specs: Vec<CardSpec> = items.iter().map(card_spec).collect();
+        // Cursor and Selection are computed here, by identity, and handed
+        // across as bools rather than requiring the Frontend to do the
+        // same comparison itself (see `PresentedCard`'s doc comment) —
+        // Core owns both (§2) and this is the one place they are read
+        // for presentation.
+        let cursor = self.interaction.cursor.current();
+        let presented: Vec<PresentedCard> = items
+            .iter()
+            .map(|item| PresentedCard {
+                spec: card_spec(item),
+                cursor: cursor == Some(&item.identity),
+                selected: self.interaction.selection.contains(&item.identity),
+            })
+            .collect();
         let cardspecs_built = Instant::now();
 
-        self.frontend.present(&specs);
+        self.frontend.present(&presented);
         let frontend_finished = Instant::now();
 
         QueryTimings {
@@ -252,7 +265,7 @@ mod tests {
 
     struct NullFrontend;
     impl Frontend for NullFrontend {
-        fn present(&self, _cards: &[CardSpec]) {}
+        fn present(&self, _cards: &[PresentedCard]) {}
     }
 
     struct ContainerProvider;
