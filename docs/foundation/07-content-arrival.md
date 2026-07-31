@@ -1,0 +1,48 @@
+> **Manifold — Foundation, §7.** Normative on boundaries. See [index](00-index.md) for the section map and the authority rule.
+
+---
+
+## 7. How content arrives
+
+There is one pipeline, and nothing bypasses it:
+
+> **content arrives → rank → section → capabilities bid → render**
+
+Only two things vary: what woke the pipeline, and whether the arriving content replaces what is there or adds to it.
+
+| Trigger | Behaviour |
+|---|---|
+| The query changed | Replace |
+| An Integrator event fired | Replace |
+| A Layer opened needing a reference (§13.3) | Replace |
+| The user asked for more (§11.5) | Extend |
+
+Everything else is a combination of those. Streaming standard input is a query fetch woken by an event. Reference materialisation is a query fetch woken by navigation. Nothing downstream of arrival knows or cares which trigger fired.
+
+**A Provider implements one method: search.** That is the entire default contract. A Provider opts into more only where its domain needs it, and doing so does not change how `search` is written.
+
+Probes and subscriptions (§6.2) are not on this axis. They never produce items; they answer premises and feed bound values.
+
+### 7.1 Live result sets
+
+A Provider may declare that a held query re-runs when an Integrator event fires. The pipeline is identical — fuzzy matching, weighting, sectioning and capability bidding all behave exactly as on a keystroke.
+
+**The section holds the lease** (§6.2). When the section unmounts, the lease releases and ticking stops.
+
+Three rules make this usable:
+
+**Anchor by identity, never by position.** Cursor and Selection bind to item ids (§3.2) across a re-run. If the item under the Cursor is gone, the Cursor takes the nearest survivor by prior position. A Selection shrinks silently as members disappear, which is why validation is per-member at invocation (§4.4).
+
+**Ordering is stable by default.** Weights are not recomputed on an event. New items insert at their rank, existing items do not move, and departures leave the rest in place. Re-ranking happens on query change only. Without this, rows swap under the user's fingers and §5.12 is violated in the most disruptive way available.
+
+A Provider may declare its ordering **volatile** where live re-ranking is the point — a process list sorted by current CPU. Opt-in, and the Provider accepts the consequences for the Cursor.
+
+**Core coalesces.** Events can fire faster than anything useful. Core holds a floor on re-run frequency rather than trusting each Integrator to behave.
+
+### 7.2 Standard input
+
+Reading items from standard input is the model at minimum complexity: stdin is the simplest possible Provider, stdout the simplest possible Adapter, and every line is a glyph and a primary with nothing else — exactly the floor §10.2 requires.
+
+It is also table stakes. Every serious Linux launcher supports it, and a launcher that does not will not replace one that does.
+
+If the pipe stays open and lines continue to arrive, that is a live result set (§7.1) with a different event source. The simplest Provider and the most exotic one land on identical machinery.

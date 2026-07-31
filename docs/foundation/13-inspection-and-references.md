@@ -1,0 +1,61 @@
+> **Manifold — Foundation, §13.** Normative on boundaries. See [index](00-index.md) for the section map and the authority rule.
+
+---
+
+## 13. Inspection, references and the auxiliary pane
+
+### 13.1 One subject, two treatments
+
+**Inspection** is a Core-owned Layer answering *show me what is known about this thing*. Sectioned and navigable, it applies to any addressable thing — an item, an action, or a reference within another inspection. Inspecting an action may reveal the program that runs it, which is itself an item, so inspection is recursive. Depth is bounded naturally: most fields are terminal text, and Escape pops one level as everywhere else.
+
+Providers declare the presentation of their inspection facts — sections and roles, never geometry. Anything undeclared falls back to a Core default.
+
+**Preview** is the auxiliary pane: a passive, Provider-shaped view of the same subject.
+
+They are not one document. An image preview is the image, not a rendering of facts about it. The discipline is **same source of truth, different treatment** — preview may show less, never something inspection would contradict.
+
+### 13.2 The auxiliary pane
+
+**The pane always shows the current subject — the highlighted card — and nothing else.** Whether that card is an item, an action or an inspection reference, the rule is one sentence: *this shows me more about what I have selected.*
+
+The pane therefore always needs the selection-following lifecycle — debounce, generation IDs so stale work cannot overwrite fresh, cancellation on move, bounded workers.
+
+Constraints: passive, never takes focus, scrollable by explicit binding. Optional — no card may depend on it. Unavailability is explicit and carries a reason (§11.5); empty and failed-to-load are different states.
+
+Excluded: completion candidates (Controls in the Selection View), action output and job status (feedback — notices, entry trailing, or the system panel), and anything navigable. **The moment something in the pane wants arrow keys, it is a Layer, not a pane.**
+
+### 13.3 References
+
+A **reference** is a typed pointer to a related thing: *"install location, a path, here."* The declaring role does not construct the related item — it does not own that domain and does not know how such a thing should look. **Core materialises references by routing to whichever Provider owns that type**, and receives a real item with proper kind, facets, glyph and presentation.
+
+Both Providers and Adapters may declare references, on the same terms as actions. A Provider declares what it already knew — the games Provider got the install path from Steam. An Adapter declares what it discovered — a git capability that resolved a worktree may surface its remote as a URL reference.
+
+**Core materialises; Core never discovers.** It resolves declared references and does not go looking for what might be related.
+
+A reference resolves in as many steps as it needs, and the declaring Provider sees none of them. A browser Provider declares *"my download location, a path."* Core asks the browser Integrator for the configured path, then routes to the files Provider to materialise it. The browser Provider never learns the path, never learns which Provider owns paths, and holds no filesystem knowledge.
+
+**References have cardinality.** A reference resolves either to one item — a game's install directory — or to a scoped query against a materialised container — a browser's recent downloads. Same declaration, same routing, same rules.
+
+Three rules:
+
+- **One hop.** A game declares its install directory. That directory does not then declare its parent and its remote. References are declared, never chased, or opening an action menu walks a graph.
+- **Resolve lazily.** Materialisation costs a Provider call and happens when the Layer opens, not during search.
+- **Failure is unavailability.** A reference that cannot resolve carries a reason (§11.5). It does not silently vanish.
+
+References appear as Item cards in their own section, so an action Layer may hold an Actions section and a Related section. Selecting one pushes a new action Layer with that item as subject, and it carries every capability its facets earn.
+
+#### Overlay
+
+The declaring Provider authored the *context* the borrowed item appears in, and may supply a **presentation overlay**: glyph, label, arrangement, section placement, and the label of any Control the resulting Layer needs. A download location should carry a download glyph, not a folder glyph.
+
+**An overlay may change how an item looks. It may never change what it is.** Kind, facets and provenance belong to the materialising Provider. Were they overridable, a borrowing Provider would be silently deciding which capabilities apply to another domain's items — the coupling this model exists to prevent.
+
+Core merges overlays at resolution, on the same terms as config overrides (§13).
+
+#### Actions belonging to another subject
+
+An action is never injected onto an item it does not act on. Clearing a browser's download list is an action on the browser, not on the directory the downloads live in — and an action Layer headed *Actions for ~/Downloads* containing something that does not act on `~/Downloads` breaks both the Subject model and the premise checks that depend on it.
+
+The mechanism is already here: the browser is an item, and the directory declares a reference to it. The browser's actions are one selection away, on the subject they actually target.
+
+**Inspection references and related items are one mechanism.** *"Show me the program that runs this action"* and *"show me this game's install directory"* are the same typed pointer surfaced in two places, and must not be built twice.

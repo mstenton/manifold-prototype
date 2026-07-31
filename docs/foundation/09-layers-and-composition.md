@@ -1,0 +1,48 @@
+> **Manifold — Foundation, §9.** Normative on boundaries. See [index](00-index.md) for the section map and the authority rule.
+
+---
+
+## 9. Layers, sections and composition
+
+### 9.1 Layers
+
+A Layer has a source, a Selection View, a surface, and escape semantics.
+
+Sources: a scope Layer (optionally with a container binding), an action Layer, a confirmation Layer, an inspection Layer.
+
+**The Layer stack has a root. Escape pops. Popping the root exits.** This is uniform and requires no special case for how the session began.
+
+Two launch shapes follow from it:
+
+- **Root at a scope.** The invocation *is* an emoji picker; Escape exits. No Back Control appears, because there is nothing beneath.
+- **Root at global, pushed to a scope.** Reached by typing a prefix; Escape returns to global.
+
+One flag distinguishes them, and it composes with Composition — a dmenu invocation is root-at-a-scope with no global scope available at all.
+
+**Decision — Layer is a closed set.** Core matches on the four kinds rather than driving a trait. A trait would only be required if Layer kinds could arrive from outside the binary, and §13 places Layer kinds firmly outside what config may define. *Revisit if* that changes.
+
+### 9.2 Sections
+
+Sections group cards and carry a heading, query policy, counts, persistence and their own notice. There is one layout — a vertical sequence of cards — so a section is a grouping and policy boundary rather than a geometric one.
+
+### 9.3 Composition and the anchor
+
+Every surface region is optional. Absent means no layout space, no painting, no subscription, no work performed. Regions: system panel, entry, context panel, selection view, auxiliary pane, hint bar. Where a region is available but conditionally useful it carries a visibility policy of Hidden, Auto or Visible.
+
+Compositions — launcher, dmenu, switcher, picker, dashboard — are named defaults, independent of provider selection, entry visibility, result limits and theme.
+
+**The interaction anchor:** if the Entry is present it is pinned to a stable position and panels attach around it without moving it. If the Entry is absent, the Selection View is the anchor. Asynchronous content grows away from the anchor, never through it.
+
+### 9.4 The panels
+
+**System panel** — top, Core-owned, genuinely persistent status. Clock, session context.
+
+**Context panel** — owned by whoever authors the Layer. A scope Layer's panel comes from its Provider; an action Layer's panel comes from Core, built from the subject's Provider-supplied description. This is where "Actions for image.jpg" lives, alongside a thumbnail and whatever metadata is worth showing. It is always contextual and never a status bar.
+
+### 9.5 Suggested bindings
+
+Whoever authors a Layer contributes its suggested bindings, on the same terms as it contributes anything else: a Provider for a scope Layer, an Adapter for an action Layer, Core for confirmation and inspection.
+
+**A suggestion is a semantic pairing — an action id and a preferred key — never a binding.** Core owns the binding table, resolves suggestions against config and against the keys each Frontend reserves for itself, and the suggesting role is never told which key it received. A media capability proposing `p` for play cannot know that a terminal Frontend already uses that chord, and must not have to.
+
+Resolved bindings populate the hint bar, so hints are a projection of the binding table rather than a separate declaration.

@@ -1,0 +1,68 @@
+> **Manifold — Foundation, §10.** Normative on boundaries. See [index](00-index.md) for the section map and the authority rule.
+
+---
+
+## 10. Cards
+
+### 10.1 One presentation
+
+There is one presentation form: the Card. Richness is expressed by how many slots a card fills and how prominent they are, not by different card types.
+
+### 10.2 Slots
+
+| Slot | Required | Contents |
+|---|---|---|
+| **Glyph** | Yes | The identity marker. Always survives. |
+| **Primary** | Yes | The main line. |
+| **Trailing** | No | One or more accessories: text, glyph, badge, progress. Mixed kinds are fine. |
+| **Visual** | No | Enrichment: icon, image, or graph. |
+| **Supporting** | No | Zero or more additional lines. |
+
+Glyph and Visual are separate slots, not variants of one. A now-playing card has a music glyph *and* album art; a CPU card has a chip glyph *and* a live graph. The glyph is identity; the visual is enrichment.
+
+**The required floor is exactly one line of text.** Glyph, primary and trailing render on a single line, which means the contract *is* the terminal rendering. Degradation is not a judgement call: drop supporting lines, drop the visual, and what remains is complete because the author was required to supply it.
+
+Core satisfies the floor for the cards it authors rather than exempting them.
+
+### 10.3 Arrangement and prominence
+
+**Arrangement is semantic and flippable.** Which slot leads declares what the subject is: text-leading for a file, visual-leading for an album, glyph-only for an emoji. The theme resolves what leading means.
+
+**Prominence is a named scale, never a fraction.** A visual is an accessory, prominent, or dominant. A Provider declares which; the theme decides whether dominant means two hundred pixels or a full-width sparkline in a terminal. A fraction is geometry, and no Frontend but one could honour it.
+
+**The theme is a Frontend property.** It is what resolves semantics into a medium: which colour a role takes, what prominence means in pixels or cells, padding, ordering within a card. Each Frontend themes independently, which is correct rather than a compromise — a terminal and a compositor surface have no reason to share a padding scale. This does not conflict with Providers and Adapters supplying presentation: they declare meaning, the theme decides how meaning looks (§5.3).
+
+**The set of arrangements is closed and framework-owned**, extensible by the project, never Provider-defined. A Provider that ships a layout makes it unthemeable and undegradable, which is a widget toolkit.
+
+### 10.4 The text-safe rule
+
+**Everything a Provider declares must have a text-or-glyph form.** A visual has its glyph. A progress accessory declares its numeric value alongside its bar. A badge declares its label. Supporting lines are already text.
+
+*Consequence, deliberate:* a purely graphical accessory cannot exist. A colour-only status dot needs a glyph or a word; a sparkline needs its value. This is the discipline of never conveying state by colour alone, applied at declaration time.
+
+*Why it earns its cost:* headless and terminal output are complete by construction, and no downstream path ever reconstructs a display form the Provider already knew.
+
+### 10.5 Live cards
+
+Any slot value may be **static or bound**. A bound value updates from an Integrator subscription. A card with a bound value holds a lease (§6.2) while visible and releases it when scrolled away, so "only visible things subscribe" falls out for free.
+
+A system monitor is an ordinary Provider emitting bound cards. It needs no dashboard concept and no special region.
+
+- A bound value must have a **static fallback** for Frontends that cannot do partial redraw.
+- **Updates never reflow.** Width and shape are reserved from the declaration, never from the current value. A percentage moving from 9% to 10%, or a graph spiking, must not resize the card.
+
+---
+
+### 10.6 Ordering
+
+Ordering is split, because the signal and its interpretation belong to different roles.
+
+**A Provider supplies weight.** Match quality is its own business — fuzzy scoring, field priority, whatever suits the domain — and it may add historical weight on top. A Provider may cache whatever it needs to do this; a cache file is not a daemon and does not conflict with short-lived operation.
+
+**Core owns final ordering and placement** — how weights resolve into a sequence, and how sections sit relative to one another.
+
+**Core records invocation; Providers interpret it.** Core routes every action, so it is the only role that observes what was actually used. Providers query that record and decide what it is worth: music may weight recency heavily, files frequency, a commands Provider may ignore it entirely.
+
+This makes the usage record the one thing Core persists between invocations. It is append-only and read lazily, so it never touches cold start.
+
+**A Provider may opt out of the usage record.** Core routes every invocation and writes it, which for a secrets domain would produce a plaintext log of which credentials were accessed and when — written by a role the Integrator cannot reach. Opting out costs the Provider historical weighting, which is the correct trade for it to make.
