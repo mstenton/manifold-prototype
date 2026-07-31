@@ -1,6 +1,6 @@
 //! The §3 primitives, as plain types. No behaviour.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A facet name (§3.2). Facets are registered at runtime by whoever needs
 /// them first — a Provider or an Adapter — so this is a newtype over a
@@ -27,14 +27,30 @@ pub struct Item {
     /// Predicates: what is true of this that a capability could act on
     /// (§3.2).
     pub facets: BTreeSet<Facet>,
-    /// Values: typed data actions read to build an invocation and
-    /// presentation reads to build a card (§3.2).
-    pub attributes: Vec<(String, String)>,
+    /// An items attributes assigned at time of fetch.
+    pub attributes: BTreeMap<AttributeName, Attribute>,
     /// Which Integrator this item came from (§3.2).
     pub provenance: String,
     /// Glyph, primary, trailing, visual, arrangement (§3.2, §9).
     pub presentation_hints: PresentationHints,
 }
+
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AttributeName(String);
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Unit(String);
+
+/// Typed data actions read to build an invocation, and presentation reads
+/// to build a card (§3.2).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Attribute {
+    Text(String),
+    Integer { value: i64, unit: Unit },
+    List(Vec<Attribute>),   // one level only
+}
+
 
 /// The closed reason set for a thing that failed to be there (§11.5).
 /// Genuinely closed — an action's premise not holding, a preview that
