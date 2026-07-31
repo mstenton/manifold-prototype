@@ -16,9 +16,9 @@ use std::rc::Rc;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::{cursor, execute, terminal};
 
-use manifold_core::Core;
+use manifold_core::{Core, IntentOutcome};
 use manifold_frontend::{Frontend, PresentedCard};
-use manifold_vocab::Identity;
+use manifold_vocab::Item;
 
 /// Realises `Frontend::present` by clearing the screen and reprinting
 /// everything (task instructions: correct and sufficient at this size, no
@@ -104,18 +104,17 @@ fn to_key(code: KeyCode, modifiers: KeyModifiers) -> Option<manifold_core::Key> 
     }
 }
 
-/// The current result set's identities, in display order, for whichever
+/// The current Scope layer's result set, in display order, for whichever
 /// text is presently in the Entry (§7). `Core::handle_intent` takes this
 /// as a parameter rather than reading it from `Core` itself — `query`
 /// does not yet retain its own output between calls (see its doc comment
 /// in `manifold-core`) — so this loop is the thing keeping the two calls
 /// in step, on Core's behalf, exactly as `manifold-cli` keeps its own
-/// single call in step.
-fn identities_for(core: &Core, query_text: &str) -> Vec<Identity> {
+/// single call in step. Full `Item`s, not just identities: `Activate`
+/// needs the Subject's actual `Item`s to resolve which Adapters bid
+/// (§4.3), not only their names.
+fn items_for(core: &Core, query_text: &str) -> Vec<Item> {
     core.find_items(query_text)
-        .into_iter()
-        .map(|item| item.identity)
-        .collect()
 }
 
 /// Renders one frame: the live Entry buffer, then the cards `query`
@@ -164,7 +163,7 @@ pub fn run(mut core: Core, frontend: RawFrontend) -> io::Result<()> {
 
 fn event_loop(core: &mut Core, frontend: &RawFrontend) -> io::Result<()> {
     let mut query_text = String::new();
-    let mut results = identities_for(core, &query_text);
+    let mut results = items_for(core, &query_text);
     render(core, frontend, &query_text);
 
     loop {
@@ -193,19 +192,19 @@ fn event_loop(core: &mut Core, frontend: &RawFrontend) -> io::Result<()> {
             continue;
         };
 
-        // Sent even though `Activate`, `Back` and `Complete` are
-        // currently inert in Core (task instructions) — a key that
-        // visibly does nothing is honest; intercepting it here to make
-        // it do something would be this Frontend deciding what an
-        // intent means, which §4 assigns to Core alone.
-        core.handle_intent(intent, &results);
-
-        if key.code == KeyCode::Esc {
+        // `Complete` is still inert in Core (task instructions) — a key
+        // that visibly does nothing is honest. `Activate` and `Back` are
+        // no longer inert: `Activate` may push an action Layer, and
+        // `Back` pops — or, at the root, tells this loop to exit, via
+        // the returned `IntentOutcome` below, instead of this Frontend
+        // deciding for itself that Escape always means "quit" (§9.1
+        // is Core's to decide, not a Frontend's).
+        if core.handle_intent(intent, &results) == IntentOutcome::Exited {
             break;
         }
 
         query_text = core.entry().buffer().to_string();
-        results = identities_for(core, &query_text);
+        results = items_for(core, &query_text);
         render(core, frontend, &query_text);
     }
 

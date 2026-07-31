@@ -9,12 +9,10 @@ use manifold_adapter::Adapter;
 use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_file::FileAdapter;
 use manifold_core::{Core, QueryTimings};
-use manifold_frontend::{Frontend, PresentedCard};
 use manifold_frontend_cli::CliFrontend;
 use manifold_provider::Provider;
 use manifold_provider_files::FilesProvider;
 use manifold_provider_stdin::StdinProvider;
-use manifold_vocab::CardSpec;
 
 fn main() {
     // Process start, as early as this function can record it (§1.2).
@@ -49,21 +47,6 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let first_arg = args.next();
 
-    // Scaffolding only (§11.2, §12): this flag exists to make §4.3's
-    // bidding observable, not as the real way actions are meant to be
-    // reached. The CLI prints and exits — it has no selection and no
-    // action Layer, so there is nowhere else for "show me what's
-    // offered" to live yet. The real answer is §11.2's exposure model,
-    // surfaced through the action Layer, and neither exists here.
-    if first_arg.as_deref() == Some("--actions") {
-        let name = args.next().unwrap_or_else(|| {
-            eprintln!("--actions requires an item name");
-            std::process::exit(1);
-        });
-        run_actions_scaffold(&core, &name);
-        return;
-    }
-
     // No argument means match everything: an empty string, which each
     // Provider's own matching treats as matching unconditionally.
     let query = first_arg.unwrap_or_default();
@@ -79,42 +62,6 @@ fn main() {
     if std::env::var_os("MANIFOLD_TIMING").is_some() {
         report_timing(process_start, core_constructed, timings);
     }
-}
-
-/// Finds one item by exact primary-name match (from an unfiltered
-/// search across whichever Provider is active) and prints the actions
-/// offered on it. Actions reach the Frontend through the same path
-/// Items do: each becomes a CardSpec — glyph and label, matching
-/// CardSpec's existing two fields exactly — and no separate rendering
-/// path exists or was needed for this (§3.3).
-fn run_actions_scaffold(core: &Core, name: &str) {
-    let items = core.find_items("");
-    let Some(item) = items
-        .into_iter()
-        .find(|item| item.presentation_hints.primary == name)
-    else {
-        eprintln!("no item named {name:?}");
-        std::process::exit(1);
-    };
-
-    let actions = core.actions_for(&item);
-    // Neither the Cursor nor the Selection has any meaning over an action
-    // list built outside `Core::query` (§4.4, §9.5) — this scaffold has no
-    // Selection View to place either in, so both flags are honestly false
-    // rather than guessed.
-    let specs: Vec<PresentedCard> = actions
-        .iter()
-        .map(|action| PresentedCard {
-            spec: CardSpec {
-                glyph: action.glyph.clone(),
-                primary: action.label.clone(),
-            },
-            cursor: false,
-            selected: false,
-        })
-        .collect();
-
-    CliFrontend.present(&specs);
 }
 
 /// One line to stderr: stable field names, microseconds as plain

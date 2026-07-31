@@ -180,6 +180,11 @@ impl Selection {
 /// Cursor or Selection it was derived from. Always "one or more" in the
 /// sense §4.4 means (nothing branches on its size); it is empty only when
 /// the result set itself is empty and the Cursor has nothing to be on.
+///
+/// Free rather than a method on `Interaction`: a Cursor and Selection now
+/// live on each `Layer` (see `crate::layer`), not on `Interaction` itself,
+/// and this is the one computation both a Layer and (in tests) a bare
+/// Cursor/Selection pair need.
 pub fn subject<'a>(cursor: &'a Cursor, selection: &'a Selection) -> Vec<&'a Identity> {
     if !selection.is_empty() {
         selection.members().collect()
@@ -260,29 +265,36 @@ impl Entry {
     }
 }
 
-/// The interaction state Core owns in full (§2, §4): Cursor, Selection and
-/// Entry together, plus the one place that turns an `Intent` into a
-/// mutation of them.
-#[derive(Debug, Clone, Default)]
+/// The interaction state Core owns in full (§2, §4): the Layer stack and
+/// the Entry together, plus the one place that turns an `Intent` into a
+/// mutation of them. Cursor and Selection no longer live here directly —
+/// §9.1 gives each Layer its own, so they live on `crate::layer::Layer`
+/// now, reached through `self.layers.top()`.
+#[derive(Debug, Clone)]
 pub struct Interaction {
-    pub cursor: Cursor,
-    pub selection: Selection,
     pub entry: Entry,
+    pub layers: crate::layer::LayerStack,
 }
 
 impl Interaction {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            entry: Entry::new(),
+            layers: crate::layer::LayerStack::new(),
+        }
     }
 
-    /// Dispatches one `Intent` against `results`, the current result set
-    /// in display order. `Activate`, `Back` and `Complete` are accepted
-    /// and currently do nothing:
+    /// Dispatches one `Intent` against `scope_results`, the current
+    /// provider search in display order — read only by movement on a
+    /// Scope layer; an Action layer moves over its own cards instead
+    /// (see `Layer::movement_set`). `Activate`, `Back` and `Complete` are
+    /// accepted and currently do nothing here:
     ///
-    /// - `Activate` will invoke the default action once §4.3's default
-    ///   (derived from kind) exists — kind is still a placeholder.
-    /// - `Back` will pop the Layer stack once §9.1 exists; there is
-    ///   nothing to pop yet.
+    /// - `Activate` and `Back` are handled by `Core::handle_intent`
+    ///   itself, one level up, because both need more than this type
+    ///   holds: `Activate` needs the Adapters to bid actions, and `Back`
+    ///   needs to report exit-at-root to its caller rather than return
+    ///   nothing.
     /// - `Complete` will drive §12 once completion sources exist.
     ///
     /// Typing (`Insert`, `DeleteBackward`) changes the buffer only. It
@@ -291,15 +303,11 @@ impl Interaction {
     /// as a call from this method (or its caller) into `Core::query` once
     /// Core threads a live result set through this type instead of
     /// receiving one as a parameter.
-    pub fn handle(&mut self, intent: Intent, results: &[Identity]) {
+    pub fn handle(&mut self, intent: Intent, scope_results: &[Identity]) {
         match intent {
-            Intent::CursorDown => self.cursor.move_down(results),
-            Intent::CursorUp => self.cursor.move_up(results),
-            Intent::ToggleSelection => {
-                if let Some(id) = self.cursor.current() {
-                    self.selection.toggle(id.clone());
-                }
-            }
+            Intent::CursorDown => self.layers.move_down(scope_results),
+            Intent::CursorUp => self.layers.move_up(scope_results),
+            Intent::ToggleSelection => self.layers.toggle_selection(),
             Intent::Insert(c) => self.entry.insert(c),
             Intent::DeleteBackward => self.entry.delete_backward(),
             Intent::TextCursorLeft => self.entry.move_left(),
@@ -307,9 +315,11 @@ impl Interaction {
             Intent::Activate | Intent::Back | Intent::Complete => {}
         }
     }
+}
 
-    pub fn subject(&self) -> Vec<&Identity> {
-        subject(&self.cursor, &self.selection)
+impl Default for Interaction {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -488,15 +498,17 @@ mod tests {
         let mut interaction = Interaction::new();
 
         interaction.handle(Intent::CursorDown, &results);
-        assert_eq!(interaction.cursor.current(), Some(&results[0]));
+        assert_eq!(interaction.layers.top().cursor().current(), Some(&results[0]));
 
         interaction.handle(Intent::ToggleSelection, &results);
-        assert!(interaction.selection.contains(&results[0]));
+        assert!(interaction.layers.top().selection().contains(&results[0]));
 
         interaction.handle(Intent::Insert('x'), &results);
         assert_eq!(interaction.entry.buffer(), "x");
 
-        // Accepted, currently inert.
+        // Accepted here, currently inert — both are handled one level up,
+        // by `Core::handle_intent` (see `Interaction::handle`'s doc
+        // comment).
         interaction.handle(Intent::Activate, &results);
         interaction.handle(Intent::Back, &results);
         interaction.handle(Intent::Complete, &results);

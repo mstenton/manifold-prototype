@@ -10,8 +10,10 @@ use manifold_vocab::{Action, CardSpec, Identity, Item, Registry, RegistryError};
 
 mod bindings;
 mod interaction;
+mod layer;
 pub use bindings::{Bindings, Key, KeyCode, Modifiers, NamedKey};
 pub use interaction::{Cursor, Entry, Intent, Interaction, Selection, subject};
+pub use layer::{Layer, LayerKind, LayerStack, PopOutcome};
 
 pub struct Core {
     providers: Vec<Box<dyn Provider>>,
@@ -37,6 +39,16 @@ pub struct Core {
     /// Frontend has reserved for itself. Starts with no reservations —
     /// a Frontend declares its own after construction, via `reserve_key`.
     bindings: Bindings,
+}
+
+/// What happened in response to an `Intent` that a caller needs to react
+/// to, beyond the state mutation itself (§9.1). Only `Back` at the root
+/// currently produces anything other than `Continue` — Core signals the
+/// exit rather than deciding how a Frontend shuts down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntentOutcome {
+    Continue,
+    Exited,
 }
 
 /// Interval timestamps taken during `query` (§1.2). Core records these
@@ -102,15 +114,89 @@ impl Core {
     }
 
     /// Applies one `Intent` (§4) to the interaction state Core owns.
-    /// `results` is the current result set, in display order — the list
-    /// `query` produced most recently. Threading it in here rather than
-    /// storing it on `Core` is this slice's gap, not a design decision:
-    /// `query` does not yet retain its own output between calls, so there
-    /// is nothing yet for this method to read on its own. See `query`'s
-    /// doc comment for the matching gap in the other direction (typing
-    /// does not currently trigger a re-query).
-    pub fn handle_intent(&mut self, intent: Intent, results: &[Identity]) {
-        self.interaction.handle(intent, results);
+    /// `results` is the current Scope layer's result set, in display
+    /// order — the items `query` produced most recently. Threading it in
+    /// here rather than storing it on `Core` is this slice's gap, not a
+    /// design decision: `query` does not yet retain its own output
+    /// between calls, so there is nothing yet for this method to read on
+    /// its own. See `query`'s doc comment for the matching gap in the
+    /// other direction (typing does not currently trigger a re-query).
+    /// Ignored entirely while an action Layer is on top — it moves over
+    /// its own cards instead (§9.1).
+    ///
+    /// `Activate` and `Back` are special-cased here rather than inside
+    /// `Interaction::handle`, because both need something that type does
+    /// not have: `Activate` needs the Adapters, to bid actions for a
+    /// pushed action Layer (§4.3); `Back` needs to report exit-at-root to
+    /// its caller (§9.1) rather than silently doing nothing. Every other
+    /// `Intent` is unaffected by a Layer push or pop, so it still goes
+    /// straight through to `Interaction::handle`.
+    pub fn handle_intent(&mut self, intent: Intent, results: &[Item]) -> IntentOutcome {
+        match intent {
+            Intent::Activate => {
+                self.activate(results);
+                IntentOutcome::Continue
+            }
+            Intent::Back => match self.interaction.layers.pop() {
+                PopOutcome::Popped => IntentOutcome::Continue,
+                PopOutcome::ExitedAtRoot => IntentOutcome::Exited,
+            },
+            _ => {
+                let ids: Vec<Identity> = results.iter().map(|item| item.identity.clone()).collect();
+                self.interaction.handle(intent, &ids);
+                IntentOutcome::Continue
+            }
+        }
+    }
+
+    /// Pushes an action Layer for the current Subject (§4, §4.4), unless
+    /// the top of the stack is not a Scope layer — `Activate` on an
+    /// action Layer does nothing (invocation needs Integrators, premises
+    /// and argument resolution, none of which exist), and Confirmation
+    /// and Inspection are not constructed in this slice, so there is
+    /// nothing for `Activate` to mean there either.
+    ///
+    /// The Subject is read from the Scope layer *before* pushing (§5.13:
+    /// an action Layer's subject is fixed at the moment it is pushed, from
+    /// the Layer beneath) and `results` supplies the actual `Item`s a
+    /// Subject's `Identity`s name — the Scope layer only ever stores
+    /// identities, the same way `Cursor` and `Selection` always have.
+    ///
+    /// The default action (§4.3, §4.4: derived from a uniform kind) is
+    /// not implemented — kind is still a placeholder in the files
+    /// Provider, so there is nothing real to derive a default from. Every
+    /// `Activate` on a Scope layer therefore opens the action Layer,
+    /// which §4.4 already names as the fallback for a kind that supplies
+    /// no default; today it is the only path, not yet the fallback it
+    /// will become.
+    fn activate(&mut self, results: &[Item]) {
+        if !matches!(self.interaction.layers.top().kind(), LayerKind::Scope) {
+            return;
+        }
+
+        let subject_ids: Vec<Identity> = self
+            .interaction
+            .layers
+            .top()
+            .subject()
+            .into_iter()
+            .cloned()
+            .collect();
+        if subject_ids.is_empty() {
+            return;
+        }
+
+        let subject_items: Vec<Item> = results
+            .iter()
+            .filter(|item| subject_ids.contains(&item.identity))
+            .cloned()
+            .collect();
+        if subject_items.is_empty() {
+            return;
+        }
+
+        let actions = self.actions_for(&subject_items);
+        self.interaction.layers.push_action(subject_ids, actions);
     }
 
     /// Declares a key this session's Frontend needs for itself (§9.5) —
@@ -130,26 +216,41 @@ impl Core {
         self.bindings.resolve(key)
     }
 
-    /// Where the user is (§2).
+    /// Where the user is (§2), on the Layer currently on top of the stack
+    /// — each Layer owns its own Cursor now (§9.1), so this always reads
+    /// the top one, never a Layer beneath it.
     pub fn cursor(&self) -> &Cursor {
-        &self.interaction.cursor
+        self.interaction.layers.top().cursor()
     }
 
-    /// What the user has marked (§2).
+    /// What the user has marked (§2), on the Layer currently on top.
     pub fn selection(&self) -> &Selection {
-        &self.interaction.selection
+        self.interaction.layers.top().selection()
     }
 
     /// The text input region's current buffer and text-cursor position
-    /// (§2, §12.3).
+    /// (§2, §12.3). Still Core-owned rather than per-Layer: §12.3 ties
+    /// the Entry to the Layer stack (one committed token per level), but
+    /// the grammar that would say how does not exist yet, so this stays
+    /// where it was rather than guessing at that shape. See this field's
+    /// own doc comment on `Interaction` for the open question.
     pub fn entry(&self) -> &Entry {
         &self.interaction.entry
     }
 
     /// The Subject (§2, §4.4): the Selection if non-empty, otherwise the
-    /// Cursor's card. Computed on every call, never stored.
+    /// Cursor's card — read from the top of the Layer stack. Computed on
+    /// every call, never stored.
     pub fn subject(&self) -> Vec<&Identity> {
-        self.interaction.subject()
+        self.interaction.layers.top().subject()
+    }
+
+    /// The Layer currently on top of the stack (§9.1) — how a caller
+    /// (a test, or eventually a Frontend building the context panel per
+    /// §9.4) reads what kind of Layer is active and, for an action
+    /// Layer, its fixed subject and bid cards.
+    pub fn top_layer(&self) -> &Layer {
+        self.interaction.layers.top()
     }
 
     /// Runs as much of §7's pipeline as this slice implements:
@@ -177,8 +278,33 @@ impl Core {
     /// query text, the wiring point is here: `query` would read
     /// `self.entry().buffer()` instead of taking `query: &str`, and
     /// would be re-invoked whenever `handle_intent` changes that buffer.
-    pub fn query(&self, query: &str) -> QueryTimings {
-        let items = self.search_all(query);
+    ///
+    /// A fifth gap, new with the Layer stack: while an action Layer is on
+    /// top, `query` renders that Layer's own bid cards and `query_text`
+    /// is ignored entirely — there is no completion or filtering over an
+    /// action Layer's cards yet, so every action it holds is always
+    /// shown.
+    pub fn query(&self, query_text: &str) -> QueryTimings {
+        match self.interaction.layers.top().kind() {
+            LayerKind::Scope => self.query_scope(query_text),
+            LayerKind::Action { actions, .. } => self.query_actions(actions),
+            LayerKind::Confirmation | LayerKind::Inspection => {
+                // Neither is constructed in this slice (see `layer`'s
+                // module doc comment), so the top of the stack can never
+                // actually be one of these — nothing to render, and
+                // nothing exercises this arm yet.
+                let now = Instant::now();
+                QueryTimings {
+                    providers_searched: now,
+                    cardspecs_built: now,
+                    frontend_finished: now,
+                }
+            }
+        }
+    }
+
+    fn query_scope(&self, query_text: &str) -> QueryTimings {
+        let items = self.search_all(query_text);
         let providers_searched = Instant::now();
 
         // Cursor and Selection are computed here, by identity, and handed
@@ -186,13 +312,47 @@ impl Core {
         // same comparison itself (see `PresentedCard`'s doc comment) —
         // Core owns both (§2) and this is the one place they are read
         // for presentation.
-        let cursor = self.interaction.cursor.current();
+        let top = self.interaction.layers.top();
+        let cursor = top.cursor().current();
         let presented: Vec<PresentedCard> = items
             .iter()
             .map(|item| PresentedCard {
                 spec: card_spec(item),
                 cursor: cursor == Some(&item.identity),
-                selected: self.interaction.selection.contains(&item.identity),
+                selected: top.selection().contains(&item.identity),
+            })
+            .collect();
+        let cardspecs_built = Instant::now();
+
+        self.frontend.present(&presented);
+        let frontend_finished = Instant::now();
+
+        QueryTimings {
+            providers_searched,
+            cardspecs_built,
+            frontend_finished,
+        }
+    }
+
+    /// Renders an action Layer's own bid cards (§9.1) rather than a fresh
+    /// provider search — the actions were already decided at push time
+    /// (§5.13) and are never re-queried. An action's `id` stands in for
+    /// an `Identity` here for the same reason `Layer::movement_set` does
+    /// (see its doc comment): only ever compared, never read back out.
+    fn query_actions(&self, actions: &[Action]) -> QueryTimings {
+        let providers_searched = Instant::now();
+
+        let top = self.interaction.layers.top();
+        let cursor = top.cursor().current();
+        let presented: Vec<PresentedCard> = actions
+            .iter()
+            .map(|action| {
+                let id = Identity::from_str(&action.id);
+                PresentedCard {
+                    spec: action_card_spec(action),
+                    cursor: cursor == Some(&id),
+                    selected: top.selection().contains(&id),
+                }
             })
             .collect();
         let cardspecs_built = Instant::now();
@@ -209,9 +369,11 @@ impl Core {
 
     /// Every Provider's matching Items, concatenated (see `query`'s own
     /// doc comment for the merge/ordering gap this still has). Exposed
-    /// beyond `query` only so the CLI's `--actions` scaffolding can look
-    /// an item up by name without duplicating this loop; it carries no
-    /// timing and does not render.
+    /// beyond `query` because a Frontend's own event loop needs the same
+    /// `Item`s `query` just searched for — to convert to identities for
+    /// cursor movement, and now to hand back into `handle_intent` so
+    /// `Activate` can resolve the Subject's `Item`s for action bidding
+    /// (§4.3). It carries no timing and does not render.
     pub fn find_items(&self, query: &str) -> Vec<Item> {
         self.search_all(query)
     }
@@ -223,25 +385,24 @@ impl Core {
             .collect()
     }
 
-    /// Which actions are offered on a single Item (§4.3, and §11's first
-    /// two action states — declared, offered; nothing here invokes
+    /// Which actions are offered on a Subject (§4.3, §4.4, and §11's
+    /// first two action states — declared, offered; nothing here invokes
     /// anything). Every Adapter is consulted independently with the same
-    /// one-item subject and decides for itself whether it bids; Core
-    /// does not order Adapters, does not prioritise one over another,
-    /// and does not let one Adapter's result influence another's — it
-    /// only merges what came back, deduplicating by `Action::id` and
-    /// keeping the first Action seen for a given id.
+    /// subject slice and decides for itself whether it bids — each
+    /// Adapter does its own facet intersection over every member (§4.4;
+    /// `FileAdapter` and `ContainerAdapter` already do, via
+    /// `subject.iter().all(...)`) — and Core does not order Adapters,
+    /// does not prioritise one over another, and does not let one
+    /// Adapter's result influence another's; it only merges what came
+    /// back, deduplicating by `Action::id` and keeping the first Action
+    /// seen for a given id.
     ///
-    /// The default action (§4.3: derived from the Item's kind) is not
+    /// The default action (§4.3: derived from a uniform kind) is not
     /// implemented here. Kind is still a placeholder string in the files
     /// Provider (see its own doc comment), so there is nothing real yet
     /// to derive a default from — this is a gap, noted rather than faked
     /// with a guess at what "the" default should be.
-    ///
-    /// Only ever passes a one-item subject: §4.4's facet intersection
-    /// over a set is for multi-select, which does not exist yet.
-    pub fn actions_for(&self, item: &Item) -> Vec<Action> {
-        let subject = std::slice::from_ref(item);
+    pub fn actions_for(&self, subject: &[Item]) -> Vec<Action> {
         let mut seen_ids = std::collections::BTreeSet::new();
         let mut merged = Vec::new();
 
@@ -264,6 +425,17 @@ fn card_spec(item: &Item) -> CardSpec {
     CardSpec {
         glyph: item.presentation_hints.glyph.clone(),
         primary: item.presentation_hints.primary.clone(),
+    }
+}
+
+/// Core's Action → CardSpec conversion, the same shape `card_spec` gives
+/// an Item: an Action's `glyph` and `label` are its own presentation
+/// (§3, §9), already validated at declaration, so this is a field rename
+/// rather than a decision.
+fn action_card_spec(action: &Action) -> CardSpec {
+    CardSpec {
+        glyph: action.glyph.clone(),
+        primary: action.label.clone(),
     }
 }
 
@@ -441,7 +613,7 @@ mod tests {
         let core = core_with_both_capabilities();
         let file_item = item_with_facets(&["path"]);
 
-        let actions = core.actions_for(&file_item);
+        let actions = core.actions_for(std::slice::from_ref(&file_item));
         let ids: Vec<_> = actions.iter().map(|action| action.id.as_str()).collect();
 
         assert_eq!(ids, ["copy", "delete"]);
@@ -452,7 +624,7 @@ mod tests {
         let core = core_with_both_capabilities();
         let dir_item = item_with_facets(&["path", "container"]);
 
-        let actions = core.actions_for(&dir_item);
+        let actions = core.actions_for(std::slice::from_ref(&dir_item));
         let mut ids: Vec<_> = actions.iter().map(|action| action.id.as_str()).collect();
         ids.sort();
 
@@ -466,7 +638,7 @@ mod tests {
         let core = core_with_both_capabilities();
         let dir_item = item_with_facets(&["path", "container"]);
 
-        let actions = core.actions_for(&dir_item);
+        let actions = core.actions_for(std::slice::from_ref(&dir_item));
         let copy_bids: Vec<_> = actions.iter().filter(|action| action.id == "copy").collect();
 
         assert_eq!(copy_bids.len(), 1, "expected exactly one copy action, got {copy_bids:?}");
@@ -477,7 +649,7 @@ mod tests {
         let core = core_with_both_capabilities();
         let bare_item = item_with_facets(&[]);
 
-        let actions = core.actions_for(&bare_item);
+        let actions = core.actions_for(std::slice::from_ref(&bare_item));
 
         assert!(actions.is_empty());
     }
