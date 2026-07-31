@@ -2,6 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+mod registry;
+pub use registry::{AttributeShape, FacetContract, Registry, RegistryError};
+
 /// A facet name (§3.2). Facets are registered at runtime by whoever needs
 /// them first — a Provider or an Adapter — so this is a newtype over a
 /// name, not a closed enum. The vocabulary of facets does not belong here.

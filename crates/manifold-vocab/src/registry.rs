@@ -1,0 +1,233 @@
+//! §3.2 "The registry". Core holds the registry and owns nothing in it —
+//! these types let a Provider or Adapter name a registration without
+//! depending on Core, since Core depends on them and a reverse dependency
+//! would be a cycle. The instance lives in Core; the types live here.
+
+use std::collections::BTreeMap;
+
+use crate::{AttributeName, Facet};
+
+/// Which `Attribute` variant a name must hold. Mirrors `Attribute`'s
+/// variants without their values: declaring `path` obliges the shape
+/// `Text`, not any particular path string.
+///
+/// Units are deliberately not part of this shape and are not validated
+/// anywhere in this module. Whether `Unit` should be registered like a
+/// name, or fixed as a closed framework enum, is undecided — so an
+/// `Integer` attribute's unit is accepted as-is regardless of what, if
+/// anything, is registered under that name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttributeShape {
+    Text,
+    Integer,
+    List,
+}
+
+/// What a facet obliges (§3.2): nothing, or a named attribute of a given
+/// shape. Declaring `container` obliges nothing; declaring `path` obliges
+/// the Provider to carry a `path` attribute shaped `Text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FacetContract {
+    None,
+    RequiresAttribute {
+        name: AttributeName,
+        shape: AttributeShape,
+    },
+}
+
+/// A load-time programming or configuration error: a conflicting
+/// re-registration, or a lookup of a name nothing has registered.
+///
+/// Distinct from `Unavailable` (§11.5) on purpose. Unavailability is a
+/// runtime condition — an action's premise not holding, a preview that
+/// will not load — and reaches the user. A registry conflict is caught
+/// before anything runs and never reaches the user in that form; sharing
+/// one vocabulary between the two would blur a programming error into a
+/// runtime state that has its own, differently-shaped, meaning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistryError {
+    UnregisteredFacet(Facet),
+    ConflictingFacet {
+        facet: Facet,
+        existing: FacetContract,
+        attempted: FacetContract,
+    },
+    UnregisteredAttributeName(AttributeName),
+    ConflictingAttributeName {
+        name: AttributeName,
+        existing: AttributeShape,
+        attempted: AttributeShape,
+    },
+}
+
+/// The registry itself (§3.2): a symbol table. It knows a name has been
+/// registered and can reject a conflicting one, without knowing what the
+/// name means — it stores contracts, it does not interpret them.
+#[derive(Debug, Clone, Default)]
+pub struct Registry {
+    facets: BTreeMap<Facet, FacetContract>,
+    attribute_names: BTreeMap<AttributeName, AttributeShape>,
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// First registration defines the contract. A later registration of
+    /// the same facet is permitted only if the contract is identical.
+    pub fn register_facet(
+        &mut self,
+        facet: Facet,
+        contract: FacetContract,
+    ) -> Result<(), RegistryError> {
+        match self.facets.get(&facet) {
+            None => {
+                self.facets.insert(facet, contract);
+                Ok(())
+            }
+            Some(existing) if *existing == contract => Ok(()),
+            Some(existing) => Err(RegistryError::ConflictingFacet {
+                facet,
+                existing: existing.clone(),
+                attempted: contract,
+            }),
+        }
+    }
+
+    pub fn lookup_facet(&self, facet: &Facet) -> Result<&FacetContract, RegistryError> {
+        self.facets
+            .get(facet)
+            .ok_or_else(|| RegistryError::UnregisteredFacet(facet.clone()))
+    }
+
+    /// First registration defines which `Attribute` variant the name must
+    /// hold. A later registration of the same name is permitted only if
+    /// the shape is identical.
+    pub fn register_attribute_name(
+        &mut self,
+        name: AttributeName,
+        shape: AttributeShape,
+    ) -> Result<(), RegistryError> {
+        match self.attribute_names.get(&name) {
+            None => {
+                self.attribute_names.insert(name, shape);
+                Ok(())
+            }
+            Some(existing) if *existing == shape => Ok(()),
+            Some(existing) => Err(RegistryError::ConflictingAttributeName {
+                name,
+                existing: *existing,
+                attempted: shape,
+            }),
+        }
+    }
+
+    pub fn lookup_attribute_name(
+        &self,
+        name: &AttributeName,
+    ) -> Result<&AttributeShape, RegistryError> {
+        self.attribute_names
+            .get(name)
+            .ok_or_else(|| RegistryError::UnregisteredAttributeName(name.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn facet_lookup_succeeds_after_registration() {
+        let mut registry = Registry::new();
+        registry
+            .register_facet(Facet("container".into()), FacetContract::None)
+            .unwrap();
+        assert_eq!(
+            registry.lookup_facet(&Facet("container".into())),
+            Ok(&FacetContract::None)
+        );
+    }
+
+    #[test]
+    fn facet_reregistration_with_identical_contract_succeeds() {
+        let mut registry = Registry::new();
+        registry
+            .register_facet(Facet("container".into()), FacetContract::None)
+            .unwrap();
+        registry
+            .register_facet(Facet("container".into()), FacetContract::None)
+            .unwrap();
+    }
+
+    #[test]
+    fn facet_reregistration_with_different_contract_fails() {
+        let mut registry = Registry::new();
+        registry
+            .register_facet(Facet("path".into()), FacetContract::None)
+            .unwrap();
+        let result = registry.register_facet(
+            Facet("path".into()),
+            FacetContract::RequiresAttribute {
+                name: AttributeName("path".into()),
+                shape: AttributeShape::Text,
+            },
+        );
+        assert!(matches!(result, Err(RegistryError::ConflictingFacet { .. })));
+    }
+
+    #[test]
+    fn facet_lookup_of_unregistered_name_fails() {
+        let registry = Registry::new();
+        assert!(matches!(
+            registry.lookup_facet(&Facet("path".into())),
+            Err(RegistryError::UnregisteredFacet(_))
+        ));
+    }
+
+    #[test]
+    fn attribute_name_lookup_succeeds_after_registration() {
+        let mut registry = Registry::new();
+        registry
+            .register_attribute_name(AttributeName("path".into()), AttributeShape::Text)
+            .unwrap();
+        assert_eq!(
+            registry.lookup_attribute_name(&AttributeName("path".into())),
+            Ok(&AttributeShape::Text)
+        );
+    }
+
+    #[test]
+    fn attribute_name_reregistration_with_identical_shape_succeeds() {
+        let mut registry = Registry::new();
+        registry
+            .register_attribute_name(AttributeName("path".into()), AttributeShape::Text)
+            .unwrap();
+        registry
+            .register_attribute_name(AttributeName("path".into()), AttributeShape::Text)
+            .unwrap();
+    }
+
+    #[test]
+    fn attribute_name_reregistration_with_different_shape_fails() {
+        let mut registry = Registry::new();
+        registry
+            .register_attribute_name(AttributeName("path".into()), AttributeShape::Text)
+            .unwrap();
+        let result =
+            registry.register_attribute_name(AttributeName("path".into()), AttributeShape::List);
+        assert!(matches!(
+            result,
+            Err(RegistryError::ConflictingAttributeName { .. })
+        ));
+    }
+
+    #[test]
+    fn attribute_name_lookup_of_unregistered_name_fails() {
+        let registry = Registry::new();
+        assert!(matches!(
+            registry.lookup_attribute_name(&AttributeName("path".into())),
+            Err(RegistryError::UnregisteredAttributeName(_))
+        ));
+    }
+}
