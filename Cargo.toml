@@ -11,7 +11,9 @@ members = [
     "crates/frontend",
     "crates/frontends/cli",
     "crates/frontends/recording",
+    "crates/frontends/raw",
     "crates/providers/stdin",
     "crates/providers/files",
     "crates/bin/manifold-cli",
+    "crates/bin/manifold-raw",
 ]

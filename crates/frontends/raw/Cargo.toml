@@ -1,0 +1,10 @@
+[package]
+name = "manifold-frontend-raw"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-vocab = { path = "../../vocab" }
+manifold-frontend = { path = "../../frontend" }
+manifold-core = { path = "../../core" }
+crossterm = "0.29"

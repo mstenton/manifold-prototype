@@ -1,0 +1,50 @@
+//! Wiring only, same shape as `manifold-cli`'s: constructs a Provider and
+//! the two shape capabilities, builds Core around the raw Frontend, and
+//! hands control to its interactive loop. `crossterm` never appears
+//! here — `manifold-frontend-raw` is the only crate that takes it on
+//! (`docs/notes/repository-layout.md`), and this binary only ever calls
+//! its `run` function.
+
+use manifold_adapter::Adapter;
+use manifold_adapter_container::ContainerAdapter;
+use manifold_adapter_file::FileAdapter;
+use manifold_core::Core;
+use manifold_frontend_raw::RawFrontend;
+use manifold_provider::Provider;
+use manifold_provider_files::FilesProvider;
+use manifold_provider_stdin::StdinProvider;
+
+fn main() {
+    // Crude provider selection, not a configuration system — the same
+    // one `manifold-cli` uses. Core never sees this choice.
+    let provider: Box<dyn Provider> = if std::env::var("MANIFOLD_PROVIDER").as_deref() == Ok("files")
+    {
+        Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
+            eprintln!("failed to read home directory: {err}");
+            std::process::exit(1);
+        }))
+    } else {
+        Box::new(StdinProvider::from_stdin().unwrap_or_else(|err| {
+            eprintln!("failed to read standard input: {err}");
+            std::process::exit(1);
+        }))
+    };
+
+    let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(FileAdapter), Box::new(ContainerAdapter)];
+
+    // `frontend` is cloned before Core takes the other half: Core owns
+    // its `Box<dyn Frontend>` outright, but `run` still needs a live
+    // handle to feed it the Entry line each frame (see `RawFrontend`'s
+    // doc comment).
+    let frontend = RawFrontend::new();
+    let core = Core::new(vec![provider], adapters, Box::new(frontend.clone()))
+        .unwrap_or_else(|conflict| {
+            eprintln!("registration conflict at startup: {conflict:?}");
+            std::process::exit(1);
+        });
+
+    if let Err(err) = manifold_frontend_raw::run(core, frontend) {
+        eprintln!("raw frontend exited with an error: {err}");
+        std::process::exit(1);
+    }
+}
