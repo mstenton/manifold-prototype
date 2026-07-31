@@ -1,6 +1,8 @@
 //! The Core role (§4). Orchestration. The only role that knows both
 //! Provider and Adapter exist (§5.2).
 
+use std::time::Instant;
+
 use manifold_adapter::Adapter;
 use manifold_frontend::Frontend;
 use manifold_provider::Provider;
@@ -17,6 +19,22 @@ pub struct Core {
     /// Core can hand CardSpecs to a Frontend without ever naming which
     /// one it is holding.
     frontend: Box<dyn Frontend>,
+    /// When construction — including registration — finished (§1.2).
+    /// Recorded because Core owns this phase of the query lifecycle, not
+    /// because Core has any opinion on whether it should be reported;
+    /// that decision belongs to whoever calls it.
+    constructed_at: Instant,
+}
+
+/// Interval timestamps taken during `query` (§1.2). Core records these
+/// because it already owns the stages they mark — provider search,
+/// CardSpec conversion, render — not because timing is domain knowledge.
+/// Core does not interpret these values, gate on them, or decide whether
+/// they are reported; it only hands them back.
+pub struct QueryTimings {
+    pub providers_searched: Instant,
+    pub cardspecs_built: Instant,
+    pub frontend_finished: Instant,
 }
 
 impl Core {
@@ -52,12 +70,20 @@ impl Core {
             }
         }
 
+        let constructed_at = Instant::now();
+
         Ok(Self {
             providers,
             adapters,
             registry,
             frontend,
+            constructed_at,
         })
+    }
+
+    /// When construction finished, including registration (§1.2).
+    pub fn constructed_at(&self) -> Instant {
+        self.constructed_at
     }
 
     /// Runs as much of §7's pipeline as this slice implements:
@@ -77,15 +103,25 @@ impl Core {
     /// (§10.6: "Core owns final ordering and placement"), and right now
     /// it just concatenates them in provider order. Invisible today,
     /// because there is exactly one Provider.
-    pub fn query(&self, query: &str) {
-        let specs: Vec<CardSpec> = self
+    pub fn query(&self, query: &str) -> QueryTimings {
+        let items: Vec<Item> = self
             .providers
             .iter()
             .flat_map(|provider| provider.search(query).items)
-            .map(|item| card_spec(&item))
             .collect();
+        let providers_searched = Instant::now();
+
+        let specs: Vec<CardSpec> = items.iter().map(card_spec).collect();
+        let cardspecs_built = Instant::now();
 
         self.frontend.present(&specs);
+        let frontend_finished = Instant::now();
+
+        QueryTimings {
+            providers_searched,
+            cardspecs_built,
+            frontend_finished,
+        }
     }
 }
 
