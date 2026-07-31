@@ -1,0 +1,504 @@
+//! Interaction state (§2, §4, §12.3): the Cursor, the Selection and the
+//! Entry buffer, plus the `Intent` vocabulary a Frontend sends to name them.
+//!
+//! §4 gives the Frontend exactly one input job — converting input into
+//! typed intent — and assigns everything downstream to Core. Nothing here
+//! knows what an item means: Cursor and Selection operate on `Identity`
+//! and position only, never on kind, facets or attributes.
+
+use std::collections::BTreeSet;
+
+use manifold_vocab::Identity;
+
+/// What a Frontend may send (§4, §9.5). Phrased as meaning, never as keys
+/// — §9.5 puts the binding table in Core and the suggesting role is never
+/// told which key it received, so a Frontend that sent key names would
+/// make bindings a Frontend concern and hints impossible to project.
+///
+/// Deliberately does not include scrolling: §1.1 makes scrolling a
+/// gesture that changes what is visible, not what is selected. It is
+/// Frontend-local and never reaches Core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Intent {
+    CursorDown,
+    CursorUp,
+    Activate,
+    Back,
+    ToggleSelection,
+    Complete,
+    Insert(char),
+    DeleteBackward,
+    TextCursorLeft,
+    TextCursorRight,
+}
+
+/// Where the user is (§2): exactly one card, always. Anchored by
+/// `Identity`, never by index (§7.1) — a result set may be replaced under
+/// the cursor (a live re-run, a fresh query) and the cursor must follow
+/// the item, not the row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cursor {
+    current: Option<Identity>,
+}
+
+impl Cursor {
+    pub fn new() -> Self {
+        Self { current: None }
+    }
+
+    /// The item the cursor is on, if any result set has ever been
+    /// non-empty.
+    pub fn current(&self) -> Option<&Identity> {
+        self.current.as_ref()
+    }
+
+    /// Moves one row down through `results` (in display order). Stops at
+    /// the last row rather than wrapping: see the module-level rationale
+    /// in the crate's explanation for why stopping was chosen over
+    /// wrapping. A no-op on an empty set.
+    pub fn move_down(&mut self, results: &[Identity]) {
+        self.move_by(results, 1);
+    }
+
+    /// Moves one row up through `results`. Stops at the first row.
+    pub fn move_up(&mut self, results: &[Identity]) {
+        self.move_by(results, -1);
+    }
+
+    fn move_by(&mut self, results: &[Identity], delta: isize) {
+        if results.is_empty() {
+            self.current = None;
+            return;
+        }
+        let found = self
+            .current
+            .as_ref()
+            .and_then(|id| results.iter().position(|candidate| candidate == id));
+
+        // No prior position to move from — land on the first row rather
+        // than treating "nowhere" as row zero and then stepping past it.
+        let clamped = match found {
+            Some(index) => (index as isize + delta).clamp(0, results.len() as isize - 1) as usize,
+            None => 0,
+        };
+        self.current = Some(results[clamped].clone());
+    }
+
+    /// Re-anchors the cursor after a result set changes underneath it
+    /// (§7.1). If the cursor's item is still present in `next` — at any
+    /// position — the cursor stays on it: identity is the anchor, not the
+    /// row. If it is gone, the cursor falls back to the nearest survivor
+    /// by prior position, measured in `previous`.
+    ///
+    /// `previous` is the result set the cursor was last anchored against;
+    /// `next` is the replacement. Both are needed — §7.1 is explicit that
+    /// an index-only cursor is half of this, not a simpler version of it.
+    pub fn reanchor(&mut self, previous: &[Identity], next: &[Identity]) {
+        let Some(current) = self.current.clone() else {
+            self.current = next.first().cloned();
+            return;
+        };
+
+        if next.iter().any(|id| *id == current) {
+            return;
+        }
+
+        if next.is_empty() {
+            self.current = None;
+            return;
+        }
+
+        let surviving: BTreeSet<&Identity> = next.iter().collect();
+        let prior_index = previous.iter().position(|id| *id == current);
+
+        let Some(prior_index) = prior_index else {
+            self.current = next.first().cloned();
+            return;
+        };
+
+        let mut best: Option<(usize, &Identity)> = None;
+        for (index, id) in previous.iter().enumerate() {
+            if *id == current || !surviving.contains(id) {
+                continue;
+            }
+            let distance = index.abs_diff(prior_index);
+            if best.is_none_or(|(best_distance, _)| distance < best_distance) {
+                best = Some((distance, id));
+            }
+        }
+
+        self.current = best
+            .map(|(_, id)| id.clone())
+            .or_else(|| next.first().cloned());
+    }
+}
+
+/// What the user has marked (§2): zero or more cards, anchored by
+/// `Identity` for the same reason the Cursor is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    members: BTreeSet<Identity>,
+}
+
+impl Selection {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty()
+    }
+
+    pub fn contains(&self, id: &Identity) -> bool {
+        self.members.contains(id)
+    }
+
+    /// Marks `id` if unmarked, unmarks it if marked (§4.4's toggle,
+    /// bound to a key by Core per §9.5).
+    pub fn toggle(&mut self, id: Identity) {
+        if !self.members.remove(&id) {
+            self.members.insert(id);
+        }
+    }
+
+    pub fn members(&self) -> impl Iterator<Item = &Identity> {
+        self.members.iter()
+    }
+
+    /// Drops members no longer present in `surviving` (§7.1: "a Selection
+    /// shrinks silently as members disappear"). Silent means exactly
+    /// that — no event, no report, just a smaller set on the next read.
+    pub fn retain_survivors(&mut self, surviving: &[Identity]) {
+        let surviving: BTreeSet<&Identity> = surviving.iter().collect();
+        self.members.retain(|id| surviving.contains(id));
+    }
+}
+
+/// The Subject (§2, §4.4): the Selection if non-empty, otherwise the
+/// Cursor's card. Computed on every read rather than stored — storing it
+/// would create a second source of truth that could disagree with the
+/// Cursor or Selection it was derived from. Always "one or more" in the
+/// sense §4.4 means (nothing branches on its size); it is empty only when
+/// the result set itself is empty and the Cursor has nothing to be on.
+pub fn subject<'a>(cursor: &'a Cursor, selection: &'a Selection) -> Vec<&'a Identity> {
+    if !selection.is_empty() {
+        selection.members().collect()
+    } else {
+        cursor.current().into_iter().collect()
+    }
+}
+
+/// The text input region (§2, §12.3). A string and a text-cursor byte
+/// offset, and nothing else for now: §12.3's grammar — an optional scope,
+/// subject, action, then argument text, each committed token corresponding
+/// to one level of the Layer stack — is parse state layered on top of this
+/// buffer, not implemented here. It belongs in Core (the grammar is
+/// Core-owned and fixed per §12.3) as a later addition that reads this
+/// buffer, not a replacement for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Entry {
+    buffer: String,
+    text_cursor: usize,
+}
+
+impl Entry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn buffer(&self) -> &str {
+        &self.buffer
+    }
+
+    /// A byte offset into `buffer`, always on a char boundary.
+    pub fn text_cursor(&self) -> usize {
+        self.text_cursor
+    }
+
+    /// Inserts one character at the text cursor and advances past it.
+    /// The Frontend sends one `Insert(char)` per keystroke (see the
+    /// module docs on `Intent`) — Core owns the buffer, so a finished
+    /// string is never assembled outside it.
+    pub fn insert(&mut self, c: char) {
+        self.buffer.insert(self.text_cursor, c);
+        self.text_cursor += c.len_utf8();
+    }
+
+    /// Deletes the character immediately before the text cursor, if any.
+    pub fn delete_backward(&mut self) {
+        if self.text_cursor == 0 {
+            return;
+        }
+        let mut start = self.text_cursor - 1;
+        while !self.buffer.is_char_boundary(start) {
+            start -= 1;
+        }
+        self.buffer.drain(start..self.text_cursor);
+        self.text_cursor = start;
+    }
+
+    pub fn move_left(&mut self) {
+        if self.text_cursor == 0 {
+            return;
+        }
+        let mut target = self.text_cursor - 1;
+        while !self.buffer.is_char_boundary(target) {
+            target -= 1;
+        }
+        self.text_cursor = target;
+    }
+
+    pub fn move_right(&mut self) {
+        if self.text_cursor >= self.buffer.len() {
+            return;
+        }
+        let mut target = self.text_cursor + 1;
+        while target < self.buffer.len() && !self.buffer.is_char_boundary(target) {
+            target += 1;
+        }
+        self.text_cursor = target;
+    }
+}
+
+/// The interaction state Core owns in full (§2, §4): Cursor, Selection and
+/// Entry together, plus the one place that turns an `Intent` into a
+/// mutation of them.
+#[derive(Debug, Clone, Default)]
+pub struct Interaction {
+    pub cursor: Cursor,
+    pub selection: Selection,
+    pub entry: Entry,
+}
+
+impl Interaction {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Dispatches one `Intent` against `results`, the current result set
+    /// in display order. `Activate`, `Back` and `Complete` are accepted
+    /// and currently do nothing:
+    ///
+    /// - `Activate` will invoke the default action once §4.3's default
+    ///   (derived from kind) exists — kind is still a placeholder.
+    /// - `Back` will pop the Layer stack once §9.1 exists; there is
+    ///   nothing to pop yet.
+    /// - `Complete` will drive §12 once completion sources exist.
+    ///
+    /// Typing (`Insert`, `DeleteBackward`) changes the buffer only. It
+    /// does not trigger `Core::query` — the wiring from "buffer changed"
+    /// to "re-run search" is a gap, not an oversight, and belongs here,
+    /// as a call from this method (or its caller) into `Core::query` once
+    /// Core threads a live result set through this type instead of
+    /// receiving one as a parameter.
+    pub fn handle(&mut self, intent: Intent, results: &[Identity]) {
+        match intent {
+            Intent::CursorDown => self.cursor.move_down(results),
+            Intent::CursorUp => self.cursor.move_up(results),
+            Intent::ToggleSelection => {
+                if let Some(id) = self.cursor.current() {
+                    self.selection.toggle(id.clone());
+                }
+            }
+            Intent::Insert(c) => self.entry.insert(c),
+            Intent::DeleteBackward => self.entry.delete_backward(),
+            Intent::TextCursorLeft => self.entry.move_left(),
+            Intent::TextCursorRight => self.entry.move_right(),
+            Intent::Activate | Intent::Back | Intent::Complete => {}
+        }
+    }
+
+    pub fn subject(&self) -> Vec<&Identity> {
+        subject(&self.cursor, &self.selection)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(values: &[&str]) -> Vec<Identity> {
+        values.iter().map(|v| Identity::from_str(v)).collect()
+    }
+
+    #[test]
+    fn cursor_moves_down_and_up_and_stops_at_the_ends() {
+        let results = ids(&["a", "b", "c"]);
+        let mut cursor = Cursor::new();
+
+        cursor.move_down(&results);
+        assert_eq!(cursor.current(), Some(&results[0]));
+
+        cursor.move_down(&results);
+        assert_eq!(cursor.current(), Some(&results[1]));
+
+        cursor.move_down(&results);
+        assert_eq!(cursor.current(), Some(&results[2]));
+
+        // Stops rather than wraps.
+        cursor.move_down(&results);
+        assert_eq!(cursor.current(), Some(&results[2]));
+
+        cursor.move_up(&results);
+        assert_eq!(cursor.current(), Some(&results[1]));
+
+        cursor.move_up(&results);
+        cursor.move_up(&results);
+        // Stops at the first row.
+        assert_eq!(cursor.current(), Some(&results[0]));
+    }
+
+    #[test]
+    fn cursor_anchors_by_identity_across_a_reordering() {
+        let previous = ids(&["a", "b", "c"]);
+        let mut cursor = Cursor::new();
+        cursor.move_down(&previous); // a
+        cursor.move_down(&previous); // b
+        assert_eq!(cursor.current(), Some(&previous[1]));
+
+        // Same item, now first instead of second.
+        let next = ids(&["b", "a", "c"]);
+        cursor.reanchor(&previous, &next);
+
+        assert_eq!(cursor.current(), Some(&next[0]));
+    }
+
+    #[test]
+    fn cursor_falls_back_to_the_nearest_survivor_by_prior_position() {
+        let previous = ids(&["a", "b", "c", "d", "e"]);
+        let mut cursor = Cursor::new();
+        for _ in 0..3 {
+            cursor.move_down(&previous);
+        }
+        // Cursor is on "c", at index 2 in `previous`.
+        assert_eq!(cursor.current(), Some(&previous[2]));
+
+        // "c" is gone. "b" (index 1) and "d" (index 3) are equidistant;
+        // "a" (index 0) is not a survivor at that distance. Both b and d
+        // are distance 1, so either is a correct "nearest" answer — this
+        // fixture picks one unambiguous nearest by removing d as well.
+        let next = ids(&["a", "b", "e"]);
+        cursor.reanchor(&previous, &next);
+
+        assert_eq!(cursor.current(), Some(&Identity::from_str("b")));
+    }
+
+    #[test]
+    fn cursor_is_cleared_when_no_survivor_remains() {
+        let previous = ids(&["a", "b"]);
+        let mut cursor = Cursor::new();
+        cursor.move_down(&previous);
+
+        let next: Vec<Identity> = Vec::new();
+        cursor.reanchor(&previous, &next);
+
+        assert_eq!(cursor.current(), None);
+    }
+
+    #[test]
+    fn selection_toggles_on_and_off_and_holds_more_than_one_member() {
+        let a = Identity::from_str("a");
+        let b = Identity::from_str("b");
+        let mut selection = Selection::new();
+
+        selection.toggle(a.clone());
+        assert!(selection.contains(&a));
+
+        selection.toggle(b.clone());
+        assert!(selection.contains(&a));
+        assert!(selection.contains(&b));
+        assert_eq!(selection.members().count(), 2);
+
+        selection.toggle(a.clone());
+        assert!(!selection.contains(&a));
+        assert!(selection.contains(&b));
+    }
+
+    #[test]
+    fn subject_is_the_cursor_when_selection_is_empty_and_the_selection_otherwise() {
+        let results = ids(&["a", "b", "c"]);
+        let mut cursor = Cursor::new();
+        cursor.move_down(&results); // a
+        let selection = Selection::new();
+
+        assert_eq!(subject(&cursor, &selection), vec![&results[0]]);
+
+        let mut selection = Selection::new();
+        selection.toggle(results[1].clone());
+        selection.toggle(results[2].clone());
+
+        let mut got = subject(&cursor, &selection);
+        got.sort();
+        let mut want = vec![&results[1], &results[2]];
+        want.sort();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_disappearing_selected_item_shrinks_the_selection_silently() {
+        let a = Identity::from_str("a");
+        let b = Identity::from_str("b");
+        let mut selection = Selection::new();
+        selection.toggle(a.clone());
+        selection.toggle(b.clone());
+
+        selection.retain_survivors(&[b.clone()]);
+
+        assert!(!selection.contains(&a));
+        assert!(selection.contains(&b));
+        assert_eq!(selection.members().count(), 1);
+    }
+
+    #[test]
+    fn insert_and_delete_change_the_buffer_and_move_the_text_cursor() {
+        let mut entry = Entry::new();
+
+        entry.insert('h');
+        entry.insert('i');
+        assert_eq!(entry.buffer(), "hi");
+        assert_eq!(entry.text_cursor(), 2);
+
+        entry.move_left();
+        assert_eq!(entry.text_cursor(), 1);
+
+        entry.insert('!');
+        assert_eq!(entry.buffer(), "h!i");
+        assert_eq!(entry.text_cursor(), 2);
+
+        entry.delete_backward();
+        assert_eq!(entry.buffer(), "hi");
+        assert_eq!(entry.text_cursor(), 1);
+
+        entry.move_right();
+        assert_eq!(entry.text_cursor(), 2);
+
+        // No-ops past the ends.
+        entry.move_right();
+        assert_eq!(entry.text_cursor(), 2);
+        entry.delete_backward();
+        entry.delete_backward();
+        entry.delete_backward();
+        assert_eq!(entry.buffer(), "");
+        assert_eq!(entry.text_cursor(), 0);
+    }
+
+    #[test]
+    fn intent_dispatch_routes_to_the_right_piece_of_state() {
+        let results = ids(&["a", "b"]);
+        let mut interaction = Interaction::new();
+
+        interaction.handle(Intent::CursorDown, &results);
+        assert_eq!(interaction.cursor.current(), Some(&results[0]));
+
+        interaction.handle(Intent::ToggleSelection, &results);
+        assert!(interaction.selection.contains(&results[0]));
+
+        interaction.handle(Intent::Insert('x'), &results);
+        assert_eq!(interaction.entry.buffer(), "x");
+
+        // Accepted, currently inert.
+        interaction.handle(Intent::Activate, &results);
+        interaction.handle(Intent::Back, &results);
+        interaction.handle(Intent::Complete, &results);
+    }
+}

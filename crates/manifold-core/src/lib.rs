@@ -6,7 +6,10 @@ use std::time::Instant;
 use manifold_adapter::Adapter;
 use manifold_frontend::Frontend;
 use manifold_provider::Provider;
-use manifold_vocab::{Action, CardSpec, Item, Registry, RegistryError};
+use manifold_vocab::{Action, CardSpec, Identity, Item, Registry, RegistryError};
+
+mod interaction;
+pub use interaction::{Cursor, Entry, Intent, Interaction, Selection, subject};
 
 pub struct Core {
     providers: Vec<Box<dyn Provider>>,
@@ -24,6 +27,10 @@ pub struct Core {
     /// because Core has any opinion on whether it should be reported;
     /// that decision belongs to whoever calls it.
     constructed_at: Instant,
+    /// Where the user is, what they have marked, and what they have
+    /// typed (§2, §4). Core owns all three; a Frontend only ever sends
+    /// an `Intent` naming what happened.
+    interaction: Interaction,
 }
 
 /// Interval timestamps taken during `query` (§1.2). Core records these
@@ -78,12 +85,47 @@ impl Core {
             registry,
             frontend,
             constructed_at,
+            interaction: Interaction::new(),
         })
     }
 
     /// When construction finished, including registration (§1.2).
     pub fn constructed_at(&self) -> Instant {
         self.constructed_at
+    }
+
+    /// Applies one `Intent` (§4) to the interaction state Core owns.
+    /// `results` is the current result set, in display order — the list
+    /// `query` produced most recently. Threading it in here rather than
+    /// storing it on `Core` is this slice's gap, not a design decision:
+    /// `query` does not yet retain its own output between calls, so there
+    /// is nothing yet for this method to read on its own. See `query`'s
+    /// doc comment for the matching gap in the other direction (typing
+    /// does not currently trigger a re-query).
+    pub fn handle_intent(&mut self, intent: Intent, results: &[Identity]) {
+        self.interaction.handle(intent, results);
+    }
+
+    /// Where the user is (§2).
+    pub fn cursor(&self) -> &Cursor {
+        &self.interaction.cursor
+    }
+
+    /// What the user has marked (§2).
+    pub fn selection(&self) -> &Selection {
+        &self.interaction.selection
+    }
+
+    /// The text input region's current buffer and text-cursor position
+    /// (§2, §12.3).
+    pub fn entry(&self) -> &Entry {
+        &self.interaction.entry
+    }
+
+    /// The Subject (§2, §4.4): the Selection if non-empty, otherwise the
+    /// Cursor's card. Computed on every call, never stored.
+    pub fn subject(&self) -> Vec<&Identity> {
+        self.interaction.subject()
     }
 
     /// Runs as much of §7's pipeline as this slice implements:
@@ -103,6 +145,14 @@ impl Core {
     /// (§10.6: "Core owns final ordering and placement"), and right now
     /// it just concatenates them in provider order. Invisible today,
     /// because there is exactly one Provider.
+    ///
+    /// A fourth gap belongs to interaction rather than to §7 itself:
+    /// this method neither retains its result set nor is triggered by
+    /// `handle_intent` — typing into the Entry changes the buffer but
+    /// does not re-run this pipeline. Once the Entry is the source of
+    /// query text, the wiring point is here: `query` would read
+    /// `self.entry().buffer()` instead of taking `query: &str`, and
+    /// would be re-invoked whenever `handle_intent` changes that buffer.
     pub fn query(&self, query: &str) -> QueryTimings {
         let items = self.search_all(query);
         let providers_searched = Instant::now();
