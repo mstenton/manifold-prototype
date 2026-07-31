@@ -1,6 +1,7 @@
 //! The §3 primitives, as plain types. No behaviour.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 mod registry;
 pub use registry::{AttributeShape, FacetContract, Registrations, Registry, RegistryError};
@@ -77,10 +78,18 @@ pub struct Unit(String);
 
 /// Typed data actions read to build an invocation, and presentation reads
 /// to build a card (§3.2).
+///
+/// `Path` holds a `PathBuf`, not a `String`: a Linux path is arbitrary
+/// bytes, not guaranteed UTF-8, and an action that invokes on a lossily
+/// converted path is invoking on a name that is no longer the file it
+/// came from. §10.4 states the text form this still owes presentation —
+/// declared once there rather than left to every consumer holding one of
+/// these.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Attribute {
     Text(String),
     Integer { value: i64, unit: Unit },
+    Path(PathBuf),
 }
 
 
@@ -109,3 +118,28 @@ pub struct Action;
 /// designed yet.
 #[derive(Debug, Clone)]
 pub struct Control;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_with_invalid_utf8_survives_round_trip_through_the_attribute_unchanged() {
+        use std::os::unix::ffi::OsStrExt;
+
+        // Invalid UTF-8, built as raw bytes rather than typed as a Rust
+        // string literal (which must be valid UTF-8): 0x66 0x6f 0x80 0x6f
+        // is "fo<lone continuation byte>o" — not a file this test ever
+        // creates, just bytes `Attribute::Path` must not alter.
+        let raw_bytes: &[u8] = &[0x66, 0x6f, 0x80, 0x6f];
+
+        let original = PathBuf::from(std::ffi::OsStr::from_bytes(raw_bytes));
+        let attribute = Attribute::Path(original.clone());
+
+        let Attribute::Path(round_tripped) = attribute else {
+            panic!("expected Attribute::Path");
+        };
+        assert_eq!(round_tripped, original);
+        assert_eq!(round_tripped.as_os_str().as_bytes(), raw_bytes);
+    }
+}

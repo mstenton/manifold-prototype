@@ -42,6 +42,8 @@ Core satisfies the floor for the cards it authors rather than exempting them.
 
 *Why it earns its cost:* headless and terminal output are complete by construction, and no downstream path ever reconstructs a display form the Provider already knew.
 
+**A path's text form is its lossy conversion.** A path is arbitrary bytes, not guaranteed valid text, so its text-safe form is whatever a lossy conversion produces — declared once here rather than reinvented per consumer. This governs presentation only; a path held for invocation keeps its exact bytes (§3.2).
+
 ### 10.5 Live cards
 
 Any slot value may be **static or bound**. A bound value updates from an Integrator subscription. A card with a bound value holds a lease (§6.2) while visible and releases it when scrolled away, so "only visible things subscribe" falls out for free.

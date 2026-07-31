@@ -20,6 +20,7 @@ use crate::{AttributeName, Facet};
 pub enum AttributeShape {
     Text,
     Integer,
+    Path,
 }
 
 /// What a facet obliges (§3.2): nothing, or a named attribute of a given

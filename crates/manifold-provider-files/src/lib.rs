@@ -50,6 +50,13 @@ impl FilesProvider {
             };
 
             let path = entry.path();
+            // Presentation stays lossy (§10.4) — a user seeing a
+            // replacement character in a filename is being told the
+            // truth, since something odd genuinely is there. The
+            // `identity` string below is the same lossy conversion and
+            // exists only as a stable, comparable id; the `path`
+            // attribute keeps the exact bytes for anything that invokes
+            // on it.
             let identity = path.to_string_lossy().into_owned();
             let name = entry.file_name().to_string_lossy().into_owned();
 
@@ -69,10 +76,7 @@ impl FilesProvider {
             }
 
             let mut attributes = std::collections::BTreeMap::new();
-            attributes.insert(
-                AttributeName::new(PATH_ATTRIBUTE),
-                Attribute::Text(identity.clone()),
-            );
+            attributes.insert(AttributeName::new(PATH_ATTRIBUTE), Attribute::Path(path));
 
             items.push(Item {
                 identity,
@@ -130,10 +134,10 @@ impl Provider for FilesProvider {
     }
 
     /// This Provider is the first to register anything (§3.2): `path`
-    /// obliges a `path` text attribute, `container` obliges nothing, and
-    /// the `path` attribute name itself is declared as `Text`. Nothing
-    /// speculative — no facet is registered ahead of something that
-    /// matches it.
+    /// obliges a `path` attribute shaped `Path` (not `Text` — see
+    /// `Attribute::Path`), `container` obliges nothing, and the `path`
+    /// attribute name itself is declared `Path`. Nothing speculative — no
+    /// facet is registered ahead of something that matches it.
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: vec![
@@ -141,12 +145,12 @@ impl Provider for FilesProvider {
                     Facet(PATH_FACET.to_string()),
                     FacetContract::RequiresAttribute {
                         name: AttributeName::new(PATH_ATTRIBUTE),
-                        shape: AttributeShape::Text,
+                        shape: AttributeShape::Path,
                     },
                 ),
                 (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
             ],
-            attribute_names: vec![(AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Text)],
+            attribute_names: vec![(AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path)],
         }
     }
 }
@@ -240,7 +244,10 @@ mod tests {
 
         for item in &result.items {
             let path_attribute = item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE));
-            assert_eq!(path_attribute, Some(&Attribute::Text(item.identity.clone())));
+            assert_eq!(
+                path_attribute,
+                Some(&Attribute::Path(std::path::PathBuf::from(&item.identity)))
+            );
         }
     }
 
@@ -276,7 +283,7 @@ mod tests {
                     Facet(PATH_FACET.to_string()),
                     FacetContract::RequiresAttribute {
                         name: AttributeName::new(PATH_ATTRIBUTE),
-                        shape: AttributeShape::Text,
+                        shape: AttributeShape::Path,
                     },
                 ),
                 (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
@@ -284,7 +291,7 @@ mod tests {
         );
         assert_eq!(
             registrations.attribute_names,
-            vec![(AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Text)]
+            vec![(AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path)]
         );
     }
 }
