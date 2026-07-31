@@ -49,3 +49,7 @@ Both Frontends are **new work, not ports** (§17). Prior renderer code is eviden
 ## Style
 
 Explain the reasoning, not just the diff — the point of this project is that the author understands every part of it. Where a Rust idiom is doing non-obvious work, say what it is doing and why that idiom. Push back on requests that violate the model instead of finding a way to satisfy them.
+
+## ls Alias
+
+ls is aliased in this environment and verification commands should use command ls
