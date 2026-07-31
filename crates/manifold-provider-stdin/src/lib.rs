@@ -46,14 +46,29 @@ impl StdinProvider {
 }
 
 impl Provider for StdinProvider {
-    /// Arrival only (§7). The query is unused here: Core's query path is
-    /// where the (currently trivial) filter standing in for §10.6's
-    /// ranking is applied, so this just hands back everything that
-    /// arrived. Registers nothing — no facets, no attribute names — which
-    /// is correct for this Provider, not an oversight.
-    fn search(&self, _query: &str) -> SearchResult {
+    /// Matches the query against each line's text (§7). §10.6: "A
+    /// Provider supplies weight. Match quality is its own business" —
+    /// deciding whether a line is a match is exactly that, so it happens
+    /// here, not in Core. This is a case-insensitive substring match, a
+    /// trivial stand-in for real weight-based matching; there is no
+    /// weight yet, only membership. Core still owns final ordering and
+    /// placement (§10.6) — this Provider does not sort its results, it
+    /// only decides which of them qualify.
+    ///
+    /// Registers nothing — no facets, no attribute names — which is
+    /// correct for this Provider, not an oversight.
+    fn search(&self, query: &str) -> SearchResult {
+        let query = query.to_lowercase();
+        let items = self
+            .items
+            .iter()
+            .filter(|item| {
+                query.is_empty() || item.presentation_hints.primary.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect();
         SearchResult {
-            items: self.items.clone(),
+            items,
             reason: None,
         }
     }
@@ -76,5 +91,27 @@ mod tests {
             .map(|item| item.presentation_hints.primary.as_str())
             .collect();
         assert_eq!(primaries, ["alpha", "beta", "gamma"]);
+    }
+
+    #[test]
+    fn query_matches_expected_subset_case_insensitively() {
+        let input = "Documentation.md\nreadme.txt\nDOCKERFILE\n";
+        let provider = StdinProvider::from_reader(input.as_bytes()).unwrap();
+        let result = provider.search("doc");
+
+        let primaries: Vec<_> = result
+            .items
+            .iter()
+            .map(|item| item.presentation_hints.primary.as_str())
+            .collect();
+        assert_eq!(primaries, ["Documentation.md", "DOCKERFILE"]);
+    }
+
+    #[test]
+    fn empty_query_matches_everything() {
+        let input = "alpha\nbeta\n";
+        let provider = StdinProvider::from_reader(input.as_bytes()).unwrap();
+        let result = provider.search("");
+        assert_eq!(result.items.len(), 2);
     }
 }

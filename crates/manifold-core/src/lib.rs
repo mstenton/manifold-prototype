@@ -62,21 +62,27 @@ impl Core {
 
     /// Runs as much of §7's pipeline as this slice implements:
     ///
-    /// content arrives (every Provider is asked to search) → a trivial
-    /// case-insensitive substring match stands in for §10.6's
-    /// weight-based ranking, deciding membership but not order → render
-    /// (the resulting CardSpecs are handed to the Frontend).
+    /// content arrives — every Provider is asked to search, and each
+    /// decides for itself which of its own items match the query (§10.6:
+    /// "A Provider supplies weight. Match quality is its own business")
+    /// — then render (the resulting CardSpecs are handed to the
+    /// Frontend). Core does not match and does not rank; it only
+    /// converts and hands off what Providers already decided to return.
     ///
-    /// Sectioning and capability bidding — §7's other two stages — do not
-    /// happen here. There is one unlabelled result set, and no Adapter is
-    /// ever asked to bid. Both are missing, not merged into what remains.
+    /// Three gaps, marked rather than hidden. Sectioning and capability
+    /// bidding — §7's other two stages — do not happen here: there is
+    /// one unlabelled result set, and no Adapter is ever asked to bid.
+    /// Nor does §10.6's actual ranking exist yet: with more than one
+    /// Provider, Core would need to merge and order their results
+    /// (§10.6: "Core owns final ordering and placement"), and right now
+    /// it just concatenates them in provider order. Invisible today,
+    /// because there is exactly one Provider.
     pub fn query(&self, query: &str) {
         let specs: Vec<CardSpec> = self
             .providers
             .iter()
             .flat_map(|provider| provider.search(query).items)
             .map(|item| card_spec(&item))
-            .filter(|spec| matches_query(spec, query))
             .collect();
 
         self.frontend.present(&specs);
@@ -91,15 +97,6 @@ fn card_spec(item: &Item) -> CardSpec {
         glyph: item.presentation_hints.glyph.clone(),
         primary: item.presentation_hints.primary.clone(),
     }
-}
-
-/// A trivial case-insensitive substring match standing in for §10.6's
-/// weight-based ranking. It is a placeholder for that stage, not an
-/// implementation of it: real ranking orders a result set, this only
-/// decides whether a card is in it, and an empty query is in it
-/// unconditionally.
-fn matches_query(spec: &CardSpec, query: &str) -> bool {
-    query.is_empty() || spec.primary.to_lowercase().contains(&query.to_lowercase())
 }
 
 #[cfg(test)]
@@ -246,19 +243,5 @@ mod tests {
         let spec = card_spec(&item);
         assert_eq!(spec.glyph, ">");
         assert_eq!(spec.primary, "hello world");
-    }
-
-    #[test]
-    fn query_matches_expected_subset_case_insensitively() {
-        let matching = card_spec(&item_with_hints(">", "Documentation.md"));
-        let non_matching = card_spec(&item_with_hints(">", "readme.txt"));
-        assert!(matches_query(&matching, "doc"));
-        assert!(!matches_query(&non_matching, "doc"));
-    }
-
-    #[test]
-    fn empty_query_matches_everything() {
-        let spec = card_spec(&item_with_hints(">", "anything at all"));
-        assert!(matches_query(&spec, ""));
     }
 }
