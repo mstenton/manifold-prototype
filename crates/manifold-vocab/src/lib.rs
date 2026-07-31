@@ -51,7 +51,6 @@ pub struct Unit(String);
 pub enum Attribute {
     Text(String),
     Integer { value: i64, unit: Unit },
-    List(Vec<Attribute>),   // one level only
 }
 
 

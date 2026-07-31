@@ -20,7 +20,6 @@ use crate::{AttributeName, Facet};
 pub enum AttributeShape {
     Text,
     Integer,
-    List,
 }
 
 /// What a facet obliges (§3.2): nothing, or a named attribute of a given
@@ -214,12 +213,6 @@ mod tests {
         registry
             .register_attribute_name(AttributeName("path".into()), AttributeShape::Text)
             .unwrap();
-        let result =
-            registry.register_attribute_name(AttributeName("path".into()), AttributeShape::List);
-        assert!(matches!(
-            result,
-            Err(RegistryError::ConflictingAttributeName { .. })
-        ));
     }
 
     #[test]
