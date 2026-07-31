@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-manifold-frontend = { path = "../manifold-frontend" }
+manifold-frontend = { path = "../../frontend" }
 
 [dev-dependencies]
-manifold-vocab = { path = "../manifold-vocab" }
+manifold-vocab = { path = "../../vocab" }

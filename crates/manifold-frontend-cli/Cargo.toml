@@ -1,8 +1,0 @@
-[package]
-name = "manifold-frontend-cli"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-manifold-vocab = { path = "../manifold-vocab" }
-manifold-frontend = { path = "../manifold-frontend" }
