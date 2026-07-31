@@ -8,7 +8,9 @@ use manifold_frontend::{Frontend, PresentedCard};
 use manifold_provider::Provider;
 use manifold_vocab::{Action, CardSpec, Identity, Item, Registry, RegistryError};
 
+mod bindings;
 mod interaction;
+pub use bindings::{Bindings, Key, KeyCode, Modifiers, NamedKey};
 pub use interaction::{Cursor, Entry, Intent, Interaction, Selection, subject};
 
 pub struct Core {
@@ -31,6 +33,10 @@ pub struct Core {
     /// typed (§2, §4). Core owns all three; a Frontend only ever sends
     /// an `Intent` naming what happened.
     interaction: Interaction,
+    /// The binding table (§9.5): what a `Key` means, and what each
+    /// Frontend has reserved for itself. Starts with no reservations —
+    /// a Frontend declares its own after construction, via `reserve_key`.
+    bindings: Bindings,
 }
 
 /// Interval timestamps taken during `query` (§1.2). Core records these
@@ -86,6 +92,7 @@ impl Core {
             frontend,
             constructed_at,
             interaction: Interaction::new(),
+            bindings: Bindings::new(),
         })
     }
 
@@ -104,6 +111,23 @@ impl Core {
     /// does not currently trigger a re-query).
     pub fn handle_intent(&mut self, intent: Intent, results: &[Identity]) {
         self.interaction.handle(intent, results);
+    }
+
+    /// Declares a key this session's Frontend needs for itself (§9.5) —
+    /// an escape hatch, not an action. Called once per key, after
+    /// construction; a Frontend that reserves nothing need never call
+    /// this.
+    pub fn reserve_key(&mut self, key: Key) {
+        self.bindings.reserve(key);
+    }
+
+    /// What `key` means (§9.5, §1.1): the fixed table, minus whatever
+    /// the Frontend has reserved for itself. `None` is a legitimate
+    /// answer — an unbound key, or one the Frontend reserved, is not an
+    /// error — and the caller decides what to do with it (a reserved key
+    /// is the Frontend's own to handle; an unbound one is ignored).
+    pub fn resolve_key(&self, key: Key) -> Option<Intent> {
+        self.bindings.resolve(key)
     }
 
     /// Where the user is (§2).

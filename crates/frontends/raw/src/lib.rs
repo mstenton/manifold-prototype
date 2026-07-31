@@ -73,30 +73,34 @@ impl Frontend for RawFrontend {
     }
 }
 
-/// Translates one key event into an `Intent` (§4: the Frontend's one
-/// input job), or `None` for a key §1.1 does not assign a meaning to.
-/// Every mapping here is fixed by §1.1 except `ToggleSelection`, which
-/// §4.4 leaves to "any sensible key" — Ctrl+Space, chosen because plain
-/// Space is already spoken for (it inserts a space into the Entry) and
-/// Ctrl+Space does not collide with any other binding below.
-fn translate(code: KeyCode, modifiers: KeyModifiers) -> Option<manifold_core::Intent> {
-    use manifold_core::Intent;
+/// Translates one `crossterm` key event into Core's neutral `Key` (§4:
+/// the Frontend's one input job), or `None` for a key this Frontend has
+/// no representation for at all — a function key, a media key, anything
+/// `manifold_core::Key` was deliberately kept minimal enough not to
+/// cover. This function decides nothing about what a key *means*; it
+/// only names what was pressed, in Core's vocabulary instead of
+/// `crossterm`'s, so that `crossterm` itself goes no further than this
+/// crate.
+fn to_key(code: KeyCode, modifiers: KeyModifiers) -> Option<manifold_core::Key> {
+    use manifold_core::{Key, NamedKey};
 
-    if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char(' ') {
-        return Some(Intent::ToggleSelection);
-    }
+    let key = match code {
+        KeyCode::Down => Key::named(NamedKey::Down),
+        KeyCode::Up => Key::named(NamedKey::Up),
+        KeyCode::Left => Key::named(NamedKey::Left),
+        KeyCode::Right => Key::named(NamedKey::Right),
+        KeyCode::Enter => Key::named(NamedKey::Enter),
+        KeyCode::Esc => Key::named(NamedKey::Escape),
+        KeyCode::Tab => Key::named(NamedKey::Tab),
+        KeyCode::Backspace => Key::named(NamedKey::Backspace),
+        KeyCode::Char(c) => Key::char(c),
+        _ => return None,
+    };
 
-    match code {
-        KeyCode::Down => Some(Intent::CursorDown),
-        KeyCode::Up => Some(Intent::CursorUp),
-        KeyCode::Left => Some(Intent::TextCursorLeft),
-        KeyCode::Right => Some(Intent::TextCursorRight),
-        KeyCode::Enter => Some(Intent::Activate),
-        KeyCode::Esc => Some(Intent::Back),
-        KeyCode::Tab => Some(Intent::Complete),
-        KeyCode::Backspace => Some(Intent::DeleteBackward),
-        KeyCode::Char(c) => Some(Intent::Insert(c)),
-        _ => None,
+    if modifiers.contains(KeyModifiers::CONTROL) {
+        Some(key.with_control())
+    } else {
+        Some(key)
     }
 }
 
@@ -137,6 +141,12 @@ fn render(core: &Core, frontend: &RawFrontend, query_text: &str) {
 /// is called with (cloned first, per `RawFrontend`'s own doc comment) —
 /// this function does not construct either, so that wiring is the
 /// caller's, the same way `manifold-cli`'s `main` wires its own Core.
+///
+/// Reserves nothing with Core (§9.5): this Frontend has no chord of its
+/// own to protect — even Ctrl+Space, the one binding §1.1 leaves to Core
+/// to choose (§4.4), is a Core-owned fixed binding now, not something
+/// this Frontend decides or defends. `Core::reserve_key` exists for a
+/// Frontend that needs an escape hatch of its own; this one does not.
 pub fn run(mut core: Core, frontend: RawFrontend) -> io::Result<()> {
     terminal::enable_raw_mode()?;
 
@@ -170,7 +180,16 @@ fn event_loop(core: &mut Core, frontend: &RawFrontend) -> io::Result<()> {
             continue;
         }
 
-        let Some(intent) = translate(key.code, key.modifiers) else {
+        let Some(neutral_key) = to_key(key.code, key.modifiers) else {
+            continue;
+        };
+
+        // This Frontend reserves nothing (see `run`'s doc comment), so
+        // `resolve_key` never comes back reserved here — every key
+        // either means what Core's table says or means nothing, and an
+        // unbound key is silently ignored rather than treated as an
+        // error (§9.5).
+        let Some(intent) = core.resolve_key(neutral_key) else {
             continue;
         };
 
