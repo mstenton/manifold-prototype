@@ -1,26 +1,35 @@
 # Latency baseline
 
-First measurement taken with the §1.2 harness, recorded so later changes
-have something to be compared against. These numbers are **a floor for
-an incomplete pipeline, not a claim that the §1.2 budget is met** — the
-budget is about a complete first frame, and this binary does not yet
-draw one.
+Re-measured with the §1.2 harness against the files Provider. **The
+previous external figure of ~1201µs is superseded** — it was measured
+with a shell-loop wrapper around the whole process, which included
+shell startup in the timed interval. This revision uses `hyperfine`
+with `--shell=none` (`-N`) instead, which execs the binary directly and
+removes that overhead from the measurement. A silently revised baseline
+is worse than one that documents its revision, so this file says so
+plainly rather than quietly swapping the number.
 
-## What the binary did and did not do
+These numbers are still **a floor for an incomplete pipeline, not a
+claim that the §1.2 budget is met** — the budget is about a complete
+first frame, and this binary does not yet draw one.
 
-At the commit below, `manifold-cli` reads standard input, runs it
-through exactly one Provider (the stdin Provider), converts matching
-Items to CardSpecs, and prints them with the CLI Frontend. Specifically
+## What the binary did at the time of this measurement
+
+`manifold-cli`, run with `MANIFOLD_PROVIDER=files` and no query
+argument, lists `$HOME` (roughly 35 entries on this machine — 36 at
+last count) through the files Provider, converts every resulting Item
+to a CardSpec, and prints them with the CLI Frontend. Specifically
 absent:
 
 - No font loading, no shaping, no compositor — the CLI Frontend is
   `println!`, nothing resembling a real render path.
-- One Provider only; Core's provider-merge step (noted as a gap in
-  `manifold-core`) never runs because there is nothing to merge.
 - No Adapter ever bids — zero Adapters are constructed, so §7's
   capability-bidding stage does not execute at all.
-- No sectioning, no registry contents (the stdin Provider registers
-  nothing), no config load, no theme resolution.
+- No sectioning, no config load, no theme resolution.
+- Only one Provider runs per invocation (`MANIFOLD_PROVIDER` selects
+  exactly one) — Core's provider-merge step (§10.6, noted as a gap in
+  `manifold-core` and detailed in `docs/notes/ordering-gap.md`) still
+  never runs, because there is still nothing to merge.
 
 Whatever these numbers are, they are the cost of *less* than the real
 first frame, and will grow as the missing pieces are added. That is
@@ -36,62 +45,114 @@ the pipeline is complete.
 
 ## Commit and command
 
-- Commit: (`core, cli: latency harness for the §1.2 budget`) —
-  the binary measured below was built from the working tree that became
-  this commit, before this note existed; adding a markdown file changes
-  nothing compiled, so the measured binary is exactly what this commit
-  builds.
+- Commit: `61c5e02` (`vocab: Identity — a byte-safe newtype for
+  Item::identity (§3.2, §12.4)`) — HEAD at the time this measurement was
+  taken. This note is added on top of it, so the commit that actually
+  carries this file has a different hash; nothing compiled changes
+  between the two, only this markdown file exists at the later one.
 - Date: 2026-07-31
-- Binary: `cargo build --release -p manifold-cli`, i.e. an optimised build
-- Command measured: `manifold-cli doc < input.txt`, with `MANIFOLD_TIMING=1`
-  set for the runs that captured per-stage numbers, unset for the
-  external wall-clock runs. `input.txt` was 50 lines from `ls -la
-  /usr/bin | head -50`, a fixed file kept constant across all runs.
+- Binary: `cargo build --release -p manifold-cli`, i.e. an optimised build.
+- External command measured, exactly:
+  ```
+  MANIFOLD_PROVIDER=files hyperfine --warmup 10 --min-runs 50 -N './target/release/manifold-cli'
+  ```
+- Internal per-stage command, run in a loop (`hyperfine` reports process
+  wall-clock, not the harness's internal checkpoints, so the per-stage
+  numbers still come from repeated direct invocation):
+  ```
+  MANIFOLD_TIMING=1 MANIFOLD_PROVIDER=files ./target/release/manifold-cli >/dev/null
+  ```
+  run 60 times, first 10 discarded as warmup, median taken over the
+  remaining 50.
 
-## Tooling
+## Why `-N` matters, and what it changed
 
-[`hyperfine`](https://github.com/sharkdp/hyperfine) is not installed on
-this machine. Numbers below come from a 60-iteration shell loop, with
-the first 10 discarded as warmup (cold page cache is not the case that
-matters for a launcher invoked fifty times a day) and the **median**
-taken over the remaining 50. No mean is reported anywhere in this file:
-one slow run drags a mean and does not move a median, and a slow run —
-a scheduler hiccup, a page fault — is exactly the noise a baseline
-should not encode.
+`hyperfine` without `-N` runs the command through `sh -c`, so every
+measured iteration pays for a shell fork/exec in addition to the binary
+itself — noise from something this harness is not measuring. Run
+side by side on this machine, same binary, same input:
+
+| | mean | σ |
+|---|---|---|
+| without `-N` (through a shell) | 476.7µs | 121.1µs |
+| with `-N` (`--shell=none`, direct exec) | 499.1µs | 60.6µs |
+
+**The standard deviation roughly halved** — from ~121µs down to ~61µs
+— once shell overhead was removed from the timed interval. That
+tightening is *why* the `-N` figure below is the one this file trusts:
+a measurement whose spread comes from a fork/exec it doesn't care about
+is measuring the wrong thing precisely, even if its mean looks
+plausible.
 
 ## Numbers
 
-Per-stage, from the harness (`MANIFOLD_TIMING=1`), median of 50 runs,
-microseconds:
+External, `hyperfine --warmup 10 --min-runs 50 -N`, `MANIFOLD_PROVIDER=files`,
+5887 runs:
+
+| | Value |
+|---|---|
+| Mean | 499.1µs |
+| Standard deviation | 60.6µs |
+| Range | 421.2µs – 761.4µs |
+
+`hyperfine` reports mean and standard deviation, not a median, so this
+section departs from this file's earlier median-only rule for the
+external figure specifically — mean ± σ is what the tool gives, and
+re-deriving a median from `hyperfine`'s raw per-run data was out of
+scope here. The internal per-stage numbers below are still medians, for
+the same reason as before: one slow run (a scheduler hiccup, a page
+fault) drags a mean and does not move a median.
+
+Internal, from the harness (`MANIFOLD_TIMING=1`), median of 50 runs
+(60 run, first 10 discarded), microseconds, **stdout redirected to
+`/dev/null`**:
 
 | Interval | Median (µs) | Min | Max |
 |---|---|---|---|
-| process start → Core constructed (incl. registration) | 19 | 16 | 28 |
-| Core constructed → providers searched | 1 | 1 | 25 |
-| providers searched → CardSpecs built | 0 | 0 | 0 |
-| CardSpecs built → frontend finished | 0 | 0 | 0 |
-| **Total (process start → frontend finished)** | **21** | 18 | 44 |
+| process start → Core constructed (incl. registration) | 41 | 38 | 63 |
+| Core constructed → providers searched | 20 | 18 | 29 |
+| providers searched → CardSpecs built | 1 | 1 | 1 |
+| CardSpecs built → frontend finished | 15 | 15 | 26 |
+| **Total (process start → frontend finished)** | **78** | 75 | 119 |
 
-External wall-clock, process launch to exit (`date +%s%N` around the
-whole invocation, `MANIFOLD_TIMING` unset), median of 50 runs:
+## stdout matters: `/dev/null` vs. a real destination
 
-| | Median (µs) |
+The internal numbers above were taken with stdout redirected to
+`/dev/null`. This is not a neutral choice — writing to a null device is
+cheaper than writing anywhere a kernel actually has to move bytes
+somewhere, and `frontend_render_us` is the interval that pays for it. A
+30-run comparison on this machine, same binary, same input, differing
+only in where stdout went:
+
+| stdout destination | `frontend_render_us` median |
 |---|---|
-| Full process (exec → exit) | 1201 |
+| `/dev/null` | 15µs |
+| piped to a capturing process (not a null device) | 22µs |
+
+That is roughly a 45% increase in the render interval alone from
+writing somewhere real instead of discarding the output — on ~36 short
+lines. **The numbers recorded in this file's table use `/dev/null`**,
+which means `frontend_render_us` here is a floor for this interval, not
+a representative figure for an interactive terminal, which would need
+to move those bytes through a pty and a real renderer and should be
+expected to cost more, not less.
 
 ## Reading these numbers
 
-The harness's four checkpoints cover only what happens **inside `main`,
-after it starts running** — they do not cover process creation,
-dynamic linker work, or process teardown, all of which happen outside
-every checkpoint the harness has. The roughly 1.18ms gap between the
-external wall-clock median (1201µs) and the internal total (21µs) is
-that outside-all-checkpoints cost — OS process creation and exit, not
-this program's logic. §1.2's hundred-millisecond budget is a wall-clock
-budget from the user's perspective, so that gap is real cost against it
-even though nothing inside this codebase currently measures it.
+The harness's four checkpoints still cover only what happens **inside
+`main`, after it starts running** — process creation, dynamic linker
+work, and process teardown fall outside every checkpoint the harness
+has, the same gap noted in the previous version of this file. The
+internal total (78µs median) is well under the external mean (499.1µs),
+consistent with that gap still existing; this revision did not close it,
+it only replaced a noisier way of measuring the outside with a less
+noisy one.
 
-`Core constructed → providers searched` has by far the widest spread
-(1–25µs against a 1µs median) — a single outlier run, almost certainly a
-scheduling artifact, not a stage that is inherently variable at this
-size of input.
+Compared to the previous (stdin, superseded) measurement, every internal
+interval grew: `core_construct_us` roughly doubled (19µs → 41µs, now
+actually reading a directory instead of nothing), `provider_search_us`
+grew sharply (1µs → 20µs, now doing real matching over ~36 entries
+instead of trivial pass-through), and `frontend_render_us` went from 0
+to 15µs (now printing ~36 lines instead of a handful). None of this is
+surprising — it is the same trend already noted when the files Provider
+was first measured — and the total remains far under the 100ms budget.
