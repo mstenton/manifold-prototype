@@ -2,9 +2,20 @@
 //! exists.
 
 use manifold_core::Core;
+use manifold_frontend::Frontend;
+use manifold_vocab::CardSpec;
+
+/// This skeleton binary constructs nothing concrete; it needs some
+/// Frontend to satisfy Core::new and never calls query(), so a no-op
+/// stands in rather than pulling in a real Frontend crate here.
+struct NullFrontend;
+
+impl Frontend for NullFrontend {
+    fn present(&self, _cards: &[CardSpec]) {}
+}
 
 fn main() {
-    match Core::new(Vec::new(), Vec::new()) {
+    match Core::new(Vec::new(), Vec::new(), Box::new(NullFrontend)) {
         Ok(_core) => {}
         Err(conflict) => {
             eprintln!("registration conflict at startup: {conflict:?}");

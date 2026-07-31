@@ -1,0 +1,13 @@
+[package]
+name = "manifold-cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-vocab = { path = "../manifold-vocab" }
+manifold-provider = { path = "../manifold-provider" }
+manifold-adapter = { path = "../manifold-adapter" }
+manifold-frontend = { path = "../manifold-frontend" }
+manifold-frontend-cli = { path = "../manifold-frontend-cli" }
+manifold-provider-stdin = { path = "../manifold-provider-stdin" }
+manifold-core = { path = "../manifold-core" }

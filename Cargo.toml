@@ -6,4 +6,8 @@ members = [
     "crates/manifold-adapter",
     "crates/manifold-core",
     "crates/manifold",
+    "crates/manifold-frontend",
+    "crates/manifold-frontend-cli",
+    "crates/manifold-provider-stdin",
+    "crates/manifold-cli",
 ]

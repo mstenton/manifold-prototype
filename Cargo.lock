@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "manifold-adapter",
  "manifold-core",
+ "manifold-frontend",
  "manifold-provider",
  "manifold-vocab",
 ]
@@ -20,11 +21,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-cli"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-core",
+ "manifold-frontend",
+ "manifold-frontend-cli",
+ "manifold-provider",
+ "manifold-provider-stdin",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-core"
 version = "0.1.0"
 dependencies = [
  "manifold-adapter",
+ "manifold-frontend",
  "manifold-provider",
+ "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-frontend"
+version = "0.1.0"
+dependencies = [
+ "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-frontend-cli"
+version = "0.1.0"
+dependencies = [
+ "manifold-frontend",
  "manifold-vocab",
 ]
 
@@ -32,6 +62,14 @@ dependencies = [
 name = "manifold-provider"
 version = "0.1.0"
 dependencies = [
+ "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-provider-stdin"
+version = "0.1.0"
+dependencies = [
+ "manifold-provider",
  "manifold-vocab",
 ]
 
