@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read};
 
 use manifold_provider::{Provider, SearchResult};
-use manifold_vocab::{Item, PresentationHints};
+use manifold_vocab::{Identity, Item, PresentationHints};
 
 const PROVENANCE: &str = "stdin";
 const GLYPH: &str = ">";
@@ -26,7 +26,7 @@ impl StdinProvider {
         for line in io::BufReader::new(reader).lines() {
             let line = line?;
             items.push(Item {
-                identity: line.clone(),
+                identity: Identity::from_str(&line),
                 kind: "Line".to_string(),
                 facets: BTreeSet::new(),
                 attributes: BTreeMap::new(),

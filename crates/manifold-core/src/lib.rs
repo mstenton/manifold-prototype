@@ -261,7 +261,7 @@ mod tests {
 
     fn item_with_hints(glyph: &str, primary: &str) -> Item {
         Item {
-            identity: primary.to_string(),
+            identity: manifold_vocab::Identity::from_str(primary),
             kind: "Line".to_string(),
             facets: Default::default(),
             attributes: Default::default(),

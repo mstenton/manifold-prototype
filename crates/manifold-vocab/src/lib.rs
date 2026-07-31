@@ -36,6 +36,44 @@ pub struct CardSpec {
     pub primary: String,
 }
 
+/// An item's stable id (§3.2), preserved through text for subject binding
+/// (§12.4) and keyed on for deduplication and usage records. A newtype
+/// over raw bytes, not `String`: a Linux path (or any provenance-supplied
+/// name) is arbitrary bytes, and two distinct names that a lossy
+/// conversion happens to map to the same string must not become equal —
+/// that collision would silently merge two distinct items in
+/// deduplication, or bind a committed subject (§12.4) to the wrong one.
+///
+/// Compared, never parsed or displayed. There is deliberately no method
+/// that hands the bytes back out as a `String` or `&str` — identity is
+/// for equality, not for reading, and a method that returned one would
+/// get used as one. `Debug` is implemented by hand instead of derived, so
+/// it prints the lossy string form rather than a byte array: this type
+/// is not for display, but a debugger or a panic message showing
+/// `Identity("/home/marcus/notes.md")` is still legible, where a raw
+/// `Vec<u8>` dump would not be.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Identity(Vec<u8>);
+
+impl Identity {
+    pub fn from_str(value: &str) -> Self {
+        Self(value.as_bytes().to_vec())
+    }
+
+    pub fn from_os_str(value: &std::ffi::OsStr) -> Self {
+        use std::os::unix::ffi::OsStrExt;
+        Self(value.as_bytes().to_vec())
+    }
+}
+
+impl std::fmt::Debug for Identity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Identity")
+            .field(&String::from_utf8_lossy(&self.0).into_owned())
+            .finish()
+    }
+}
+
 /// An addressable thing (§3, §3.2). Carries no actions and no styling.
 ///
 /// Six things, and conflating any two of them is the failure §3.2 exists
@@ -44,7 +82,7 @@ pub struct CardSpec {
 #[derive(Debug, Clone)]
 pub struct Item {
     /// A stable id, unique within its provenance (§3.2).
-    pub identity: String,
+    pub identity: Identity,
     /// What the emitting Provider says this thing is, in context. Exactly
     /// one (§3.2).
     pub kind: String,
@@ -141,5 +179,45 @@ mod tests {
         };
         assert_eq!(round_tripped, original);
         assert_eq!(round_tripped.as_os_str().as_bytes(), raw_bytes);
+    }
+
+    #[test]
+    fn byte_sequences_differing_only_in_an_invalid_byte_produce_different_identities() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        // "fo<byte>o" with two different, both-invalid continuation
+        // bytes. A lossy conversion maps both to the same replacement
+        // character ("fo\u{FFFD}o"), which is exactly the collision
+        // Identity exists to prevent.
+        let a = OsStr::from_bytes(&[0x66, 0x6f, 0x80, 0x6f]);
+        let b = OsStr::from_bytes(&[0x66, 0x6f, 0x81, 0x6f]);
+        assert_eq!(
+            String::from_utf8_lossy(a.as_bytes()),
+            String::from_utf8_lossy(b.as_bytes()),
+            "the test fixture should collide under a lossy string conversion"
+        );
+
+        assert_ne!(Identity::from_os_str(a), Identity::from_os_str(b));
+    }
+
+    #[test]
+    fn an_identity_built_from_a_str_round_trips_through_an_os_str_identity() {
+        // Nothing hands the bytes back out as a String (by design), so
+        // "round-trips" is checked the only way available: the same
+        // text, built through either constructor, must compare equal.
+        let text = "/home/marcus/notes.md";
+        let via_str = Identity::from_str(text);
+        let via_os_str = Identity::from_os_str(std::ffi::OsStr::new(text));
+        assert_eq!(via_str, via_os_str);
+    }
+
+    #[test]
+    fn debug_output_is_readable_for_an_ordinary_path() {
+        let identity = Identity::from_str("/home/marcus/notes.md");
+        assert_eq!(
+            format!("{identity:?}"),
+            "Identity(\"/home/marcus/notes.md\")"
+        );
     }
 }
