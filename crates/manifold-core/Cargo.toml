@@ -8,3 +8,8 @@ manifold-vocab = { path = "../manifold-vocab" }
 manifold-provider = { path = "../manifold-provider" }
 manifold-adapter = { path = "../manifold-adapter" }
 manifold-frontend = { path = "../manifold-frontend" }
+
+[dev-dependencies]
+manifold-adapter-file = { path = "../manifold-adapter-file" }
+manifold-adapter-container = { path = "../manifold-adapter-container" }
+manifold-provider-files = { path = "../manifold-provider-files" }

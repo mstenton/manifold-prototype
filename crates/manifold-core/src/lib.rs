@@ -6,7 +6,7 @@ use std::time::Instant;
 use manifold_adapter::Adapter;
 use manifold_frontend::Frontend;
 use manifold_provider::Provider;
-use manifold_vocab::{CardSpec, Item, Registry, RegistryError};
+use manifold_vocab::{Action, CardSpec, Item, Registry, RegistryError};
 
 pub struct Core {
     providers: Vec<Box<dyn Provider>>,
@@ -104,11 +104,7 @@ impl Core {
     /// it just concatenates them in provider order. Invisible today,
     /// because there is exactly one Provider.
     pub fn query(&self, query: &str) -> QueryTimings {
-        let items: Vec<Item> = self
-            .providers
-            .iter()
-            .flat_map(|provider| provider.search(query).items)
-            .collect();
+        let items = self.search_all(query);
         let providers_searched = Instant::now();
 
         let specs: Vec<CardSpec> = items.iter().map(card_spec).collect();
@@ -122,6 +118,55 @@ impl Core {
             cardspecs_built,
             frontend_finished,
         }
+    }
+
+    /// Every Provider's matching Items, concatenated (see `query`'s own
+    /// doc comment for the merge/ordering gap this still has). Exposed
+    /// beyond `query` only so the CLI's `--actions` scaffolding can look
+    /// an item up by name without duplicating this loop; it carries no
+    /// timing and does not render.
+    pub fn find_items(&self, query: &str) -> Vec<Item> {
+        self.search_all(query)
+    }
+
+    fn search_all(&self, query: &str) -> Vec<Item> {
+        self.providers
+            .iter()
+            .flat_map(|provider| provider.search(query).items)
+            .collect()
+    }
+
+    /// Which actions are offered on a single Item (§4.3, and §11's first
+    /// two action states — declared, offered; nothing here invokes
+    /// anything). Every Adapter is consulted independently with the same
+    /// one-item subject and decides for itself whether it bids; Core
+    /// does not order Adapters, does not prioritise one over another,
+    /// and does not let one Adapter's result influence another's — it
+    /// only merges what came back, deduplicating by `Action::id` and
+    /// keeping the first Action seen for a given id.
+    ///
+    /// The default action (§4.3: derived from the Item's kind) is not
+    /// implemented here. Kind is still a placeholder string in the files
+    /// Provider (see its own doc comment), so there is nothing real yet
+    /// to derive a default from — this is a gap, noted rather than faked
+    /// with a guess at what "the" default should be.
+    ///
+    /// Only ever passes a one-item subject: §4.4's facet intersection
+    /// over a set is for multi-select, which does not exist yet.
+    pub fn actions_for(&self, item: &Item) -> Vec<Action> {
+        let subject = std::slice::from_ref(item);
+        let mut seen_ids = std::collections::BTreeSet::new();
+        let mut merged = Vec::new();
+
+        for adapter in &self.adapters {
+            for action in adapter.actions(subject) {
+                if seen_ids.insert(action.id.clone()) {
+                    merged.push(action);
+                }
+            }
+        }
+
+        merged
     }
 }
 
@@ -279,5 +324,100 @@ mod tests {
         let spec = card_spec(&item);
         assert_eq!(spec.glyph, ">");
         assert_eq!(spec.primary, "hello world");
+    }
+
+    fn core_with_both_capabilities() -> Core {
+        Core::new(
+            Vec::new(),
+            vec![
+                Box::new(manifold_adapter_file::FileAdapter),
+                Box::new(manifold_adapter_container::ContainerAdapter),
+            ],
+            Box::new(NullFrontend),
+        )
+        .expect("the file and container capabilities must register without conflict")
+    }
+
+    fn item_with_facets(facets: &[&str]) -> Item {
+        Item {
+            identity: manifold_vocab::Identity::from_str("test"),
+            kind: "Item".to_string(),
+            facets: facets.iter().map(|f| Facet(f.to_string())).collect(),
+            attributes: Default::default(),
+            provenance: "test".to_string(),
+            presentation_hints: manifold_vocab::PresentationHints::default(),
+        }
+    }
+
+    #[test]
+    fn a_file_item_receives_bids_from_the_file_capability_only() {
+        let core = core_with_both_capabilities();
+        let file_item = item_with_facets(&["path"]);
+
+        let actions = core.actions_for(&file_item);
+        let ids: Vec<_> = actions.iter().map(|action| action.id.as_str()).collect();
+
+        assert_eq!(ids, ["copy", "delete"]);
+    }
+
+    #[test]
+    fn a_directory_item_receives_bids_from_both_capabilities() {
+        let core = core_with_both_capabilities();
+        let dir_item = item_with_facets(&["path", "container"]);
+
+        let actions = core.actions_for(&dir_item);
+        let mut ids: Vec<_> = actions.iter().map(|action| action.id.as_str()).collect();
+        ids.sort();
+
+        // copy (file), delete (file), open (container) — copy is also
+        // offered by the container capability, and must appear once.
+        assert_eq!(ids, ["copy", "delete", "open"]);
+    }
+
+    #[test]
+    fn an_action_id_offered_by_both_capabilities_appears_exactly_once() {
+        let core = core_with_both_capabilities();
+        let dir_item = item_with_facets(&["path", "container"]);
+
+        let actions = core.actions_for(&dir_item);
+        let copy_bids: Vec<_> = actions.iter().filter(|action| action.id == "copy").collect();
+
+        assert_eq!(copy_bids.len(), 1, "expected exactly one copy action, got {copy_bids:?}");
+    }
+
+    #[test]
+    fn an_item_with_no_matching_facets_receives_no_bids_without_erroring() {
+        let core = core_with_both_capabilities();
+        let bare_item = item_with_facets(&[]);
+
+        let actions = core.actions_for(&bare_item);
+
+        assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn both_capabilities_registering_alongside_the_files_provider_succeeds() {
+        let dir = std::env::temp_dir().join(format!(
+            "manifold-core-bidding-registration-check-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files_provider = manifold_provider_files::FilesProvider::from_dir(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let result = Core::new(
+            vec![Box::new(files_provider)],
+            vec![
+                Box::new(manifold_adapter_file::FileAdapter),
+                Box::new(manifold_adapter_container::ContainerAdapter),
+            ],
+            Box::new(NullFrontend),
+        );
+
+        assert!(
+            result.is_ok(),
+            "expected the files Provider and both capabilities to register without conflict, got {:?}",
+            result.err()
+        );
     }
 }

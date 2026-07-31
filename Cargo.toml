@@ -4,6 +4,8 @@ members = [
     "crates/manifold-vocab",
     "crates/manifold-provider",
     "crates/manifold-adapter",
+    "crates/manifold-adapter-file",
+    "crates/manifold-adapter-container",
     "crates/manifold-core",
     "crates/manifold",
     "crates/manifold-frontend",

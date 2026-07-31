@@ -147,9 +147,25 @@ pub enum Unavailable {
 }
 
 /// Something that can be done to a subject (§3, §11). Declares semantics
-/// only. Stub — not designed yet.
-#[derive(Debug, Clone)]
-pub struct Action;
+/// only, never appearance — glyph here is a semantic marker in the same
+/// sense as an Item's, not a formatting decision.
+///
+/// Three fields only. §3 also names kind, intent, exposure, argument
+/// requirement, validation premise and disposition, but each belongs to
+/// machinery that does not exist yet (invocation, premises, argument
+/// resolution, exposure); a field nothing reads would be a guess about
+/// that machinery rather than a decision about it.
+///
+/// `id` is what actions deduplicate by (§4.3: "two capabilities may both
+/// offer copy; one card appears") — it must be stable across independent
+/// bids for the same conceptual action, so it is a plain comparable
+/// value meant for equality, not display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Action {
+    pub id: String,
+    pub label: String,
+    pub glyph: String,
+}
 
 /// Core or session behaviour presented as a selectable card: Back,
 /// Confirm, Cancel, Retry, Apply Completion, Load More (§3). Stub — not

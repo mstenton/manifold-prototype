@@ -21,10 +21,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-adapter-container"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-adapter-file"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-cli"
 version = "0.1.0"
 dependencies = [
  "manifold-adapter",
+ "manifold-adapter-container",
+ "manifold-adapter-file",
  "manifold-core",
  "manifold-frontend",
  "manifold-frontend-cli",
@@ -39,8 +57,11 @@ name = "manifold-core"
 version = "0.1.0"
 dependencies = [
  "manifold-adapter",
+ "manifold-adapter-container",
+ "manifold-adapter-file",
  "manifold-frontend",
  "manifold-provider",
+ "manifold-provider-files",
  "manifold-vocab",
 ]
 
