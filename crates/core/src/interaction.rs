@@ -101,23 +101,50 @@ impl Cursor {
 
         // No prior position to move from — land on the first row rather
         // than treating "nowhere" as row zero and then stepping past it.
+        //
+        // This does not need to know about default-cursor eligibility
+        // (§7.1, §10.6, see `establish` below): `establish` runs on every
+        // render, including the first one a caller ever takes before
+        // sending any `Intent` (§2 — a populated Layer is never without a
+        // Cursor), so by the time a movement `Intent` reaches here the
+        // Cursor already has a position and `found` is `Some`. Plain
+        // index 0 is a safe fallback for the case that invariant does not
+        // hold, not a second place the default-cursor rule is decided.
         let clamped = match found {
             Some(index) => (index as isize + delta).clamp(0, results.len() as isize - 1) as usize,
-            None => Self::default_index(results),
+            None => 0,
         };
         self.current = Some(results[clamped].clone());
     }
 
-    /// §7.1: "A Layer's cursor defaults to the first card that is not a
-    /// Control." Controls are always available and never what was being
-    /// looked for, so a fresh Cursor landing on one would make the
-    /// default gesture a null one. Falls back to the first card at all
-    /// if every card present is a Control — nothing else to prefer.
-    fn default_index(results: &[CardKey]) -> usize {
-        results
+    /// Establishes a default position if this Cursor does not have one
+    /// yet (§2, §7.1): "the Cursor is where the user is — exactly one
+    /// card, always" is violated by a populated Layer with no Cursor, so
+    /// this runs every time a Layer's cards are known — on every render,
+    /// not only when the user moves. A no-op once a position exists: this
+    /// never overrides an anchored Cursor, only fills the gap before
+    /// anything has moved it, and a no-op on an empty `results` too —
+    /// there is nothing to point at yet.
+    ///
+    /// Lands on the first card for which `ineligible` does not contain
+    /// its key — §10.6's third card property, alongside placement and
+    /// survival, declared by whoever authors the card rather than
+    /// inferred from its role. Falls back to the first card of any kind
+    /// when every card is ineligible: total, so there is no non-empty
+    /// `results` this leaves without an answer. This replaces an earlier
+    /// version that skipped every `CardKey::Control` by variant — wrong
+    /// because it had no answer for a card list that was all Controls,
+    /// and because it let a card's role decide something only its own
+    /// declaration should.
+    pub fn establish(&mut self, results: &[CardKey], ineligible: &[CardKey]) {
+        if self.current.is_some() || results.is_empty() {
+            return;
+        }
+        let index = results
             .iter()
-            .position(|key| !matches!(key, CardKey::Control(_)))
-            .unwrap_or(0)
+            .position(|key| !ineligible.contains(key))
+            .unwrap_or(0);
+        self.current = Some(results[index].clone());
     }
 
     /// Re-anchors the cursor after a result set changes underneath it

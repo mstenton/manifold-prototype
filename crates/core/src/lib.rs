@@ -316,6 +316,12 @@ impl Core {
             label: presentation.primary,
             glyph: presentation.glyph,
             performer: Performer::Core(CoreEffect::PopLayer),
+            // §7.1, §10.6: Back is always available and never what was
+            // being looked for, so it declares itself ineligible to be
+            // where a fresh Cursor lands — the same property `establish`
+            // reads to keep a first-time landing from being a null
+            // gesture.
+            default_cursor_eligible: false,
         }]
     }
 
@@ -571,6 +577,25 @@ impl Core {
         // (§10.6) without a Provider ever supplying a weight for it.
         let controls = self.controls();
 
+        // §2's Cursor invariant ("exactly one card, always") is enforced
+        // here rather than left to whichever `Intent` first happens to
+        // move it: every render — including the very first one, before
+        // any `Intent` — sees the full combined card list (Controls
+        // first, then items) and establishes a default position if none
+        // exists yet. A no-op once the Cursor is anchored, so this is not
+        // a second place cursor movement is decided, only where the gap
+        // §2 forbids gets filled the moment it could otherwise appear.
+        let leading_keys: Vec<CardKey> =
+            controls.iter().map(|control| CardKey::Control(control.id.clone())).collect();
+        let ineligible_keys: Vec<CardKey> = controls
+            .iter()
+            .filter(|control| !control.default_cursor_eligible)
+            .map(|control| CardKey::Control(control.id.clone()))
+            .collect();
+        let mut all_keys = leading_keys;
+        all_keys.extend(self.interaction.layers.top().own_keys());
+        self.interaction.layers.top_mut().cursor_mut().establish(&all_keys, &ineligible_keys);
+
         // Cursor and Selection are computed here, by identity, and handed
         // across as bools rather than requiring the Frontend to do the
         // same comparison itself (see `PresentedCard`'s doc comment) —
@@ -618,8 +643,16 @@ impl Core {
     /// rather than an `ItemId` built from the action's `id` string — the
     /// misuse that stand-in was (§3.3: an Action is not an Item, and has
     /// no provenance for §3.2's identity to apply to).
-    fn render_action(&self) -> QueryTimings {
+    fn render_action(&mut self) -> QueryTimings {
         let providers_searched = Instant::now();
+
+        // §2's Cursor invariant, the same as `render_scope`'s: an action
+        // Layer's bid cards are all fixed at push time (§5.13), so this
+        // is the first render that ever sees them — and, per §9.1, an
+        // action Layer never carries a Control, so every card is
+        // eligible and this reduces to "the first card of any kind".
+        let action_keys = self.interaction.layers.top().own_keys();
+        self.interaction.layers.top_mut().cursor_mut().establish(&action_keys, &[]);
 
         let top = self.interaction.layers.top();
         let LayerKind::Action { actions, .. } = top.kind() else {

@@ -24,8 +24,8 @@ use manifold_frontend::PresentedCard;
 use manifold_frontend_recording::RecordingFrontend;
 use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::{
-    Action, ActionId, CardKey, CommittedToken, CommittedTokenKind, CoreEffect, Facet, ItemId,
-    Item, PresentationHints, Performer, RegistryError, Unavailable,
+    Action, ActionId, CardKey, CommittedToken, CommittedTokenKind, ControlId, CoreEffect, Facet,
+    ItemId, Item, PresentationHints, Performer, RegistryError, Unavailable,
 };
 
 /// A Provider whose match quality (§10.6: "a Provider's own business") is
@@ -200,20 +200,21 @@ fn cursor_card<'a>(cards: &'a [PresentedCard]) -> Option<&'a PresentedCard> {
 #[test]
 fn down_down_up_leaves_the_cursor_on_the_expected_item_and_the_transcript_shows_each_move() {
     let (mut core, frontend) = core_with_items(&["a", "b", "c"]);
-    core.render(); // the first frame, before anything has moved
+    core.render(); // the first frame — the Cursor is already on "a" (§2, §7.1), before anything has moved
 
-    core.handle_intent(Intent::CursorDown);
-    core.handle_intent(Intent::CursorDown);
-    core.handle_intent(Intent::CursorUp);
+    core.handle_intent(Intent::CursorDown); // a -> b
+    core.handle_intent(Intent::CursorDown); // b -> c
+    core.handle_intent(Intent::CursorUp); // c -> b
 
     let transcript = frontend.transcript();
     assert_eq!(transcript.len(), 4, "the initial frame plus one render per intent");
 
     let primary_at = |index: usize| cursor_card(&transcript[index]).unwrap().spec.primary.clone();
-    assert_eq!(primary_at(1), "a");
-    assert_eq!(primary_at(2), "b");
-    // Up from "b" returns to "a" — visible as a fourth, distinct render.
-    assert_eq!(primary_at(3), "a");
+    assert_eq!(primary_at(0), "a", "a populated Layer establishes its Cursor before any Intent is sent");
+    assert_eq!(primary_at(1), "b");
+    // Up from "c" returns to "b" — visible as a fourth, distinct render.
+    assert_eq!(primary_at(2), "c");
+    assert_eq!(primary_at(3), "b");
 }
 
 #[test]
@@ -241,9 +242,8 @@ fn the_cursor_stops_at_the_ends_rather_than_wrapping() {
 #[test]
 fn toggling_selection_on_two_items_shows_both_as_selected_in_the_transcript() {
     let (mut core, frontend) = core_with_items(&["a", "b", "c"]);
-    core.render();
+    core.render(); // cursor already on "a" (§2, §7.1)
 
-    core.handle_intent(Intent::CursorDown); // cursor -> a
     core.handle_intent(Intent::ToggleSelection); // select a
     core.handle_intent(Intent::CursorDown); // cursor -> b
     core.handle_intent(Intent::ToggleSelection); // select b
@@ -262,9 +262,8 @@ fn toggling_selection_on_two_items_shows_both_as_selected_in_the_transcript() {
 #[test]
 fn the_cursor_remains_distinct_from_the_selection_once_something_is_selected() {
     let (mut core, frontend) = core_with_items(&["a", "b", "c"]);
-    core.render();
+    core.render(); // cursor already on "a" (§2, §7.1)
 
-    core.handle_intent(Intent::CursorDown); // cursor -> a
     core.handle_intent(Intent::ToggleSelection); // select a
     core.handle_intent(Intent::CursorDown); // cursor -> b (a stays selected)
 
@@ -315,9 +314,8 @@ fn activating_an_item_pushes_an_action_layer_whose_cards_are_its_bid_actions() {
 #[test]
 fn back_pops_and_the_scope_layers_cursor_is_where_it_was_before_activating() {
     let (mut core, frontend) = core_with_activatable_items(&["a", "b", "c"]);
-    core.render();
+    core.render(); // scope cursor already on "a" (§2, §7.1)
 
-    core.handle_intent(Intent::CursorDown); // scope cursor -> a
     core.handle_intent(Intent::CursorDown); // scope cursor -> b
     core.handle_intent(Intent::Activate); // push an action Layer
 
@@ -340,9 +338,8 @@ fn back_at_the_root_signals_exit_rather_than_popping_into_nothing() {
 #[test]
 fn moving_in_an_action_layer_does_not_move_the_scope_layers_cursor() {
     let (mut core, frontend) = core_with_activatable_items(&["a", "b"]);
-    core.render();
+    core.render(); // scope cursor already on "a" (§2, §7.1)
 
-    core.handle_intent(Intent::CursorDown); // scope cursor -> a
     core.handle_intent(Intent::Activate); // push an action Layer for "a"
     core.handle_intent(Intent::CursorDown); // moves the action Layer's own cursor only
 
@@ -359,9 +356,8 @@ fn moving_in_an_action_layer_does_not_move_the_scope_layers_cursor() {
 #[test]
 fn an_action_layers_subject_is_the_activated_item_not_the_action_layers_own_cursor() {
     let (mut core, _frontend) = core_with_activatable_items(&["a", "b"]);
-    core.render();
+    core.render(); // scope cursor already on "a" (§2, §7.1)
 
-    core.handle_intent(Intent::CursorDown); // scope cursor -> a
     core.handle_intent(Intent::Activate); // subject fixed at "a"
 
     let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
@@ -369,18 +365,20 @@ fn an_action_layers_subject_is_the_activated_item_not_the_action_layers_own_curs
     };
     assert_eq!(subject, &vec![ItemId::from_str("a")]);
 
-    // The action Layer's own Cursor/Selection — over its action cards,
-    // nothing has moved it yet — is a different thing from the fixed
-    // subject above (§5.13) and must not be confused for it.
+    // The action Layer's own Cursor/Selection — established over its own
+    // bid cards (§2, §7.1), a different Layer's state entirely — is not
+    // the fixed subject above (§5.13) and must not be confused for it:
+    // an action Layer never carries a Control (§9.1), so its Cursor
+    // always lands on a `CardKey::Action`, which `core.subject()` (items
+    // only) filters out regardless of where the Cursor sits.
     assert!(core.subject().is_empty());
 }
 
 #[test]
 fn with_a_selection_of_two_items_the_action_layers_subject_is_both() {
     let (mut core, _frontend) = core_with_activatable_items(&["a", "b", "c"]);
-    core.render();
+    core.render(); // scope cursor already on "a" (§2, §7.1)
 
-    core.handle_intent(Intent::CursorDown); // scope cursor -> a
     core.handle_intent(Intent::ToggleSelection); // select a
     core.handle_intent(Intent::CursorDown); // scope cursor -> b
     core.handle_intent(Intent::ToggleSelection); // select b
@@ -399,9 +397,8 @@ fn with_a_selection_of_two_items_the_action_layers_subject_is_both() {
 #[test]
 fn an_action_layers_bid_cards_do_not_change_when_its_own_cursor_moves() {
     let (mut core, frontend) = core_with_activatable_items(&["a", "b"]);
-    core.render();
+    core.render(); // scope cursor already on "a" (§2, §7.1)
 
-    core.handle_intent(Intent::CursorDown); // scope cursor -> a
     core.handle_intent(Intent::Activate); // push the action Layer for "a"
     let before = frontend.transcript().last().unwrap().clone();
 
@@ -439,8 +436,7 @@ fn a_re_query_that_reorders_the_result_set_leaves_the_cursor_on_the_same_item() 
     )
     .expect("a single Provider must construct");
 
-    core.render(); // searches "" -> [a, b, c]
-    core.handle_intent(Intent::CursorDown); // cursor -> a
+    core.render(); // searches "" -> [a, b, c]; cursor already on "a" (§2, §7.1)
     core.handle_intent(Intent::CursorDown); // cursor -> b
 
     core.handle_intent(Intent::Insert('x')); // buffer "x" -> re-query to [b, a, c]
@@ -469,8 +465,7 @@ fn a_re_query_that_drops_the_cursors_item_lands_on_the_nearest_survivor() {
     )
     .expect("a single Provider must construct");
 
-    core.render(); // "" -> [a, b, c, d, e]
-    core.handle_intent(Intent::CursorDown); // a
+    core.render(); // "" -> [a, b, c, d, e]; cursor already on "a" (§2, §7.1)
     core.handle_intent(Intent::CursorDown); // b
     core.handle_intent(Intent::CursorDown); // c
 
@@ -499,8 +494,7 @@ fn a_re_query_that_drops_a_selected_item_shrinks_the_selection_silently() {
     )
     .expect("a single Provider must construct");
 
-    core.render(); // "" -> [a, b, c]
-    core.handle_intent(Intent::CursorDown); // a
+    core.render(); // "" -> [a, b, c]; cursor already on "a" (§2, §7.1)
     core.handle_intent(Intent::ToggleSelection); // select a
     core.handle_intent(Intent::CursorDown); // b
     core.handle_intent(Intent::CursorDown); // c
@@ -578,11 +572,10 @@ fn activating_a_directory_resolves_its_default_action_instead_of_opening_the_act
 fn resolving_a_default_action_core_cannot_perform_reports_unavailability() {
     let (mut core, _frontend) =
         core_with_both_default_capabilities(vec![directory_item("a"), directory_item("b")]);
-    core.render();
+    core.render(); // scope cursor already on "a" (§2, §7.1)
 
     assert_eq!(core.last_unavailable(), None, "nothing has resolved a default yet");
 
-    core.handle_intent(Intent::CursorDown); // scope cursor -> a
     core.handle_intent(Intent::ToggleSelection); // select a
     core.handle_intent(Intent::CursorDown); // scope cursor -> b
     core.handle_intent(Intent::ToggleSelection); // select b — Subject is now {a, b}
@@ -845,10 +838,9 @@ fn escape_pops_back_to_the_parent_unchanged_without_re_consulting_the_provider()
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
     let (mut core, frontend, search_calls, children_calls) =
         core_with_tree(vec![tree_dir("dir-a"), tree_dir("dir-b")], containers);
-    core.render();
+    core.render(); // root cursor already on "dir-a" (§2, §7.1)
     assert_eq!(*search_calls.borrow(), 1);
 
-    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
     core.handle_intent(Intent::Activate); // enter dir-a
     assert_eq!(*children_calls.borrow(), 1);
 
@@ -1185,9 +1177,11 @@ fn an_action_layer_has_no_back_control() {
     assert!(!labels.contains(&"Back"), "an action Layer must not carry a Back Control");
 }
 
-/// §7.1: a fresh Cursor lands on the first card that is not a Control —
-/// Back sits first (§10.6), so the very first movement must skip over it
-/// rather than landing there.
+/// §2, §7.1: a freshly populated Layer already has a Cursor, with no
+/// `Intent` sent to put it there, and that default lands on the first
+/// card that is eligible — Back declares it is not (§10.6), so the very
+/// first render of a drilled-into Layer must skip over it rather than
+/// landing there.
 #[test]
 fn the_cursor_on_a_fresh_container_bound_layer_lands_on_the_first_item_not_back() {
     let mut containers = BTreeMap::new();
@@ -1197,18 +1191,15 @@ fn the_cursor_on_a_fresh_container_bound_layer_lands_on_the_first_item_not_back(
     );
     let (mut core, frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    core.render(); // root cursor already on "dir-a"
 
-    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
-    core.handle_intent(Intent::Activate); // enter dir-a; nothing has moved its own cursor yet
-
-    core.handle_intent(Intent::CursorDown); // the child Layer's first movement
+    core.handle_intent(Intent::Activate); // enter dir-a; no CursorDown sent inside it
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
     assert_eq!(
         last.spec.primary, "a-file",
-        "the default landing spot must be the first item, not Back"
+        "the default landing spot must be the first item, not Back — established without any cursor movement inside dir-a"
     );
 }
 
@@ -1247,11 +1238,9 @@ fn activating_back_pops_the_layer_and_restores_the_parent_exactly() {
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
     let (mut core, frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a"), tree_dir("dir-b")], containers);
-    core.render();
+    core.render(); // root cursor already on "dir-a" (§2, §7.1)
 
-    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
-    core.handle_intent(Intent::Activate); // enter dir-a
-    core.handle_intent(Intent::CursorUp); // lands on a-file (the default, not Back)
+    core.handle_intent(Intent::Activate); // enter dir-a; its own cursor lands on "a-file" automatically
     core.handle_intent(Intent::CursorUp); // moves onto Back, dir-a's first card
     let outcome = core.handle_intent(Intent::Activate); // activates Back
 
@@ -1313,4 +1302,84 @@ fn backs_presentation_comes_from_the_destination_layers_owner_when_it_has_one() 
         .find(|card| card.spec.primary == "..")
         .expect("the files Provider's own idiom, \"..\", must be Back's label");
     assert_eq!(back.spec.glyph, "..", "the files Provider's idiom applies to the glyph too");
+}
+
+// --- The Cursor is established, not merely moved (§2, §7.1) -------------
+
+/// §2: "the Cursor is where the user is — exactly one card, always." A
+/// populated Layer with no Cursor is a state the model does not permit,
+/// so a fresh Layer must already have one the moment its cards are known
+/// — here, the very first `render`, before any `Intent` has ever been
+/// sent.
+#[test]
+fn a_freshly_populated_layer_has_a_cursor_before_any_intent_is_sent() {
+    let (mut core, frontend) = core_with_items(&["a", "b", "c"]);
+
+    core.render(); // no Intent sent yet
+
+    assert_eq!(
+        core.cursor().current(),
+        Some(&CardKey::Item(ItemId::from_str("a"))),
+        "Core's own Cursor must already be established"
+    );
+    let transcript = frontend.transcript();
+    let marked = cursor_card(transcript.last().unwrap());
+    assert_eq!(
+        marked.map(|card| card.spec.primary.as_str()),
+        Some("a"),
+        "the Frontend must already see a card marked as the Cursor"
+    );
+}
+
+/// §7.1, §10.6: the total form of the default-cursor rule — "the first
+/// eligible card, or the first card of any kind when none are eligible"
+/// — has to answer even when every card present is a Control. A
+/// container-bound Layer whose directory is empty has exactly this
+/// shape: Back is its only card, and Back declares itself ineligible.
+#[test]
+fn a_layer_whose_cards_are_all_controls_still_has_a_cursor() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), Vec::new());
+    let (mut core, frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render(); // root cursor already on "dir-a"
+
+    core.handle_intent(Intent::Activate); // enter dir-a; it has no children at all
+
+    assert_eq!(
+        core.cursor().current(),
+        Some(&CardKey::Control(ControlId::from_str("back"))),
+        "with nothing eligible, the Cursor must still land on the one card present"
+    );
+    let transcript = frontend.transcript();
+    let last = transcript.last().unwrap();
+    assert_eq!(last.len(), 1, "Back must be the only card");
+    assert!(last[0].cursor, "the Frontend must see Back itself marked as the Cursor");
+}
+
+/// §7.1: typing a query is a result-set replacement like any other —
+/// narrowing all the way to nothing still leaves the Cursor set, because
+/// Back (Core-authored, outside the searched set entirely) is still
+/// there to land on.
+#[test]
+fn typing_that_narrows_the_result_set_to_nothing_still_leaves_a_cursor_set() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("apple")]);
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    core.handle_intent(Intent::Activate); // enter dir-a; cursor lands on "apple"
+    assert_eq!(
+        core.cursor().current(),
+        Some(&CardKey::Item(ItemId::from_str("apple")))
+    );
+
+    core.handle_intent(Intent::Insert('z')); // matches nothing in dir-a
+
+    assert_eq!(
+        core.cursor().current(),
+        Some(&CardKey::Control(ControlId::from_str("back"))),
+        "narrowing to nothing must not leave the Cursor unset — Back is still there"
+    );
 }

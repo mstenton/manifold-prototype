@@ -309,8 +309,10 @@ impl Layer {
     /// §9.1): a Scope layer's result set, an Action layer's bid cards,
     /// nothing for the two kinds not built yet. Pulled out of
     /// `move_down`/`move_up` so both it and the Core-authored leading
-    /// cards those two need combine in one place instead of two.
-    fn own_keys(&self) -> Vec<CardKey> {
+    /// cards those two need combine in one place instead of two;
+    /// `pub(crate)` because Core also needs it to establish a default
+    /// Cursor (§2, §7.1) over the same combined list.
+    pub(crate) fn own_keys(&self) -> Vec<CardKey> {
         match &self.kind {
             LayerKind::Scope { items, .. } => {
                 items.iter().map(|item| CardKey::Item(item.identity.clone())).collect()

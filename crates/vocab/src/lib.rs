@@ -291,20 +291,32 @@ pub struct Action {
 }
 
 /// Core or session behaviour presented as a selectable card: Back,
-/// Confirm, Cancel, Retry, Apply Completion, Load More (§3.3). Same four
-/// fields `Action` carries, and `performer` for the same reason:
+/// Confirm, Cancel, Retry, Apply Completion, Load More (§3.3). The same
+/// four fields `Action` carries, and `performer` for the same reason:
 /// activation (§4.2) reads what a card declares its effect to be,
 /// uniformly across Items, Actions and Controls, and never reads `id` to
 /// find out. Declared by Core (§3.3, §4.2) rather than an Adapter — a
 /// Control is Core's own behaviour, not a capability's — which is the
 /// one thing that distinguishes it from an Action here; the shape is
 /// otherwise identical because both are activatable the same way.
+///
+/// `default_cursor_eligible` is a fifth field with no counterpart on
+/// `Action`, because only a Control has ever needed to decline it: §10.6
+/// already splits ordering into placement (where a card sits) and
+/// survival (whether it remains under a narrowing query) as separate
+/// properties a card may want independently; this is the third such
+/// property, and it is declared the same way — by the card's own author,
+/// not inferred from what role produced the card. Back declares `false`,
+/// so a person landing fresh on a Layer is not sitting on a null
+/// gesture; a future Control that wants to be a default target sets it
+/// `true` without Core needing to special-case which Control it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Control {
     pub id: ControlId,
     pub label: String,
     pub glyph: String,
     pub performer: Performer,
+    pub default_cursor_eligible: bool,
 }
 
 /// How a selectable thing presents once committed into the Entry (§12.3,
