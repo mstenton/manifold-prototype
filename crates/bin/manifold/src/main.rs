@@ -14,7 +14,7 @@ impl Frontend for NullFrontend {
 }
 
 fn main() {
-    match Core::new(Vec::new(), Vec::new(), Box::new(NullFrontend)) {
+    match Core::new(Vec::new(), Vec::new(), Vec::new(), Box::new(NullFrontend)) {
         Ok(_core) => {}
         Err(conflict) => {
             eprintln!("registration conflict at startup: {conflict:?}");

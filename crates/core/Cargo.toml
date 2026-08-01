@@ -7,10 +7,13 @@ edition = "2024"
 manifold-vocab = { path = "../vocab" }
 manifold-provider = { path = "../provider" }
 manifold-adapter = { path = "../adapter" }
+manifold-integrator = { path = "../integrator" }
 manifold-frontend = { path = "../frontend" }
 
 [dev-dependencies]
 manifold-adapter-file = { path = "../adapters/file" }
 manifold-adapter-container = { path = "../adapters/container" }
+manifold-adapter-repository = { path = "../adapters/repository" }
+manifold-integrator-git = { path = "../integrators/git" }
 manifold-provider-files = { path = "../providers/files" }
 manifold-frontend-recording = { path = "../frontends/recording" }

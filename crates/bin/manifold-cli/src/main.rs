@@ -36,12 +36,11 @@ fn main() {
 
     let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(FileAdapter), Box::new(ContainerAdapter)];
 
-    let mut core = Core::new(vec![provider], adapters, Box::new(CliFrontend)).unwrap_or_else(
-        |conflict| {
+    let mut core = Core::new(vec![provider], adapters, Vec::new(), Box::new(CliFrontend))
+        .unwrap_or_else(|conflict| {
             eprintln!("registration conflict at startup: {conflict:?}");
             std::process::exit(1);
-        },
-    );
+        });
     let core_constructed = core.constructed_at();
 
     let mut args = std::env::args().skip(1);
@@ -121,7 +120,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         let providers: Vec<Box<dyn Provider>> = vec![Box::new(stdin), Box::new(files)];
-        let result = Core::new(providers, Vec::new(), Box::new(CliFrontend));
+        let result = Core::new(providers, Vec::new(), Vec::new(), Box::new(CliFrontend));
 
         assert!(
             result.is_ok(),

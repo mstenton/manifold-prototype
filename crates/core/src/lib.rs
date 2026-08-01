@@ -5,10 +5,11 @@ use std::time::Instant;
 
 use manifold_adapter::Adapter;
 use manifold_frontend::{EntryView, Frontend, PresentedCard};
+use manifold_integrator::Integrator;
 use manifold_provider::Provider;
 use manifold_vocab::{
-    Action, CardKey, CardSpec, CommittedToken, Control, ControlId, CoreEffect, ItemId, Item,
-    Performer, PresentationHints, Registry, RegistryError, Unavailable,
+    Action, ActionId, CardKey, CardSpec, CommittedToken, Control, ControlId, CoreEffect, ItemId,
+    Item, Performer, PresentationHints, Registry, RegistryError, Unavailable,
 };
 
 mod bindings;
@@ -21,6 +22,13 @@ pub use layer::{Layer, LayerKind, LayerStack, PopOutcome};
 pub struct Core {
     providers: Vec<Box<dyn Provider>>,
     adapters: Vec<Box<dyn Adapter>>,
+    /// Held the same way as `providers` and `adapters` — trait objects
+    /// Core routes to without ever naming which one it holds (§4.2). Core
+    /// depends on `manifold-integrator`, the trait crate, and never on an
+    /// implementation (`docs/notes/repository-layout.md`'s external
+    /// dependency rule) — the concrete Integrators a deployment binds are
+    /// the wiring binary's choice, not Core's.
+    integrators: Vec<Box<dyn Integrator>>,
     /// Core holds the registry and owns nothing in it (§3.2) — this field
     /// stores contracts registered by Providers and Adapters, and Core
     /// never inspects what any of them mean.
@@ -42,11 +50,12 @@ pub struct Core {
     /// Frontend has reserved for itself. Starts with no reservations —
     /// a Frontend declares its own after construction, via `reserve_key`.
     bindings: Bindings,
-    /// Why the last `Activate` that resolved a default action did not run
-    /// it (§11.5). `None` until an `Activate` resolves a default and
-    /// finds it cannot be carried out — nothing clears this on other
-    /// intents; it is overwritten the next time `Activate` resolves a
-    /// default, which is the only place it is ever set.
+    /// What the last invocation reported (§11.5): a resolved default
+    /// action Core could not carry out, or a bid action invoked from an
+    /// action Layer. `None` until `invoke_action` runs for the first
+    /// time; nothing clears this on other intents — it is overwritten the
+    /// next time `invoke_action` runs, success or not, which is the only
+    /// place it is ever set.
     last_unavailable: Option<Unavailable>,
 }
 
@@ -80,6 +89,7 @@ impl Core {
     pub fn new(
         providers: Vec<Box<dyn Provider>>,
         adapters: Vec<Box<dyn Adapter>>,
+        integrators: Vec<Box<dyn Integrator>>,
         frontend: Box<dyn Frontend>,
     ) -> Result<Self, RegistryError> {
         let mut registry = Registry::new();
@@ -112,6 +122,7 @@ impl Core {
         Ok(Self {
             providers,
             adapters,
+            integrators,
             registry,
             frontend,
             constructed_at,
@@ -174,24 +185,31 @@ impl Core {
         outcome
     }
 
-    /// Resolves the Subject's default action if its kind has one, or
-    /// pushes an action Layer if it does not (§4.3, §4.4) — unless the
-    /// top of the stack is not a Scope layer, in which case `Activate`
-    /// does nothing (invocation needs Integrators, premises and argument
-    /// resolution, none of which exist), and Confirmation and Inspection
-    /// are not constructed in this slice, so there is nothing for
-    /// `Activate` to mean there either.
+    /// Dispatches `Activate` by what kind of Layer is on top (§9.1):
+    /// a Scope layer resolves the Subject's default action or opens an
+    /// action Layer (§4.3, §4.4); an Action layer invokes whichever bid
+    /// card the Cursor is on (§4.2, §11). Confirmation and Inspection are
+    /// not constructed in this slice (argument resolution and inspection
+    /// do not exist yet), so there is nothing for `Activate` to mean
+    /// there either.
+    fn activate(&mut self) -> IntentOutcome {
+        match self.interaction.layers.top().kind() {
+            LayerKind::Scope { .. } => self.activate_in_scope(),
+            LayerKind::Action { .. } => self.activate_bid_action(),
+            LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => IntentOutcome::Continue,
+        }
+    }
+
+    /// The Scope-layer half of `activate` (§4.3, §4.4): resolves the
+    /// Subject's default action if its kind has one, or pushes an action
+    /// Layer if it does not.
     ///
     /// The Subject is read from the Scope layer *before* either branch
     /// (§5.13: an action Layer's subject is fixed at the moment it is
     /// pushed, from the Layer beneath), and the `Item`s a Subject's
     /// `ItemId`s name come from that same Scope layer's own result set
     /// (§9.1) — never re-searched and never handed in by a caller.
-    fn activate(&mut self) -> IntentOutcome {
-        if !matches!(self.interaction.layers.top().kind(), LayerKind::Scope { .. }) {
-            return IntentOutcome::Continue;
-        }
-
+    fn activate_in_scope(&mut self) -> IntentOutcome {
         // Activation is uniform across Items, Actions and Controls
         // (§3.3, §4.2): whatever the Cursor is on declares what
         // activating it does, and Core dispatches on that declaration
@@ -252,7 +270,7 @@ impl Core {
                     self.interaction.layers.push_scope(container.clone(), committed_token);
                 }
                 _ => {
-                    self.last_unavailable = Some(self.unavailable_reason(&action));
+                    self.invoke_action(&action, &subject_items);
                 }
             }
             return IntentOutcome::Continue;
@@ -261,6 +279,102 @@ impl Core {
         let actions = self.actions_for(&subject_items);
         self.interaction.layers.push_action(subject_ids, actions);
         IntentOutcome::Continue
+    }
+
+    /// The Action-layer half of `activate` (§4.2, §11): invokes whichever
+    /// bid card the Cursor is on, against the fixed subject the Layer was
+    /// pushed with (§4.4, §5.13) — never re-read from wherever the Layer
+    /// beneath has since moved its own cursor to. An Action layer carries
+    /// no Controls (§9.1), so unlike `activate_in_scope` there is no
+    /// Control branch here — every card on this Layer is a bid Action.
+    fn activate_bid_action(&mut self) -> IntentOutcome {
+        let LayerKind::Action { subject, actions, cursor, .. } = self.interaction.layers.top().kind()
+        else {
+            unreachable!("activate_bid_action is only reached when the top Layer is an Action layer");
+        };
+
+        let Some(CardKey::Action(action_id)) = cursor.current() else {
+            return IntentOutcome::Continue;
+        };
+        let Some(action) = actions.iter().find(|action| &action.id == action_id).cloned() else {
+            return IntentOutcome::Continue;
+        };
+        let subject_ids = subject.clone();
+
+        // The fixed subject is a set of `ItemId`s (§4.4, §5.13); the
+        // `Item`s themselves live on the Scope layer beneath, which is
+        // the same Layer this action Layer's subject was read from when
+        // it was pushed (§9.1) — resolved fresh here rather than stored
+        // on the Action layer a second time.
+        let subject_items: Vec<Item> = self
+            .interaction
+            .layers
+            .beneath_top()
+            .map(|layer| {
+                layer
+                    .items()
+                    .iter()
+                    .filter(|item| subject_ids.contains(&item.identity))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        self.invoke_action(&action, &subject_items);
+        IntentOutcome::Continue
+    }
+
+    /// Carries out `action` on `subject` (§4.2, §4.3, §11): reads
+    /// `performer`, never `action.id`, to decide who can — Core's own
+    /// state, or an Integrator reached outside the process. No
+    /// `Performer::Core` effect reaches here today (`activate_in_scope`
+    /// carries out `EnterContainer` directly, the one effect that
+    /// exists, and it never falls through to this function for that
+    /// case) — every other `Performer::Core` effect and every
+    /// `Performer::Integrator` action lands here, and either way
+    /// `last_unavailable` is overwritten with what happened, success or
+    /// not (§11.5: "availability is never silent").
+    fn invoke_action(&mut self, action: &Action, subject: &[Item]) {
+        self.last_unavailable = match action.performer {
+            // No second `Performer::Core` effect exists yet (§9.1's
+            // `CoreEffect` is a closed set of one variant, carried out
+            // directly above), so this is unreachable today rather than
+            // a case this slice builds for — kept rather than `unwrap`,
+            // since `performer` is a value this function receives, not
+            // one it controls.
+            Performer::Core(_) => Some(Unavailable::NotApplicable),
+            Performer::Integrator => self.invoke_via_integrator(&action.id, subject).err(),
+        };
+    }
+
+    /// Resolves an Integrator for `action_id` and carries it out (§4.2):
+    /// asks every Adapter, in turn, whether it recognises `action_id` and
+    /// can produce a request for it — the same "ask everyone, take the
+    /// first answer" routing `commit_token_for` and
+    /// `back_presentation_for` already use, because no Adapter names
+    /// another role, and `actions_for`'s merge has already thrown away
+    /// which Adapter's bid produced which `Action` (§4.3 dedicates that
+    /// choice to the first Adapter seen, by design, and does not keep a
+    /// second map back to it).
+    ///
+    /// No Adapter answering, or no Integrator declaring it serves the
+    /// resulting request's kind, is `Unavailable::NotApplicable` either
+    /// way (§11.5) — "no Integrator is bound for this" is a legitimate,
+    /// permanent answer for a deployment that never binds one (§4.1), not
+    /// a development-time placeholder.
+    fn invoke_via_integrator(&self, action_id: &ActionId, subject: &[Item]) -> Result<(), Unavailable> {
+        let Some(request) = self.adapters.iter().find_map(|adapter| adapter.invoke(action_id, subject))
+        else {
+            return Err(Unavailable::NotApplicable);
+        };
+
+        let kind = request.kind();
+        let Some(integrator) = self.integrators.iter().find(|integrator| integrator.serves().contains(&kind))
+        else {
+            return Err(Unavailable::NotApplicable);
+        };
+
+        integrator.invoke(&request)
     }
 
     /// Activating the Control the Cursor is on (§3.3, §4.2, §9.1). Reads
@@ -390,26 +504,9 @@ impl Core {
             .find(|action| &action.id == default_id)
     }
 
-    /// What happens when Core resolves a default action it cannot yet
-    /// invoke (§11.5). Branches on `performer` — never on `action.id` —
-    /// because that is the one thing an Adapter declared for exactly this
-    /// purpose (§4). `activate` now carries out `CoreEffect::EnterContainer`
-    /// directly and never reaches this function for that case; every
-    /// other `Performer::Core` effect (none exist yet) and every
-    /// `Performer::Integrator` action still land here, because nothing
-    /// implements them — the `Integrator` arm's reason is not a
-    /// placeholder, either: "no Integrator" is a legitimate, permanent
-    /// answer for any deployment that never binds one (§4.1).
-    fn unavailable_reason(&self, action: &Action) -> Unavailable {
-        match action.performer {
-            Performer::Core(_) => Unavailable::NotApplicable,
-            Performer::Integrator => Unavailable::NotApplicable,
-        }
-    }
-
-    /// Why the last `Activate` that resolved a default action did not run
-    /// it (§11.5) — `None` if no `Activate` has resolved a default yet,
-    /// or if the last one to do so opened the action Layer instead.
+    /// What the last invocation reported (§11.5) — `None` if nothing has
+    /// been invoked yet, or if the last `Activate` opened an action Layer
+    /// or entered a container instead of invoking anything.
     pub fn last_unavailable(&self) -> Option<&Unavailable> {
         self.last_unavailable.as_ref()
     }
@@ -885,6 +982,7 @@ mod tests {
         let core = Core::new(
             vec![Box::new(SilentProvider)],
             vec![Box::new(SilentAdapter)],
+            Vec::new(),
             Box::new(NullFrontend),
         )
         .expect("construction with no registrations must succeed");
@@ -893,7 +991,7 @@ mod tests {
 
     #[test]
     fn one_role_registering_a_facet_makes_it_look_up() {
-        let core = Core::new(vec![Box::new(ContainerProvider)], vec![], Box::new(NullFrontend))
+        let core = Core::new(vec![Box::new(ContainerProvider)], vec![], Vec::new(), Box::new(NullFrontend))
             .expect("a single registration must succeed");
         assert_eq!(
             core.registry.lookup_facet(&Facet("container".into())),
@@ -906,6 +1004,7 @@ mod tests {
         let core = Core::new(
             vec![Box::new(ContainerProvider), Box::new(ContainerProvider)],
             vec![],
+            Vec::new(),
             Box::new(NullFrontend),
         )
         .expect("an identical re-registration must not conflict");
@@ -920,6 +1019,7 @@ mod tests {
         let result = Core::new(
             vec![Box::new(PathProvider)],
             vec![Box::new(BarePathAdapter)],
+            Vec::new(),
             Box::new(NullFrontend),
         );
         match result {
@@ -960,6 +1060,7 @@ mod tests {
                 Box::new(manifold_adapter_file::FileAdapter),
                 Box::new(manifold_adapter_container::ContainerAdapter),
             ],
+            Vec::new(),
             Box::new(NullFrontend),
         )
         .expect("the file and container capabilities must register without conflict")
@@ -1041,6 +1142,7 @@ mod tests {
                 Box::new(manifold_adapter_file::FileAdapter),
                 Box::new(manifold_adapter_container::ContainerAdapter),
             ],
+            Vec::new(),
             Box::new(NullFrontend),
         );
 

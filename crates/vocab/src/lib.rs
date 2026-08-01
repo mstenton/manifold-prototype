@@ -216,6 +216,50 @@ pub enum Unavailable {
     NotApplicable,
 }
 
+/// What an Adapter hands Core in order to invoke one of its own actions
+/// (§4.2): domain terms only — what is wanted, and on what — never a
+/// program, a binary, or a concrete Integrator. Produced lazily, at the
+/// moment of invocation, the same way `Provider::commit` is asked lazily
+/// rather than precomputed for a whole result set: most bids are never
+/// invoked, so building a request for each would be work `§1.2` does not
+/// need done.
+///
+/// One variant, because this slice needs exactly one thing done: read a
+/// repository's state for a path (§17). Not a general command vocabulary
+/// (§15) — a second Integrator's action grows this enum by one variant
+/// when it is actually built, not in anticipation of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvocationRequest {
+    /// Read the version-control state of whichever worktree contains
+    /// `path`, if any (§17's git capability). Not "the git status of
+    /// `path`" — the request names the shape of the answer wanted, and
+    /// which Integrator resolves it is Core's decision (§4.2), made by
+    /// matching `kind()` below, never by this variant naming git.
+    RepositoryState { path: PathBuf },
+}
+
+impl InvocationRequest {
+    /// The discriminant an Integrator declares it serves (§4.2), with the
+    /// payload stripped off — the same split `Performer::Core` makes from
+    /// `CoreEffect`, and `CommittedToken` makes from `CommittedTokenKind`:
+    /// a closed tag for matching, kept separate from the data a match
+    /// carries, so Core can route on it without reading what is inside.
+    pub fn kind(&self) -> InvocationRequestKind {
+        match self {
+            InvocationRequest::RepositoryState { .. } => InvocationRequestKind::RepositoryState,
+        }
+    }
+}
+
+/// See `InvocationRequest::kind`. Closed on the same footing as
+/// `CoreEffect` and `CommittedTokenKind`: only a new `InvocationRequest`
+/// variant introduces a new tag, so this vocabulary lives here rather than
+/// open to whatever an Integrator feels like naming itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvocationRequestKind {
+    RepositoryState,
+}
+
 /// Where an Action's effect lands (§4, §11): on Core's own state — the
 /// Layer stack, the cursor, the Entry — or outside the process. Core acts
 /// on this declaration and never on an Action's identity: resolving a

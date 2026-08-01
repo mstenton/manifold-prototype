@@ -19,13 +19,16 @@ use std::rc::Rc;
 use manifold_adapter::Adapter;
 use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_file::FileAdapter;
+use manifold_adapter_repository::RepositoryAdapter;
 use manifold_core::{Core, Intent, IntentOutcome, LayerKind};
 use manifold_frontend::PresentedCard;
 use manifold_frontend_recording::RecordingFrontend;
+use manifold_integrator_git::GitIntegrator;
 use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::{
-    Action, ActionId, CardKey, CommittedToken, CommittedTokenKind, ControlId, CoreEffect, Facet,
-    ItemId, Item, PresentationHints, Performer, RegistryError, Unavailable,
+    Action, ActionId, Attribute, AttributeName, CardKey, CommittedToken, CommittedTokenKind,
+    ControlId, CoreEffect, Facet, ItemId, Item, PresentationHints, Performer, RegistryError,
+    Unavailable,
 };
 
 /// A Provider whose match quality (§10.6: "a Provider's own business") is
@@ -136,6 +139,7 @@ fn core_with_both_default_capabilities(items: Vec<Item>) -> (Core, RecordingFron
     let core = Core::new(
         vec![Box::new(FixedProvider { items })],
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
+        Vec::new(),
         Box::new(frontend.clone()),
     )
     .expect("the files capabilities must construct without conflict");
@@ -171,6 +175,7 @@ fn core_with_items(names: &[&str]) -> (Core, RecordingFrontend) {
     let core = Core::new(
         vec![Box::new(FixedProvider { items: items(names) })],
         Vec::new(),
+        Vec::new(),
         Box::new(frontend.clone()),
     )
     .expect("a single, non-conflicting Provider must construct");
@@ -187,6 +192,7 @@ fn core_with_activatable_items(names: &[&str]) -> (Core, RecordingFrontend) {
             items: items_with_path(names),
         })],
         vec![Box::new(FileAdapter)],
+        Vec::new(),
         Box::new(frontend.clone()),
     )
     .expect("a files Provider and the file capability must construct without conflict");
@@ -432,6 +438,7 @@ fn a_re_query_that_reorders_the_result_set_leaves_the_cursor_on_the_same_item() 
             calls: calls.clone(),
         })],
         Vec::new(),
+        Vec::new(),
         Box::new(frontend.clone()),
     )
     .expect("a single Provider must construct");
@@ -461,6 +468,7 @@ fn a_re_query_that_drops_the_cursors_item_lands_on_the_nearest_survivor() {
             calls: calls.clone(),
         })],
         Vec::new(),
+        Vec::new(),
         Box::new(frontend.clone()),
     )
     .expect("a single Provider must construct");
@@ -489,6 +497,7 @@ fn a_re_query_that_drops_a_selected_item_shrinks_the_selection_silently() {
             responses,
             calls: calls.clone(),
         })],
+        Vec::new(),
         Vec::new(),
         Box::new(frontend.clone()),
     )
@@ -523,6 +532,7 @@ fn popping_an_action_layer_exposes_the_scope_layers_previous_set_without_re_sear
             calls: calls.clone(),
         })],
         vec![Box::new(FileAdapter)],
+        Vec::new(),
         Box::new(frontend.clone()),
     )
     .expect("a Provider and the file capability must construct without conflict");
@@ -641,6 +651,7 @@ fn two_adapters_claiming_the_default_for_one_kind_fails_at_load() {
             Box::new(ClaimsDefault { kind: "Directory", action: "open" }),
             Box::new(ClaimsDefault { kind: "Directory", action: "enter" }),
         ],
+        Vec::new(),
         Box::new(RecordingFrontend::new()),
     );
 
@@ -793,6 +804,7 @@ fn core_with_tree(
             children_calls: children_calls.clone(),
         })],
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
+        Vec::new(),
         Box::new(frontend.clone()),
     )
     .expect("the tree Provider and both capabilities must construct without conflict");
@@ -1286,6 +1298,7 @@ fn backs_presentation_comes_from_the_destination_layers_owner_when_it_has_one() 
     let mut core = Core::new(
         vec![Box::new(files_provider)],
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
+        Vec::new(),
         Box::new(frontend.clone()),
     )
     .expect("the files Provider and both capabilities must construct without conflict");
@@ -1382,4 +1395,123 @@ fn typing_that_narrows_the_result_set_to_nothing_still_leaves_a_cursor_set() {
         Some(&CardKey::Control(ControlId::from_str("back"))),
         "narrowing to nothing must not leave the Cursor unset — Back is still there"
     );
+}
+
+// §4.2's invocation path, end to end: Core → Adapter (produces request) →
+// Core (resolves Integrator) → Integrator. The repository capability
+// (`manifold-adapter-repository`) and the git Integrator
+// (`manifold-integrator-git`) are the concrete pair this slice builds;
+// these tests drive them through Core exactly as a Frontend would, via
+// `Intent`s alone, never by calling either crate directly.
+
+/// An item carrying the `path` facet *and* attribute (§3.2). Every
+/// fixture above this point only ever needed the facet — `FileAdapter`
+/// and `ContainerAdapter` bid on shape alone — but the repository
+/// capability's `invoke` reads the actual path back out of the item to
+/// build a request, so its own tests need one that carries both.
+fn item_with_path_attribute(name: &str, path: &std::path::Path) -> Item {
+    let mut attributes = BTreeMap::new();
+    attributes.insert(AttributeName::new("path"), Attribute::Path(path.to_path_buf()));
+    Item {
+        facets: [Facet("path".to_string())].into_iter().collect(),
+        attributes,
+        ..item(name)
+    }
+}
+
+fn core_with_repository_capability(
+    items: Vec<Item>,
+    integrators: Vec<Box<dyn manifold_integrator::Integrator>>,
+) -> (Core, RecordingFrontend) {
+    let frontend = RecordingFrontend::new();
+    let core = Core::new(
+        vec![Box::new(FixedProvider { items })],
+        vec![Box::new(RepositoryAdapter)],
+        integrators,
+        Box::new(frontend.clone()),
+    )
+    .expect("the repository capability must construct without conflict");
+    (core, frontend)
+}
+
+/// Drives the Cursor onto the one bid card an action Layer holds and
+/// activates it — the shape every test below shares: push the action
+/// Layer, then invoke the single card on it.
+fn push_and_invoke_the_only_bid_action(core: &mut Core) {
+    core.handle_intent(Intent::Activate); // opens the action Layer (repository-state is not a default)
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        "repository-state is never a default action, so Activate must open the action Layer"
+    );
+    core.handle_intent(Intent::Activate); // invokes the (only) bid card the Cursor already starts on
+}
+
+/// This project's own working tree (`CARGO_MANIFEST_DIR` is
+/// `crates/core`, itself inside the `manifold` repository) stands in for
+/// "a real repository" — no repository is constructed by this test, and
+/// nothing here spawns `git` or touches `gix` directly; Core only ever
+/// sees the path.
+fn this_crates_repository_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+#[test]
+fn invoking_the_repository_action_against_a_real_repository_reports_no_unavailability() {
+    let path = this_crates_repository_path();
+    let (mut core, _frontend) = core_with_repository_capability(
+        vec![item_with_path_attribute("a", &path)],
+        vec![Box::new(GitIntegrator)],
+    );
+    core.render();
+
+    push_and_invoke_the_only_bid_action(&mut core);
+
+    assert_eq!(
+        core.last_unavailable(),
+        None,
+        "an Integrator bound to serve the request, invoked on a real repository, must not report unavailability"
+    );
+}
+
+/// §11.5: empty is not unavailability. A path outside any repository is a
+/// premise not holding (the next slice's problem), not a failure this
+/// slice should report as one.
+#[test]
+fn invoking_the_repository_action_against_a_path_outside_any_repository_does_not_error() {
+    let dir = std::env::temp_dir().join(format!(
+        "manifold-core-repository-outside-any-repo-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let (mut core, _frontend) =
+        core_with_repository_capability(vec![item_with_path_attribute("a", &dir)], vec![Box::new(GitIntegrator)]);
+    core.render();
+
+    push_and_invoke_the_only_bid_action(&mut core);
+
+    assert_eq!(
+        core.last_unavailable(),
+        None,
+        "a path outside any repository must not surface as unavailability"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §4.2, §4.1: with no Integrator bound at all, "no Integrator serves
+/// this" is a legitimate, permanent answer for this deployment — not a
+/// placeholder — and Core reports it through §11.5's closed reason set
+/// without ever having named `manifold-integrator-git` to reach that
+/// conclusion (it is not even linked into this test's Core).
+#[test]
+fn a_request_no_bound_integrator_serves_reports_unavailability() {
+    let path = this_crates_repository_path();
+    let (mut core, _frontend) =
+        core_with_repository_capability(vec![item_with_path_attribute("a", &path)], Vec::new());
+    core.render();
+
+    push_and_invoke_the_only_bid_action(&mut core);
+
+    assert_eq!(core.last_unavailable(), Some(&Unavailable::NotApplicable));
 }
