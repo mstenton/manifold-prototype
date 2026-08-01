@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use manifold_frontend::{Frontend, PresentedCard};
+use manifold_frontend::{EntryView, Frontend, PresentedCard};
 
 /// Records every call to `present`, in order, so a test can inspect the
 /// whole sequence of what this Frontend was told to render — not only the
@@ -43,7 +43,7 @@ impl RecordingFrontend {
 }
 
 impl Frontend for RecordingFrontend {
-    fn present(&self, _entry: &str, cards: &[PresentedCard]) {
+    fn present(&self, _entry: EntryView<'_>, cards: &[PresentedCard]) {
         self.transcript.borrow_mut().push(cards.to_vec());
     }
 }
@@ -65,8 +65,8 @@ mod tests {
             selected: false,
         };
 
-        frontend.present("", &[card("a", true)]);
-        frontend.present("", &[card("a", false), card("b", true)]);
+        frontend.present(EntryView { tokens: &[], tail: "" }, &[card("a", true)]);
+        frontend.present(EntryView { tokens: &[], tail: "" }, &[card("a", false), card("b", true)]);
 
         let transcript = frontend.transcript();
         assert_eq!(transcript.len(), 2);

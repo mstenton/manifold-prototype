@@ -8,8 +8,8 @@ use std::path::Path;
 
 use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, Facet, FacetContract, ItemId, Item,
-    PresentationHints, Registrations, Unavailable,
+    Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
+    FacetContract, ItemId, Item, PresentationHints, Registrations, Unavailable,
 };
 
 const PROVENANCE: &str = "files";
@@ -198,6 +198,24 @@ impl Provider for FilesProvider {
             },
         })
     }
+
+    /// A directory's committed token (§12.3, §12.4) is its own presentation
+    /// hints, carried across unchanged — this Provider already decided
+    /// what a directory's glyph and name are for the Selection View, and
+    /// nothing about drilling into it changes either. Declines (`None`)
+    /// for an item this Provider did not emit, the same provenance check
+    /// `children` makes, rather than guessing from shape alone.
+    fn commit(&self, item: &Item) -> Option<CommittedToken> {
+        if item.provenance != PROVENANCE {
+            return None;
+        }
+        Some(CommittedToken {
+            key: CardKey::Item(item.identity.clone()),
+            label: item.presentation_hints.primary.clone(),
+            glyph: item.presentation_hints.glyph.clone(),
+            kind: CommittedTokenKind::Container,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -343,5 +361,38 @@ mod tests {
             registrations.attribute_names,
             vec![(AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path)]
         );
+    }
+
+    #[test]
+    fn a_directory_commits_a_token_carrying_its_identity_label_and_glyph() {
+        let dir = TempDir::new();
+        std::fs::create_dir(dir.path.join("sub")).unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let result = provider.search("");
+        let dir_item = item_named(&result.items, "sub");
+
+        let token = provider.commit(dir_item).expect("this provider emitted dir_item");
+        assert_eq!(token.key, CardKey::Item(dir_item.identity.clone()));
+        assert_eq!(token.label, "sub");
+        assert_eq!(token.glyph, DIRECTORY_GLYPH);
+        assert_eq!(token.kind, CommittedTokenKind::Container);
+    }
+
+    #[test]
+    fn commit_declines_an_item_it_did_not_emit() {
+        let dir = TempDir::new();
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+
+        let foreign = Item {
+            identity: ItemId::from_str("elsewhere"),
+            kind: "Directory".to_string(),
+            facets: Default::default(),
+            attributes: Default::default(),
+            provenance: "not-files".to_string(),
+            presentation_hints: PresentationHints::default(),
+        };
+
+        assert_eq!(provider.commit(&foreign), None);
     }
 }

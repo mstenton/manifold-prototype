@@ -24,8 +24,8 @@ use manifold_frontend::PresentedCard;
 use manifold_frontend_recording::RecordingFrontend;
 use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::{
-    Action, ActionId, CoreEffect, Facet, ItemId, Item, PresentationHints, Performer, RegistryError,
-    Unavailable,
+    Action, ActionId, CardKey, CommittedToken, CommittedTokenKind, CoreEffect, Facet, ItemId,
+    Item, PresentationHints, Performer, RegistryError, Unavailable,
 };
 
 /// A Provider whose match quality (§10.6: "a Provider's own business") is
@@ -767,6 +767,22 @@ impl Provider for TreeProvider {
             reason: None,
         })
     }
+
+    /// The same provenance check `children` makes (§4.2) — a directory's
+    /// commit token is its own presentation hints, carried across
+    /// unchanged, the same shape `manifold-provider-files`'s real
+    /// implementation uses.
+    fn commit(&self, item: &Item) -> Option<CommittedToken> {
+        if item.provenance != TREE_PROVENANCE {
+            return None;
+        }
+        Some(CommittedToken {
+            key: CardKey::Item(item.identity.clone()),
+            label: item.presentation_hints.primary.clone(),
+            glyph: item.presentation_hints.glyph.clone(),
+            kind: CommittedTokenKind::Container,
+        })
+    }
 }
 
 fn core_with_tree(
@@ -956,4 +972,168 @@ fn activating_a_file_inside_a_drilled_in_layer_still_opens_the_action_layer() {
         .collect();
     labels.sort();
     assert_eq!(labels, ["Copy", "Delete"]);
+}
+
+// --- Committed tokens (§12.3, §12.4) -------------------------------------
+
+/// The task's own first test: entering a container commits a token, and
+/// the child Layer's tail (its own editable text) starts empty.
+#[test]
+fn drilling_into_a_container_commits_a_token_and_the_childs_tail_is_empty() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    assert!(core.committed_tokens().is_empty(), "the root carries no committed token");
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    core.handle_intent(Intent::Activate); // enter dir-a
+
+    let tokens = core.committed_tokens();
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0].label, "dir-a");
+    assert_eq!(core.entry().buffer(), "", "a fresh child Layer starts with an empty tail");
+}
+
+/// §12.4: identity, not just text, is what a commit preserves. Two items
+/// could share a label; the `CardKey` is what tells them apart.
+#[test]
+fn a_committed_token_retains_the_card_key_of_the_item_committed_not_just_its_label() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::Activate);
+
+    let tokens = core.committed_tokens();
+    assert_eq!(tokens[0].key, CardKey::Item(ItemId::from_str("dir-a")));
+}
+
+/// Lockstep (§12.3): popping the Layer removes its token, and the
+/// parent's own tail — untouched by anything the child did — comes back
+/// exactly as it was left.
+#[test]
+fn popping_removes_the_token_and_restores_the_parents_tail_exactly() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a"), tree_dir("dir-b")], containers);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    core.handle_intent(Intent::Insert('d')); // root's own tail is "d"; both dir-a and dir-b still match
+    assert_eq!(core.entry().buffer(), "d");
+
+    core.handle_intent(Intent::Activate); // enter dir-a
+    assert_eq!(core.committed_tokens().len(), 1);
+    assert_eq!(core.entry().buffer(), "", "the child starts with its own empty tail");
+
+    core.handle_intent(Intent::Back);
+    assert!(core.committed_tokens().is_empty(), "the token must be removed on pop");
+    assert_eq!(core.entry().buffer(), "d", "the root's own tail must be restored exactly");
+}
+
+/// Two levels of drill-in produce two tokens in stack order; escaping
+/// twice removes them in the same order they were added.
+#[test]
+fn two_levels_of_drill_in_produce_two_tokens_in_order_and_escaping_twice_removes_them_in_order() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_dir("dir-b")]);
+    containers.insert(ItemId::from_str("dir-b"), vec![tree_file("b-file")]);
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    core.handle_intent(Intent::Activate); // enter dir-a
+    core.handle_intent(Intent::CursorDown); // dir-a's own cursor -> dir-b
+    core.handle_intent(Intent::Activate); // enter dir-b
+
+    let tokens = core.committed_tokens();
+    let token_labels: Vec<String> = tokens.iter().map(|t| t.label.clone()).collect();
+    assert_eq!(token_labels, vec!["dir-a".to_string(), "dir-b".to_string()]);
+
+    core.handle_intent(Intent::Back); // pop dir-b
+    let token_labels: Vec<String> = core.committed_tokens().iter().map(|t| t.label.clone()).collect();
+    assert_eq!(token_labels, vec!["dir-a".to_string()]);
+
+    core.handle_intent(Intent::Back); // pop dir-a
+    assert!(core.committed_tokens().is_empty());
+}
+
+/// The tail belongs to the current Layer alone: typing inside a child
+/// never touches the tail of the Layer beneath it.
+#[test]
+fn a_childs_tail_is_independent_of_the_parents_tail() {
+    let mut containers = BTreeMap::new();
+    containers.insert(
+        ItemId::from_str("dir-a"),
+        vec![tree_file("apple"), tree_file("banana")],
+    );
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    core.handle_intent(Intent::Activate); // enter dir-a; tail starts empty
+    assert_eq!(core.entry().buffer(), "");
+
+    core.handle_intent(Intent::Insert('b')); // filters within dir-a to "banana"
+    assert_eq!(core.entry().buffer(), "b");
+
+    core.handle_intent(Intent::Back); // pop back to the root
+    assert_eq!(
+        core.entry().buffer(),
+        "",
+        "the root's own tail, never typed into, must still be empty"
+    );
+}
+
+/// §12.3's deliberately unbuilt behaviour: Backspace against an empty
+/// tail is `Entry::delete_backward`'s own no-op, and must not fall
+/// through to popping a token or a Layer.
+#[test]
+fn backspace_with_an_empty_tail_changes_neither_the_tokens_nor_the_layer_stack() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::Activate); // enter dir-a; tail empty
+    assert_eq!(core.entry().buffer(), "");
+
+    let tokens_before = core.committed_tokens();
+    let container_before = core.top_layer().container().map(|item| item.identity.clone());
+
+    core.handle_intent(Intent::DeleteBackward);
+
+    assert_eq!(core.entry().buffer(), "", "backspace against an empty tail must remain a no-op");
+    assert_eq!(core.committed_tokens(), tokens_before, "backspace must not touch the committed tokens");
+    assert_eq!(
+        core.top_layer().container().map(|item| item.identity.clone()),
+        container_before,
+        "backspace must not pop the Layer"
+    );
+}
+
+/// §4.2's recognition check, applied to `commit`: a Provider asked about
+/// an item it did not emit declines rather than guessing.
+#[test]
+fn a_provider_asked_to_commit_an_item_it_did_not_emit_declines() {
+    let provider = TreeProvider {
+        top: Vec::new(),
+        containers: BTreeMap::new(),
+        search_calls: Rc::new(RefCell::new(0)),
+        children_calls: Rc::new(RefCell::new(0)),
+    };
+    let foreign = item("not-mine"); // provenance "test", not TREE_PROVENANCE
+
+    assert_eq!(provider.commit(&foreign), None);
 }

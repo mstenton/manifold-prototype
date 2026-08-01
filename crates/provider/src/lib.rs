@@ -1,6 +1,6 @@
 //! The Provider role (§4, §7). Finds and describes items.
 
-use manifold_vocab::{Item, Registrations, Unavailable};
+use manifold_vocab::{CommittedToken, Item, Registrations, Unavailable};
 
 /// The answer to one search (§6.2, §7). A search has one answer, not a
 /// stream — but that answer may be partial or empty under a time budget,
@@ -41,6 +41,23 @@ pub trait Provider {
     /// Provider's own Items carry — never by guessing).
     fn children(&self, container: &Item, query: &str) -> Option<SearchResult> {
         let _ = (container, query);
+        None
+    }
+
+    /// How `item` — one this Provider emitted — commits into the Entry
+    /// (§12.3, §12.4). Asked lazily, at the moment Core actually commits
+    /// a token (drilling into a container is the only case built today),
+    /// never precomputed for a whole result set: commits are rare, items
+    /// are thousands per keystroke, and precomputing a token nobody asks
+    /// for would put work in the path §1.2 governs for no benefit.
+    ///
+    /// Routed by provenance, the same recognition `children` already
+    /// makes: `None` covers both "I do not support commits" (the default
+    /// below) and "this item is not mine to answer for" — an override's
+    /// job to tell apart by checking `item.provenance`, never by
+    /// guessing.
+    fn commit(&self, item: &Item) -> Option<CommittedToken> {
+        let _ = item;
         None
     }
 }

@@ -4,11 +4,11 @@
 use std::time::Instant;
 
 use manifold_adapter::Adapter;
-use manifold_frontend::{Frontend, PresentedCard};
+use manifold_frontend::{EntryView, Frontend, PresentedCard};
 use manifold_provider::Provider;
 use manifold_vocab::{
-    Action, CardKey, CardSpec, CoreEffect, ItemId, Item, Performer, Registry, RegistryError,
-    Unavailable,
+    Action, CardKey, CardSpec, CommittedToken, CoreEffect, ItemId, Item, Performer, Registry,
+    RegistryError, Unavailable,
 };
 
 mod bindings;
@@ -220,7 +220,14 @@ impl Core {
             // only the first).
             match (action.performer, subject_items.as_slice()) {
                 (Performer::Core(CoreEffect::EnterContainer), [container]) => {
-                    self.interaction.layers.push_scope(container.clone());
+                    // §12.3, §12.4: entering a container commits a token,
+                    // in lockstep with the push below — never one without
+                    // the other. Asked here, at the moment of the push,
+                    // not precomputed for every item a search returns
+                    // (§1.2, and the Provider trait's own doc comment on
+                    // `commit`).
+                    let committed_token = self.commit_token_for(container);
+                    self.interaction.layers.push_scope(container.clone(), committed_token);
                 }
                 _ => {
                     self.last_unavailable = Some(self.unavailable_reason(&action));
@@ -314,14 +321,22 @@ impl Core {
         self.interaction.layers.top().selection()
     }
 
-    /// The text input region's current buffer and text-cursor position
-    /// (§2, §12.3). Still Core-owned rather than per-Layer: §12.3 ties
-    /// the Entry to the Layer stack (one committed token per level), but
-    /// the grammar that would say how does not exist yet, so this stays
-    /// where it was rather than guessing at that shape. See this field's
-    /// own doc comment on `Interaction` for the open question.
+    /// The current Layer's own editable tail — its buffer and text-cursor
+    /// position (§2, §12.3). Per-Layer now, not a single buffer shared
+    /// across the stack: entering a Layer starts a fresh tail, and
+    /// popping restores the one beneath exactly (see `Layer::tail`'s own
+    /// doc comment). The grammar's scope/subject/action positions
+    /// (§12.3's other structure) still do not exist; this answers only
+    /// the tail half of the Entry, not the full parse state.
     pub fn entry(&self) -> &Entry {
-        &self.interaction.entry
+        self.interaction.layers.top().tail()
+    }
+
+    /// Every committed token currently visible in the Entry (§12.3,
+    /// §12.4), root to top. The other half of the parse state `entry`
+    /// does not carry — see `LayerStack::committed_tokens`.
+    pub fn committed_tokens(&self) -> Vec<CommittedToken> {
+        self.interaction.layers.committed_tokens()
     }
 
     /// The Subject (§2, §4.4): the Selection if non-empty, otherwise the
@@ -404,12 +419,12 @@ impl Core {
     /// result a person typing it would (§12.3's grammar is text, so a
     /// complete line is the natural non-interactive shape).
     pub fn set_buffer(&mut self, text: &str) -> QueryTimings {
-        self.interaction.entry.set_buffer(text);
+        self.interaction.layers.top_mut().tail_mut().set_buffer(text);
         self.render()
     }
 
     fn render_scope(&mut self) -> QueryTimings {
-        let buffer = self.interaction.entry.buffer().to_string();
+        let buffer = self.interaction.layers.top().tail().buffer().to_string();
         let needs_search = self.interaction.layers.top().needs_search(&buffer);
         // The search itself only borrows `self.providers` (through
         // `search_all`/`children_of`) and `self.interaction.layers`
@@ -451,8 +466,9 @@ impl Core {
             .collect();
         let cardspecs_built = Instant::now();
 
-        let entry = self.interaction.entry.buffer();
-        self.frontend.present(entry, &presented);
+        let tokens = self.interaction.layers.committed_tokens();
+        let tail = self.interaction.layers.top().tail().buffer();
+        self.frontend.present(EntryView { tokens: &tokens, tail }, &presented);
         let frontend_finished = Instant::now();
 
         QueryTimings {
@@ -490,8 +506,9 @@ impl Core {
             .collect();
         let cardspecs_built = Instant::now();
 
-        let entry = self.interaction.entry.buffer();
-        self.frontend.present(entry, &presented);
+        let tokens = self.interaction.layers.committed_tokens();
+        let tail = self.interaction.layers.top().tail().buffer();
+        self.frontend.present(EntryView { tokens: &tokens, tail }, &presented);
         let frontend_finished = Instant::now();
 
         QueryTimings {
@@ -529,6 +546,17 @@ impl Core {
             .find_map(|provider| provider.children(container, query))
             .map(|result| result.items)
             .unwrap_or_default()
+    }
+
+    /// Asks whichever Provider emitted `item` how it commits into the
+    /// Entry (§12.3, §12.4) — the same shape as `children_of`: Core hands
+    /// the item back to its emitter and asks a question only the emitter
+    /// can answer, routed by provenance rather than assumed from shape.
+    /// `None` if no Provider claims `item` or the one that does declines
+    /// to commit it; either way the caller proceeds without a token
+    /// rather than treating the absence as an error.
+    fn commit_token_for(&self, item: &Item) -> Option<CommittedToken> {
+        self.providers.iter().find_map(|provider| provider.commit(item))
     }
 
     /// Which actions are offered on a Subject (§4.3, §4.4, and §11's
@@ -607,7 +635,7 @@ mod tests {
 
     struct NullFrontend;
     impl Frontend for NullFrontend {
-        fn present(&self, _entry: &str, _cards: &[PresentedCard]) {}
+        fn present(&self, _entry: EntryView<'_>, _cards: &[PresentedCard]) {}
     }
 
     struct ContainerProvider;

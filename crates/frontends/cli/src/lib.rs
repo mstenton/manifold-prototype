@@ -1,7 +1,7 @@
 //! The CLI Frontend (§7.2, §10.2): the simplest possible Frontend. Prints
 //! and exits — no selection view, no key handling, no alternate screen.
 
-use manifold_frontend::{Frontend, PresentedCard};
+use manifold_frontend::{EntryView, Frontend, PresentedCard};
 
 /// Renders §10.2's required floor — glyph and primary on one line — as
 /// exactly that: one printed line per card. No Card type is built; the
@@ -16,10 +16,16 @@ use manifold_frontend::{Frontend, PresentedCard};
 /// §15 makes "Frontend parity" a non-goal, and degrading honestly here
 /// means printing exactly what §10.2's floor requires and nothing it
 /// cannot back up, not drawing a cursor marker nobody moved.
+///
+/// The same reasoning covers `EntryView`: this Frontend never drills into
+/// a container (it has no `Activate`), so `tokens` is always empty, and
+/// printing the tail alone is the whole of what §12.3's parse state means
+/// for a Frontend that only ever sees one Layer. Its output must stay
+/// byte-identical to what it printed before committed tokens existed.
 pub struct CliFrontend;
 
 impl Frontend for CliFrontend {
-    fn present(&self, _entry: &str, cards: &[PresentedCard]) {
+    fn present(&self, _entry: EntryView<'_>, cards: &[PresentedCard]) {
         for card in cards {
             println!("{} {}", card.spec.glyph, card.spec.primary);
         }

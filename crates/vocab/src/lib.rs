@@ -263,6 +263,51 @@ pub struct Action {
 #[derive(Debug, Clone)]
 pub struct Control;
 
+/// How a selectable thing presents once committed into the Entry (§12.3,
+/// §12.4) — its own type, not `CardSpec`. A card's Selection View
+/// presentation and its Entry presentation are different questions: a
+/// directory's list row and the token it leaves behind after Enter can
+/// change independently, and coupling them would mean a Provider could
+/// not adjust one without silently moving the other.
+///
+/// No colour, no styling, no separator (§10.3): those are a Frontend's
+/// theme, and a terminal and a graphical surface will render the same
+/// token differently. Core stores and forwards this unexamined — it does
+/// not construct a separator, read `label`, or branch on `kind`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommittedToken {
+    /// What was committed (§3.3): an Item's key today (drilling into a
+    /// container); an Action's key once an action can commit (not built).
+    /// Not an `ItemId` alone — §3.3 names three selectable roles, and a
+    /// mechanism keyed to one would silently exclude the other two.
+    pub key: CardKey,
+    /// Semantic only, the same sense as an Item's presentation hints
+    /// (§3.2): text a Frontend may render, never a formatting decision.
+    pub label: String,
+    pub glyph: String,
+    pub kind: CommittedTokenKind,
+}
+
+/// What position in the Entry's grammar produced a token (§12.3), so a
+/// Frontend can render a container token distinctly from an action token
+/// without Core ever branching on it — that branch belongs entirely to
+/// the Frontend's theme (§10.3). Closed, on the same footing as
+/// `LayerKind` (§9.1's "Layer is a closed set" decision): only Core's
+/// fixed grammar can introduce a new position a token might occupy, so
+/// this vocabulary lives here rather than open to whatever a Provider or
+/// Adapter feels like naming.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommittedTokenKind {
+    /// A scope position committed by drilling into a container (§8.2,
+    /// §9.1's `CoreEffect::EnterContainer`).
+    Container,
+    /// An action position committed by an Adapter (§12.3's action
+    /// position). Nothing constructs this yet — declared now so the type
+    /// does not have to widen later to admit the role §12.3 already
+    /// names.
+    Action,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

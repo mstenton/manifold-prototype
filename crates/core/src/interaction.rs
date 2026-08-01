@@ -316,21 +316,21 @@ impl Entry {
     }
 }
 
-/// The interaction state Core owns in full (§2, §4): the Layer stack and
-/// the Entry together, plus the one place that turns an `Intent` into a
-/// mutation of them. Cursor and Selection no longer live here directly —
-/// §9.1 gives each Layer its own, so they live on `crate::layer::Layer`
-/// now, reached through `self.layers.top()`.
+/// The interaction state Core owns in full (§2, §4): the Layer stack,
+/// plus the one place that turns an `Intent` into a mutation of it.
+/// Cursor, Selection and the Entry's editable tail no longer live here
+/// directly — §9.1 gives each Layer its own (§12.3 extends the same
+/// reasoning to the tail: entering a Layer starts a fresh one, popping
+/// restores the one beneath exactly), so all three live on
+/// `crate::layer::Layer` now, reached through `self.layers.top()`.
 #[derive(Debug, Clone)]
 pub struct Interaction {
-    pub entry: Entry,
     pub layers: crate::layer::LayerStack,
 }
 
 impl Interaction {
     pub fn new() -> Self {
         Self {
-            entry: Entry::new(),
             layers: crate::layer::LayerStack::new(),
         }
     }
@@ -349,19 +349,23 @@ impl Interaction {
     ///   nothing.
     /// - `Complete` will drive §12 once completion sources exist.
     ///
-    /// Typing (`Insert`, `DeleteBackward`) changes the buffer only. Core
-    /// re-runs the query lifecycle after every `Intent` (see
+    /// Typing (`Insert`, `DeleteBackward`) changes the top Layer's own
+    /// tail only (§12.3) — never a token, and never the Layer stack; a
+    /// Backspace against an empty tail is `Entry::delete_backward`'s own
+    /// no-op at `text_cursor == 0`, which is what makes "backspace at the
+    /// boundary does nothing" true here without a special case for it.
+    /// Core re-runs the query lifecycle after every `Intent` (see
     /// `Core::handle_intent`), reading whatever this call left in the
-    /// buffer — this method itself never searches.
+    /// tail — this method itself never searches.
     pub fn handle(&mut self, intent: Intent) {
         match intent {
             Intent::CursorDown => self.layers.move_down(),
             Intent::CursorUp => self.layers.move_up(),
             Intent::ToggleSelection => self.layers.toggle_selection(),
-            Intent::Insert(c) => self.entry.insert(c),
-            Intent::DeleteBackward => self.entry.delete_backward(),
-            Intent::TextCursorLeft => self.entry.move_left(),
-            Intent::TextCursorRight => self.entry.move_right(),
+            Intent::Insert(c) => self.layers.top_mut().tail_mut().insert(c),
+            Intent::DeleteBackward => self.layers.top_mut().tail_mut().delete_backward(),
+            Intent::TextCursorLeft => self.layers.top_mut().tail_mut().move_left(),
+            Intent::TextCursorRight => self.layers.top_mut().tail_mut().move_right(),
             Intent::Activate | Intent::Back | Intent::Complete => {}
         }
     }
@@ -568,7 +572,7 @@ mod tests {
         assert!(interaction.layers.top().selection().contains(&keys[0]));
 
         interaction.handle(Intent::Insert('x'));
-        assert_eq!(interaction.entry.buffer(), "x");
+        assert_eq!(interaction.layers.top().tail().buffer(), "x");
 
         // Accepted here, currently inert — both are handled one level up,
         // by `Core::handle_intent` (see `Interaction::handle`'s doc

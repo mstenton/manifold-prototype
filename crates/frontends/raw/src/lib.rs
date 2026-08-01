@@ -15,7 +15,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::{cursor, execute, terminal};
 
 use manifold_core::{Core, IntentOutcome};
-use manifold_frontend::{Frontend, PresentedCard};
+use manifold_frontend::{EntryView, Frontend, PresentedCard};
 
 /// Realises `Frontend::present` by clearing the screen and reprinting
 /// everything (task instructions: correct and sufficient at this size, no
@@ -32,16 +32,31 @@ impl RawFrontend {
 }
 
 impl Frontend for RawFrontend {
-    fn present(&self, entry: &str, cards: &[PresentedCard]) {
+    fn present(&self, entry: EntryView<'_>, cards: &[PresentedCard]) {
         let mut stdout = io::stdout();
         // Redraw the whole view on every intent (task instructions) rather
         // than tracking a diff — correct and cheap at this size.
         let _ = execute!(stdout, terminal::Clear(terminal::ClearType::All), cursor::MoveTo(0, 0));
 
+        // Each committed token renders as a bracketed `[glyph label]`
+        // segment, ahead of the editable tail (§12.3, §12.4) — plain
+        // ASCII, no styling beyond the brackets themselves (task
+        // instructions). The bracket is this Frontend's own choice of
+        // separator; Core never constructs one (§10.3).
+        let mut line = String::new();
+        for token in entry.tokens {
+            line.push('[');
+            line.push_str(&token.glyph);
+            line.push(' ');
+            line.push_str(&token.label);
+            line.push_str("] ");
+        }
+        line.push_str(entry.tail);
+
         // Raw mode turns off the terminal's own newline translation
         // (POSIX OPOST/ONLCR), so a bare "\n" would not return the
         // carriage — every line ends "\r\n" explicitly instead.
-        let _ = write!(stdout, "{entry}\r\n");
+        let _ = write!(stdout, "{line}\r\n");
 
         for card in cards {
             // §10.2's floor, marked with a leading ASCII character per

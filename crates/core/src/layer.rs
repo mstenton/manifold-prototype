@@ -23,15 +23,24 @@
 //! shape; what still varies by kind, per §9.1, is only the *source* —
 //! a Scope layer queries Providers, an Action layer holds bids.
 
-use manifold_vocab::{Action, CardKey, Item, ItemId};
+use manifold_vocab::{Action, CardKey, CommittedToken, Item, ItemId};
 
-use crate::interaction::{Cursor, Selection, subject};
+use crate::interaction::{Cursor, Entry, Selection, subject};
 
 /// What a Layer is showing (§9.1), and what its own Cursor and Selection
 /// move over. Scope and Confirmation and Inspection carry nothing extra
 /// beyond that; an Action layer also carries the subject it was pushed
 /// for, because it is fixed at push time (§4.4, §5.13) rather than
 /// recomputed later.
+///
+/// Every variant also carries its own `tail` (§12.3, §12.4): the Entry's
+/// editable text belongs to whichever Layer is current, the same way its
+/// Cursor and Selection do, so pushing a Layer starts a fresh one and
+/// popping restores the one beneath exactly, never re-deriving it. A
+/// Scope layer additionally carries `committed_token`, set once at push
+/// time (see `Layer::scope_bound_to`) — the token that appears in the
+/// Entry for having entered *this* Layer, `None` for the root and for a
+/// Layer that is not container-bound.
 #[derive(Debug, Clone)]
 pub enum LayerKind {
     Scope {
@@ -54,6 +63,15 @@ pub enum LayerKind {
         /// to keep only the id and expect a Provider to look the rest
         /// back up.
         container: Option<Item>,
+        /// The token committed by entering this Layer (§12.3, §12.4),
+        /// asked of `container`'s own Provider once at push time — `None`
+        /// alongside `container: None`, and also `None` if the Provider
+        /// declined (no commit support). Lives beside `container` rather
+        /// than being re-derived from it on every render, because asking
+        /// again on every keystroke is exactly the precomputation §1.2
+        /// and the Provider trait's own doc comment rule out.
+        committed_token: Option<CommittedToken>,
+        tail: Entry,
     },
     /// `subject` is fixed at push time from the Layer beneath (§4.4: "An
     /// action Layer's subject is fixed at the moment it is pushed") —
@@ -64,15 +82,16 @@ pub enum LayerKind {
         actions: Vec<Action>,
         cursor: Cursor,
         selection: Selection,
+        tail: Entry,
     },
     /// Not constructed in this slice: §11.3's argument resolution does
     /// not exist yet. Carries a Cursor/Selection like every other kind —
     /// Confirm and Cancel are Controls (§3.3, §11.4), so a real
     /// confirmation Layer will move over them the same way.
-    Confirmation { cursor: Cursor, selection: Selection },
+    Confirmation { cursor: Cursor, selection: Selection, tail: Entry },
     /// Not constructed in this slice: §13.1's inspection does not exist
     /// yet.
-    Inspection { cursor: Cursor, selection: Selection },
+    Inspection { cursor: Cursor, selection: Selection, tail: Entry },
 }
 
 /// One entry in the stack (§9.1, §2): a source, plus its own Cursor,
@@ -94,6 +113,8 @@ impl Layer {
                 cursor: Cursor::new(),
                 selection: Selection::new(),
                 container: None,
+                committed_token: None,
+                tail: Entry::new(),
             },
         }
     }
@@ -101,8 +122,11 @@ impl Layer {
     /// A scope Layer bound to `container` (§8.2) — pushed when Core
     /// carries out a container-open action itself (§4, §11.1), never
     /// constructed by a Provider (§8.2: "Providers do not supply
-    /// callbacks").
-    fn scope_bound_to(container: Item) -> Self {
+    /// callbacks"). `committed_token` is whatever `container`'s own
+    /// Provider answered when Core asked, at the moment of this push
+    /// (§12.3, §12.4) — already resolved by the caller, not asked again
+    /// here, since asking is a question this type has no way to route.
+    fn scope_bound_to(container: Item, committed_token: Option<CommittedToken>) -> Self {
         Self {
             kind: LayerKind::Scope {
                 items: Vec::new(),
@@ -110,6 +134,8 @@ impl Layer {
                 cursor: Cursor::new(),
                 selection: Selection::new(),
                 container: Some(container),
+                committed_token,
+                tail: Entry::new(),
             },
         }
     }
@@ -121,6 +147,7 @@ impl Layer {
                 actions,
                 cursor: Cursor::new(),
                 selection: Selection::new(),
+                tail: Entry::new(),
             },
         }
     }
@@ -186,6 +213,44 @@ impl Layer {
         }
     }
 
+    /// The token committed by entering this Layer (§12.3, §12.4), if any.
+    /// `None` for every kind but a container-bound Scope layer — the root
+    /// and every non-Scope kind have nothing to show here, and a Scope
+    /// layer whose own Provider declined to commit is `None` too, exactly
+    /// like `container` already can be `Some` while nothing was declared
+    /// about it.
+    pub fn committed_token(&self) -> Option<&CommittedToken> {
+        match &self.kind {
+            LayerKind::Scope { committed_token, .. } => committed_token.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// This Layer's own editable tail (§2, §12.3) — every kind carries
+    /// one, for the same reason `cursor` and `selection` always answer:
+    /// the tail is Selection-View-adjacent state that belongs to whichever
+    /// Layer is current, not a single buffer shared across the stack.
+    pub fn tail(&self) -> &Entry {
+        match &self.kind {
+            LayerKind::Scope { tail, .. } => tail,
+            LayerKind::Action { tail, .. } => tail,
+            LayerKind::Confirmation { tail, .. } => tail,
+            LayerKind::Inspection { tail, .. } => tail,
+        }
+    }
+
+    /// Mutable access to this Layer's own tail (§12.3) — used by
+    /// `Interaction::handle` to route typing to whichever Layer is
+    /// current, and by `Core::set_buffer` for the non-interactive path.
+    pub(crate) fn tail_mut(&mut self) -> &mut Entry {
+        match &mut self.kind {
+            LayerKind::Scope { tail, .. } => tail,
+            LayerKind::Action { tail, .. } => tail,
+            LayerKind::Confirmation { tail, .. } => tail,
+            LayerKind::Inspection { tail, .. } => tail,
+        }
+    }
+
     /// Replaces this Layer's result set with `next`, reanchoring the
     /// Cursor by identity and shrinking the Selection to its survivors
     /// (§7.1) against the set being replaced — never by position, and
@@ -199,6 +264,8 @@ impl Layer {
             cursor,
             selection,
             container: _,
+            committed_token: _,
+            tail: _,
         } = &mut self.kind
         else {
             return;
@@ -282,8 +349,8 @@ impl Layer {
         match &mut self.kind {
             LayerKind::Scope { cursor, selection, .. }
             | LayerKind::Action { cursor, selection, .. }
-            | LayerKind::Confirmation { cursor, selection }
-            | LayerKind::Inspection { cursor, selection } => {
+            | LayerKind::Confirmation { cursor, selection, .. }
+            | LayerKind::Inspection { cursor, selection, .. } => {
                 if let Some(key) = cursor.current().cloned() {
                     selection.toggle(key);
                 }
@@ -348,9 +415,13 @@ impl LayerStack {
     /// Its result set starts empty and unsearched, the same as any fresh
     /// Layer; the first `render` after this call is what actually lists
     /// `container`'s children (§7's "the query changed" row covers the
-    /// first search too).
-    pub fn push_scope(&mut self, container: Item) {
-        self.stack.push(Layer::scope_bound_to(container));
+    /// first search too). `committed_token` is `container`'s commit
+    /// answer, already resolved by the caller (§12.3, §12.4) — this
+    /// method only stores it, alongside a fresh, empty tail (§12.3's
+    /// "entering a container leaves the parent's tail behind and starts
+    /// the child with an empty one").
+    pub fn push_scope(&mut self, container: Item, committed_token: Option<CommittedToken>) {
+        self.stack.push(Layer::scope_bound_to(container, committed_token));
     }
 
     /// Escape pops; popping the root exits (§9.1) — uniform, no special
@@ -373,6 +444,19 @@ impl LayerStack {
 
     pub fn toggle_selection(&mut self) {
         self.top_mut().toggle_selection();
+    }
+
+    /// Every committed token currently visible in the Entry (§12.3,
+    /// §12.4), root to top, in the order the stack holds them. Walking
+    /// the stack fresh each time is sufficient — and correct — because
+    /// popping a Layer already discards its own `committed_token` with it
+    /// (`pop` simply drops the `Layer`), so there is no separate list to
+    /// keep in sync with the stack: the stack *is* the list.
+    pub fn committed_tokens(&self) -> Vec<CommittedToken> {
+        self.stack
+            .iter()
+            .filter_map(|layer| layer.committed_token().cloned())
+            .collect()
     }
 }
 

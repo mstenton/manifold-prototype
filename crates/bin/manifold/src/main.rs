@@ -2,7 +2,7 @@
 //! exists.
 
 use manifold_core::Core;
-use manifold_frontend::{Frontend, PresentedCard};
+use manifold_frontend::{EntryView, Frontend, PresentedCard};
 
 /// This skeleton binary constructs nothing concrete; it needs some
 /// Frontend to satisfy Core::new and never calls query(), so a no-op
@@ -10,7 +10,7 @@ use manifold_frontend::{Frontend, PresentedCard};
 struct NullFrontend;
 
 impl Frontend for NullFrontend {
-    fn present(&self, _entry: &str, _cards: &[PresentedCard]) {}
+    fn present(&self, _entry: EntryView<'_>, _cards: &[PresentedCard]) {}
 }
 
 fn main() {
