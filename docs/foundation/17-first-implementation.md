@@ -10,7 +10,7 @@ The model has never been tested on its own terms; every framework change so far 
 
 Files is the domain with the most touch points and the heaviest real use. It exercises containers and drill-in, multi-select with facet intersection, references, attributes, argument resolution through copy-to-a-directory, confirmation on delete, and premises through a git capability.
 
-**Provider:** files. **Capabilities:** file, text, container, git. **Integrator:** git.
+**Provider:** files. **Capabilities:** file, text, container, git. **Integrators:** filesystem, git.
 
 The filesystem is the operating system rather than an external program (§5.1), so a files Provider needs no Integrator to emit items. Git is included because it is a real external dependency: a premise that can fail, and a not-installed condition — nothing a filesystem Integrator would have. Git tests what an Integrator boundary must survive, not merely that requests reach one.
 
