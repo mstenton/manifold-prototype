@@ -1,6 +1,7 @@
 //! The Core role (§4). Orchestration. The only role that knows both
 //! Provider and Adapter exist (§5.2).
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use manifold_adapter::Adapter;
@@ -9,7 +10,8 @@ use manifold_integrator::Integrator;
 use manifold_provider::Provider;
 use manifold_vocab::{
     Action, ActionId, CardKey, CardSpec, CommittedToken, Control, ControlId, CoreEffect, ItemId,
-    Item, Performer, PresentationHints, Registry, RegistryError, Unavailable,
+    Item, Performer, PremiseRequest, PresentationHints, Registry, RegistryError,
+    Unavailable,
 };
 
 mod bindings;
@@ -57,6 +59,17 @@ pub struct Core {
     /// next time `invoke_action` runs, success or not, which is the only
     /// place it is ever set.
     last_unavailable: Option<Unavailable>,
+    /// Answered premises (§6.1, §6.2), keyed by the exact `PremiseRequest`
+    /// an Adapter produced — not by Layer, not by item identity, so two
+    /// different cards whose Adapter happens to produce an identical
+    /// request share one cached answer (see `manifold-adapter-repository`'s
+    /// own doc comment on why that sharing falls out of the request's
+    /// shape rather than needing a grouping rule here). Keying and
+    /// eviction are separate concerns: this map is never pruned by key,
+    /// only cleared wholesale, and only when a Layer pops (`handle_intent`,
+    /// `activate_control`) — a Layer is where a probe answer stops being
+    /// likely to matter, not where it stops being valid.
+    probe_cache: BTreeMap<PremiseRequest, (bool, Instant)>,
 }
 
 /// What happened in response to an `Intent` that a caller needs to react
@@ -129,6 +142,7 @@ impl Core {
             interaction: Interaction::new(),
             bindings: Bindings::new(),
             last_unavailable: None,
+            probe_cache: BTreeMap::new(),
         })
     }
 
@@ -163,7 +177,10 @@ impl Core {
             Intent::Activate => self.activate(),
             Intent::ShowActions => self.show_actions(),
             Intent::Back => match self.interaction.layers.pop() {
-                PopOutcome::Popped => IntentOutcome::Continue,
+                PopOutcome::Popped => {
+                    self.evict_probe_cache();
+                    IntentOutcome::Continue
+                }
                 PopOutcome::ExitedAtRoot => IntentOutcome::Exited,
             },
             Intent::CursorDown => {
@@ -386,6 +403,17 @@ impl Core {
     /// `Performer::Integrator` action lands here, and either way
     /// `last_unavailable` is overwritten with what happened, success or
     /// not (§11.5: "availability is never silent").
+    ///
+    /// §6.1's second checkpoint lives here, immediately before
+    /// `invoke_via_integrator` — the same premise `actions_for` already
+    /// checked to offer this action in the first place, asked again
+    /// rather than trusted from that first answer. A premise that no
+    /// longer holds is reported as `Unavailable::NotApplicable` — the
+    /// same reason a premise that never held at all would produce — and
+    /// `invoke_via_integrator` is never reached, so this is distinct from
+    /// whatever that function's own `Err` would mean: one says the
+    /// action's precondition is gone, the other says carrying it out
+    /// itself did not work.
     fn invoke_action(&mut self, action: &Action, subject: &[Item]) {
         self.last_unavailable = match action.performer {
             // No second `Performer::Core` effect exists yet (§9.1's
@@ -395,7 +423,10 @@ impl Core {
             // since `performer` is a value this function receives, not
             // one it controls.
             Performer::Core(_) => Some(Unavailable::NotApplicable),
-            Performer::Integrator => self.invoke_via_integrator(&action.id, subject).err(),
+            Performer::Integrator => match self.premise_holds(action) {
+                true => self.invoke_via_integrator(&action.id, subject).err(),
+                false => Some(Unavailable::NotApplicable),
+            },
         };
     }
 
@@ -429,6 +460,72 @@ impl Core {
         integrator.invoke(&request)
     }
 
+    /// Whether `action` may be offered or invoked right now (§6.1,
+    /// §11.1): trivially `true` for an action with no premise —
+    /// `FileAdapter`'s copy and delete, whose only condition is the facet
+    /// match already performed to bid at all — and otherwise whatever
+    /// `probe` answers, with a probe error folded into "does not hold"
+    /// rather than propagated: at both checkpoints, an unanswerable
+    /// premise and a premise that answered false mean the same thing to
+    /// the caller — this action is not available — even though `probe`
+    /// itself keeps the two distinguishable via `Result` for whoever
+    /// wants the reason.
+    fn premise_holds(&mut self, action: &Action) -> bool {
+        match &action.premise {
+            None => true,
+            Some(request) => matches!(self.probe(request), Ok(true)),
+        }
+    }
+
+    /// Answers `request` (§6.1, §6.2): a cached answer, if one exists and
+    /// is still fresh under the serving Integrator's own declared policy,
+    /// or a fresh probe — routed to whichever Integrator declares it in
+    /// `probes()`, the same "ask every Integrator, take the first match"
+    /// routing `invoke_via_integrator` uses for invocation. Never called
+    /// except from a checkpoint that is actually deciding whether to
+    /// offer or invoke something (§6.2: "nothing runs that has not been
+    /// asked for") — there is no timer, no background task, and no other
+    /// call site.
+    ///
+    /// `Err(Unavailable::NotApplicable)` when no Integrator declares this
+    /// request at all — the same permanent, legitimate answer
+    /// `invoke_via_integrator` gives for a deployment that never bound
+    /// one (§4.1) — nothing is cached for that case, since there is
+    /// nothing that could ever become fresh or stale about an Integrator
+    /// that does not exist.
+    fn probe(&mut self, request: &PremiseRequest) -> Result<bool, Unavailable> {
+        let kind = request.kind();
+        let Some(index) = self.integrators.iter().position(|integrator| integrator.probes().contains(&kind))
+        else {
+            return Err(Unavailable::NotApplicable);
+        };
+
+        let fresh_cached_answer = self.probe_cache.get(request).filter(|(_, checked_at)| {
+            checked_at.elapsed() < self.integrators[index].probe_freshness(kind)
+        });
+        if let Some((answer, _)) = fresh_cached_answer {
+            return Ok(*answer);
+        }
+
+        let answer = self.integrators[index].probe(request)?;
+        self.probe_cache.insert(request.clone(), (answer, Instant::now()));
+        Ok(answer)
+    }
+
+    /// Drops every cached probe answer (§6.2): called whenever a Layer
+    /// pops (`handle_intent`'s `Back` arm, `activate_control`'s
+    /// `PopLayer` arm — the only two places `LayerStack::pop` is ever
+    /// called), on the reasoning §6.2 states directly — a Layer is a
+    /// reasonable point to consider its probe answers unlikely to be
+    /// needed again. Keyed answers and this eviction are deliberately
+    /// separate mechanisms: eviction here is wholesale, by pop event, not
+    /// a lookup keyed on which Layer asked for which answer, because
+    /// nothing about `probe_cache`'s key (the request itself) records
+    /// which Layer produced it.
+    fn evict_probe_cache(&mut self) {
+        self.probe_cache.clear();
+    }
+
     /// Activating the Control the Cursor is on (§3.3, §4.2, §9.1). Reads
     /// `self.controls()` — the same authoring Core does at render time —
     /// rather than assuming which Control it must be: today that is
@@ -444,7 +541,10 @@ impl Core {
 
         match control.performer {
             Performer::Core(CoreEffect::PopLayer) => match self.interaction.layers.pop() {
-                PopOutcome::Popped => IntentOutcome::Continue,
+                PopOutcome::Popped => {
+                    self.evict_probe_cache();
+                    IntentOutcome::Continue
+                }
                 // Unreachable in practice: Back is never authored onto
                 // the root (§9.1), so popping the Layer it is on never
                 // pops the root. Handled rather than assumed anyway,
@@ -543,17 +643,21 @@ impl Core {
     /// rather than re-deriving the Action from the claiming Adapter
     /// directly: the default must be an action actually offered on this
     /// Subject, not merely one some Adapter would offer in isolation.
-    fn default_action_for(&self, subject: &[Item]) -> Option<Action> {
+    fn default_action_for(&mut self, subject: &[Item]) -> Option<Action> {
         let mut kinds = subject.iter().map(|item| item.kind.as_str());
         let first_kind = kinds.next()?;
         if kinds.any(|kind| kind != first_kind) {
             return None;
         }
 
-        let default_id = self.registry.lookup_default_action(first_kind)?;
+        // Cloned rather than held as a borrow of `self.registry`: the
+        // lookup's `&ActionId` would otherwise still be borrowed from
+        // `self` across the `&mut self` call below, which premise
+        // checking inside `actions_for` now needs (§6.1).
+        let default_id = self.registry.lookup_default_action(first_kind)?.clone();
         self.actions_for(subject)
             .into_iter()
-            .find(|action| &action.id == default_id)
+            .find(|action| action.id == default_id)
     }
 
     /// What the last invocation reported (§11.5) — `None` if nothing has
@@ -892,7 +996,16 @@ impl Core {
     /// Provider (see its own doc comment), so there is nothing real yet
     /// to derive a default from — this is a gap, noted rather than faked
     /// with a guess at what "the" default should be.
-    pub fn actions_for(&self, subject: &[Item]) -> Vec<Action> {
+    ///
+    /// §6.1's first checkpoint is the last step: every merged, deduplicated
+    /// bid whose `premise` does not hold (`premise_holds`) is dropped
+    /// before this returns, so a bid an Adapter made unconditionally on
+    /// shape (§11.1) may still fail to be *offered* once its declared
+    /// premise about the world is actually checked. `&mut self` rather
+    /// than `&self`, unlike the bidding loop above, because that check may
+    /// probe an Integrator and cache the answer (§6.2) — bidding itself
+    /// stays a pure, read-only fan-out.
+    pub fn actions_for(&mut self, subject: &[Item]) -> Vec<Action> {
         let mut seen_ids = std::collections::BTreeSet::new();
         let mut merged = Vec::new();
 
@@ -904,6 +1017,7 @@ impl Core {
             }
         }
 
+        merged.retain(|action| self.premise_holds(action));
         merged
     }
 }
@@ -1131,7 +1245,7 @@ mod tests {
 
     #[test]
     fn a_file_item_receives_bids_from_the_file_capability_only() {
-        let core = core_with_both_capabilities();
+        let mut core = core_with_both_capabilities();
         let file_item = item_with_facets(&["path"]);
 
         let actions = core.actions_for(std::slice::from_ref(&file_item));
@@ -1142,7 +1256,7 @@ mod tests {
 
     #[test]
     fn a_directory_item_receives_bids_from_both_capabilities() {
-        let core = core_with_both_capabilities();
+        let mut core = core_with_both_capabilities();
         let dir_item = item_with_facets(&["path", "container"]);
 
         let actions = core.actions_for(std::slice::from_ref(&dir_item));
@@ -1159,7 +1273,7 @@ mod tests {
 
     #[test]
     fn an_action_id_offered_by_both_capabilities_appears_exactly_once() {
-        let core = core_with_both_capabilities();
+        let mut core = core_with_both_capabilities();
         let dir_item = item_with_facets(&["path", "container"]);
 
         let actions = core.actions_for(std::slice::from_ref(&dir_item));
@@ -1170,7 +1284,7 @@ mod tests {
 
     #[test]
     fn an_item_with_no_matching_facets_receives_no_bids_without_erroring() {
-        let core = core_with_both_capabilities();
+        let mut core = core_with_both_capabilities();
         let bare_item = item_with_facets(&[]);
 
         let actions = core.actions_for(std::slice::from_ref(&bare_item));

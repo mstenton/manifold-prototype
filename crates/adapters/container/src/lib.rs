@@ -37,6 +37,7 @@ impl Adapter for ContainerAdapter {
                     label: "Open".to_string(),
                     glyph: "o".to_string(),
                     performer: Performer::Core(CoreEffect::EnterContainer),
+                    premise: None,
                 },
                 // Same id, label and glyph as manifold-adapter-file's
                 // copy: the two capabilities did not coordinate to make
@@ -50,6 +51,7 @@ impl Adapter for ContainerAdapter {
                     label: "Copy".to_string(),
                     glyph: "c".to_string(),
                     performer: Performer::Integrator,
+                    premise: None,
                 },
             ]
         } else {

@@ -603,7 +603,7 @@ fn resolving_a_default_action_core_cannot_perform_reports_unavailability() {
 /// exists (§4).
 #[test]
 fn the_directorys_default_action_is_declared_core_performed() {
-    let (core, _frontend) = core_with_both_default_capabilities(Vec::new());
+    let (mut core, _frontend) = core_with_both_default_capabilities(Vec::new());
     let subject = vec![directory_item("a")];
 
     let actions = core.actions_for(&subject);
@@ -1630,11 +1630,39 @@ fn invoking_the_repository_action_against_a_real_repository_reports_no_unavailab
     );
 }
 
-/// §11.5: empty is not unavailability. A path outside any repository is a
-/// premise not holding (the next slice's problem), not a failure this
-/// slice should report as one.
+/// The bid cards an action Layer holds for whichever item the Cursor is
+/// on — pushed by `Activate` when the subject's kind has no default
+/// (`repository-state` never is one), the same push
+/// `push_and_invoke_the_only_bid_action` drives further.
+fn bid_action_ids(core: &Core) -> Vec<ActionId> {
+    let LayerKind::Action { actions, .. } = core.top_layer().kind() else {
+        panic!("expected an Action layer");
+    };
+    actions.iter().map(|action| action.id.clone()).collect()
+}
+
+/// §6.1's first checkpoint, §17's own conformance target: a file inside a
+/// worktree is offered the repository action.
 #[test]
-fn invoking_the_repository_action_against_a_path_outside_any_repository_does_not_error() {
+fn a_file_inside_a_worktree_is_offered_the_repository_action() {
+    let path = this_crates_repository_path();
+    let (mut core, _frontend) = core_with_repository_capability(
+        vec![item_with_path_attribute("a", &path)],
+        vec![Box::new(GitIntegrator)],
+    );
+    core.render();
+
+    core.handle_intent(Intent::Activate);
+
+    assert_eq!(bid_action_ids(&core), vec![ActionId::from_str("repository-state")]);
+}
+
+/// §6.1's first checkpoint, §17's own conformance target: a file outside
+/// any worktree is not offered the repository action — the premise fails
+/// before the bid ever reaches presentation, rather than being invoked
+/// and reported unavailable.
+#[test]
+fn a_file_outside_any_worktree_is_not_offered_the_repository_action() {
     let dir = std::env::temp_dir().join(format!(
         "manifold-core-repository-outside-any-repo-{}",
         std::process::id()
@@ -1645,30 +1673,231 @@ fn invoking_the_repository_action_against_a_path_outside_any_repository_does_not
         core_with_repository_capability(vec![item_with_path_attribute("a", &dir)], vec![Box::new(GitIntegrator)]);
     core.render();
 
-    push_and_invoke_the_only_bid_action(&mut core);
+    core.handle_intent(Intent::Activate);
 
-    assert_eq!(
-        core.last_unavailable(),
-        None,
-        "a path outside any repository must not surface as unavailability"
-    );
+    assert_eq!(bid_action_ids(&core), Vec::new());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// §4.2, §4.1: with no Integrator bound at all, "no Integrator serves
-/// this" is a legitimate, permanent answer for this deployment — not a
-/// placeholder — and Core reports it through §11.5's closed reason set
-/// without ever having named `manifold-integrator-git` to reach that
-/// conclusion (it is not even linked into this test's Core).
+/// A fake Integrator that always answers the worktree premise `true` but
+/// declares no `InvocationRequestKind` it serves — used to exercise
+/// §4.1's "no Integrator serves this" answer specifically at the
+/// *invocation* step, now that a bound-but-silent-on-invoke Integrator is
+/// the only way to reach that step at all: with none bound whatsoever,
+/// the premise itself cannot resolve (see the "outside any worktree"
+/// test above), so the action is never offered in the first place.
+struct WorktreeOnlyIntegrator;
+
+impl manifold_integrator::Integrator for WorktreeOnlyIntegrator {
+    fn serves(&self) -> Vec<manifold_vocab::InvocationRequestKind> {
+        Vec::new()
+    }
+
+    fn invoke(&self, _request: &manifold_vocab::InvocationRequest) -> Result<(), Unavailable> {
+        Err(Unavailable::NotApplicable)
+    }
+
+    fn probes(&self) -> Vec<manifold_vocab::PremiseRequestKind> {
+        vec![manifold_vocab::PremiseRequestKind::Worktree]
+    }
+
+    fn probe(&self, _request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
+        Ok(true)
+    }
+}
+
+/// §4.2, §4.1: with the premise answered but no Integrator bound to serve
+/// the *invocation* itself, "no Integrator serves this" is a legitimate,
+/// permanent answer for this deployment — not a placeholder — and Core
+/// reports it through §11.5's closed reason set without ever having
+/// named `manifold-integrator-git` to reach that conclusion (it is not
+/// even linked into this test's Core).
 #[test]
 fn a_request_no_bound_integrator_serves_reports_unavailability() {
     let path = this_crates_repository_path();
     let (mut core, _frontend) =
-        core_with_repository_capability(vec![item_with_path_attribute("a", &path)], Vec::new());
+        core_with_repository_capability(vec![item_with_path_attribute("a", &path)], vec![Box::new(WorktreeOnlyIntegrator)]);
     core.render();
 
     push_and_invoke_the_only_bid_action(&mut core);
 
     assert_eq!(core.last_unavailable(), Some(&Unavailable::NotApplicable));
+}
+
+/// A fake Integrator whose worktree answer is read from a shared flag, so
+/// a test can flip the world between two checkpoints — and whose
+/// freshness is always zero, so the flip is never masked by a cached
+/// answer.
+struct FlakyWorktreeIntegrator {
+    still_a_worktree: Rc<RefCell<bool>>,
+}
+
+impl manifold_integrator::Integrator for FlakyWorktreeIntegrator {
+    fn serves(&self) -> Vec<manifold_vocab::InvocationRequestKind> {
+        vec![manifold_vocab::InvocationRequestKind::RepositoryState]
+    }
+
+    fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<(), Unavailable> {
+        match request {
+            manifold_vocab::InvocationRequest::RepositoryState { .. } => Ok(()),
+        }
+    }
+
+    fn probes(&self) -> Vec<manifold_vocab::PremiseRequestKind> {
+        vec![manifold_vocab::PremiseRequestKind::Worktree]
+    }
+
+    fn probe(&self, _request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
+        Ok(*self.still_a_worktree.borrow())
+    }
+}
+
+/// §6.1's two checkpoints, distinctly: a premise that held when the
+/// action was offered and no longer holds when it is invoked is reported
+/// as the premise failing (`Unavailable::NotApplicable`) — never reaching
+/// `FlakyWorktreeIntegrator::invoke`, which would report `Ok(())` if it
+/// were ever asked. Nothing about this Integrator's `invoke` changes
+/// between the two `Activate`s below; only the premise does, which is
+/// exactly what isolates the second checkpoint's own behaviour from
+/// whatever invocation itself would have reported.
+#[test]
+fn a_premise_that_held_at_the_first_checkpoint_and_fails_at_the_second_reports_that_distinctly() {
+    let still_a_worktree = Rc::new(RefCell::new(true));
+    let path = this_crates_repository_path();
+    let (mut core, _frontend) = core_with_repository_capability(
+        vec![item_with_path_attribute("a", &path)],
+        vec![Box::new(FlakyWorktreeIntegrator { still_a_worktree: still_a_worktree.clone() })],
+    );
+    core.render();
+
+    core.handle_intent(Intent::Activate); // opens the action Layer; the premise holds
+    assert_eq!(
+        bid_action_ids(&core),
+        vec![ActionId::from_str("repository-state")],
+        "the premise holds, so the action must be offered"
+    );
+
+    *still_a_worktree.borrow_mut() = false; // the world moves between offer and invoke
+
+    core.handle_intent(Intent::Activate); // invokes the bid card; the second checkpoint re-checks
+
+    assert_eq!(
+        core.last_unavailable(),
+        Some(&Unavailable::NotApplicable),
+        "a premise that no longer holds at invocation must be reported distinctly from a handler failure"
+    );
+}
+
+/// A fake Integrator that counts how many times its worktree premise is
+/// asked, with a configurable freshness policy — used both to prove
+/// several cards sharing a directory share one probe, and that a probe
+/// answer is not reused past its declared freshness.
+struct CountingWorktreeIntegrator {
+    calls: Rc<RefCell<u32>>,
+    freshness: std::time::Duration,
+}
+
+impl manifold_integrator::Integrator for CountingWorktreeIntegrator {
+    fn serves(&self) -> Vec<manifold_vocab::InvocationRequestKind> {
+        vec![manifold_vocab::InvocationRequestKind::RepositoryState]
+    }
+
+    fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<(), Unavailable> {
+        match request {
+            manifold_vocab::InvocationRequest::RepositoryState { .. } => Ok(()),
+        }
+    }
+
+    fn probes(&self) -> Vec<manifold_vocab::PremiseRequestKind> {
+        vec![manifold_vocab::PremiseRequestKind::Worktree]
+    }
+
+    fn probe(&self, _request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
+        *self.calls.borrow_mut() += 1;
+        Ok(true)
+    }
+
+    fn probe_freshness(&self, _kind: manifold_vocab::PremiseRequestKind) -> std::time::Duration {
+        self.freshness
+    }
+}
+
+/// §6.2: nothing may probe speculatively. Constructing `Core` and taking
+/// its first frame (`render`, the same call a real Frontend makes before
+/// reading any input) must not touch the Integrator at all — a probe only
+/// ever runs from a checkpoint that is actually deciding whether to offer
+/// or invoke something, and nothing has asked either question yet.
+#[test]
+fn nothing_probes_before_something_asks() {
+    let calls = Rc::new(RefCell::new(0u32));
+    let path = this_crates_repository_path();
+    let (mut core, _frontend) = core_with_repository_capability(
+        vec![item_with_path_attribute("a", &path)],
+        vec![Box::new(CountingWorktreeIntegrator { calls: calls.clone(), freshness: std::time::Duration::from_secs(60) })],
+    );
+
+    core.render();
+
+    assert_eq!(*calls.borrow(), 0, "the first frame must not probe anything the Cursor has not yet asked about");
+}
+
+/// §6, §6.2: several cards in one directory resolve the repository
+/// premise without one probe per card. `gix`'s own discovery walks
+/// upward from a directory, so a plain file's premise is asked about its
+/// *parent* (`manifold-adapter-repository`'s own doc comment) — three
+/// sibling files therefore produce the identical `PremiseRequest`, and
+/// Core's cache (keyed on that request, §6.2) answers the second and
+/// third from the first without asking the Integrator again.
+#[test]
+fn several_cards_in_one_directory_resolve_the_premise_without_one_probe_per_card() {
+    let calls = Rc::new(RefCell::new(0u32));
+    let dir = this_crates_repository_path();
+    let siblings: Vec<Item> = ["a", "b", "c"]
+        .iter()
+        .map(|name| item_with_path_attribute(name, &dir.join(name)))
+        .collect();
+
+    let (mut core, _frontend) = core_with_repository_capability(
+        siblings.clone(),
+        vec![Box::new(CountingWorktreeIntegrator { calls: calls.clone(), freshness: std::time::Duration::from_secs(60) })],
+    );
+    core.render();
+
+    for sibling in &siblings {
+        let actions = core.actions_for(std::slice::from_ref(sibling));
+        assert_eq!(
+            actions.len(),
+            1,
+            "each sibling file must still be offered the action on its own"
+        );
+    }
+
+    assert!(
+        (*calls.borrow() as usize) < siblings.len(),
+        "expected fewer probes ({}) than cards ({})",
+        calls.borrow(),
+        siblings.len()
+    );
+}
+
+/// §6.2: a probe answer is not reused past its declared freshness. With
+/// freshness zero, asking twice must probe twice — the mirror image of
+/// the sharing test above, which uses a freshness long enough that its
+/// second and third asks are cache hits.
+#[test]
+fn a_probe_answer_is_not_reused_past_its_declared_freshness() {
+    let calls = Rc::new(RefCell::new(0u32));
+    let path = this_crates_repository_path();
+    let item = item_with_path_attribute("a", &path);
+    let (mut core, _frontend) = core_with_repository_capability(
+        vec![item.clone()],
+        vec![Box::new(CountingWorktreeIntegrator { calls: calls.clone(), freshness: std::time::Duration::ZERO })],
+    );
+    core.render();
+
+    core.actions_for(std::slice::from_ref(&item));
+    core.actions_for(std::slice::from_ref(&item));
+
+    assert_eq!(*calls.borrow(), 2, "a probe declared with zero freshness must be asked again every time");
 }

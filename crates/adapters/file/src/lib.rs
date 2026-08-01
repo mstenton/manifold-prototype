@@ -39,12 +39,18 @@ impl Adapter for FileAdapter {
                     label: "Copy".to_string(),
                     glyph: "c".to_string(),
                     performer: Performer::Integrator,
+                    // §11.1: copy and delete stay silent on any premise —
+                    // their only condition is the `path` facet match this
+                    // function already required to reach here, which is a
+                    // shape fact, not a world one.
+                    premise: None,
                 },
                 Action {
                     id: ActionId::from_str("delete"),
                     label: "Delete".to_string(),
                     glyph: "x".to_string(),
                     performer: Performer::Integrator,
+                    premise: None,
                 },
             ]
         } else {

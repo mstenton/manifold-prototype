@@ -4,7 +4,9 @@
 //! built against this trait yet does, because this slice's one operation
 //! is a query, not a subscription.
 
-use manifold_vocab::{InvocationRequest, InvocationRequestKind, Unavailable};
+use std::time::Duration;
+
+use manifold_vocab::{InvocationRequest, InvocationRequestKind, PremiseRequest, PremiseRequestKind, Unavailable};
 
 /// Carries out an invocation request Core has already resolved to this
 /// Integrator (§4.2). An Integrator never sees a request it does not
@@ -27,4 +29,36 @@ pub trait Integrator {
     /// of §11.5's closed reasons: a condition a person encounters, never
     /// a development state.
     fn invoke(&self, request: &InvocationRequest) -> Result<(), Unavailable>;
+
+    /// Which premise kinds this Integrator can answer (§6.1, §6.2) — the
+    /// same declaration shape as `serves`, asked one step earlier in the
+    /// pipeline. Default: none. Most Integrators built so far only ever
+    /// carry out an invocation; only one so far (`GitIntegrator`) is also
+    /// asked to answer a premise ahead of it.
+    fn probes(&self) -> Vec<PremiseRequestKind> {
+        Vec::new()
+    }
+
+    /// Answers `request` (§6.1): whether the premise holds, right now.
+    /// Core never calls this for a request this Integrator did not
+    /// declare in `probes` — the same guarantee `invoke` has via
+    /// `serves`. The default body is unreachable for exactly that reason;
+    /// it exists only so an Integrator that answers no premises need not
+    /// override it.
+    fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
+        let _ = request;
+        Err(Unavailable::NotApplicable)
+    }
+
+    /// How long an answer to a probe of `kind` may be reused before it
+    /// must be asked again (§6.2) — declared by the Integrator, because
+    /// only it knows how volatile its own answers are: a worktree check
+    /// is stable for a session, a subscription's live state is not,
+    /// and a single caller-owned policy would be wrong for one of them.
+    /// The default of zero means "never reuse," which is the correct,
+    /// conservative answer for an Integrator that declares no premises.
+    fn probe_freshness(&self, kind: PremiseRequestKind) -> Duration {
+        let _ = kind;
+        Duration::ZERO
+    }
 }

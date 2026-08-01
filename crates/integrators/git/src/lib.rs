@@ -26,9 +26,12 @@
 //! needs none of them.
 
 use std::path::Path;
+use std::time::Duration;
 
 use manifold_integrator::Integrator;
-use manifold_vocab::{InvocationRequest, InvocationRequestKind, Unavailable};
+use manifold_vocab::{
+    InvocationRequest, InvocationRequestKind, PremiseRequest, PremiseRequestKind, Unavailable,
+};
 
 pub struct GitIntegrator;
 
@@ -40,6 +43,34 @@ impl Integrator for GitIntegrator {
     fn invoke(&self, request: &InvocationRequest) -> Result<(), Unavailable> {
         match request {
             InvocationRequest::RepositoryState { path } => repository_state(path).map(|_state| ()),
+        }
+    }
+
+    /// The repository capability's premise (§6.1, §17): whether `path`
+    /// lies inside a worktree at all — the same `gix::discover` walk
+    /// `invoke` above already performs for `RepositoryState`, reused here
+    /// rather than a second lookup, because "does a worktree exist" and
+    /// "read its state" ask the filesystem the same question.
+    fn probes(&self) -> Vec<PremiseRequestKind> {
+        vec![PremiseRequestKind::Worktree]
+    }
+
+    fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
+        match request {
+            PremiseRequest::Worktree { path } => repository_state(path).map(|state| state.is_some()),
+        }
+    }
+
+    /// A worktree's presence is stable for a session (§6.1's own worked
+    /// example: "a worktree check is stable for a session") — nobody
+    /// moves a directory in or out of version control while browsing it.
+    /// Chosen as a fixed duration rather than "forever" because this
+    /// slice has no session-scoped cache to hook a true session boundary
+    /// into yet (§6.2's Layer-pop eviction is the coarser mechanism this
+    /// slice does build); revisit once one exists.
+    fn probe_freshness(&self, kind: PremiseRequestKind) -> Duration {
+        match kind {
+            PremiseRequestKind::Worktree => Duration::from_secs(30),
         }
     }
 }
@@ -155,5 +186,42 @@ mod tests {
         assert_eq!(result, Ok(()));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_integrator_declares_it_probes_worktree_presence() {
+        let probed = GitIntegrator.probes();
+        assert_eq!(probed, vec![PremiseRequestKind::Worktree]);
+    }
+
+    #[test]
+    fn probing_worktree_presence_answers_true_inside_a_real_repository() {
+        let dir = temp_dir("probe-inside");
+        gix::init(&dir).expect("gix::init must succeed in a fresh directory");
+
+        let answer = GitIntegrator.probe(&PremiseRequest::Worktree { path: dir.clone() });
+
+        assert_eq!(answer, Ok(true));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probing_worktree_presence_answers_false_outside_any_repository() {
+        let dir = temp_dir("probe-outside");
+
+        let answer = GitIntegrator.probe(&PremiseRequest::Worktree { path: dir.clone() });
+
+        assert_eq!(answer, Ok(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_worktree_premise_declares_a_nonzero_freshness() {
+        // §6.1: "a worktree check is stable for a session" — this only
+        // checks the declared policy is not the zero-reuse default every
+        // other premise kind gets, not any particular value.
+        assert!(GitIntegrator.probe_freshness(PremiseRequestKind::Worktree) > Duration::ZERO);
     }
 }

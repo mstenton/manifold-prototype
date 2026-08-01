@@ -216,6 +216,55 @@ pub enum Unavailable {
     NotApplicable,
 }
 
+/// What an Adapter declares an action needs verified about the world
+/// before that action may be offered or invoked (§6.1, §11.1): the same
+/// domain-terms-only shape as `InvocationRequest`, one step earlier in
+/// the pipeline — a premise is a question, not a command, so answering it
+/// changes nothing outside the process. Produced once, by the Adapter, at
+/// bid time (`Adapter::actions`), and carried on `Action::premise` rather
+/// than recomputed later: the same request is what both checkpoints
+/// (§6.1) resolve, so a card's premise and the premise checked again
+/// immediately before invoking it are provably the same question.
+///
+/// `Eq`/`Ord` matter here beyond the usual comparison need: this is also
+/// the cache key a probe answer is stored under (§6.2), so two different
+/// subjects that happen to produce an identical request must compare
+/// equal, or a cached answer could never be found on a second look.
+///
+/// One variant, for the same reason `InvocationRequest` has one: this
+/// slice needs exactly one premise checked (§17, a worktree). A second
+/// Integrator's premise grows this enum by one variant when it is
+/// actually built, not in anticipation of it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PremiseRequest {
+    /// Whether the worktree containing `path` exists, right now (§17's
+    /// git capability's premise). Not "is `path` a git repository" — the
+    /// request names the shape of the answer wanted; which Integrator
+    /// resolves it is Core's decision (§4.2), made by matching `kind()`
+    /// below, never by this variant naming git.
+    Worktree { path: PathBuf },
+}
+
+impl PremiseRequest {
+    /// The discriminant an Integrator declares it can answer (§6.1), with
+    /// the payload stripped off — the same split `InvocationRequest::kind`
+    /// makes, for the same reason: a closed tag for matching, kept
+    /// separate from the data a match carries.
+    pub fn kind(&self) -> PremiseRequestKind {
+        match self {
+            PremiseRequest::Worktree { .. } => PremiseRequestKind::Worktree,
+        }
+    }
+}
+
+/// See `PremiseRequest::kind`. Closed on the same footing as
+/// `InvocationRequestKind`: only a new `PremiseRequest` variant
+/// introduces a new tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PremiseRequestKind {
+    Worktree,
+}
+
 /// What an Adapter hands Core in order to invoke one of its own actions
 /// (§4.2): domain terms only — what is wanted, and on what — never a
 /// program, a binary, or a concrete Integrator. Produced lazily, at the
@@ -313,14 +362,15 @@ pub enum CoreEffect {
 /// only, never appearance — glyph here is a semantic marker in the same
 /// sense as an Item's, not a formatting decision.
 ///
-/// Four fields. §3 also names kind, intent, exposure, argument
-/// requirement, validation premise and disposition, but each belongs to
-/// machinery that does not exist yet (invocation, premises, argument
-/// resolution, exposure); a field nothing reads would be a guess about
-/// that machinery rather than a decision about it. `performer` is the
-/// exception: Core already has to resolve a default action (§4.3) and
-/// decide whether it can carry that action out, and `performer` is what
-/// it reads to do so.
+/// Five fields. §3 also names kind, intent, exposure, argument
+/// requirement and disposition, but each belongs to machinery that does
+/// not exist yet (argument resolution, exposure); a field nothing reads
+/// would be a guess about that machinery rather than a decision about it.
+/// `performer` and `premise` are the exceptions: Core already has to
+/// resolve a default action (§4.3) and decide whether it can carry that
+/// action out, and `performer` is what it reads to do so; `premise` is
+/// what the two checkpoints (§6.1) read to decide whether it may be
+/// offered or invoked at all.
 ///
 /// `id` is what actions deduplicate by (§4.3: "two capabilities may both
 /// offer copy; one card appears") — it must be stable across independent
@@ -332,6 +382,15 @@ pub struct Action {
     pub label: String,
     pub glyph: String,
     pub performer: Performer,
+    /// What must be true of the world before this action may be offered
+    /// or invoked (§6.1, §11.1). `None` for an action whose premise is
+    /// about shape, not the world (§11.1: FileAdapter's copy and delete
+    /// stay silent rather than declaring themselves — their premise, if
+    /// any, is already checked by the facet match `Adapter::actions`
+    /// itself performs) — such an action is offered unconditionally by
+    /// this checkpoint's own logic, never by a premise that always
+    /// answers true.
+    pub premise: Option<PremiseRequest>,
 }
 
 /// Core or session behaviour presented as a selectable card: Back,

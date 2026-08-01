@@ -14,17 +14,25 @@
 //! right, and a file capability that also knew about repositories would
 //! be two capabilities sharing a crate.
 //!
-//! Offered unconditionally on anything carrying `path` (§11.1: an Adapter
-//! stays silent only on actions whose premise is about *shape*, and bids
-//! whenever the premise is about the world). Nothing declares "this is a
-//! worktree" here — that premise, and the narrowing it would let this bid
-//! skip, is §6/§11.1 work for the next slice, not this one.
+//! Bid on anything carrying `path` (§11.1: an Adapter stays silent only
+//! on actions whose premise is about *shape*, and bids whenever the
+//! premise is about the world), but the bid carries a premise (§6.1,
+//! §11.1) — "this path is inside a worktree" — that Core resolves before
+//! the action is actually offered. Nothing in this crate resolves that
+//! premise itself: it names the question, in domain terms, the same way
+//! `invoke` below names the request for the action itself. Only an
+//! Integrator answers either one (§4.2).
+
+use std::path::{Path, PathBuf};
 
 use manifold_adapter::Adapter;
-use manifold_vocab::{Action, ActionId, Attribute, AttributeName, Facet, InvocationRequest, Item, Performer};
+use manifold_vocab::{
+    Action, ActionId, Attribute, AttributeName, Facet, InvocationRequest, Item, Performer, PremiseRequest,
+};
 
 const PATH_FACET: &str = "path";
 const PATH_ATTRIBUTE: &str = "path";
+const CONTAINER_FACET: &str = "container";
 const REPOSITORY_STATE_ACTION: &str = "repository-state";
 
 /// What a `path` affords once repository state is in scope (§4.3, §17).
@@ -39,23 +47,43 @@ impl Adapter for RepositoryAdapter {
     /// facet-intersection-over-a-set — multi-select does not exist yet,
     /// so this only needs to be correct for the one-item subject Core
     /// actually passes).
+    ///
+    /// The bid still requires the `path` *attribute*, not only the
+    /// facet, because the premise this action carries (§6.1) is a
+    /// question about a real filesystem path — without one there is
+    /// nothing to ask an Integrator, and offering the action
+    /// unconditionally in that case would be exactly the un-premised bid
+    /// this whole capability exists to stop being (see this crate's own
+    /// history: the bid used to be unconditional, which is the defect
+    /// §17 names).
     fn actions(&self, subject: &[Item]) -> Vec<Action> {
         let path_facet = Facet(PATH_FACET.to_string());
         let matches = !subject.is_empty() && subject.iter().all(|item| item.facets.contains(&path_facet));
-
-        if matches {
-            vec![Action {
-                id: ActionId::from_str(REPOSITORY_STATE_ACTION),
-                label: "Repository state".to_string(),
-                glyph: "%".to_string(),
-                // Reading repository state reaches outside the process —
-                // it asks an Integrator to read the filesystem's git
-                // metadata — so this touches nothing Core owns (§4).
-                performer: Performer::Integrator,
-            }]
-        } else {
-            Vec::new()
+        if !matches {
+            return Vec::new();
         }
+
+        let [item] = subject else {
+            // §4.4's set case is out of scope for this Adapter today (see
+            // `invoke`'s own doc comment) — a multi-item subject bids
+            // nothing rather than guessing whose path the premise is
+            // about.
+            return Vec::new();
+        };
+        let Some(premise) = worktree_premise(item) else {
+            return Vec::new();
+        };
+
+        vec![Action {
+            id: ActionId::from_str(REPOSITORY_STATE_ACTION),
+            label: "Repository state".to_string(),
+            glyph: "%".to_string(),
+            // Reading repository state reaches outside the process —
+            // it asks an Integrator to read the filesystem's git
+            // metadata — so this touches nothing Core owns (§4).
+            performer: Performer::Integrator,
+            premise: Some(premise),
+        }]
     }
 
     /// Produces the invocation request in domain terms (§4.2): which path
@@ -80,6 +108,42 @@ impl Adapter for RepositoryAdapter {
             _ => None,
         }
     }
+}
+
+/// The repository action's premise, for one item (§6.1): whether a
+/// worktree contains it. `None` if `item` carries no `path` attribute —
+/// `actions` treats that the same as not bidding at all.
+///
+/// The path asked about is `item`'s own path when `item` is itself a
+/// container (it carries the `container` facet another capability
+/// registered — reading a facet this crate did not register is §4.5's
+/// bidirectional relation, not a boundary crossing), and its *parent*
+/// directory otherwise. This is not a directory-grouping special case:
+/// it is what the question actually means — a plain file cannot itself
+/// contain a `.git`, so "is this file inside a worktree" and "is this
+/// file's directory inside a worktree" are the same question, and asking
+/// it in the second form is what lets two files in one directory produce
+/// the identical `PremiseRequest`, and therefore share Core's cached
+/// answer (§6.2), without either of them, or Core, ever grouping them by
+/// directory on purpose.
+fn worktree_premise(item: &Item) -> Option<PremiseRequest> {
+    let path_attribute = AttributeName::new(PATH_ATTRIBUTE);
+    let Some(Attribute::Path(path)) = item.attributes.get(&path_attribute) else {
+        return None;
+    };
+
+    let container_facet = Facet(CONTAINER_FACET.to_string());
+    let probed = if item.facets.contains(&container_facet) {
+        path.clone()
+    } else {
+        parent_or_self(path)
+    };
+
+    Some(PremiseRequest::Worktree { path: probed })
+}
+
+fn parent_or_self(path: &Path) -> PathBuf {
+    path.parent().map(Path::to_path_buf).unwrap_or_else(|| path.to_path_buf())
 }
 
 #[cfg(test)]
@@ -162,6 +226,54 @@ mod tests {
             let text = format!("{:?} {} {}", action.id, action.label, action.glyph).to_lowercase();
             assert!(!text.contains("git"), "an offered action must not name git: {text}");
         }
+    }
+
+    #[test]
+    fn does_not_bid_when_the_path_facet_is_present_without_the_attribute() {
+        // A facet without its backing attribute never happens through the
+        // registry's own contract, but `actions` must not guess a premise
+        // out of nothing if it ever does.
+        let item = Item {
+            identity: manifold_vocab::ItemId::from_str("facet-only"),
+            kind: "File".to_string(),
+            facets: BTreeSet::from([Facet(PATH_FACET.to_string())]),
+            attributes: BTreeMap::new(),
+            provenance: "test".to_string(),
+            presentation_hints: manifold_vocab::PresentationHints::default(),
+        };
+        let actions = RepositoryAdapter.actions(&[item]);
+        assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn the_bid_carries_a_worktree_premise() {
+        let item = item_with_path("/home/marcus/notes.md");
+        let actions = RepositoryAdapter.actions(&[item]);
+        assert_eq!(
+            actions[0].premise,
+            Some(PremiseRequest::Worktree { path: PathBuf::from("/home/marcus") }),
+            "a plain file's premise is about the directory that would hold its worktree's `.git`"
+        );
+    }
+
+    #[test]
+    fn a_directory_items_premise_is_about_its_own_path_not_its_parent() {
+        let mut attributes = BTreeMap::new();
+        attributes.insert(AttributeName::new(PATH_ATTRIBUTE), Attribute::Path(PathBuf::from("/home/marcus/project")));
+        let item = Item {
+            identity: manifold_vocab::ItemId::from_str("/home/marcus/project"),
+            kind: "Directory".to_string(),
+            facets: BTreeSet::from([Facet(PATH_FACET.to_string()), Facet(CONTAINER_FACET.to_string())]),
+            attributes,
+            provenance: "test".to_string(),
+            presentation_hints: manifold_vocab::PresentationHints::default(),
+        };
+        let actions = RepositoryAdapter.actions(&[item]);
+        assert_eq!(
+            actions[0].premise,
+            Some(PremiseRequest::Worktree { path: PathBuf::from("/home/marcus/project") }),
+            "a directory that is itself a worktree's root must not have its own path discarded for its parent's"
+        );
     }
 
     #[test]
