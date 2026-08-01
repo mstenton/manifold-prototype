@@ -216,6 +216,31 @@ pub enum Unavailable {
     NotApplicable,
 }
 
+/// What Core does in response to an invocation, beyond success or failure
+/// (§11's last paragraph): the structural fact an Integrator reports, for
+/// Core to act on — never *what* the action was. Failure still has its
+/// own channel (`Err(Unavailable)`, §11.5); this only widens what "it
+/// worked" can mean, from a bare `()` to something Core can respond to.
+///
+/// Two variants, the minimum today's cases need — the same "no
+/// anticipation" rule `InvocationRequest` and `PremiseRequest` already
+/// follow: an action that succeeded and left its subject in place, and
+/// one that succeeded and left its subject gone, which is what §5.13
+/// requires Core to react to by popping every Layer whose subject is
+/// that thing. A third case — an outcome naming something navigable
+/// (§11.1's last paragraph, "an action producing something navigable
+/// reports it as an outcome") — is deliberately not built: nothing
+/// produces one yet, so a variant for it would be a guess. Nothing here
+/// forecloses adding one later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The action succeeded and nothing else changed structurally.
+    Succeeded,
+    /// The action succeeded and its subject no longer exists (§5.13) —
+    /// Core pops every Layer whose fixed subject is that thing.
+    SubjectGone,
+}
+
 /// What an Adapter declares an action needs verified about the world
 /// before that action may be offered or invoked (§6.1, §11.1): the same
 /// domain-terms-only shape as `InvocationRequest`, one step earlier in

@@ -15,5 +15,6 @@ manifold-adapter-file = { path = "../adapters/file" }
 manifold-adapter-container = { path = "../adapters/container" }
 manifold-adapter-repository = { path = "../adapters/repository" }
 manifold-integrator-git = { path = "../integrators/git" }
+manifold-integrator-filesystem = { path = "../integrators/filesystem" }
 manifold-provider-files = { path = "../providers/files" }
 manifold-frontend-recording = { path = "../frontends/recording" }

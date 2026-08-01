@@ -1,7 +1,7 @@
 //! The Core role (§4). Orchestration. The only role that knows both
 //! Provider and Adapter exist (§5.2).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use manifold_adapter::Adapter;
@@ -10,7 +10,7 @@ use manifold_integrator::Integrator;
 use manifold_provider::Provider;
 use manifold_vocab::{
     Action, ActionId, CardKey, CardSpec, CommittedToken, Control, ControlId, CoreEffect, ItemId,
-    Item, Performer, PremiseRequest, PresentationHints, Registry, RegistryError,
+    Item, Outcome, Performer, PremiseRequest, PresentationHints, Registry, RegistryError,
     Unavailable,
 };
 
@@ -52,13 +52,17 @@ pub struct Core {
     /// Frontend has reserved for itself. Starts with no reservations —
     /// a Frontend declares its own after construction, via `reserve_key`.
     bindings: Bindings,
-    /// What the last invocation reported (§11.5): a resolved default
-    /// action Core could not carry out, or a bid action invoked from an
-    /// action Layer. `None` until `invoke_action` runs for the first
-    /// time; nothing clears this on other intents — it is overwritten the
-    /// next time `invoke_action` runs, success or not, which is the only
-    /// place it is ever set.
-    last_unavailable: Option<Unavailable>,
+    /// What the last invocation reported (§11's last paragraph, §11.5): a
+    /// resolved default action Core could not carry out, or a bid action
+    /// invoked from an action Layer. `None` until `invoke_action` runs for
+    /// the first time; nothing clears this on other intents — it is
+    /// overwritten the next time `invoke_action` runs, success or not,
+    /// which is the only place it is ever set. `Ok` is the structural fact
+    /// an Integrator reported (§11's last paragraph); `Err` is one of
+    /// §11.5's closed reasons. Typed state only, deliberately — no message
+    /// string, no notify call (§13.2: where this is shown is undecided,
+    /// and a string built now would be replaced rather than extended).
+    last_outcome: Option<Result<Outcome, Unavailable>>,
     /// Answered premises (§6.1, §6.2), keyed by the exact `PremiseRequest`
     /// an Adapter produced — not by Layer, not by item identity, so two
     /// different cards whose Adapter happens to produce an identical
@@ -141,7 +145,7 @@ impl Core {
             constructed_at,
             interaction: Interaction::new(),
             bindings: Bindings::new(),
-            last_unavailable: None,
+            last_outcome: None,
             probe_cache: BTreeMap::new(),
         })
     }
@@ -401,8 +405,8 @@ impl Core {
     /// exists, and it never falls through to this function for that
     /// case) — every other `Performer::Core` effect and every
     /// `Performer::Integrator` action lands here, and either way
-    /// `last_unavailable` is overwritten with what happened, success or
-    /// not (§11.5: "availability is never silent").
+    /// `last_outcome` is overwritten with what happened, success or not
+    /// (§11.5: "availability is never silent").
     ///
     /// §6.1's second checkpoint lives here, immediately before
     /// `invoke_via_integrator` — the same premise `actions_for` already
@@ -414,20 +418,60 @@ impl Core {
     /// whatever that function's own `Err` would mean: one says the
     /// action's precondition is gone, the other says carrying it out
     /// itself did not work.
+    ///
+    /// `Ok(Outcome::SubjectGone)` is the one outcome Core reacts to
+    /// structurally (§11's last paragraph, §5.13) — read here, right
+    /// after the invocation that produced it, and handed to
+    /// `pop_layers_for_vanished_subject` before this function returns.
+    /// Core never learns *why* the subject is gone, only that it is: the
+    /// same `subject` this function was already carrying, not something
+    /// read back out of the outcome.
     fn invoke_action(&mut self, action: &Action, subject: &[Item]) {
-        self.last_unavailable = match action.performer {
+        let outcome = match action.performer {
             // No second `Performer::Core` effect exists yet (§9.1's
             // `CoreEffect` is a closed set of one variant, carried out
             // directly above), so this is unreachable today rather than
             // a case this slice builds for — kept rather than `unwrap`,
             // since `performer` is a value this function receives, not
             // one it controls.
-            Performer::Core(_) => Some(Unavailable::NotApplicable),
+            Performer::Core(_) => Err(Unavailable::NotApplicable),
             Performer::Integrator => match self.premise_holds(action) {
-                true => self.invoke_via_integrator(&action.id, subject).err(),
-                false => Some(Unavailable::NotApplicable),
+                true => self.invoke_via_integrator(&action.id, subject),
+                false => Err(Unavailable::NotApplicable),
             },
         };
+
+        if let Ok(Outcome::SubjectGone) = &outcome {
+            self.pop_layers_for_vanished_subject(subject);
+        }
+
+        self.last_outcome = Some(outcome);
+    }
+
+    /// Reacts to an outcome reporting `subject` gone (§11's last
+    /// paragraph, §5.13): pops every Layer whose fixed subject is that
+    /// thing (`LayerStack::pop_layers_with_subject`) — the existing
+    /// `pop`, never a second path to the same effect — then, only if
+    /// something actually popped, marks every Scope layer's own captured
+    /// set stale (`LayerStack::mark_scope_layers_stale`). The Layer
+    /// `handle_intent` lands back on picks that up on the render it
+    /// already takes next (§7.1's uncaused re-run: the Cursor reanchors
+    /// by identity, the same machinery a live event already drives, not
+    /// the typing case that resets to the top) — this function does not
+    /// render or search anything itself, only marks what a Layer already
+    /// holds as no longer trustworthy. A deeper Layer gets the same mark
+    /// without being asked to re-query yet, since re-running the whole
+    /// stack here would consult a Provider for Layers nobody has reached.
+    ///
+    /// Core reads only `subject`'s identities here — never the action
+    /// that produced this outcome, and never anything Integrator-specific
+    /// — which is what keeps this ignorant of *why* the subject vanished.
+    fn pop_layers_for_vanished_subject(&mut self, subject: &[Item]) {
+        let gone: BTreeSet<ItemId> = subject.iter().map(|item| item.identity.clone()).collect();
+        if self.interaction.layers.pop_layers_with_subject(&gone) {
+            self.evict_probe_cache();
+            self.interaction.layers.mark_scope_layers_stale();
+        }
     }
 
     /// Resolves an Integrator for `action_id` and carries it out (§4.2):
@@ -445,7 +489,7 @@ impl Core {
     /// way (§11.5) — "no Integrator is bound for this" is a legitimate,
     /// permanent answer for a deployment that never binds one (§4.1), not
     /// a development-time placeholder.
-    fn invoke_via_integrator(&self, action_id: &ActionId, subject: &[Item]) -> Result<(), Unavailable> {
+    fn invoke_via_integrator(&self, action_id: &ActionId, subject: &[Item]) -> Result<Outcome, Unavailable> {
         let Some(request) = self.adapters.iter().find_map(|adapter| adapter.invoke(action_id, subject))
         else {
             return Err(Unavailable::NotApplicable);
@@ -660,11 +704,13 @@ impl Core {
             .find(|action| action.id == default_id)
     }
 
-    /// What the last invocation reported (§11.5) — `None` if nothing has
-    /// been invoked yet, or if the last `Activate` opened an action Layer
-    /// or entered a container instead of invoking anything.
-    pub fn last_unavailable(&self) -> Option<&Unavailable> {
-        self.last_unavailable.as_ref()
+    /// What the last invocation reported (§11's last paragraph, §11.5) —
+    /// `None` if nothing has been invoked yet, or if the last `Activate`
+    /// opened an action Layer or entered a container instead of invoking
+    /// anything. `Ok` is the structural fact an Integrator reported;
+    /// `Err` is one of §11.5's closed reasons.
+    pub fn last_outcome(&self) -> Option<&Result<Outcome, Unavailable>> {
+        self.last_outcome.as_ref()
     }
 
     /// Declares a key this session's Frontend needs for itself (§9.5) —

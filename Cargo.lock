@@ -1121,6 +1121,7 @@ dependencies = [
  "manifold-frontend",
  "manifold-frontend-recording",
  "manifold-integrator",
+ "manifold-integrator-filesystem",
  "manifold-integrator-git",
  "manifold-provider",
  "manifold-provider-files",

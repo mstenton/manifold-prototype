@@ -27,7 +27,7 @@ use manifold_integrator_git::GitIntegrator;
 use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, CardKey, CommittedToken, CommittedTokenKind,
-    ControlId, CoreEffect, Facet, ItemId, Item, PresentationHints, Performer, RegistryError,
+    ControlId, CoreEffect, Facet, ItemId, Item, Outcome, PresentationHints, Performer, RegistryError,
     Unavailable,
 };
 
@@ -584,14 +584,14 @@ fn resolving_a_default_action_core_cannot_perform_reports_unavailability() {
         core_with_both_default_capabilities(vec![directory_item("a"), directory_item("b")]);
     core.render(); // scope cursor already on "a" (§2, §7.1)
 
-    assert_eq!(core.last_unavailable(), None, "nothing has resolved a default yet");
+    assert_eq!(core.last_outcome(), None, "nothing has resolved a default yet");
 
     core.handle_intent(Intent::ToggleSelection); // select a
     core.handle_intent(Intent::CursorDown); // scope cursor -> b
     core.handle_intent(Intent::ToggleSelection); // select b — Subject is now {a, b}
     core.handle_intent(Intent::Activate);
 
-    assert_eq!(core.last_unavailable(), Some(&Unavailable::NotApplicable));
+    assert_eq!(core.last_outcome(), Some(&Err(Unavailable::NotApplicable)));
     assert!(
         matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_none(),
         "an unavailable default must not drill into either directory"
@@ -630,7 +630,7 @@ fn activating_a_file_with_no_default_still_opens_the_action_layer() {
         matches!(core.top_layer().kind(), LayerKind::Action { .. }),
         "a kind with no default must still open the action Layer"
     );
-    assert_eq!(core.last_unavailable(), None, "nothing was resolved, so nothing is unavailable");
+    assert_eq!(core.last_outcome(), None, "nothing was resolved, so nothing is unavailable");
 
     let transcript = frontend.transcript();
     let last = transcript.last().unwrap();
@@ -655,7 +655,7 @@ fn show_actions_on_a_card_with_a_default_opens_the_action_layer_instead_of_runni
         matches!(core.top_layer().kind(), LayerKind::Action { .. }),
         "ShowActions must open the action Layer even though \"a\" has a default"
     );
-    assert_eq!(core.last_unavailable(), None, "the default must not have run at all");
+    assert_eq!(core.last_outcome(), None, "the default must not have run at all");
 
     let transcript = frontend.transcript();
     let last = transcript.last().unwrap();
@@ -1624,9 +1624,13 @@ fn invoking_the_repository_action_against_a_real_repository_reports_no_unavailab
     push_and_invoke_the_only_bid_action(&mut core);
 
     assert_eq!(
-        core.last_unavailable(),
-        None,
+        core.last_outcome(),
+        Some(&Ok(Outcome::Succeeded)),
         "an Integrator bound to serve the request, invoked on a real repository, must not report unavailability"
+    );
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        "a plain success, with no subject gone, must not pop the action Layer"
     );
 }
 
@@ -1694,7 +1698,7 @@ impl manifold_integrator::Integrator for WorktreeOnlyIntegrator {
         Vec::new()
     }
 
-    fn invoke(&self, _request: &manifold_vocab::InvocationRequest) -> Result<(), Unavailable> {
+    fn invoke(&self, _request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
         Err(Unavailable::NotApplicable)
     }
 
@@ -1722,7 +1726,7 @@ fn a_request_no_bound_integrator_serves_reports_unavailability() {
 
     push_and_invoke_the_only_bid_action(&mut core);
 
-    assert_eq!(core.last_unavailable(), Some(&Unavailable::NotApplicable));
+    assert_eq!(core.last_outcome(), Some(&Err(Unavailable::NotApplicable)));
 }
 
 /// A fake Integrator whose worktree answer is read from a shared flag, so
@@ -1738,9 +1742,9 @@ impl manifold_integrator::Integrator for FlakyWorktreeIntegrator {
         vec![manifold_vocab::InvocationRequestKind::RepositoryState]
     }
 
-    fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<(), Unavailable> {
+    fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
         match request {
-            manifold_vocab::InvocationRequest::RepositoryState { .. } => Ok(()),
+            manifold_vocab::InvocationRequest::RepositoryState { .. } => Ok(Outcome::Succeeded),
             manifold_vocab::InvocationRequest::DeleteFile { .. } => Err(Unavailable::NotApplicable),
         }
     }
@@ -1784,8 +1788,8 @@ fn a_premise_that_held_at_the_first_checkpoint_and_fails_at_the_second_reports_t
     core.handle_intent(Intent::Activate); // invokes the bid card; the second checkpoint re-checks
 
     assert_eq!(
-        core.last_unavailable(),
-        Some(&Unavailable::NotApplicable),
+        core.last_outcome(),
+        Some(&Err(Unavailable::NotApplicable)),
         "a premise that no longer holds at invocation must be reported distinctly from a handler failure"
     );
 }
@@ -1804,9 +1808,9 @@ impl manifold_integrator::Integrator for CountingWorktreeIntegrator {
         vec![manifold_vocab::InvocationRequestKind::RepositoryState]
     }
 
-    fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<(), Unavailable> {
+    fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
         match request {
-            manifold_vocab::InvocationRequest::RepositoryState { .. } => Ok(()),
+            manifold_vocab::InvocationRequest::RepositoryState { .. } => Ok(Outcome::Succeeded),
             manifold_vocab::InvocationRequest::DeleteFile { .. } => Err(Unavailable::NotApplicable),
         }
     }
@@ -1902,4 +1906,337 @@ fn a_probe_answer_is_not_reused_past_its_declared_freshness() {
     core.actions_for(std::slice::from_ref(&item));
 
     assert_eq!(*calls.borrow(), 2, "a probe declared with zero freshness must be asked again every time");
+}
+
+// --- Outcomes (§11's last paragraph, §5.13) ------------------------------
+//
+// An Integrator's `invoke` reports a structural fact — success, or
+// success-and-the-subject-is-gone — and Core is the only thing that acts
+// on it: popping whichever Layer's fixed subject just vanished, then
+// re-querying eagerly. These tests drive the real delete pipeline
+// end to end (`FileAdapter` → `FilesystemIntegrator`) against a scratch
+// directory each test builds and tears down itself, never a real home
+// directory.
+
+use manifold_integrator_filesystem::FilesystemIntegrator;
+
+/// A uniquely named directory under the OS temp dir, built and torn down
+/// by the test itself — the same shape `manifold-provider-files`'s own
+/// `TempDir` uses, duplicated here rather than shared across a crate
+/// boundary for one helper.
+struct ScratchDir {
+    path: std::path::PathBuf,
+}
+
+impl ScratchDir {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "manifold-core-outcomes-{label}-{}-{}",
+            std::process::id(),
+            label.len()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Builds a Core wired for a real delete: the files Provider rooted at
+/// `dir`, `FileAdapter` to declare Copy/Delete, and `FilesystemIntegrator`
+/// to actually carry Delete out. The same combination `manifold-raw`'s
+/// own wiring uses, assembled here instead of invented for the test.
+///
+/// `dir` must contain exactly one entry, a subdirectory named `sub`
+/// holding whatever files the test wants to delete — never a file at the
+/// root directly. `FilesProvider::search` (the root listing) reads its
+/// directory once, at construction, and never again (its own doc
+/// comment: "read once, hold what was read"); only `Provider::children`
+/// (a container query, used once a Layer is drilled into `sub`) re-reads
+/// the filesystem on every call. A delete's eager re-query (§7.1, §11's
+/// popping section) therefore only has something real to observe one
+/// level in — at the root it would silently pass against a listing that
+/// was never going to change.
+fn core_for_real_delete(dir: &std::path::Path) -> (Core, RecordingFrontend) {
+    let frontend = RecordingFrontend::new();
+    let provider = manifold_provider_files::FilesProvider::from_dir(dir)
+        .expect("the scratch directory must be readable");
+    let core = Core::new(
+        vec![Box::new(provider)],
+        // `ContainerAdapter` too, alongside `FileAdapter`: entering
+        // "sub" is `Activate` resolving a Directory's default action
+        // (§4.3), and only `ContainerAdapter` claims one — without it,
+        // "sub" would fall back to opening its own action Layer instead
+        // of being drilled into.
+        vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
+        vec![Box::new(FilesystemIntegrator)],
+        Box::new(frontend.clone()),
+    )
+    .expect("the files Provider and both capabilities must construct without conflict");
+    (core, frontend)
+}
+
+/// Drills from the root into `sub` — the one entry `core_for_real_delete`
+/// requires to be there — landing the resulting container-bound Scope
+/// layer's own Cursor on its first real item (§2, §7.1: a freshly
+/// populated Layer already has a Cursor, skipping Back).
+fn drill_into_sub(core: &mut Core) {
+    core.render(); // root lists exactly ["sub"]; cursor already on it
+    core.handle_intent(Intent::Activate); // enters sub via children_of, a real, fresh read
+    assert!(
+        core.top_layer().container().is_some(),
+        "drilling into \"sub\" must produce a container-bound Layer"
+    );
+}
+
+/// Drives the Cursor onto whichever bid card in the action Layer has
+/// `label`, the same "find the card, then activate it" shape
+/// `push_and_invoke_the_only_bid_action` uses for the single-card case —
+/// this one exists because `FileAdapter` bids two cards (Copy and
+/// Delete), and a test needs the second.
+fn move_cursor_to_bid_labelled(core: &mut Core, label: &str) {
+    loop {
+        let LayerKind::Action { actions, cursor, .. } = core.top_layer().kind() else {
+            panic!("expected an Action layer");
+        };
+        let on_target = cursor
+            .current()
+            .and_then(|key| match key {
+                CardKey::Action(id) => actions.iter().find(|action| &action.id == id),
+                _ => None,
+            })
+            .is_some_and(|action| action.label == label);
+        if on_target {
+            return;
+        }
+        core.handle_intent(Intent::CursorDown);
+    }
+}
+
+#[test]
+fn invoking_delete_on_a_file_pops_the_action_layer() {
+    let dir = ScratchDir::new("pops-action-layer");
+    std::fs::create_dir(dir.path.join("sub")).unwrap();
+    std::fs::write(dir.path.join("sub").join("victim.txt"), b"gone soon").unwrap();
+
+    let (mut core, _frontend) = core_for_real_delete(&dir.path);
+    drill_into_sub(&mut core); // cursor already on victim.txt, sub's only item
+
+    core.handle_intent(Intent::Activate); // opens the action Layer: Copy, Delete
+    assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
+
+    move_cursor_to_bid_labelled(&mut core, "Delete");
+    core.handle_intent(Intent::Activate); // invokes delete
+
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_some(),
+        "a subject reported gone must pop the action Layer that was invoked on it, landing back inside \"sub\""
+    );
+    assert!(
+        !dir.path.join("sub").join("victim.txt").exists(),
+        "the file itself must actually be gone"
+    );
+}
+
+#[test]
+fn after_popping_the_parents_listing_no_longer_contains_the_deleted_file_without_any_intent() {
+    let dir = ScratchDir::new("listing-drops-deleted-file");
+    std::fs::create_dir(dir.path.join("sub")).unwrap();
+    std::fs::write(dir.path.join("sub").join("victim.txt"), b"gone soon").unwrap();
+    std::fs::write(dir.path.join("sub").join("keep.txt"), b"stays").unwrap();
+
+    let (mut core, frontend) = core_for_real_delete(&dir.path);
+    drill_into_sub(&mut core);
+
+    // Land on victim.txt specifically, regardless of `read_dir`'s
+    // unspecified listing order.
+    while cursor_card(frontend.transcript().last().unwrap())
+        .map(|card| card.spec.primary != "victim.txt")
+        .unwrap_or(true)
+    {
+        core.handle_intent(Intent::CursorDown);
+    }
+    core.handle_intent(Intent::Activate); // opens the action Layer
+
+    move_cursor_to_bid_labelled(&mut core, "Delete");
+    core.handle_intent(Intent::Activate); // invokes delete; no further Intent is sent
+
+    let transcript = frontend.transcript();
+    let labels: Vec<&str> = transcript
+        .last()
+        .unwrap()
+        .iter()
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    assert_eq!(
+        labels, ["..", "keep.txt"],
+        "sub's listing must already reflect the deletion, with no CursorDown or Insert sent"
+    );
+}
+
+/// A Provider standing in for the files Provider, but over a fixed,
+/// known order of real files (§7.1's reanchoring needs to know exactly
+/// what a re-query returns to prove "nearest survivor" is a real
+/// property, not an artifact of `std::fs::read_dir`'s unspecified
+/// order): built from a list of real paths, and a query answers with
+/// whichever of them still exist on disk, in that fixed order — deleting
+/// one through `FilesystemIntegrator`, exactly as `FileAdapter`'s own
+/// delete action does, is therefore visible on the very next query,
+/// without this Provider watching the filesystem itself.
+struct OrderedRealFilesProvider {
+    items: Vec<Item>,
+}
+
+impl Provider for OrderedRealFilesProvider {
+    fn search(&self, _query: &str) -> SearchResult {
+        SearchResult {
+            items: self
+                .items
+                .iter()
+                .filter(|item| match item.attributes.get(&AttributeName::new("path")) {
+                    Some(Attribute::Path(path)) => path.exists(),
+                    _ => false,
+                })
+                .cloned()
+                .collect(),
+            reason: None,
+        }
+    }
+}
+
+#[test]
+fn the_cursor_after_the_eager_requery_lands_on_the_nearest_survivor_by_prior_position() {
+    let dir = ScratchDir::new("nearest-survivor");
+    for name in ["a", "b", "c", "d", "e"] {
+        std::fs::write(dir.path.join(format!("{name}.txt")), b"x").unwrap();
+    }
+    let items: Vec<Item> = ["a", "b", "c", "d", "e"]
+        .iter()
+        .map(|name| item_with_path_attribute(name, &dir.path.join(format!("{name}.txt"))))
+        .collect();
+
+    let frontend = RecordingFrontend::new();
+    let mut core = Core::new(
+        vec![Box::new(OrderedRealFilesProvider { items })],
+        vec![Box::new(FileAdapter)],
+        vec![Box::new(FilesystemIntegrator)],
+        Box::new(frontend.clone()),
+    )
+    .expect("the fixed-order Provider and the file capability must construct without conflict");
+
+    core.render(); // [a, b, c, d, e]; cursor -> a
+    core.handle_intent(Intent::CursorDown); // -> b
+    core.handle_intent(Intent::CursorDown); // -> c
+
+    core.handle_intent(Intent::Activate); // opens the action Layer for "c"
+    move_cursor_to_bid_labelled(&mut core, "Delete");
+    core.handle_intent(Intent::Activate); // deletes c.txt; pops; eager re-query -> [a, b, d, e]
+
+    assert!(matches!(core.top_layer().kind(), LayerKind::Scope { .. }));
+    let transcript = frontend.transcript();
+    let cursor = cursor_card(transcript.last().unwrap()).unwrap();
+    assert_eq!(
+        cursor.spec.primary, "b",
+        "the cursor must land on \"b\", the nearest survivor to \"c\"'s prior position — not reset to the top"
+    );
+}
+
+#[test]
+fn an_action_that_succeeds_without_its_subject_vanishing_does_not_pop_its_layer() {
+    let path = this_crates_repository_path();
+    let (mut core, _frontend) = core_with_repository_capability(
+        vec![item_with_path_attribute("a", &path)],
+        vec![Box::new(GitIntegrator)],
+    );
+    core.render();
+
+    push_and_invoke_the_only_bid_action(&mut core);
+
+    assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        "success with no subject gone must leave the action Layer exactly where it was"
+    );
+}
+
+#[test]
+fn a_failed_invocation_pops_nothing_and_the_listing_is_unchanged() {
+    let dir = ScratchDir::new("failed-invocation");
+    std::fs::create_dir(dir.path.join("sub")).unwrap();
+    std::fs::write(dir.path.join("sub").join("ghost.txt"), b"boo").unwrap();
+
+    let (mut core, frontend) = core_for_real_delete(&dir.path);
+    drill_into_sub(&mut core); // cursor already on ghost.txt, sub's only item
+
+    core.handle_intent(Intent::Activate); // opens the action Layer
+    move_cursor_to_bid_labelled(&mut core, "Delete");
+
+    // The file vanishes out from under the action, between offer and
+    // invocation — the same race `FilesystemIntegrator`'s own
+    // `NotFound` branch exists for, forced here instead of waited for.
+    std::fs::remove_file(dir.path.join("sub").join("ghost.txt")).unwrap();
+
+    let before = frontend.transcript().last().unwrap().clone();
+    core.handle_intent(Intent::Activate); // invokes delete; the file is already gone
+
+    assert_eq!(
+        core.last_outcome(),
+        Some(&Err(Unavailable::NotApplicable)),
+        "a delete that finds nothing left to delete must report unavailability, not success"
+    );
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        "a failed invocation must not pop the action Layer"
+    );
+    let after = frontend.transcript().last().unwrap().clone();
+    fn labels(cards: &[PresentedCard]) -> Vec<&str> {
+        cards.iter().map(|c| c.spec.primary.as_str()).collect()
+    }
+    assert_eq!(labels(&before), labels(&after), "a failed invocation must not change what is rendered");
+}
+
+#[test]
+fn core_holds_the_last_outcome_distinguishably_for_success_and_for_failure() {
+    let dir = ScratchDir::new("last-outcome-distinct");
+    std::fs::create_dir(dir.path.join("sub")).unwrap();
+    std::fs::write(dir.path.join("sub").join("victim.txt"), b"gone soon").unwrap();
+
+    let (mut core, _frontend) = core_for_real_delete(&dir.path);
+    core.render();
+    assert_eq!(core.last_outcome(), None, "nothing has been invoked yet");
+
+    drill_into_sub(&mut core); // cursor already on victim.txt, sub's only item
+    core.handle_intent(Intent::Activate); // opens the action Layer
+    move_cursor_to_bid_labelled(&mut core, "Delete");
+    core.handle_intent(Intent::Activate); // invokes delete; succeeds and the subject is gone
+
+    assert_eq!(
+        core.last_outcome(),
+        Some(&Ok(Outcome::SubjectGone)),
+        "a successful delete must be held as a typed success, distinguishable from a reason"
+    );
+
+    // Deleting the same, now-vanished file a second time — reached
+    // through the very listing that has already dropped it, by opening
+    // an action Layer on a stale row a real Frontend could never
+    // present — is this test's only way to force a second, failing
+    // invocation without inventing a second file; it exists purely to
+    // exercise `invoke_action`'s failing arm again.
+    let path = this_crates_repository_path();
+    let (mut core, _frontend) = core_with_repository_capability(
+        vec![item_with_path_attribute("a", &path)],
+        vec![Box::new(WorktreeOnlyIntegrator)],
+    );
+    core.render();
+    push_and_invoke_the_only_bid_action(&mut core);
+
+    assert_eq!(
+        core.last_outcome(),
+        Some(&Err(Unavailable::NotApplicable)),
+        "a failed invocation must be held as a typed reason, distinguishable from success"
+    );
 }

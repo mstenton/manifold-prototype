@@ -6,12 +6,24 @@
 
 use std::time::Duration;
 
-use manifold_vocab::{InvocationRequest, InvocationRequestKind, PremiseRequest, PremiseRequestKind, Unavailable};
+use manifold_vocab::{
+    InvocationRequest, InvocationRequestKind, Outcome, PremiseRequest, PremiseRequestKind, Unavailable,
+};
 
 /// Carries out an invocation request Core has already resolved to this
 /// Integrator (§4.2). An Integrator never sees a request it does not
 /// serve — Core matches on `serves()` before ever calling `invoke` — so
 /// this trait itself never has to decline a request it is handed.
+///
+/// **An Integrator cannot reach the Layer stack, the Cursor, or any
+/// other Core state.** Not by convention — by construction: no method
+/// here takes a `Core` or a Layer stack as a parameter, and this crate
+/// does not depend on `manifold-core` at all (see its own `Cargo.toml`),
+/// so no implementation, in any crate, could name that type even if it
+/// wanted to. An Integrator's only channel back to Core is its return
+/// value — `Result<Outcome, Unavailable>` — which is why `Outcome`
+/// exists: reporting a structural fact through a typed return is the
+/// entire mechanism (§11's last paragraph).
 pub trait Integrator {
     /// Which request kinds this Integrator serves (§4.2) — a static
     /// declaration, the same footing as `Adapter::registrations` and
@@ -23,12 +35,15 @@ pub trait Integrator {
     fn serves(&self) -> Vec<InvocationRequestKind>;
 
     /// Carries out `request` (§11: invoked is "fire and forget" from the
-    /// caller's side). `Ok(())` on success, including a request that
-    /// legitimately finds nothing (§11.5: "empty is not unavailability" —
-    /// a path outside any repository is this, not an error). `Err` is one
-    /// of §11.5's closed reasons: a condition a person encounters, never
-    /// a development state.
-    fn invoke(&self, request: &InvocationRequest) -> Result<(), Unavailable>;
+    /// caller's side, in duration — not in what happened, which this
+    /// return value still reports). `Ok(Outcome)` on success, including a
+    /// request that legitimately finds nothing (§11.5: "empty is not
+    /// unavailability" — a path outside any repository is this, not an
+    /// error) — `Outcome` is the structural fact Core acts on (§11's last
+    /// paragraph), not merely "it worked". `Err` is one of §11.5's closed
+    /// reasons: a condition a person encounters, never a development
+    /// state.
+    fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable>;
 
     /// Which premise kinds this Integrator can answer (§6.1, §6.2) — the
     /// same declaration shape as `serves`, asked one step earlier in the

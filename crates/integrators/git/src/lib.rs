@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use manifold_integrator::Integrator;
 use manifold_vocab::{
-    InvocationRequest, InvocationRequestKind, PremiseRequest, PremiseRequestKind, Unavailable,
+    InvocationRequest, InvocationRequestKind, Outcome, PremiseRequest, PremiseRequestKind, Unavailable,
 };
 
 pub struct GitIntegrator;
@@ -40,9 +40,16 @@ impl Integrator for GitIntegrator {
         vec![InvocationRequestKind::RepositoryState]
     }
 
-    fn invoke(&self, request: &InvocationRequest) -> Result<(), Unavailable> {
+    fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
         match request {
-            InvocationRequest::RepositoryState { path } => repository_state(path).map(|_state| ()),
+            // Reading a repository's state changes nothing about the
+            // subject it was read from (§11's last paragraph) — its
+            // outcome is the plain "it worked" case, never
+            // `SubjectGone`, which belongs to an action like delete that
+            // makes its subject stop existing.
+            InvocationRequest::RepositoryState { path } => {
+                repository_state(path).map(|_state| Outcome::Succeeded)
+            }
             // Core matches `serves()` before ever calling `invoke`
             // (`manifold-integrator`'s own doc comment) — this
             // Integrator declares only `RepositoryState`, so no other
@@ -188,7 +195,7 @@ mod tests {
 
         let result = GitIntegrator.invoke(&InvocationRequest::RepositoryState { path: dir.clone() });
 
-        assert_eq!(result, Ok(()));
+        assert_eq!(result, Ok(Outcome::Succeeded));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -17,7 +17,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use manifold_integrator::Integrator;
-use manifold_vocab::{InvocationRequest, InvocationRequestKind, Unavailable};
+use manifold_vocab::{InvocationRequest, InvocationRequestKind, Outcome, Unavailable};
 
 pub struct FilesystemIntegrator;
 
@@ -26,7 +26,7 @@ impl Integrator for FilesystemIntegrator {
         vec![InvocationRequestKind::DeleteFile]
     }
 
-    fn invoke(&self, request: &InvocationRequest) -> Result<(), Unavailable> {
+    fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
         match request {
             InvocationRequest::DeleteFile { path } => delete_file(path),
             // Core matches `serves()` before ever calling `invoke`
@@ -68,7 +68,14 @@ impl Integrator for FilesystemIntegrator {
 /// `Unavailable::Failed`. Never `NotInstalled` or `NotRunning` — those
 /// describe an external program's absence, and the filesystem is never
 /// absent in that sense (§5.1).
-fn delete_file(path: &Path) -> Result<(), Unavailable> {
+///
+/// On success, reports `Outcome::SubjectGone` (§11's last paragraph,
+/// §5.13) — not `Outcome::Succeeded`: the whole point of a delete is that
+/// `path` no longer names anything, and this is the one place that fact
+/// is known first-hand, from the same `remove_file` call that just made
+/// it true. Core reads this to pop whichever Layer's fixed subject was
+/// this path; this function has no notion of a Layer to pop one itself.
+fn delete_file(path: &Path) -> Result<Outcome, Unavailable> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(err) if err.kind() == ErrorKind::NotFound => return Err(Unavailable::NotApplicable),
@@ -80,7 +87,7 @@ fn delete_file(path: &Path) -> Result<(), Unavailable> {
     }
 
     match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(Outcome::SubjectGone),
         Err(err) if err.kind() == ErrorKind::NotFound => Err(Unavailable::NotApplicable),
         Err(_) => Err(Unavailable::Failed),
     }
@@ -109,7 +116,7 @@ mod tests {
 
         let result = delete_file(&file);
 
-        assert_eq!(result, Ok(()));
+        assert_eq!(result, Ok(Outcome::SubjectGone));
         assert!(!file.exists());
 
         let _ = fs::remove_dir_all(&dir);
@@ -175,7 +182,7 @@ mod tests {
 
         let result = FilesystemIntegrator.invoke(&InvocationRequest::DeleteFile { path: file.clone() });
 
-        assert_eq!(result, Ok(()));
+        assert_eq!(result, Ok(Outcome::SubjectGone));
         assert!(!file.exists());
 
         let _ = fs::remove_dir_all(&dir);

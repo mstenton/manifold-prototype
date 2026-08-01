@@ -23,6 +23,8 @@
 //! shape; what still varies by kind, per §9.1, is only the *source* —
 //! a Scope layer queries Providers, an Action layer holds bids.
 
+use std::collections::BTreeSet;
+
 use manifold_vocab::{Action, CardKey, CommittedToken, Item, ItemId};
 
 use crate::interaction::{Cursor, Entry, Selection, subject};
@@ -197,6 +199,19 @@ impl Layer {
         match &self.kind {
             LayerKind::Scope { searched_for, .. } => searched_for.as_deref() != Some(buffer),
             _ => false,
+        }
+    }
+
+    /// Forces the next `needs_search` check to answer `true`, without the
+    /// Entry buffer having changed (§7's "the query changed" row, met
+    /// here by a different cause than a keystroke: §11's outcome
+    /// mechanism reporting a subject gone). A no-op on every kind but
+    /// Scope, the only kind that ever searches — this exists so
+    /// `LayerStack::mark_scope_layers_stale` can call it uniformly across
+    /// the whole stack without matching on kind itself.
+    pub(crate) fn mark_stale(&mut self) {
+        if let LayerKind::Scope { searched_for, .. } = &mut self.kind {
+            *searched_for = None;
         }
     }
 
@@ -452,6 +467,50 @@ impl LayerStack {
         }
         self.stack.pop();
         PopOutcome::Popped
+    }
+
+    /// Pops every Layer atop the stack whose fixed subject (§4.4, §5.13)
+    /// is entirely contained in `gone` (§11's last paragraph: an
+    /// Integrator reported a subject vanished, and this is the one place
+    /// Core acts on that). Only an Action layer ever has a fixed subject
+    /// to compare against — `LayerKind::Action`'s own doc comment — so
+    /// every other kind is left alone and this stops there. Loops rather
+    /// than popping once: nothing built yet stacks two Action layers, but
+    /// nothing here assumes that either. Uses the ordinary `pop` this
+    /// type already exposes (§9.1) — not a second path to the same
+    /// effect. Returns whether anything was popped, so a caller knows
+    /// whether the eager re-query in `mark_scope_layers_stale` is even
+    /// warranted.
+    pub(crate) fn pop_layers_with_subject(&mut self, gone: &BTreeSet<ItemId>) -> bool {
+        let mut popped_any = false;
+        loop {
+            let should_pop = match self.top().kind() {
+                LayerKind::Action { subject, .. } => {
+                    !subject.is_empty() && subject.iter().all(|id| gone.contains(id))
+                }
+                _ => false,
+            };
+            if !should_pop {
+                break;
+            }
+            self.pop();
+            popped_any = true;
+        }
+        popped_any
+    }
+
+    /// Clears every Scope layer's captured result set as stale (§7.1,
+    /// §11's popping section): the Layer just landed on gets the
+    /// re-query this makes possible on the very next render — already
+    /// scheduled by whoever calls this, so "immediately" costs nothing
+    /// extra here — and every deeper Layer gets the same flag without
+    /// being asked to re-query yet, since nothing is looking at it.
+    /// Re-running the whole stack here would consult a Provider for
+    /// Layers nobody has reached (§7.1's own reasoning against that).
+    pub(crate) fn mark_scope_layers_stale(&mut self) {
+        for layer in &mut self.stack {
+            layer.mark_stale();
+        }
     }
 
     pub fn move_down(&mut self) {
