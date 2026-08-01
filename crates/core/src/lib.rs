@@ -143,21 +143,25 @@ impl Core {
     /// neither when a search happens nor what it searches over. Skipped
     /// on exit: nothing is left to show.
     ///
-    /// `Activate`, `Back`, `CursorDown` and `CursorUp` are special-cased
-    /// here rather than inside `Interaction::handle`, because each needs
-    /// something that type does not have: `Activate` needs the Adapters,
-    /// to bid actions for a pushed action Layer (§4.3), and now also
-    /// needs to read a Control's own declaration when the Cursor is on
-    /// one (§3.3, §4.2); `Back` needs to report exit-at-root to its
-    /// caller (§9.1) rather than silently doing nothing; `CursorDown` and
-    /// `CursorUp` need the Controls Core authors (§4.2, §9.1) prepended
-    /// ahead of the Layer's own cards before the Cursor moves, and only
-    /// Core can ask a Provider whether it owns the destination Back would
-    /// return to. Every other `Intent` is unaffected by any of this, so
-    /// it still goes straight through to `Interaction::handle`.
+    /// `Activate`, `ShowActions`, `Back`, `CursorDown` and `CursorUp` are
+    /// special-cased here rather than inside `Interaction::handle`,
+    /// because each needs something that type does not have: `Activate`
+    /// needs the Adapters, to bid actions for a pushed action Layer
+    /// (§4.3), and now also needs to read a Control's own declaration
+    /// when the Cursor is on one (§3.3, §4.2); `ShowActions` needs the
+    /// same bidding, to push the same kind of action Layer directly
+    /// (§4.4, §9.1, §11.2) rather than only as `Activate`'s fallback;
+    /// `Back` needs to report exit-at-root to its caller (§9.1) rather
+    /// than silently doing nothing; `CursorDown` and `CursorUp` need the
+    /// Controls Core authors (§4.2, §9.1) prepended ahead of the Layer's
+    /// own cards before the Cursor moves, and only Core can ask a
+    /// Provider whether it owns the destination Back would return to.
+    /// Every other `Intent` is unaffected by any of this, so it still
+    /// goes straight through to `Interaction::handle`.
     pub fn handle_intent(&mut self, intent: Intent) -> IntentOutcome {
         let outcome = match intent {
             Intent::Activate => self.activate(),
+            Intent::ShowActions => self.show_actions(),
             Intent::Back => match self.interaction.layers.pop() {
                 PopOutcome::Popped => IntentOutcome::Continue,
                 PopOutcome::ExitedAtRoot => IntentOutcome::Exited,
@@ -220,30 +224,9 @@ impl Core {
             return self.activate_control();
         }
 
-        let subject_ids: Vec<ItemId> = self
-            .interaction
-            .layers
-            .top()
-            .item_subject()
-            .into_iter()
-            .cloned()
-            .collect();
-        if subject_ids.is_empty() {
+        let Some((subject_ids, subject_items)) = self.item_subject_on_top() else {
             return IntentOutcome::Continue;
-        }
-
-        let subject_items: Vec<Item> = self
-            .interaction
-            .layers
-            .top()
-            .items()
-            .iter()
-            .filter(|item| subject_ids.contains(&item.identity))
-            .cloned()
-            .collect();
-        if subject_items.is_empty() {
-            return IntentOutcome::Continue;
-        }
+        };
 
         if let Some(action) = self.default_action_for(&subject_items) {
             // Core reads `performer`, never `action.id` (§4.3, §11.1): an
@@ -276,9 +259,78 @@ impl Core {
             return IntentOutcome::Continue;
         }
 
-        let actions = self.actions_for(&subject_items);
-        self.interaction.layers.push_action(subject_ids, actions);
+        self.push_action_layer_for(subject_ids, &subject_items);
         IntentOutcome::Continue
+    }
+
+    /// Shows the actions available on the current Subject (§4.4, §9.1,
+    /// §11.2), bound to the intent of the same name: pushes the same kind
+    /// of action Layer `activate_in_scope` falls back to when a Subject's
+    /// kind supplies no default — same bidding (`push_action_layer_for`),
+    /// same subject rules (`item_subject_on_top`), same Layer — reached
+    /// directly rather than only as a consequence of that fallback. Only
+    /// meaningful on a Scope layer, the one place §4.4's Subject is read
+    /// from; a no-op on any other Layer kind, and a no-op when the Cursor
+    /// is on a Control (§3.3, §4.2), which has no actions of its own to
+    /// show.
+    fn show_actions(&mut self) -> IntentOutcome {
+        if !matches!(self.interaction.layers.top().kind(), LayerKind::Scope { .. }) {
+            return IntentOutcome::Continue;
+        }
+        if matches!(self.interaction.layers.top().cursor().current(), Some(CardKey::Control(_))) {
+            return IntentOutcome::Continue;
+        }
+
+        let Some((subject_ids, subject_items)) = self.item_subject_on_top() else {
+            return IntentOutcome::Continue;
+        };
+
+        self.push_action_layer_for(subject_ids, &subject_items);
+        IntentOutcome::Continue
+    }
+
+    /// Reads the Subject off the top Layer (§2, §4.4): its `ItemId`s and
+    /// the `Item`s they name, both from that same Layer's own result set
+    /// (§9.1) — never re-searched. `None` when there is nothing to be a
+    /// Subject of, which `activate_in_scope` and `show_actions` both treat
+    /// as "nothing to do" rather than an error.
+    fn item_subject_on_top(&self) -> Option<(Vec<ItemId>, Vec<Item>)> {
+        let subject_ids: Vec<ItemId> = self
+            .interaction
+            .layers
+            .top()
+            .item_subject()
+            .into_iter()
+            .cloned()
+            .collect();
+        if subject_ids.is_empty() {
+            return None;
+        }
+
+        let subject_items: Vec<Item> = self
+            .interaction
+            .layers
+            .top()
+            .items()
+            .iter()
+            .filter(|item| subject_ids.contains(&item.identity))
+            .cloned()
+            .collect();
+        if subject_items.is_empty() {
+            return None;
+        }
+
+        Some((subject_ids, subject_items))
+    }
+
+    /// Pushes an action Layer for `subject_items` (§4.3, §9.1): the one
+    /// place bids are collected and the Layer pushed, shared by
+    /// `activate_in_scope`'s §4.4 fallback and `show_actions` so opening
+    /// an action Layer has exactly one implementation regardless of which
+    /// intent reached it.
+    fn push_action_layer_for(&mut self, subject_ids: Vec<ItemId>, subject_items: &[Item]) {
+        let actions = self.actions_for(subject_items);
+        self.interaction.layers.push_action(subject_ids, actions);
     }
 
     /// The Action-layer half of `activate` (§4.2, §11): invokes whichever

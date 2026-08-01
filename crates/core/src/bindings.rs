@@ -96,12 +96,19 @@ impl Key {
 /// plain Space is already Entry text input, and Ctrl+Space is what
 /// `frontends/raw` used before this table existed, so the key the user
 /// already has does not change.
+///
+/// Ctrl+Enter is `ShowActions` (§4.4, §9.1, §11.2), for the same reason:
+/// §4.4's action-Layer fallback only fires when a Subject's kind has no
+/// default, which makes every other action on a Subject that *does* have
+/// one unreachable by key. This key choice is provisional — recorded here
+/// because the binding table is where it lives, not promoted into §1.1
+/// yet.
 fn fixed_binding(key: &Key) -> Option<Intent> {
     if key.modifiers.control {
-        return if key.code == KeyCode::Char(' ') {
-            Some(Intent::ToggleSelection)
-        } else {
-            None
+        return match key.code {
+            KeyCode::Char(' ') => Some(Intent::ToggleSelection),
+            KeyCode::Named(NamedKey::Enter) => Some(Intent::ShowActions),
+            _ => None,
         };
     }
 

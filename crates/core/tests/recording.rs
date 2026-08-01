@@ -639,6 +639,92 @@ fn activating_a_file_with_no_default_still_opens_the_action_layer() {
     assert_eq!(labels, ["Copy", "Delete"]);
 }
 
+/// §4.4, §9.1, §11.2: `ShowActions` on a card whose kind *does* supply a
+/// default opens the action Layer instead of running that default — the
+/// only way to reach a Directory's other actions (`Copy`, `Delete`),
+/// since `Activate` always resolves `open` for it (§4.3).
+#[test]
+fn show_actions_on_a_card_with_a_default_opens_the_action_layer_instead_of_running_it() {
+    let (mut core, frontend) = core_with_both_default_capabilities(vec![directory_item("a")]);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::ShowActions);
+
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        "ShowActions must open the action Layer even though \"a\" has a default"
+    );
+    assert_eq!(core.last_unavailable(), None, "the default must not have run at all");
+
+    let transcript = frontend.transcript();
+    let last = transcript.last().unwrap();
+    let mut labels: Vec<&str> = last.iter().map(|card| card.spec.primary.as_str()).collect();
+    labels.sort();
+    assert_eq!(labels, ["Copy", "Delete", "Open"], "every action bid on \"a\" must be offered, default included");
+}
+
+/// §4.4: on a card with no default, `ShowActions` reaches the same place
+/// the §4.4 fallback already does — same bid cards, not a second
+/// implementation of opening an action Layer.
+#[test]
+fn show_actions_on_a_card_without_a_default_opens_the_same_layer_the_fallback_would() {
+    let (mut core, frontend) = core_with_both_default_capabilities(vec![file_item("a")]);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::ShowActions);
+
+    assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
+
+    let transcript = frontend.transcript();
+    let last = transcript.last().unwrap();
+    let mut labels: Vec<&str> = last.iter().map(|card| card.spec.primary.as_str()).collect();
+    labels.sort();
+    assert_eq!(labels, ["Copy", "Delete"], "the same bid cards `Activate`'s fallback would have produced");
+}
+
+/// §4.4, §5.13: whichever path opens the action Layer — `Activate`'s
+/// fallback, or `ShowActions` directly — its Subject is fixed to the same
+/// card the Cursor was on.
+#[test]
+fn the_action_layers_subject_is_the_same_whichever_path_opened_it() {
+    let (mut core_via_fallback, _) = core_with_both_default_capabilities(vec![file_item("a")]);
+    core_via_fallback.render();
+    core_via_fallback.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core_via_fallback.handle_intent(Intent::Activate); // no default: falls back
+
+    let (mut core_via_show_actions, _) = core_with_both_default_capabilities(vec![file_item("a")]);
+    core_via_show_actions.render();
+    core_via_show_actions.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core_via_show_actions.handle_intent(Intent::ShowActions);
+
+    let LayerKind::Action { subject: fallback_subject, .. } = core_via_fallback.top_layer().kind() else {
+        panic!("expected an action Layer");
+    };
+    let LayerKind::Action { subject: show_actions_subject, .. } = core_via_show_actions.top_layer().kind() else {
+        panic!("expected an action Layer");
+    };
+    assert_eq!(fallback_subject, show_actions_subject);
+}
+
+/// §4.3: `Activate` still runs a Directory's default and does not open the
+/// action Layer — `ShowActions` existing alongside it must not change
+/// this.
+#[test]
+fn activate_still_runs_the_default_where_one_exists() {
+    let (mut core, _frontend) = core_with_both_default_capabilities(vec![directory_item("a")]);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::Activate);
+
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_some(),
+        "Activate must still drill into the directory via its default"
+    );
+}
+
 /// §3.2, §4.3: two Adapters claiming different default actions for the
 /// same kind is the same shape of disagreement a conflicting facet
 /// registration already fails on — checked at load, naming the kind and

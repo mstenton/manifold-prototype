@@ -30,6 +30,14 @@ pub enum Intent {
     CursorDown,
     CursorUp,
     Activate,
+    /// Shows the actions available on the current Subject (§4.4, §9.1,
+    /// §11.2) — the same action Layer `Activate` falls back to when a
+    /// Subject's kind supplies no default, reached directly rather than
+    /// only as a consequence of that fallback. On a Subject whose kind
+    /// *does* supply a default, this is the only way to reach its other
+    /// actions at all: `Activate` runs the default instead (§4.3), which
+    /// is unchanged.
+    ShowActions,
     Back,
     ToggleSelection,
     Complete,
@@ -381,11 +389,11 @@ impl Interaction {
     /// by the caller. `Activate`, `Back` and `Complete` are accepted and
     /// currently do nothing here:
     ///
-    /// - `Activate` and `Back` are handled by `Core::handle_intent`
-    ///   itself, one level up, because both need more than this type
-    ///   holds: `Activate` needs the Adapters to bid actions, and `Back`
-    ///   needs to report exit-at-root to its caller rather than return
-    ///   nothing.
+    /// - `Activate`, `ShowActions` and `Back` are handled by
+    ///   `Core::handle_intent` itself, one level up, because each needs
+    ///   more than this type holds: `Activate` needs the Adapters to bid
+    ///   actions, `ShowActions` needs the same, and `Back` needs to
+    ///   report exit-at-root to its caller rather than return nothing.
     /// - `Complete` will drive §12 once completion sources exist.
     ///
     /// Typing (`Insert`, `DeleteBackward`) changes the top Layer's own
@@ -405,7 +413,7 @@ impl Interaction {
             Intent::DeleteBackward => self.layers.top_mut().tail_mut().delete_backward(),
             Intent::TextCursorLeft => self.layers.top_mut().tail_mut().move_left(),
             Intent::TextCursorRight => self.layers.top_mut().tail_mut().move_right(),
-            Intent::Activate | Intent::Back | Intent::Complete => {}
+            Intent::Activate | Intent::ShowActions | Intent::Back | Intent::Complete => {}
         }
     }
 }
@@ -613,10 +621,11 @@ mod tests {
         interaction.handle(Intent::Insert('x'));
         assert_eq!(interaction.layers.top().tail().buffer(), "x");
 
-        // Accepted here, currently inert — both are handled one level up,
+        // Accepted here, currently inert — all are handled one level up,
         // by `Core::handle_intent` (see `Interaction::handle`'s doc
         // comment).
         interaction.handle(Intent::Activate);
+        interaction.handle(Intent::ShowActions);
         interaction.handle(Intent::Back);
         interaction.handle(Intent::Complete);
     }
