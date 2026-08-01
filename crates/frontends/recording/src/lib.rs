@@ -43,7 +43,7 @@ impl RecordingFrontend {
 }
 
 impl Frontend for RecordingFrontend {
-    fn present(&self, cards: &[PresentedCard]) {
+    fn present(&self, _entry: &str, cards: &[PresentedCard]) {
         self.transcript.borrow_mut().push(cards.to_vec());
     }
 }
@@ -65,8 +65,8 @@ mod tests {
             selected: false,
         };
 
-        frontend.present(&[card("a", true)]);
-        frontend.present(&[card("a", false), card("b", true)]);
+        frontend.present("", &[card("a", true)]);
+        frontend.present("", &[card("a", false), card("b", true)]);
 
         let transcript = frontend.transcript();
         assert_eq!(transcript.len(), 2);

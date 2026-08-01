@@ -5,6 +5,16 @@
 //! a Frontend was *told*, which is the thing §4 actually promises — the
 //! `interaction` module's own tests already cover the state machine in
 //! isolation.
+//!
+//! `Core::handle_intent` now runs the whole query lifecycle itself (§7,
+//! §9.1) and hands the Frontend a render, so every test here calls
+//! `core.render()` once up front — the first frame, the same call a real
+//! Frontend makes before its event loop starts reading input — and then
+//! drives everything else through `handle_intent` alone.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use manifold_adapter_file::FileAdapter;
 use manifold_core::{Core, Intent, IntentOutcome, LayerKind};
@@ -30,6 +40,27 @@ impl Provider for FixedProvider {
                 .filter(|item| item.presentation_hints.primary.contains(query))
                 .cloned()
                 .collect(),
+            reason: None,
+        }
+    }
+}
+
+/// A Provider whose result set for each query text is scripted exactly,
+/// including order — used where a test needs to control not just which
+/// items match but the position they come back in (§7.1's reanchoring
+/// only shows something real when a position actually changes). Counts
+/// its own calls behind a shared handle, so a test can assert a Layer's
+/// stored result set was reused rather than re-fetched.
+struct ScriptedProvider {
+    responses: HashMap<String, Vec<Item>>,
+    calls: Rc<RefCell<usize>>,
+}
+
+impl Provider for ScriptedProvider {
+    fn search(&self, query: &str) -> SearchResult {
+        *self.calls.borrow_mut() += 1;
+        SearchResult {
+            items: self.responses.get(query).cloned().unwrap_or_default(),
             reason: None,
         }
     }
@@ -107,33 +138,29 @@ fn cursor_card<'a>(cards: &'a [PresentedCard]) -> Option<&'a PresentedCard> {
 #[test]
 fn down_down_up_leaves_the_cursor_on_the_expected_item_and_the_transcript_shows_each_move() {
     let (mut core, frontend) = core_with_items(&["a", "b", "c"]);
-    let all = items(&["a", "b", "c"]);
+    core.render(); // the first frame, before anything has moved
 
-    core.handle_intent(Intent::CursorDown, &all);
-    core.query("");
-    core.handle_intent(Intent::CursorDown, &all);
-    core.query("");
-    core.handle_intent(Intent::CursorUp, &all);
-    core.query("");
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::CursorUp);
 
     let transcript = frontend.transcript();
-    assert_eq!(transcript.len(), 3);
+    assert_eq!(transcript.len(), 4, "the initial frame plus one render per intent");
 
     let primary_at = |index: usize| cursor_card(&transcript[index]).unwrap().spec.primary.clone();
-    assert_eq!(primary_at(0), "a");
-    assert_eq!(primary_at(1), "b");
-    // Up from "b" returns to "a" — visible as a third, distinct render.
-    assert_eq!(primary_at(2), "a");
+    assert_eq!(primary_at(1), "a");
+    assert_eq!(primary_at(2), "b");
+    // Up from "b" returns to "a" — visible as a fourth, distinct render.
+    assert_eq!(primary_at(3), "a");
 }
 
 #[test]
 fn the_cursor_stops_at_the_ends_rather_than_wrapping() {
     let (mut core, frontend) = core_with_items(&["a", "b", "c"]);
-    let all = items(&["a", "b", "c"]);
+    core.render();
 
     for _ in 0..5 {
-        core.handle_intent(Intent::CursorDown, &all);
-        core.query("");
+        core.handle_intent(Intent::CursorDown);
     }
 
     let transcript = frontend.transcript();
@@ -141,8 +168,7 @@ fn the_cursor_stops_at_the_ends_rather_than_wrapping() {
     assert_eq!(last.spec.primary, "c", "extra CursorDown past the end must not wrap");
 
     for _ in 0..5 {
-        core.handle_intent(Intent::CursorUp, &all);
-        core.query("");
+        core.handle_intent(Intent::CursorUp);
     }
 
     let transcript = frontend.transcript();
@@ -153,13 +179,12 @@ fn the_cursor_stops_at_the_ends_rather_than_wrapping() {
 #[test]
 fn toggling_selection_on_two_items_shows_both_as_selected_in_the_transcript() {
     let (mut core, frontend) = core_with_items(&["a", "b", "c"]);
-    let all = items(&["a", "b", "c"]);
+    core.render();
 
-    core.handle_intent(Intent::CursorDown, &all); // cursor -> a
-    core.handle_intent(Intent::ToggleSelection, &all); // select a
-    core.handle_intent(Intent::CursorDown, &all); // cursor -> b
-    core.handle_intent(Intent::ToggleSelection, &all); // select b
-    core.query("");
+    core.handle_intent(Intent::CursorDown); // cursor -> a
+    core.handle_intent(Intent::ToggleSelection); // select a
+    core.handle_intent(Intent::CursorDown); // cursor -> b
+    core.handle_intent(Intent::ToggleSelection); // select b
 
     let transcript = frontend.transcript();
     let last = transcript.last().unwrap();
@@ -175,12 +200,11 @@ fn toggling_selection_on_two_items_shows_both_as_selected_in_the_transcript() {
 #[test]
 fn the_cursor_remains_distinct_from_the_selection_once_something_is_selected() {
     let (mut core, frontend) = core_with_items(&["a", "b", "c"]);
-    let all = items(&["a", "b", "c"]);
+    core.render();
 
-    core.handle_intent(Intent::CursorDown, &all); // cursor -> a
-    core.handle_intent(Intent::ToggleSelection, &all); // select a
-    core.handle_intent(Intent::CursorDown, &all); // cursor -> b (a stays selected)
-    core.query("");
+    core.handle_intent(Intent::CursorDown); // cursor -> a
+    core.handle_intent(Intent::ToggleSelection); // select a
+    core.handle_intent(Intent::CursorDown); // cursor -> b (a stays selected)
 
     let transcript = frontend.transcript();
     let last = transcript.last().unwrap();
@@ -196,12 +220,8 @@ fn the_cursor_remains_distinct_from_the_selection_once_something_is_selected() {
 fn typing_a_character_is_visible_in_what_the_frontend_is_told_to_render() {
     let (mut core, frontend) = core_with_items(&["apple", "banana", "cherry"]);
 
-    core.query(""); // everything matches an empty query
-    core.handle_intent(Intent::Insert('b'), &[]);
-    // `handle_intent` does not yet re-run the pipeline itself (a noted
-    // gap in `Core::query`'s own doc comment) — the test drives that
-    // wiring by hand, the same way a caller must until it is closed.
-    core.query(core.entry().buffer());
+    core.render(); // everything matches an empty query
+    core.handle_intent(Intent::Insert('b'));
 
     let transcript = frontend.transcript();
     let first = &transcript[0];
@@ -218,11 +238,10 @@ fn typing_a_character_is_visible_in_what_the_frontend_is_told_to_render() {
 #[test]
 fn activating_an_item_pushes_an_action_layer_whose_cards_are_its_bid_actions() {
     let (mut core, frontend) = core_with_activatable_items(&["a", "b"]);
-    let all = items_with_path(&["a", "b"]);
+    core.render();
 
-    core.handle_intent(Intent::CursorDown, &all); // scope cursor -> a
-    core.handle_intent(Intent::Activate, &all);
-    core.query("");
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::Activate);
 
     let transcript = frontend.transcript();
     let last = transcript.last().unwrap();
@@ -234,16 +253,15 @@ fn activating_an_item_pushes_an_action_layer_whose_cards_are_its_bid_actions() {
 #[test]
 fn back_pops_and_the_scope_layers_cursor_is_where_it_was_before_activating() {
     let (mut core, frontend) = core_with_activatable_items(&["a", "b", "c"]);
-    let all = items_with_path(&["a", "b", "c"]);
+    core.render();
 
-    core.handle_intent(Intent::CursorDown, &all); // scope cursor -> a
-    core.handle_intent(Intent::CursorDown, &all); // scope cursor -> b
-    core.handle_intent(Intent::Activate, &all); // push an action Layer
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::CursorDown); // scope cursor -> b
+    core.handle_intent(Intent::Activate); // push an action Layer
 
-    let outcome = core.handle_intent(Intent::Back, &all);
+    let outcome = core.handle_intent(Intent::Back);
     assert_eq!(outcome, IntentOutcome::Continue, "popping a non-root Layer must not signal exit");
 
-    core.query("");
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
     assert_eq!(last.spec.primary, "b", "the scope Layer's cursor must be exactly where it was left");
@@ -252,23 +270,21 @@ fn back_pops_and_the_scope_layers_cursor_is_where_it_was_before_activating() {
 #[test]
 fn back_at_the_root_signals_exit_rather_than_popping_into_nothing() {
     let (mut core, _frontend) = core_with_items(&["a"]);
-    let all = items(&["a"]);
 
-    let outcome = core.handle_intent(Intent::Back, &all);
+    let outcome = core.handle_intent(Intent::Back);
     assert_eq!(outcome, IntentOutcome::Exited);
 }
 
 #[test]
 fn moving_in_an_action_layer_does_not_move_the_scope_layers_cursor() {
     let (mut core, frontend) = core_with_activatable_items(&["a", "b"]);
-    let all = items_with_path(&["a", "b"]);
+    core.render();
 
-    core.handle_intent(Intent::CursorDown, &all); // scope cursor -> a
-    core.handle_intent(Intent::Activate, &all); // push an action Layer for "a"
-    core.handle_intent(Intent::CursorDown, &all); // moves the action Layer's own cursor only
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::Activate); // push an action Layer for "a"
+    core.handle_intent(Intent::CursorDown); // moves the action Layer's own cursor only
 
-    core.handle_intent(Intent::Back, &all);
-    core.query("");
+    core.handle_intent(Intent::Back);
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
@@ -281,10 +297,10 @@ fn moving_in_an_action_layer_does_not_move_the_scope_layers_cursor() {
 #[test]
 fn an_action_layers_subject_is_the_activated_item_not_the_action_layers_own_cursor() {
     let (mut core, _frontend) = core_with_activatable_items(&["a", "b"]);
-    let all = items_with_path(&["a", "b"]);
+    core.render();
 
-    core.handle_intent(Intent::CursorDown, &all); // scope cursor -> a
-    core.handle_intent(Intent::Activate, &all); // subject fixed at "a"
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::Activate); // subject fixed at "a"
 
     let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
         panic!("expected an action Layer");
@@ -300,13 +316,13 @@ fn an_action_layers_subject_is_the_activated_item_not_the_action_layers_own_curs
 #[test]
 fn with_a_selection_of_two_items_the_action_layers_subject_is_both() {
     let (mut core, _frontend) = core_with_activatable_items(&["a", "b", "c"]);
-    let all = items_with_path(&["a", "b", "c"]);
+    core.render();
 
-    core.handle_intent(Intent::CursorDown, &all); // scope cursor -> a
-    core.handle_intent(Intent::ToggleSelection, &all); // select a
-    core.handle_intent(Intent::CursorDown, &all); // scope cursor -> b
-    core.handle_intent(Intent::ToggleSelection, &all); // select b
-    core.handle_intent(Intent::Activate, &all); // subject fixed at {a, b}
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::ToggleSelection); // select a
+    core.handle_intent(Intent::CursorDown); // scope cursor -> b
+    core.handle_intent(Intent::ToggleSelection); // select b
+    core.handle_intent(Intent::Activate); // subject fixed at {a, b}
 
     let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
         panic!("expected an action Layer");
@@ -316,4 +332,177 @@ fn with_a_selection_of_two_items_the_action_layers_subject_is_both() {
     let mut want = vec![Identity::from_str("a"), Identity::from_str("b")];
     want.sort();
     assert_eq!(got, want);
+}
+
+#[test]
+fn an_action_layers_bid_cards_do_not_change_when_its_own_cursor_moves() {
+    let (mut core, frontend) = core_with_activatable_items(&["a", "b"]);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::Activate); // push the action Layer for "a"
+    let before = frontend.transcript().last().unwrap().clone();
+
+    core.handle_intent(Intent::CursorDown); // moves only the action Layer's own cursor
+    let after = frontend.transcript().last().unwrap().clone();
+
+    fn labels(cards: &[PresentedCard]) -> Vec<&str> {
+        cards.iter().map(|c| c.spec.primary.as_str()).collect()
+    }
+    assert_eq!(labels(&before), labels(&after), "the bid cards themselves must not change");
+
+    let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
+        panic!("expected an action Layer");
+    };
+    assert_eq!(subject, &vec![Identity::from_str("a")], "the fixed subject must not change either");
+}
+
+/// §7.1: "If the item under the Cursor is gone, the Cursor takes the
+/// nearest survivor by prior position" — reanchoring's other half, the
+/// case where the item is *not* gone, just moved.
+#[test]
+fn a_re_query_that_reorders_the_result_set_leaves_the_cursor_on_the_same_item() {
+    let mut responses = HashMap::new();
+    responses.insert(String::new(), items(&["a", "b", "c"]));
+    responses.insert("x".to_string(), items(&["b", "a", "c"]));
+    let calls = Rc::new(RefCell::new(0));
+    let frontend = RecordingFrontend::new();
+    let mut core = Core::new(
+        vec![Box::new(ScriptedProvider {
+            responses,
+            calls: calls.clone(),
+        })],
+        Vec::new(),
+        Box::new(frontend.clone()),
+    )
+    .expect("a single Provider must construct");
+
+    core.render(); // searches "" -> [a, b, c]
+    core.handle_intent(Intent::CursorDown); // cursor -> a
+    core.handle_intent(Intent::CursorDown); // cursor -> b
+
+    core.handle_intent(Intent::Insert('x')); // buffer "x" -> re-query to [b, a, c]
+
+    let transcript = frontend.transcript();
+    let last = cursor_card(transcript.last().unwrap()).unwrap();
+    assert_eq!(last.spec.primary, "b", "the cursor must follow \"b\" by identity, not by row");
+}
+
+/// §7.1: the item the Cursor was on disappeared, so it falls back to the
+/// nearest survivor measured against its prior position.
+#[test]
+fn a_re_query_that_drops_the_cursors_item_lands_on_the_nearest_survivor() {
+    let mut responses = HashMap::new();
+    responses.insert(String::new(), items(&["a", "b", "c", "d", "e"]));
+    responses.insert("y".to_string(), items(&["a", "b", "e"]));
+    let calls = Rc::new(RefCell::new(0));
+    let frontend = RecordingFrontend::new();
+    let mut core = Core::new(
+        vec![Box::new(ScriptedProvider {
+            responses,
+            calls: calls.clone(),
+        })],
+        Vec::new(),
+        Box::new(frontend.clone()),
+    )
+    .expect("a single Provider must construct");
+
+    core.render(); // "" -> [a, b, c, d, e]
+    core.handle_intent(Intent::CursorDown); // a
+    core.handle_intent(Intent::CursorDown); // b
+    core.handle_intent(Intent::CursorDown); // c
+
+    core.handle_intent(Intent::Insert('y')); // buffer "y" -> [a, b, e], "c" is gone
+
+    let transcript = frontend.transcript();
+    let last = cursor_card(transcript.last().unwrap()).unwrap();
+    assert_eq!(last.spec.primary, "b", "\"b\" is the nearest survivor to \"c\"'s prior position");
+}
+
+/// §7.1: "A Selection shrinks silently as members disappear."
+#[test]
+fn a_re_query_that_drops_a_selected_item_shrinks_the_selection_silently() {
+    let mut responses = HashMap::new();
+    responses.insert(String::new(), items(&["a", "b", "c"]));
+    responses.insert("z".to_string(), items(&["a", "b"]));
+    let calls = Rc::new(RefCell::new(0));
+    let frontend = RecordingFrontend::new();
+    let mut core = Core::new(
+        vec![Box::new(ScriptedProvider {
+            responses,
+            calls: calls.clone(),
+        })],
+        Vec::new(),
+        Box::new(frontend.clone()),
+    )
+    .expect("a single Provider must construct");
+
+    core.render(); // "" -> [a, b, c]
+    core.handle_intent(Intent::CursorDown); // a
+    core.handle_intent(Intent::ToggleSelection); // select a
+    core.handle_intent(Intent::CursorDown); // b
+    core.handle_intent(Intent::CursorDown); // c
+    core.handle_intent(Intent::ToggleSelection); // select c
+
+    core.handle_intent(Intent::Insert('z')); // buffer "z" -> [a, b], "c" is gone
+
+    let remaining: Vec<Identity> = core.selection().members().cloned().collect();
+    assert_eq!(remaining, vec![Identity::from_str("a")], "\"c\" must have dropped out of the selection silently");
+}
+
+/// §9.1: a Layer's result set dies with the Layer, but the Layer beneath
+/// keeps its own — popping back to it must not re-run the search that
+/// produced it.
+#[test]
+fn popping_an_action_layer_exposes_the_scope_layers_previous_set_without_re_searching() {
+    let calls = Rc::new(RefCell::new(0));
+    let frontend = RecordingFrontend::new();
+    let mut core = Core::new(
+        vec![Box::new(ScriptedProvider {
+            responses: [(String::new(), items_with_path(&["a", "b"]))].into_iter().collect(),
+            calls: calls.clone(),
+        })],
+        vec![Box::new(FileAdapter)],
+        Box::new(frontend.clone()),
+    )
+    .expect("a Provider and the file capability must construct without conflict");
+
+    core.render(); // the only search this test expects
+    assert_eq!(*calls.borrow(), 1);
+
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::Activate); // push an action Layer; no search
+    core.handle_intent(Intent::Back); // pop back to the scope Layer; no search
+
+    assert_eq!(
+        *calls.borrow(),
+        1,
+        "the Provider must not be consulted again to redisplay a set the scope Layer already held"
+    );
+
+    let transcript = frontend.transcript();
+    let last = transcript.last().unwrap();
+    let mut labels: Vec<&str> = last.iter().map(|c| c.spec.primary.as_str()).collect();
+    labels.sort();
+    assert_eq!(labels, ["a", "b"], "the scope Layer's own set must still be exactly what it was searched for");
+}
+
+/// §7.2: the non-interactive path must produce the same render as typing
+/// the same text one character at a time through the interactive path.
+#[test]
+fn setting_the_buffer_wholesale_renders_the_same_as_typing_it_one_character_at_a_time() {
+    let (mut typed_core, typed_frontend) = core_with_items(&["apple", "banana", "cherry"]);
+    typed_core.render();
+    for c in "ban".chars() {
+        typed_core.handle_intent(Intent::Insert(c));
+    }
+
+    let (mut set_core, set_frontend) = core_with_items(&["apple", "banana", "cherry"]);
+    set_core.set_buffer("ban");
+
+    assert_eq!(
+        typed_frontend.transcript().last(),
+        set_frontend.transcript().last(),
+        "typing \"ban\" and setting the buffer to \"ban\" must render identically"
+    );
 }

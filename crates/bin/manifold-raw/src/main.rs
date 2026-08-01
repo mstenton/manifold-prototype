@@ -32,18 +32,14 @@ fn main() {
 
     let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(FileAdapter), Box::new(ContainerAdapter)];
 
-    // `frontend` is cloned before Core takes the other half: Core owns
-    // its `Box<dyn Frontend>` outright, but `run` still needs a live
-    // handle to feed it the Entry line each frame (see `RawFrontend`'s
-    // doc comment).
-    let frontend = RawFrontend::new();
-    let core = Core::new(vec![provider], adapters, Box::new(frontend.clone()))
-        .unwrap_or_else(|conflict| {
+    let core = Core::new(vec![provider], adapters, Box::new(RawFrontend::new())).unwrap_or_else(
+        |conflict| {
             eprintln!("registration conflict at startup: {conflict:?}");
             std::process::exit(1);
-        });
+        },
+    );
 
-    if let Err(err) = manifold_frontend_raw::run(core, frontend) {
+    if let Err(err) = manifold_frontend_raw::run(core) {
         eprintln!("raw frontend exited with an error: {err}");
         std::process::exit(1);
     }

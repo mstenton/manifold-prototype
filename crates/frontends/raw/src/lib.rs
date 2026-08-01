@@ -9,41 +9,30 @@
 //! Frontend implementation may reach for a terminal library, nothing
 //! beneath it may.
 
-use std::cell::RefCell;
 use std::io::{self, Write};
-use std::rc::Rc;
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::{cursor, execute, terminal};
 
 use manifold_core::{Core, IntentOutcome};
 use manifold_frontend::{Frontend, PresentedCard};
-use manifold_vocab::Item;
 
 /// Realises `Frontend::present` by clearing the screen and reprinting
 /// everything (task instructions: correct and sufficient at this size, no
-/// partial redraw). Holds the Entry's current text behind an `Rc<RefCell<_>>`,
-/// the same pattern `RecordingFrontend` uses, because `present` takes
-/// `&self` — Core owns the `Box<dyn Frontend>` outright once constructed
-/// (§4), so the only way to keep a handle able to feed it the live Entry
-/// text is a shared, interior-mutable cell cloned before that hand-off.
-#[derive(Debug, Default, Clone)]
-pub struct RawFrontend {
-    entry_line: Rc<RefCell<String>>,
-}
+/// partial redraw). Holds nothing of its own — `entry` and `cards` are
+/// Core's render, handed across whole on every call (§4), so there is no
+/// state here for this Frontend to keep in step with Core's.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RawFrontend;
 
 impl RawFrontend {
     pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn set_entry_line(&self, text: String) {
-        *self.entry_line.borrow_mut() = text;
+        Self
     }
 }
 
 impl Frontend for RawFrontend {
-    fn present(&self, cards: &[PresentedCard]) {
+    fn present(&self, entry: &str, cards: &[PresentedCard]) {
         let mut stdout = io::stdout();
         // Redraw the whole view on every intent (task instructions) rather
         // than tracking a diff — correct and cheap at this size.
@@ -52,7 +41,7 @@ impl Frontend for RawFrontend {
         // Raw mode turns off the terminal's own newline translation
         // (POSIX OPOST/ONLCR), so a bare "\n" would not return the
         // carriage — every line ends "\r\n" explicitly instead.
-        let _ = write!(stdout, "{}\r\n", self.entry_line.borrow());
+        let _ = write!(stdout, "{entry}\r\n");
 
         for card in cards {
             // §10.2's floor, marked with a leading ASCII character per
@@ -104,30 +93,6 @@ fn to_key(code: KeyCode, modifiers: KeyModifiers) -> Option<manifold_core::Key> 
     }
 }
 
-/// The current Scope layer's result set, in display order, for whichever
-/// text is presently in the Entry (§7). `Core::handle_intent` takes this
-/// as a parameter rather than reading it from `Core` itself — `query`
-/// does not yet retain its own output between calls (see its doc comment
-/// in `manifold-core`) — so this loop is the thing keeping the two calls
-/// in step, on Core's behalf, exactly as `manifold-cli` keeps its own
-/// single call in step. Full `Item`s, not just identities: `Activate`
-/// needs the Subject's actual `Item`s to resolve which Adapters bid
-/// (§4.3), not only their names.
-fn items_for(core: &Core, query_text: &str) -> Vec<Item> {
-    core.find_items(query_text)
-}
-
-/// Renders one frame: the live Entry buffer, then the cards `query`
-/// produces for it. Setting the Entry line before calling `query` is what
-/// makes the printed order "Entry, then cards" — `present` cannot ask
-/// Core for the Entry itself (its signature is cards only, and the task
-/// leaves it that way), so the frame's other half is threaded in from
-/// here instead.
-fn render(core: &Core, frontend: &RawFrontend, query_text: &str) {
-    frontend.set_entry_line(core.entry().buffer().to_string());
-    core.query(query_text);
-}
-
 /// Runs the interactive loop until Escape is pressed at the top level, or
 /// an I/O error occurs reading events. Enables raw mode on entry and
 /// disables it on every exit path — the ordinary return below, and a
@@ -136,17 +101,12 @@ fn render(core: &Core, frontend: &RawFrontend, query_text: &str) {
 /// (no echo, no line buffering) is unusable until the user knows to run
 /// `reset` blind.
 ///
-/// `frontend` must be the same `RawFrontend` boxed into the `Core` this
-/// is called with (cloned first, per `RawFrontend`'s own doc comment) —
-/// this function does not construct either, so that wiring is the
-/// caller's, the same way `manifold-cli`'s `main` wires its own Core.
-///
 /// Reserves nothing with Core (§9.5): this Frontend has no chord of its
 /// own to protect — even Ctrl+Space, the one binding §1.1 leaves to Core
 /// to choose (§4.4), is a Core-owned fixed binding now, not something
 /// this Frontend decides or defends. `Core::reserve_key` exists for a
 /// Frontend that needs an escape hatch of its own; this one does not.
-pub fn run(mut core: Core, frontend: RawFrontend) -> io::Result<()> {
+pub fn run(mut core: Core) -> io::Result<()> {
     terminal::enable_raw_mode()?;
 
     let previous_hook = std::panic::take_hook();
@@ -155,16 +115,18 @@ pub fn run(mut core: Core, frontend: RawFrontend) -> io::Result<()> {
         previous_hook(info);
     }));
 
-    let result = event_loop(&mut core, &frontend);
+    let result = event_loop(&mut core);
 
     let _ = terminal::disable_raw_mode();
     result
 }
 
-fn event_loop(core: &mut Core, frontend: &RawFrontend) -> io::Result<()> {
-    let mut query_text = String::new();
-    let mut results = items_for(core, &query_text);
-    render(core, frontend, &query_text);
+fn event_loop(core: &mut Core) -> io::Result<()> {
+    // The first frame: nothing has searched yet, so this is Core's own
+    // query lifecycle (§7) run once for the empty buffer it starts with —
+    // this loop never decides when a search happens, only when to ask for
+    // the render that results from one.
+    core.render();
 
     loop {
         let Event::Key(key) = event::read()? else {
@@ -198,14 +160,12 @@ fn event_loop(core: &mut Core, frontend: &RawFrontend) -> io::Result<()> {
         // `Back` pops — or, at the root, tells this loop to exit, via
         // the returned `IntentOutcome` below, instead of this Frontend
         // deciding for itself that Escape always means "quit" (§9.1
-        // is Core's to decide, not a Frontend's).
-        if core.handle_intent(intent, &results) == IntentOutcome::Exited {
+        // is Core's to decide, not a Frontend's). Either way Core has
+        // already rendered by the time this returns (§9.1: "send intents,
+        // receive renders") — this loop has nothing left to trigger.
+        if core.handle_intent(intent) == IntentOutcome::Exited {
             break;
         }
-
-        query_text = core.entry().buffer().to_string();
-        results = items_for(core, &query_text);
-        render(core, frontend, &query_text);
     }
 
     Ok(())

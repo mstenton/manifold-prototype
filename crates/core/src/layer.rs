@@ -10,7 +10,7 @@
 //! Confirmation needs §11.3's argument resolution and Inspection needs
 //! §13.1, and neither exists yet.
 
-use manifold_vocab::{Action, Identity};
+use manifold_vocab::{Action, Identity, Item};
 
 use crate::interaction::{Cursor, Selection, subject};
 
@@ -38,14 +38,25 @@ pub enum LayerKind {
 }
 
 /// One entry in the stack (§9.1, §2): a source (`LayerKind`) plus its own
-/// Cursor and Selection. Cursor and Selection used to be fields on Core;
-/// they move here so that pushing a Layer cannot disturb the Layer
-/// beneath it, and popping restores it exactly by never having touched it.
+/// Cursor, Selection and result set. Cursor and Selection used to be
+/// fields on Core; they move here so that pushing a Layer cannot disturb
+/// the Layer beneath it, and popping restores it exactly by never having
+/// touched it. The result set (`items`) follows the same reasoning (§7.1,
+/// §9.1's "no cache, no invalidation"): a Scope layer's own copy of what
+/// it last searched for, replaced on re-query and gone when the Layer is
+/// popped — never a value Core hands out and asks for back.
 #[derive(Debug, Clone)]
 pub struct Layer {
     kind: LayerKind,
     cursor: Cursor,
     selection: Selection,
+    items: Vec<Item>,
+    /// The Entry buffer text `items` was last searched for, if any. `None`
+    /// until the first search. Re-query is warranted exactly when the
+    /// current buffer differs from this (§7's "the query changed" row) —
+    /// an action Layer never searches, so this stays `None` for one for
+    /// its whole life.
+    searched_for: Option<String>,
 }
 
 impl Layer {
@@ -54,6 +65,8 @@ impl Layer {
             kind,
             cursor: Cursor::new(),
             selection: Selection::new(),
+            items: Vec::new(),
+            searched_for: None,
         }
     }
 
@@ -69,6 +82,35 @@ impl Layer {
         &self.selection
     }
 
+    /// This Layer's own result set (§9.1) — a Scope layer's last search,
+    /// empty and unused for every other kind. Never read back into a
+    /// search call; only rendered and moved over.
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    /// Whether a fresh search is warranted for `buffer` (§7's "the query
+    /// changed"): the first search ever, or the buffer no longer matches
+    /// what `items` was searched for. `false` for an action Layer once it
+    /// has been asked at all, since it is never asked — `activate` pushes
+    /// straight past this method.
+    pub fn needs_search(&self, buffer: &str) -> bool {
+        self.searched_for.as_deref() != Some(buffer)
+    }
+
+    /// Replaces this Layer's result set with `next`, reanchoring the
+    /// Cursor by identity and shrinking the Selection to its survivors
+    /// (§7.1) against the set being replaced — never by position, and
+    /// never against anything but this Layer's own prior set.
+    pub fn refresh_items(&mut self, buffer: &str, next: Vec<Item>) {
+        let previous_ids: Vec<Identity> = self.items.iter().map(|item| item.identity.clone()).collect();
+        let next_ids: Vec<Identity> = next.iter().map(|item| item.identity.clone()).collect();
+        self.cursor.reanchor(&previous_ids, &next_ids);
+        self.selection.retain_survivors(&next_ids);
+        self.items = next;
+        self.searched_for = Some(buffer.to_string());
+    }
+
     /// The Subject (§2, §4.4) of *this* Layer's own Cursor and Selection —
     /// not to be confused with `LayerKind::Action`'s stored `subject`,
     /// which is the fixed target of an action Layer, computed once from
@@ -77,18 +119,15 @@ impl Layer {
         subject(&self.cursor, &self.selection)
     }
 
-    /// Which identities this Layer's Cursor and Selection move over.
-    /// `scope_results` is the current provider search, threaded in by
-    /// the caller exactly as it was before Layers existed (`query` does
-    /// not retain its own output — see `Core::query`'s doc comment); a
-    /// Scope layer moves over it directly. An Action layer moves over its
-    /// own bid cards instead, which it already owns — an action has no
-    /// `Identity` of its own (§3 gives that to Item), so its `id` string
-    /// stands in for one here, the same way `Cursor` treats `Identity` as
-    /// a pure comparison key and never reads it back out as text.
-    fn movement_set(&self, scope_results: &[Identity]) -> Vec<Identity> {
+    /// Which identities this Layer's Cursor and Selection move over. A
+    /// Scope layer moves over its own stored `items`; an Action layer
+    /// moves over its own bid cards instead — an action has no `Identity`
+    /// of its own (§3 gives that to Item), so its `id` string stands in
+    /// for one here, the same way `Cursor` treats `Identity` as a pure
+    /// comparison key and never reads it back out as text.
+    fn movement_set(&self) -> Vec<Identity> {
         match &self.kind {
-            LayerKind::Scope => scope_results.to_vec(),
+            LayerKind::Scope => self.items.iter().map(|item| item.identity.clone()).collect(),
             LayerKind::Action { actions, .. } => {
                 actions.iter().map(|action| Identity::from_str(&action.id)).collect()
             }
@@ -134,7 +173,11 @@ impl LayerStack {
             .expect("the root Layer is never popped, so the stack is never empty")
     }
 
-    fn top_mut(&mut self) -> &mut Layer {
+    /// Mutable access to the top Layer (§9.1) — used by `Core::render` to
+    /// replace a Scope layer's result set in place, so the Layer beneath
+    /// an action Layer keeps its own copy across a push and pop rather
+    /// than Core holding one centrally.
+    pub(crate) fn top_mut(&mut self) -> &mut Layer {
         self.stack
             .last_mut()
             .expect("the root Layer is never popped, so the stack is never empty")
@@ -157,13 +200,13 @@ impl LayerStack {
         PopOutcome::Popped
     }
 
-    pub fn move_down(&mut self, scope_results: &[Identity]) {
-        let set = self.top().movement_set(scope_results);
+    pub fn move_down(&mut self) {
+        let set = self.top().movement_set();
         self.top_mut().cursor.move_down(&set);
     }
 
-    pub fn move_up(&mut self, scope_results: &[Identity]) {
-        let set = self.top().movement_set(scope_results);
+    pub fn move_up(&mut self) {
+        let set = self.top().movement_set();
         self.top_mut().cursor.move_up(&set);
     }
 
@@ -188,6 +231,23 @@ mod tests {
         values.iter().map(|v| Identity::from_str(v)).collect()
     }
 
+    fn items(names: &[&str]) -> Vec<Item> {
+        names
+            .iter()
+            .map(|name| Item {
+                identity: Identity::from_str(name),
+                kind: "Line".to_string(),
+                facets: Default::default(),
+                attributes: Default::default(),
+                provenance: "test".to_string(),
+                presentation_hints: manifold_vocab::PresentationHints {
+                    glyph: ">".to_string(),
+                    primary: name.to_string(),
+                },
+            })
+            .collect()
+    }
+
     #[test]
     fn a_new_stack_has_one_scope_layer_at_the_root() {
         let stack = LayerStack::new();
@@ -206,8 +266,9 @@ mod tests {
     fn pushing_and_popping_an_action_layer_restores_the_scope_layers_cursor() {
         let results = ids(&["a", "b", "c"]);
         let mut stack = LayerStack::new();
-        stack.move_down(&results); // scope cursor -> a
-        stack.move_down(&results); // scope cursor -> b
+        stack.top_mut().refresh_items("", items(&["a", "b", "c"]));
+        stack.move_down(); // scope cursor -> a
+        stack.move_down(); // scope cursor -> b
         assert_eq!(stack.top().cursor().current(), Some(&results[1]));
 
         stack.push_action(vec![results[1].clone()], Vec::new());
@@ -227,10 +288,11 @@ mod tests {
     fn moving_in_an_action_layer_does_not_move_the_scope_layer_beneath() {
         let results = ids(&["a", "b", "c"]);
         let mut stack = LayerStack::new();
-        stack.move_down(&results); // scope cursor -> a
+        stack.top_mut().refresh_items("", items(&["a", "b", "c"]));
+        stack.move_down(); // scope cursor -> a
 
         stack.push_action(vec![results[0].clone()], Vec::new());
-        stack.move_down(&[]); // moves the action Layer's own (empty) cursor
+        stack.move_down(); // moves the action Layer's own (empty) cursor
 
         stack.pop();
         assert_eq!(
@@ -244,7 +306,8 @@ mod tests {
     fn an_action_layers_subject_is_fixed_regardless_of_what_the_layer_beneath_does_next() {
         let results = ids(&["a", "b", "c"]);
         let mut stack = LayerStack::new();
-        stack.move_down(&results); // scope cursor -> a
+        stack.top_mut().refresh_items("", items(&["a", "b", "c"]));
+        stack.move_down(); // scope cursor -> a
 
         stack.push_action(vec![results[0].clone()], Vec::new());
 
@@ -252,5 +315,29 @@ mod tests {
             panic!("expected an Action layer");
         };
         assert_eq!(subject, &vec![results[0].clone()]);
+    }
+
+    #[test]
+    fn an_action_layers_items_and_subject_are_unaffected_by_its_own_cursor_moving() {
+        let results = ids(&["a", "b", "c"]);
+        let mut stack = LayerStack::new();
+        stack.top_mut().refresh_items("", items(&["a", "b", "c"]));
+        stack.move_down(); // scope cursor -> a
+
+        let actions = vec![Action {
+            id: "copy".to_string(),
+            label: "Copy".to_string(),
+            glyph: ">".to_string(),
+        }];
+        stack.push_action(vec![results[0].clone()], actions.clone());
+
+        stack.move_down(); // moves the action Layer's own cursor over its bid cards
+        stack.toggle_selection();
+
+        let LayerKind::Action { subject, actions: bid } = stack.top().kind() else {
+            panic!("expected an Action layer");
+        };
+        assert_eq!(subject, &vec![results[0].clone()], "the fixed subject must not change");
+        assert_eq!(bid, &actions, "the fixed bid cards must not change");
     }
 }

@@ -10,7 +10,7 @@ use manifold_frontend::{Frontend, PresentedCard};
 struct NullFrontend;
 
 impl Frontend for NullFrontend {
-    fn present(&self, _cards: &[PresentedCard]) {}
+    fn present(&self, _entry: &str, _cards: &[PresentedCard]) {}
 }
 
 fn main() {

@@ -94,8 +94,11 @@ impl Cursor {
     /// `next` is the replacement. Both are needed — §7.1 is explicit that
     /// an index-only cursor is half of this, not a simpler version of it.
     pub fn reanchor(&mut self, previous: &[Identity], next: &[Identity]) {
+        // Nothing was anchored, so there is nothing to reanchor — a
+        // Cursor stays `None` until the user actually moves it (see
+        // `move_by`'s own "no prior position" handling), even across a
+        // set replacement it never had an opinion about.
         let Some(current) = self.current.clone() else {
-            self.current = next.first().cloned();
             return;
         };
 
@@ -220,6 +223,15 @@ impl Entry {
         self.text_cursor
     }
 
+    /// Replaces the whole buffer at once (§7.2, the non-interactive
+    /// path): a caller handing over a complete line, rather than one
+    /// `Insert` per character. The text cursor moves to the end, the same
+    /// place typing would have left it.
+    pub fn set_buffer(&mut self, text: &str) {
+        self.buffer = text.to_string();
+        self.text_cursor = self.buffer.len();
+    }
+
     /// Inserts one character at the text cursor and advances past it.
     /// The Frontend sends one `Insert(char)` per keystroke (see the
     /// module docs on `Intent`) — Core owns the buffer, so a finished
@@ -284,11 +296,11 @@ impl Interaction {
         }
     }
 
-    /// Dispatches one `Intent` against `scope_results`, the current
-    /// provider search in display order — read only by movement on a
-    /// Scope layer; an Action layer moves over its own cards instead
-    /// (see `Layer::movement_set`). `Activate`, `Back` and `Complete` are
-    /// accepted and currently do nothing here:
+    /// Dispatches one `Intent`. Movement reads the top Layer's own result
+    /// set (see `Layer::movement_set`) — a Scope layer moves over what it
+    /// last searched for, an Action layer over its own bid cards — rather
+    /// than being handed a set by the caller. `Activate`, `Back` and
+    /// `Complete` are accepted and currently do nothing here:
     ///
     /// - `Activate` and `Back` are handled by `Core::handle_intent`
     ///   itself, one level up, because both need more than this type
@@ -297,16 +309,14 @@ impl Interaction {
     ///   nothing.
     /// - `Complete` will drive §12 once completion sources exist.
     ///
-    /// Typing (`Insert`, `DeleteBackward`) changes the buffer only. It
-    /// does not trigger `Core::query` — the wiring from "buffer changed"
-    /// to "re-run search" is a gap, not an oversight, and belongs here,
-    /// as a call from this method (or its caller) into `Core::query` once
-    /// Core threads a live result set through this type instead of
-    /// receiving one as a parameter.
-    pub fn handle(&mut self, intent: Intent, scope_results: &[Identity]) {
+    /// Typing (`Insert`, `DeleteBackward`) changes the buffer only. Core
+    /// re-runs the query lifecycle after every `Intent` (see
+    /// `Core::handle_intent`), reading whatever this call left in the
+    /// buffer — this method itself never searches.
+    pub fn handle(&mut self, intent: Intent) {
         match intent {
-            Intent::CursorDown => self.layers.move_down(scope_results),
-            Intent::CursorUp => self.layers.move_up(scope_results),
+            Intent::CursorDown => self.layers.move_down(),
+            Intent::CursorUp => self.layers.move_up(),
             Intent::ToggleSelection => self.layers.toggle_selection(),
             Intent::Insert(c) => self.entry.insert(c),
             Intent::DeleteBackward => self.entry.delete_backward(),
@@ -495,22 +505,34 @@ mod tests {
     #[test]
     fn intent_dispatch_routes_to_the_right_piece_of_state() {
         let results = ids(&["a", "b"]);
+        let items: Vec<manifold_vocab::Item> = results
+            .iter()
+            .map(|id| manifold_vocab::Item {
+                identity: id.clone(),
+                kind: "Line".to_string(),
+                facets: Default::default(),
+                attributes: Default::default(),
+                provenance: "test".to_string(),
+                presentation_hints: manifold_vocab::PresentationHints::default(),
+            })
+            .collect();
         let mut interaction = Interaction::new();
+        interaction.layers.top_mut().refresh_items("", items);
 
-        interaction.handle(Intent::CursorDown, &results);
+        interaction.handle(Intent::CursorDown);
         assert_eq!(interaction.layers.top().cursor().current(), Some(&results[0]));
 
-        interaction.handle(Intent::ToggleSelection, &results);
+        interaction.handle(Intent::ToggleSelection);
         assert!(interaction.layers.top().selection().contains(&results[0]));
 
-        interaction.handle(Intent::Insert('x'), &results);
+        interaction.handle(Intent::Insert('x'));
         assert_eq!(interaction.entry.buffer(), "x");
 
         // Accepted here, currently inert — both are handled one level up,
         // by `Core::handle_intent` (see `Interaction::handle`'s doc
         // comment).
-        interaction.handle(Intent::Activate, &results);
-        interaction.handle(Intent::Back, &results);
-        interaction.handle(Intent::Complete, &results);
+        interaction.handle(Intent::Activate);
+        interaction.handle(Intent::Back);
+        interaction.handle(Intent::Complete);
     }
 }

@@ -36,7 +36,7 @@ fn main() {
 
     let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(FileAdapter), Box::new(ContainerAdapter)];
 
-    let core = Core::new(vec![provider], adapters, Box::new(CliFrontend)).unwrap_or_else(
+    let mut core = Core::new(vec![provider], adapters, Box::new(CliFrontend)).unwrap_or_else(
         |conflict| {
             eprintln!("registration conflict at startup: {conflict:?}");
             std::process::exit(1);
@@ -51,7 +51,10 @@ fn main() {
     // Provider's own matching treats as matching unconditionally.
     let query = first_arg.unwrap_or_default();
 
-    let timings = core.query(&query);
+    // The non-interactive path (§7.2): setting the whole buffer at once
+    // and taking the one render that produces, rather than sending one
+    // `Insert` per character of `query`.
+    let timings = core.set_buffer(&query);
 
     // Collected always, reported only when asked (§1.2): the four
     // Instant::now() calls above always run — they cost nanoseconds

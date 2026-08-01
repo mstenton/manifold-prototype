@@ -113,16 +113,11 @@ impl Core {
         self.constructed_at
     }
 
-    /// Applies one `Intent` (§4) to the interaction state Core owns.
-    /// `results` is the current Scope layer's result set, in display
-    /// order — the items `query` produced most recently. Threading it in
-    /// here rather than storing it on `Core` is this slice's gap, not a
-    /// design decision: `query` does not yet retain its own output
-    /// between calls, so there is nothing yet for this method to read on
-    /// its own. See `query`'s doc comment for the matching gap in the
-    /// other direction (typing does not currently trigger a re-query).
-    /// Ignored entirely while an action Layer is on top — it moves over
-    /// its own cards instead (§9.1).
+    /// Applies one `Intent` (§4) to the interaction state Core owns, then
+    /// runs the query lifecycle and hands the Frontend a render (§7,
+    /// §9.1) — a Frontend sends intents and receives renders, and decides
+    /// neither when a search happens nor what it searches over. Skipped
+    /// on exit: nothing is left to show.
     ///
     /// `Activate` and `Back` are special-cased here rather than inside
     /// `Interaction::handle`, because both need something that type does
@@ -131,10 +126,10 @@ impl Core {
     /// its caller (§9.1) rather than silently doing nothing. Every other
     /// `Intent` is unaffected by a Layer push or pop, so it still goes
     /// straight through to `Interaction::handle`.
-    pub fn handle_intent(&mut self, intent: Intent, results: &[Item]) -> IntentOutcome {
-        match intent {
+    pub fn handle_intent(&mut self, intent: Intent) -> IntentOutcome {
+        let outcome = match intent {
             Intent::Activate => {
-                self.activate(results);
+                self.activate();
                 IntentOutcome::Continue
             }
             Intent::Back => match self.interaction.layers.pop() {
@@ -142,11 +137,16 @@ impl Core {
                 PopOutcome::ExitedAtRoot => IntentOutcome::Exited,
             },
             _ => {
-                let ids: Vec<Identity> = results.iter().map(|item| item.identity.clone()).collect();
-                self.interaction.handle(intent, &ids);
+                self.interaction.handle(intent);
                 IntentOutcome::Continue
             }
+        };
+
+        if outcome != IntentOutcome::Exited {
+            self.render();
         }
+
+        outcome
     }
 
     /// Pushes an action Layer for the current Subject (§4, §4.4), unless
@@ -158,9 +158,9 @@ impl Core {
     ///
     /// The Subject is read from the Scope layer *before* pushing (§5.13:
     /// an action Layer's subject is fixed at the moment it is pushed, from
-    /// the Layer beneath) and `results` supplies the actual `Item`s a
-    /// Subject's `Identity`s name — the Scope layer only ever stores
-    /// identities, the same way `Cursor` and `Selection` always have.
+    /// the Layer beneath), and the `Item`s a Subject's `Identity`s name
+    /// come from that same Scope layer's own result set (§9.1) — never
+    /// re-searched and never handed in by a caller.
     ///
     /// The default action (§4.3, §4.4: derived from a uniform kind) is
     /// not implemented — kind is still a placeholder in the files
@@ -169,7 +169,7 @@ impl Core {
     /// which §4.4 already names as the fallback for a kind that supplies
     /// no default; today it is the only path, not yet the fallback it
     /// will become.
-    fn activate(&mut self, results: &[Item]) {
+    fn activate(&mut self) {
         if !matches!(self.interaction.layers.top().kind(), LayerKind::Scope) {
             return;
         }
@@ -186,7 +186,11 @@ impl Core {
             return;
         }
 
-        let subject_items: Vec<Item> = results
+        let subject_items: Vec<Item> = self
+            .interaction
+            .layers
+            .top()
+            .items()
             .iter()
             .filter(|item| subject_ids.contains(&item.identity))
             .cloned()
@@ -253,7 +257,11 @@ impl Core {
         self.interaction.layers.top()
     }
 
-    /// Runs as much of §7's pipeline as this slice implements:
+    /// Runs as much of §7's pipeline as this slice implements, for
+    /// whatever Layer is currently on top, and hands the result to the
+    /// Frontend — the one place Core does this, called after every
+    /// `Intent` (`handle_intent`) and once directly for the non-interactive
+    /// path (`set_buffer`) and a caller's first frame.
     ///
     /// content arrives — every Provider is asked to search, and each
     /// decides for itself which of its own items match the query (§10.6:
@@ -261,33 +269,30 @@ impl Core {
     /// — then render (the resulting CardSpecs are handed to the
     /// Frontend). Core does not match and does not rank; it only
     /// converts and hands off what Providers already decided to return.
+    /// A search only happens when the top Scope layer's own result set
+    /// was not already searched for the current buffer (§7.1, and
+    /// `Layer::needs_search`) — moving the cursor, toggling a selection,
+    /// or popping back to a Scope layer whose buffer has not changed all
+    /// redraw from what that Layer already holds, without consulting a
+    /// Provider again.
     ///
-    /// Three gaps, marked rather than hidden. Sectioning and capability
+    /// Two gaps, marked rather than hidden. Sectioning and capability
     /// bidding — §7's other two stages — do not happen here: there is
-    /// one unlabelled result set, and no Adapter is ever asked to bid.
-    /// Nor does §10.6's actual ranking exist yet: with more than one
-    /// Provider, Core would need to merge and order their results
-    /// (§10.6: "Core owns final ordering and placement"), and right now
-    /// it just concatenates them in provider order. Invisible today,
-    /// because there is exactly one Provider.
+    /// one unlabelled result set, and no Adapter is ever asked to bid
+    /// except at `Activate`. Nor does §10.6's actual ranking exist yet:
+    /// with more than one Provider, Core would need to merge and order
+    /// their results (§10.6: "Core owns final ordering and placement"),
+    /// and right now it just concatenates them in provider order.
+    /// Invisible today, because there is exactly one Provider.
     ///
-    /// A fourth gap belongs to interaction rather than to §7 itself:
-    /// this method neither retains its result set nor is triggered by
-    /// `handle_intent` — typing into the Entry changes the buffer but
-    /// does not re-run this pipeline. Once the Entry is the source of
-    /// query text, the wiring point is here: `query` would read
-    /// `self.entry().buffer()` instead of taking `query: &str`, and
-    /// would be re-invoked whenever `handle_intent` changes that buffer.
-    ///
-    /// A fifth gap, new with the Layer stack: while an action Layer is on
-    /// top, `query` renders that Layer's own bid cards and `query_text`
-    /// is ignored entirely — there is no completion or filtering over an
-    /// action Layer's cards yet, so every action it holds is always
-    /// shown.
-    pub fn query(&self, query_text: &str) -> QueryTimings {
+    /// A third gap, new with the Layer stack: while an action Layer is on
+    /// top, `render` shows that Layer's own bid cards regardless of the
+    /// Entry buffer — there is no completion or filtering over an action
+    /// Layer's cards yet, so every action it holds is always shown.
+    pub fn render(&mut self) -> QueryTimings {
         match self.interaction.layers.top().kind() {
-            LayerKind::Scope => self.query_scope(query_text),
-            LayerKind::Action { actions, .. } => self.query_actions(actions),
+            LayerKind::Scope => self.render_scope(),
+            LayerKind::Action { .. } => self.render_action(),
             LayerKind::Confirmation | LayerKind::Inspection => {
                 // Neither is constructed in this slice (see `layer`'s
                 // module doc comment), so the top of the stack can never
@@ -303,9 +308,29 @@ impl Core {
         }
     }
 
-    fn query_scope(&self, query_text: &str) -> QueryTimings {
-        let items = self.search_all(query_text);
+    /// Replaces the Entry buffer wholesale and takes one render (§7.2,
+    /// the non-interactive path): a script handing over a whole line does
+    /// not have to send one `Insert` per character to get the same
+    /// result a person typing it would (§12.3's grammar is text, so a
+    /// complete line is the natural non-interactive shape).
+    pub fn set_buffer(&mut self, text: &str) -> QueryTimings {
+        self.interaction.entry.set_buffer(text);
+        self.render()
+    }
+
+    fn render_scope(&mut self) -> QueryTimings {
+        let buffer = self.interaction.entry.buffer().to_string();
+        let needs_search = self.interaction.layers.top().needs_search(&buffer);
+        // The search itself only borrows `self.providers`, so it happens
+        // before the mutable borrow of `self.interaction.layers` below —
+        // both are fields of `self`, but a method call takes the whole
+        // receiver, so the two borrows cannot overlap.
+        let searched_items = needs_search.then(|| self.search_all(&buffer));
         let providers_searched = Instant::now();
+
+        if let Some(items) = searched_items {
+            self.interaction.layers.top_mut().refresh_items(&buffer, items);
+        }
 
         // Cursor and Selection are computed here, by identity, and handed
         // across as bools rather than requiring the Frontend to do the
@@ -314,7 +339,8 @@ impl Core {
         // for presentation.
         let top = self.interaction.layers.top();
         let cursor = top.cursor().current();
-        let presented: Vec<PresentedCard> = items
+        let presented: Vec<PresentedCard> = top
+            .items()
             .iter()
             .map(|item| PresentedCard {
                 spec: card_spec(item),
@@ -324,7 +350,8 @@ impl Core {
             .collect();
         let cardspecs_built = Instant::now();
 
-        self.frontend.present(&presented);
+        let entry = self.interaction.entry.buffer();
+        self.frontend.present(entry, &presented);
         let frontend_finished = Instant::now();
 
         QueryTimings {
@@ -339,10 +366,13 @@ impl Core {
     /// (§5.13) and are never re-queried. An action's `id` stands in for
     /// an `Identity` here for the same reason `Layer::movement_set` does
     /// (see its doc comment): only ever compared, never read back out.
-    fn query_actions(&self, actions: &[Action]) -> QueryTimings {
+    fn render_action(&self) -> QueryTimings {
         let providers_searched = Instant::now();
 
         let top = self.interaction.layers.top();
+        let LayerKind::Action { actions, .. } = top.kind() else {
+            unreachable!("render dispatches here only when the top Layer is an Action layer");
+        };
         let cursor = top.cursor().current();
         let presented: Vec<PresentedCard> = actions
             .iter()
@@ -357,7 +387,8 @@ impl Core {
             .collect();
         let cardspecs_built = Instant::now();
 
-        self.frontend.present(&presented);
+        let entry = self.interaction.entry.buffer();
+        self.frontend.present(entry, &presented);
         let frontend_finished = Instant::now();
 
         QueryTimings {
@@ -365,17 +396,6 @@ impl Core {
             cardspecs_built,
             frontend_finished,
         }
-    }
-
-    /// Every Provider's matching Items, concatenated (see `query`'s own
-    /// doc comment for the merge/ordering gap this still has). Exposed
-    /// beyond `query` because a Frontend's own event loop needs the same
-    /// `Item`s `query` just searched for — to convert to identities for
-    /// cursor movement, and now to hand back into `handle_intent` so
-    /// `Activate` can resolve the Subject's `Item`s for action bidding
-    /// (§4.3). It carries no timing and does not render.
-    pub fn find_items(&self, query: &str) -> Vec<Item> {
-        self.search_all(query)
     }
 
     fn search_all(&self, query: &str) -> Vec<Item> {
@@ -461,7 +481,7 @@ mod tests {
 
     struct NullFrontend;
     impl Frontend for NullFrontend {
-        fn present(&self, _cards: &[PresentedCard]) {}
+        fn present(&self, _entry: &str, _cards: &[PresentedCard]) {}
     }
 
     struct ContainerProvider;

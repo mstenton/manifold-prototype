@@ -34,6 +34,12 @@ pub struct PresentedCard {
 /// decides that. Cursor and selection are Core-owned facts the Frontend is
 /// told, never derived; a Frontend that ignores them (§15: "Frontend
 /// parity" is a non-goal) must still not fabricate them.
+///
+/// `entry` is the Entry buffer's current text (§2, §9.3) — Core owns it
+/// and hands it across alongside the cards for the same reason it hands
+/// across `cursor`/`selected` rather than making a Frontend reconstruct
+/// them: the Entry is part of what Core renders, not a second channel a
+/// Frontend has to poll for separately.
 pub trait Frontend {
-    fn present(&self, cards: &[PresentedCard]);
+    fn present(&self, entry: &str, cards: &[PresentedCard]);
 }

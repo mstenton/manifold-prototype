@@ -19,7 +19,7 @@ use manifold_frontend::{Frontend, PresentedCard};
 pub struct CliFrontend;
 
 impl Frontend for CliFrontend {
-    fn present(&self, cards: &[PresentedCard]) {
+    fn present(&self, _entry: &str, cards: &[PresentedCard]) {
         for card in cards {
             println!("{} {}", card.spec.glyph, card.spec.primary);
         }
