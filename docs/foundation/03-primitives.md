@@ -106,6 +106,8 @@ Each selectable role has its own id type. Item, Action and Control are distinct 
 
 The Cursor points at a card, not at an item. A Layer's kind determines its source (§9.1), not its contents: a scope Layer contains items, the Controls Core authors (§4.2), and promoted actions (§11.2), so a cursor restricted to items could not point at everything in view. The Subject remains items only (§4.4), derived by filtering what is selected.
 
+Anything that stands for a selectable thing is keyed by CardKey, not by ItemId. §3.3 names three selectable roles — Item, Action, Control — and a mechanism designed against whichever role happened to be in hand will silently exclude the other two. This governs the Cursor and the Selection, and it governs any later mechanism that refers to something a person selected or committed. Routing follows from the key: an Item routes to the Provider that emitted it by provenance (§4.2), an Action to the Adapter that declared it. Core asks whoever owns the thing and does not interpret the answer.
+
 ### 3.4 Non-selectable structure
 
 **Section** — groups cards. Owns its heading, query policy, counts, persistence and its own notice.
