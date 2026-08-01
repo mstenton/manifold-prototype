@@ -102,6 +102,10 @@ Exactly three things are selectable, each presented as a Card. There is no Butto
 
 Action is a real role. It must never be represented as an Item with a special kind; that equivalence is false and produces a double vocabulary.
 
+Each selectable role has its own id type. Item, Action and Control are distinct roles (above), and an Action must never be represented as an Item with a special kind. Sharing one id type across them would be the same collapse in smaller form: an item's id is unique within its provenance (§3.2), and an Action has no provenance. ItemId and ActionId are separate types over the same representation, and are not interchangeable.
+
+The Cursor points at a card, not at an item. A Layer's kind determines its source (§9.1), not its contents: a scope Layer contains items, the Controls Core authors (§4.2), and promoted actions (§11.2), so a cursor restricted to items could not point at everything in view. The Subject remains items only (§4.4), derived by filtering what is selected.
+
 ### 3.4 Non-selectable structure
 
 **Section** — groups cards. Owns its heading, query policy, counts, persistence and its own notice.
