@@ -17,6 +17,6 @@
 | **Entry** | The text input region. Nothing else is called an entry. | Core |
 | **ItemId** | An item's stable id, unique within its provenance. What deduplication, usage records and subject binding key on. | Provider |
 | **ActionId** | The id of an Action, distinct from an ItemId. What actions deduplicate by. | Adapter |
-| **CardKey** | What a Cursor or Selection points at: §3.3's selectable roles, currently Item and Action. | Core |
+| **CardKey** | What a Cursor or Selection points at: §3.3's three selectable roles — Item, Action, and Control once implemented. | Core |
 
 "Layer" also describes the architectural tiers in casual speech. Those are called **roles**; Layer is reserved for the navigation stack.

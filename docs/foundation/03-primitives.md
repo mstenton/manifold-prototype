@@ -32,7 +32,7 @@ Six things, and conflating any two of them causes the layering failures this mod
 
 **Attributes** — values. The path string, the URL, the track number, the duration. Typed data that actions read to build an invocation and that presentation reads to build a card.
 
-**Provenance** — which Integrator the item came from. Core's routing key for invocation (§4.2).
+**Provenance** — which Provider emitted the item. Routes follow-up questions back to the source: a container's children, how an item commits into the Entry, anything only the emitter can answer. The Integrator is not carried on the item — Core resolves it at invocation time from the request the Adapter produces (§4.2).
 
 **Presentation hints** — glyph, primary, trailing, visual, arrangement (§9).
 
