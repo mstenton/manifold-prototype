@@ -10,6 +10,10 @@
 
 Providers declare the presentation of their inspection facts — sections and roles, never geometry. Anything undeclared falls back to a Core default.
 
+Facts are not the emitting Provider's alone to contribute. Inspection facts about a thing may come from somewhere other than the thing's source: a file emitted by the files Provider may carry facts a git capability, a text capability and a lua capability each discovered, none of which the files Provider needs to know exist — a track on disk with facts only a player knows is the same case. If only the emitting Provider could contribute, the files Provider would have to know those domains exist, which is the coupling §5.2 exists to prevent. So any role with something to say about the subject may contribute inspection facts, matched the same way actions are (§4.3): the Provider contributes what it already knew, a capability contributes what it discovered. Contributions are independent and merged by Core, as bids are — Core does not interpret a fact.
+
+Because inspection resolves on demand rather than during search, a contributed fact is a probe under §6.2, answered under its declared freshness policy — not work done while matching.
+
 **Preview** is the auxiliary pane: a passive, Provider-shaped view of the same subject.
 
 They are not one document. An image preview is the image, not a rendering of facts about it. The discipline is **same source of truth, different treatment** — preview may show less, never something inspection would contradict.
