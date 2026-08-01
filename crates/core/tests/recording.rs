@@ -446,13 +446,12 @@ fn a_re_query_that_drops_a_selected_item_shrinks_the_selection_silently() {
 
     core.handle_intent(Intent::Insert('z')); // buffer "z" -> [a, b], "c" is gone
 
-    let remaining: Vec<ItemId> = core
-        .selection()
-        .expect("the top Layer is a Scope layer here")
-        .members()
-        .cloned()
-        .collect();
-    assert_eq!(remaining, vec![ItemId::from_str("a")], "\"c\" must have dropped out of the selection silently");
+    let remaining: Vec<_> = core.selection().members().cloned().collect();
+    assert_eq!(
+        remaining,
+        vec![manifold_vocab::CardKey::Item(ItemId::from_str("a"))],
+        "\"c\" must have dropped out of the selection silently"
+    );
 }
 
 /// §9.1: a Layer's result set dies with the Layer, but the Layer beneath

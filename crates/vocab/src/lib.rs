@@ -99,6 +99,24 @@ impl std::fmt::Debug for ActionId {
     }
 }
 
+/// One of §3.3's selectable roles, keyed for the Cursor and Selection
+/// (§2) to point at without caring which role it is. Closed, the same
+/// way §3.3's set of selectable things is closed: Item and Action today;
+/// a `Control` variant slots in when Controls (§3.3, §9.1's Back, §11.2's
+/// promoted actions) are implemented, rather than being guessed at now.
+///
+/// `Item(ItemId)` and `Action(ActionId)` are wrapped rather than a bare
+/// `Vec<u8>` shared between them: an `ItemId` and an `ActionId` built
+/// from identical bytes must compare unequal, because they name
+/// different roles (§3.3 — an Action is not an Item, and representing
+/// one as the other is the false equivalence this type exists to rule
+/// out). The variant tag is what makes that hold.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CardKey {
+    Item(ItemId),
+    Action(ActionId),
+}
+
 /// An addressable thing (§3, §3.2). Carries no actions and no styling.
 ///
 /// Six things, and conflating any two of them is the failure §3.2 exists
@@ -260,5 +278,12 @@ mod tests {
             format!("{identity:?}"),
             "ItemId(\"/home/marcus/notes.md\")"
         );
+    }
+
+    #[test]
+    fn an_item_id_and_an_action_id_with_identical_bytes_produce_different_card_keys() {
+        let item_key = CardKey::Item(ItemId::from_str("copy"));
+        let action_key = CardKey::Action(ActionId::from_str("copy"));
+        assert_ne!(item_key, action_key);
     }
 }

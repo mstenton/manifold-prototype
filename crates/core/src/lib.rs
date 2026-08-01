@@ -6,7 +6,7 @@ use std::time::Instant;
 use manifold_adapter::Adapter;
 use manifold_frontend::{Frontend, PresentedCard};
 use manifold_provider::Provider;
-use manifold_vocab::{Action, CardSpec, ItemId, Item, Registry, RegistryError};
+use manifold_vocab::{Action, CardKey, CardSpec, ItemId, Item, Registry, RegistryError};
 
 mod bindings;
 mod interaction;
@@ -222,18 +222,19 @@ impl Core {
 
     /// Where the user is (§2), on the Layer currently on top of the stack
     /// — each Layer owns its own Cursor now (§9.1), so this always reads
-    /// the top one, never a Layer beneath it. `None` when the top Layer's
-    /// Cursor is not an `ItemId` Cursor — an Action layer, for instance —
-    /// rather than a `Cursor<ItemId>` that happens to be empty: there is
-    /// no such Cursor to hand back on a Layer whose content is not Items.
-    pub fn cursor(&self) -> Option<&Cursor<ItemId>> {
-        self.interaction.layers.top().item_cursor()
+    /// the top one, never a Layer beneath it. Always answers, never
+    /// `Option`: §2 says the Cursor is always exactly one card, and that
+    /// must hold on every Layer kind, not only a Scope layer — an Action
+    /// layer's Cursor moves over its own bid cards (`CardKey::Action`)
+    /// rather than over Items, but it is still a Cursor.
+    pub fn cursor(&self) -> &Cursor {
+        self.interaction.layers.top().cursor()
     }
 
-    /// What the user has marked (§2), on the Layer currently on top.
-    /// `None` for the same reason `cursor` is.
-    pub fn selection(&self) -> Option<&Selection<ItemId>> {
-        self.interaction.layers.top().item_selection()
+    /// What the user has marked (§2), on the Layer currently on top. Same
+    /// reasoning as `cursor`: every Layer kind has a Selection.
+    pub fn selection(&self) -> &Selection {
+        self.interaction.layers.top().selection()
     }
 
     /// The text input region's current buffer and text-cursor position
@@ -248,11 +249,15 @@ impl Core {
 
     /// The Subject (§2, §4.4): the Selection if non-empty, otherwise the
     /// Cursor's card — read from the top of the Layer stack. Computed on
-    /// every call, never stored. Empty when the top Layer is not a Scope
-    /// layer: §4.4's Subject is what an action targets, and only Items
-    /// are ever targeted, so an Action layer's own Cursor/Selection over
-    /// its bid cards is not a Subject in this sense (see
-    /// `Layer::item_subject`).
+    /// every call, never stored. §4.4's Subject is what an action
+    /// targets, and that is always items, so this is `interaction::subject`
+    /// (the Selection-or-Cursor rule over whatever `CardKey`s a Layer's
+    /// Cursor/Selection hold) filtered down to the `Item` variant, not a
+    /// Subject computed only when the top Layer happens to be a Scope
+    /// layer. Still empty on an Action layer today, because that Layer's
+    /// own Cursor/Selection move over its bid cards (`CardKey::Action`),
+    /// none of which are `Item`s — but that is the filter doing its job,
+    /// not a special case for the Layer kind (see `Layer::item_subject`).
     pub fn subject(&self) -> Vec<&ItemId> {
         self.interaction.layers.top().item_subject()
     }
@@ -301,7 +306,7 @@ impl Core {
         match self.interaction.layers.top().kind() {
             LayerKind::Scope { .. } => self.render_scope(),
             LayerKind::Action { .. } => self.render_action(),
-            LayerKind::Confirmation | LayerKind::Inspection => {
+            LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => {
                 // Neither is constructed in this slice (see `layer`'s
                 // module doc comment), so the top of the stack can never
                 // actually be one of these — nothing to render, and
@@ -344,24 +349,20 @@ impl Core {
         // across as bools rather than requiring the Frontend to do the
         // same comparison itself (see `PresentedCard`'s doc comment) —
         // Core owns both (§2) and this is the one place they are read
-        // for presentation. `expect` rather than a fallback: `render`
-        // only dispatches here when the top Layer is a Scope layer, so
-        // its `ItemId` Cursor and Selection always exist.
+        // for presentation.
         let top = self.interaction.layers.top();
-        let cursor = top
-            .item_cursor()
-            .expect("render_scope only runs on a Scope layer")
-            .current();
-        let selection = top
-            .item_selection()
-            .expect("render_scope only runs on a Scope layer");
+        let cursor = top.cursor().current();
+        let selection = top.selection();
         let presented: Vec<PresentedCard> = top
             .items()
             .iter()
-            .map(|item| PresentedCard {
-                spec: card_spec(item),
-                cursor: cursor == Some(&item.identity),
-                selected: selection.contains(&item.identity),
+            .map(|item| {
+                let key = CardKey::Item(item.identity.clone());
+                PresentedCard {
+                    spec: card_spec(item),
+                    cursor: cursor == Some(&key),
+                    selected: selection.contains(&key),
+                }
             })
             .collect();
         let cardspecs_built = Instant::now();
@@ -390,19 +391,17 @@ impl Core {
         let LayerKind::Action { actions, .. } = top.kind() else {
             unreachable!("render dispatches here only when the top Layer is an Action layer");
         };
-        let cursor = top
-            .action_cursor()
-            .expect("render_action only runs on an Action layer")
-            .current();
-        let selection = top
-            .action_selection()
-            .expect("render_action only runs on an Action layer");
+        let cursor = top.cursor().current();
+        let selection = top.selection();
         let presented: Vec<PresentedCard> = actions
             .iter()
-            .map(|action| PresentedCard {
-                spec: action_card_spec(action),
-                cursor: cursor == Some(&action.id),
-                selected: selection.contains(&action.id),
+            .map(|action| {
+                let key = CardKey::Action(action.id.clone());
+                PresentedCard {
+                    spec: action_card_spec(action),
+                    cursor: cursor == Some(&key),
+                    selected: selection.contains(&key),
+                }
             })
             .collect();
         let cardspecs_built = Instant::now();

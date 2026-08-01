@@ -10,19 +10,20 @@
 //! Confirmation needs §11.3's argument resolution and Inspection needs
 //! §13.1, and neither exists yet.
 //!
-//! **Cursor and Selection are generic over the key type** (`crate::interaction`),
-//! and each `LayerKind` variant owns one instantiated for its own content:
-//! a Scope layer's Cursor is a `Cursor<ItemId>`, because it moves over
-//! Items; an Action layer's is a `Cursor<ActionId>`, because it moves
-//! over its own bid cards. This used to be a single `Cursor<ItemId>` on
-//! `Layer` itself, with an Action layer's cards standing in behind an
-//! `ItemId` built from their `id` string — a misuse §3.3 rules out
-//! (an Action is not an Item), made visible once `ActionId` existed to
-//! contrast it with. Folding the Cursor and Selection into the variant
-//! that owns the content they move over is what makes the mismatch a
-//! compile error instead of a convention.
+//! **Cursor and Selection are keyed on `CardKey` (§3.3), not on one
+//! Layer kind's content type.** A previous version made them generic and
+//! instantiated a `Cursor<ItemId>` on a Scope layer and a `Cursor<ActionId>`
+//! on an Action layer, on the theory that a Scope layer only ever holds
+//! Items. That was wrong on its own terms: §2 says the Cursor is always
+//! exactly one card, and §4.2 (Core-authored Controls), §9.1 (the Back
+//! control) and §11.2 (promoted actions) all put non-Item cards in a
+//! scope Layer's Selection View. A Cursor typed to `ItemId` cannot point
+//! at any of those, so the mismatch was already present, not merely
+//! future. Every `LayerKind` variant now shares one `Cursor`/`Selection`
+//! shape; what still varies by kind, per §9.1, is only the *source* —
+//! a Scope layer queries Providers, an Action layer holds bids.
 
-use manifold_vocab::{Action, ActionId, Item, ItemId};
+use manifold_vocab::{Action, CardKey, Item, ItemId};
 
 use crate::interaction::{Cursor, Selection, subject};
 
@@ -40,8 +41,8 @@ pub enum LayerKind {
         /// when the current buffer differs from this (§7's "the query
         /// changed" row).
         searched_for: Option<String>,
-        cursor: Cursor<ItemId>,
-        selection: Selection<ItemId>,
+        cursor: Cursor,
+        selection: Selection,
     },
     /// `subject` is fixed at push time from the Layer beneath (§4.4: "An
     /// action Layer's subject is fixed at the moment it is pushed") —
@@ -50,15 +51,17 @@ pub enum LayerKind {
     Action {
         subject: Vec<ItemId>,
         actions: Vec<Action>,
-        cursor: Cursor<ActionId>,
-        selection: Selection<ActionId>,
+        cursor: Cursor,
+        selection: Selection,
     },
     /// Not constructed in this slice: §11.3's argument resolution does
-    /// not exist yet.
-    Confirmation,
+    /// not exist yet. Carries a Cursor/Selection like every other kind —
+    /// Confirm and Cancel are Controls (§3.3, §11.4), so a real
+    /// confirmation Layer will move over them the same way.
+    Confirmation { cursor: Cursor, selection: Selection },
     /// Not constructed in this slice: §13.1's inspection does not exist
     /// yet.
-    Inspection,
+    Inspection { cursor: Cursor, selection: Selection },
 }
 
 /// One entry in the stack (§9.1, §2): a source, plus its own Cursor,
@@ -98,39 +101,26 @@ impl Layer {
         &self.kind
     }
 
-    /// This Layer's own Cursor over `ItemId` — present only on a Scope
-    /// layer, the only kind whose content is addressed by one.
-    pub fn item_cursor(&self) -> Option<&Cursor<ItemId>> {
+    /// This Layer's own Cursor (§2, §9.1) — every kind carries one, so
+    /// this always answers, never `Option`: §2 says the Cursor is always
+    /// exactly one card, on whichever Layer is asking.
+    pub fn cursor(&self) -> &Cursor {
         match &self.kind {
-            LayerKind::Scope { cursor, .. } => Some(cursor),
-            _ => None,
+            LayerKind::Scope { cursor, .. } => cursor,
+            LayerKind::Action { cursor, .. } => cursor,
+            LayerKind::Confirmation { cursor, .. } => cursor,
+            LayerKind::Inspection { cursor, .. } => cursor,
         }
     }
 
-    /// This Layer's own Selection over `ItemId` — present only on a
-    /// Scope layer.
-    pub fn item_selection(&self) -> Option<&Selection<ItemId>> {
+    /// This Layer's own Selection (§2, §9.1) — every kind carries one,
+    /// for the same reason `cursor` always answers.
+    pub fn selection(&self) -> &Selection {
         match &self.kind {
-            LayerKind::Scope { selection, .. } => Some(selection),
-            _ => None,
-        }
-    }
-
-    /// This Layer's own Cursor over `ActionId` — present only on an
-    /// Action layer.
-    pub fn action_cursor(&self) -> Option<&Cursor<ActionId>> {
-        match &self.kind {
-            LayerKind::Action { cursor, .. } => Some(cursor),
-            _ => None,
-        }
-    }
-
-    /// This Layer's own Selection over `ActionId` — present only on an
-    /// Action layer.
-    pub fn action_selection(&self) -> Option<&Selection<ActionId>> {
-        match &self.kind {
-            LayerKind::Action { selection, .. } => Some(selection),
-            _ => None,
+            LayerKind::Scope { selection, .. } => selection,
+            LayerKind::Action { selection, .. } => selection,
+            LayerKind::Confirmation { selection, .. } => selection,
+            LayerKind::Inspection { selection, .. } => selection,
         }
     }
 
@@ -171,71 +161,91 @@ impl Layer {
         else {
             return;
         };
-        let previous_ids: Vec<ItemId> = items.iter().map(|item| item.identity.clone()).collect();
+        let previous_keys: Vec<CardKey> = items
+            .iter()
+            .map(|item| CardKey::Item(item.identity.clone()))
+            .collect();
         let next_ids: Vec<ItemId> = next.iter().map(|item| item.identity.clone()).collect();
-        cursor.reanchor(&previous_ids, &next_ids);
-        selection.retain_survivors(&next_ids);
+        let next_keys: Vec<CardKey> = next_ids.iter().cloned().map(CardKey::Item).collect();
+        cursor.reanchor(&previous_keys, &next_keys);
+        selection.retain_survivors(&next_keys);
         *items = next;
         *searched_for = Some(buffer.to_string());
     }
 
     /// The Subject (§2, §4.4) of *this* Layer's own Cursor and
-    /// Selection — meaningful only for a Scope layer, since §4.4's
-    /// Subject is what an action targets, and only Items are ever
-    /// targeted. Empty for every other kind: an Action layer's own
-    /// Cursor/Selection move over its bid cards (`action_cursor`,
-    /// `action_selection`), which is a different thing from a Subject
+    /// Selection, narrowed to items: §4.4's Subject is what an action
+    /// targets, and only Items are ever targeted, so this filters
+    /// `subject`'s `CardKey`s down to the `Item` variant rather than
+    /// assuming the Cursor or Selection holds only items. On a Scope
+    /// layer today that filter is a no-op — nothing but Items is in play
+    /// until Controls and promoted actions exist (§4.2, §9.1, §11.2) —
+    /// and on an Action layer it always empties out, because that
+    /// Layer's own Cursor/Selection move over its bid cards
+    /// (`CardKey::Action`), which is a different thing from a Subject
     /// and also different from `LayerKind::Action`'s stored `subject`,
     /// the fixed target computed once from the Layer beneath at push
     /// time — not to be confused with either.
     pub fn item_subject(&self) -> Vec<&ItemId> {
-        match &self.kind {
-            LayerKind::Scope { cursor, selection, .. } => subject(cursor, selection),
-            _ => Vec::new(),
-        }
+        subject(self.cursor(), self.selection())
+            .into_iter()
+            .filter_map(|key| match key {
+                CardKey::Item(id) => Some(id),
+                CardKey::Action(_) => None,
+            })
+            .collect()
     }
 
     fn move_down(&mut self) {
         match &mut self.kind {
             LayerKind::Scope { items, cursor, .. } => {
-                let ids: Vec<ItemId> = items.iter().map(|item| item.identity.clone()).collect();
-                cursor.move_down(&ids);
+                let keys: Vec<CardKey> = items
+                    .iter()
+                    .map(|item| CardKey::Item(item.identity.clone()))
+                    .collect();
+                cursor.move_down(&keys);
             }
             LayerKind::Action { actions, cursor, .. } => {
-                let ids: Vec<ActionId> = actions.iter().map(|action| action.id.clone()).collect();
-                cursor.move_down(&ids);
+                let keys: Vec<CardKey> = actions
+                    .iter()
+                    .map(|action| CardKey::Action(action.id.clone()))
+                    .collect();
+                cursor.move_down(&keys);
             }
-            LayerKind::Confirmation | LayerKind::Inspection => {}
+            LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => {}
         }
     }
 
     fn move_up(&mut self) {
         match &mut self.kind {
             LayerKind::Scope { items, cursor, .. } => {
-                let ids: Vec<ItemId> = items.iter().map(|item| item.identity.clone()).collect();
-                cursor.move_up(&ids);
+                let keys: Vec<CardKey> = items
+                    .iter()
+                    .map(|item| CardKey::Item(item.identity.clone()))
+                    .collect();
+                cursor.move_up(&keys);
             }
             LayerKind::Action { actions, cursor, .. } => {
-                let ids: Vec<ActionId> = actions.iter().map(|action| action.id.clone()).collect();
-                cursor.move_up(&ids);
+                let keys: Vec<CardKey> = actions
+                    .iter()
+                    .map(|action| CardKey::Action(action.id.clone()))
+                    .collect();
+                cursor.move_up(&keys);
             }
-            LayerKind::Confirmation | LayerKind::Inspection => {}
+            LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => {}
         }
     }
 
     fn toggle_selection(&mut self) {
         match &mut self.kind {
-            LayerKind::Scope { cursor, selection, .. } => {
-                if let Some(id) = cursor.current().cloned() {
-                    selection.toggle(id);
+            LayerKind::Scope { cursor, selection, .. }
+            | LayerKind::Action { cursor, selection, .. }
+            | LayerKind::Confirmation { cursor, selection }
+            | LayerKind::Inspection { cursor, selection } => {
+                if let Some(key) = cursor.current().cloned() {
+                    selection.toggle(key);
                 }
             }
-            LayerKind::Action { cursor, selection, .. } => {
-                if let Some(id) = cursor.current().cloned() {
-                    selection.toggle(id);
-                }
-            }
-            LayerKind::Confirmation | LayerKind::Inspection => {}
         }
     }
 }
@@ -324,9 +334,14 @@ impl Default for LayerStack {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_vocab::ActionId;
 
     fn ids(values: &[&str]) -> Vec<ItemId> {
         values.iter().map(|v| ItemId::from_str(v)).collect()
+    }
+
+    fn item_keys(values: &[&str]) -> Vec<CardKey> {
+        ids(values).into_iter().map(CardKey::Item).collect()
     }
 
     fn items(names: &[&str]) -> Vec<Item> {
@@ -363,16 +378,17 @@ mod tests {
     #[test]
     fn pushing_and_popping_an_action_layer_restores_the_scope_layers_cursor() {
         let results = ids(&["a", "b", "c"]);
+        let keys = item_keys(&["a", "b", "c"]);
         let mut stack = LayerStack::new();
         stack.top_mut().refresh_items("", items(&["a", "b", "c"]));
         stack.move_down(); // scope cursor -> a
         stack.move_down(); // scope cursor -> b
-        assert_eq!(stack.top().item_cursor().unwrap().current(), Some(&results[1]));
+        assert_eq!(stack.top().cursor().current(), Some(&keys[1]));
 
         stack.push_action(vec![results[1].clone()], Vec::new());
         assert_eq!(stack.depth(), 2);
         assert_eq!(
-            stack.top().action_cursor().unwrap().current(),
+            stack.top().cursor().current(),
             None,
             "a fresh Layer starts with its own cursor"
         );
@@ -380,8 +396,8 @@ mod tests {
         assert_eq!(stack.pop(), PopOutcome::Popped);
         assert_eq!(stack.depth(), 1);
         assert_eq!(
-            stack.top().item_cursor().unwrap().current(),
-            Some(&results[1]),
+            stack.top().cursor().current(),
+            Some(&keys[1]),
             "the scope Layer's cursor must be exactly where it was left"
         );
     }
@@ -389,6 +405,7 @@ mod tests {
     #[test]
     fn moving_in_an_action_layer_does_not_move_the_scope_layer_beneath() {
         let results = ids(&["a", "b", "c"]);
+        let keys = item_keys(&["a", "b", "c"]);
         let mut stack = LayerStack::new();
         stack.top_mut().refresh_items("", items(&["a", "b", "c"]));
         stack.move_down(); // scope cursor -> a
@@ -398,8 +415,8 @@ mod tests {
 
         stack.pop();
         assert_eq!(
-            stack.top().item_cursor().unwrap().current(),
-            Some(&results[0]),
+            stack.top().cursor().current(),
+            Some(&keys[0]),
             "the scope Layer's cursor must be untouched by movement in the Layer above it"
         );
     }
@@ -444,20 +461,27 @@ mod tests {
     }
 
     #[test]
-    fn an_action_layers_cursor_and_an_item_cursor_with_the_same_bytes_are_not_interchangeable() {
+    fn an_action_id_and_an_item_id_with_the_same_bytes_produce_different_cursor_positions() {
         let mut stack = LayerStack::new();
         stack.push_action(Vec::new(), vec![Action {
             id: ActionId::from_str("a"),
             label: "A".to_string(),
             glyph: ">".to_string(),
         }]);
-        stack.move_down(); // action cursor -> ActionId::from_str("a")
+        stack.move_down(); // action cursor -> CardKey::Action(ActionId::from_str("a"))
 
-        // A Scope layer's Cursor<ItemId> is simply absent on an Action
-        // layer — `item_cursor` cannot return a Cursor<ActionId> wearing
-        // an ItemId's name, because the two are different types, not a
-        // shared representation that happens to compare unequal.
-        assert!(stack.top().item_cursor().is_none());
-        assert_eq!(stack.top().action_cursor().unwrap().current(), Some(&ActionId::from_str("a")));
+        // `CardKey::Action(ActionId::from_str("a"))` and
+        // `CardKey::Item(ItemId::from_str("a"))` carry identical bytes but
+        // are different `CardKey` variants (§3.3: an Action is not an
+        // Item), so the Cursor built from bid cards must not compare equal
+        // to one built from an Item of the same name.
+        assert_eq!(
+            stack.top().cursor().current(),
+            Some(&CardKey::Action(ActionId::from_str("a")))
+        );
+        assert_ne!(
+            stack.top().cursor().current(),
+            Some(&CardKey::Item(ItemId::from_str("a")))
+        );
     }
 }
