@@ -684,6 +684,77 @@ fn show_actions_on_a_card_without_a_default_opens_the_same_layer_the_fallback_wo
     assert_eq!(labels, ["Copy", "Delete"], "the same bid cards `Activate`'s fallback would have produced");
 }
 
+/// §4.4: the Subject is items, and a Control has none — `ShowActions`
+/// with the Cursor on Back must be the same kind of no-op backspace
+/// against an empty tail is (§4, `Interaction::handle`'s doc comment),
+/// not an error and not a second Layer pushed.
+#[test]
+fn show_actions_with_the_cursor_on_a_control_changes_nothing() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), Vec::new());
+    let (mut core, frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render(); // root cursor already on "dir-a"
+
+    core.handle_intent(Intent::Activate); // enter dir-a; it has no children, cursor lands on Back
+    assert_eq!(core.cursor().current(), Some(&CardKey::Control(ControlId::from_str("back"))));
+
+    let container_before = core.top_layer().container().map(|item| item.identity.clone());
+    let cursor_before = core.cursor().current().cloned();
+
+    core.handle_intent(Intent::ShowActions);
+
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. }),
+        "ShowActions on a Control must not push an action Layer"
+    );
+    assert_eq!(
+        core.top_layer().container().map(|item| item.identity.clone()),
+        container_before,
+        "ShowActions on a Control must not change the Layer at all"
+    );
+    assert_eq!(core.cursor().current().cloned(), cursor_before, "the Cursor must not move");
+    let transcript = frontend.transcript();
+    assert_eq!(transcript.last().unwrap().len(), 1, "Back must still be the only card");
+}
+
+/// §4.4: an action Layer's own cards are `CardKey::Action`, not items —
+/// `ShowActions` reached while the Cursor sits on one of those has no
+/// Subject to act on and must leave the action Layer exactly as it was,
+/// the same no-op shape as the Control case above.
+#[test]
+fn show_actions_with_the_cursor_on_an_action_inside_an_action_layer_changes_nothing() {
+    let (mut core, frontend) = core_with_both_default_capabilities(vec![file_item("a")]);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::Activate); // "File" has no default: opens the action Layer
+    assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
+
+    let labels_before: Vec<String> = frontend
+        .transcript()
+        .last()
+        .unwrap()
+        .iter()
+        .map(|card| card.spec.primary.clone())
+        .collect();
+
+    core.handle_intent(Intent::ShowActions);
+
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        "ShowActions must not replace the action Layer with another one"
+    );
+    let labels_after: Vec<String> = frontend
+        .transcript()
+        .last()
+        .unwrap()
+        .iter()
+        .map(|card| card.spec.primary.clone())
+        .collect();
+    assert_eq!(labels_before, labels_after, "the action Layer's own cards must be unchanged");
+}
+
 /// §4.4, §5.13: whichever path opens the action Layer — `Activate`'s
 /// fallback, or `ShowActions` directly — its Subject is fixed to the same
 /// card the Cursor was on.
