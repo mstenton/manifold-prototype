@@ -1,0 +1,183 @@
+//! The filesystem Integrator (§4, §5.1, §17): everything about carrying
+//! out a request against the local filesystem.
+//!
+//! Named for what it acts on, not for a program (§4.1, this crate's own
+//! task brief) — it is not paired with any one Adapter or Provider; it
+//! serves whichever request kind names a filesystem operation, today
+//! `InvocationRequest::DeleteFile`, from whichever capability produces
+//! one.
+//!
+//! Holds no connection and spawns no process, unlike `manifold-integrator-git`'s
+//! own `gix` dependency: the filesystem is the operating system rather
+//! than an external program (§5.1), so this Integrator performs syscalls
+//! directly through `std::fs`. No external crates — `std::fs` already
+//! has what deleting a file needs.
+
+use std::io::ErrorKind;
+use std::path::Path;
+
+use manifold_integrator::Integrator;
+use manifold_vocab::{InvocationRequest, InvocationRequestKind, Unavailable};
+
+pub struct FilesystemIntegrator;
+
+impl Integrator for FilesystemIntegrator {
+    fn serves(&self) -> Vec<InvocationRequestKind> {
+        vec![InvocationRequestKind::DeleteFile]
+    }
+
+    fn invoke(&self, request: &InvocationRequest) -> Result<(), Unavailable> {
+        match request {
+            InvocationRequest::DeleteFile { path } => delete_file(path),
+            // Core matches `serves()` before ever calling `invoke`
+            // (`manifold-integrator`'s own doc comment) — this
+            // Integrator declares only `DeleteFile`, so no other variant
+            // ever reaches here.
+            _ => Err(Unavailable::NotApplicable),
+        }
+    }
+}
+
+/// Deletes the file at `path` (§17). Files only — a directory delete is
+/// recursive and needs confirmation of a different shape (§11.4), so it
+/// is reported not applicable rather than performed.
+///
+/// **Unguarded.** Delete requires confirmation (§11.3, §11.4), and
+/// confirmation does not exist yet — no Layer, no Core mechanism, and
+/// none of `FileAdapter`'s actions declare the requirement, because
+/// there is nothing for that declaration to resolve against. Until
+/// §11.4 lands and `FileAdapter`'s delete action grows a confirmation
+/// requirement, a request that reaches this function performs
+/// immediately. This is the attachment point for that requirement, not
+/// a decision that it is unneeded.
+///
+/// Checked with `symlink_metadata` rather than `metadata`, so a symlink
+/// is deleted as the file-like path entry it is — `unlink` on a symlink
+/// removes the link itself, never the target, and a symlink pointing at
+/// a directory must not be misread as one.
+///
+/// §11.5's closed set, and only the reasons a filesystem operation can
+/// actually produce: `NotFound` is the premise no longer holding — the
+/// file vanished between offer and invocation (§6.1's second checkpoint,
+/// which this action has no declared premise to attach to yet; see
+/// `FileAdapter`'s own comment on its delete action) — reported as
+/// `Unavailable::NotApplicable`, the same reason a premise that never
+/// held would produce. `PermissionDenied` and anything else the
+/// operating system reports (a full disk among them, though unlink
+/// itself rarely meets one) are genuine failures, reported as
+/// `Unavailable::Failed`. Never `NotInstalled` or `NotRunning` — those
+/// describe an external program's absence, and the filesystem is never
+/// absent in that sense (§5.1).
+fn delete_file(path: &Path) -> Result<(), Unavailable> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Err(Unavailable::NotApplicable),
+        Err(_) => return Err(Unavailable::Failed),
+    };
+
+    if metadata.is_dir() {
+        return Err(Unavailable::NotApplicable);
+    }
+
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Err(Unavailable::NotApplicable),
+        Err(_) => Err(Unavailable::Failed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "manifold-integrator-filesystem-{label}-{}-{}",
+            std::process::id(),
+            label.len()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn deleting_a_file_removes_it_and_reports_success() {
+        let dir = temp_dir("delete-ok");
+        let file = dir.join("victim.txt");
+        fs::write(&file, b"gone soon").unwrap();
+
+        let result = delete_file(&file);
+
+        assert_eq!(result, Ok(()));
+        assert!(!file.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_file_that_is_already_gone_reports_a_reason_rather_than_succeeding() {
+        let dir = temp_dir("delete-missing");
+        let file = dir.join("never-existed.txt");
+
+        let result = delete_file(&file);
+
+        assert_eq!(result, Err(Unavailable::NotApplicable));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_file_with_no_permission_reports_a_reason_and_does_not_panic() {
+        // Deleting a file is a write to the directory that holds it, not
+        // to the file itself, so the directory — not the file — is what
+        // must be made unwritable to exercise this path.
+        let dir = temp_dir("delete-no-permission");
+        let file = dir.join("unreachable.txt");
+        fs::write(&file, b"protected").unwrap();
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+
+        let result = delete_file(&file);
+
+        assert_eq!(result, Err(Unavailable::Failed));
+        assert!(file.exists(), "a permission failure must leave the file in place");
+
+        // Restore permissions so the temp directory can be cleaned up.
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_directory_reports_not_applicable_and_leaves_it_in_place() {
+        let dir = temp_dir("delete-directory");
+        let subdir = dir.join("a-directory");
+        fs::create_dir(&subdir).unwrap();
+
+        let result = delete_file(&subdir);
+
+        assert_eq!(result, Err(Unavailable::NotApplicable));
+        assert!(subdir.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_integrator_declares_it_serves_delete_file() {
+        let served = FilesystemIntegrator.serves();
+        assert_eq!(served, vec![InvocationRequestKind::DeleteFile]);
+    }
+
+    #[test]
+    fn invoking_through_the_integrator_trait_deletes_the_file() {
+        let dir = temp_dir("delete-via-trait");
+        let file = dir.join("victim.txt");
+        fs::write(&file, b"gone soon").unwrap();
+
+        let result = FilesystemIntegrator.invoke(&InvocationRequest::DeleteFile { path: file.clone() });
+
+        assert_eq!(result, Ok(()));
+        assert!(!file.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

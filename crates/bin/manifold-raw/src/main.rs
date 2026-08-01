@@ -12,6 +12,7 @@ use manifold_adapter_repository::RepositoryAdapter;
 use manifold_core::Core;
 use manifold_frontend_raw::RawFrontend;
 use manifold_integrator::Integrator;
+use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
 use manifold_provider::Provider;
 use manifold_provider_files::FilesProvider;
@@ -35,7 +36,8 @@ fn main() {
 
     let adapters: Vec<Box<dyn Adapter>> =
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter), Box::new(RepositoryAdapter)];
-    let integrators: Vec<Box<dyn Integrator>> = vec![Box::new(GitIntegrator)];
+    let integrators: Vec<Box<dyn Integrator>> =
+        vec![Box::new(GitIntegrator), Box::new(FilesystemIntegrator)];
 
     let core = Core::new(vec![provider], adapters, integrators, Box::new(RawFrontend::new()))
         .unwrap_or_else(|conflict| {

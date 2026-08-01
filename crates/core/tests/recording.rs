@@ -1741,6 +1741,7 @@ impl manifold_integrator::Integrator for FlakyWorktreeIntegrator {
     fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<(), Unavailable> {
         match request {
             manifold_vocab::InvocationRequest::RepositoryState { .. } => Ok(()),
+            manifold_vocab::InvocationRequest::DeleteFile { .. } => Err(Unavailable::NotApplicable),
         }
     }
 
@@ -1806,6 +1807,7 @@ impl manifold_integrator::Integrator for CountingWorktreeIntegrator {
     fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<(), Unavailable> {
         match request {
             manifold_vocab::InvocationRequest::RepositoryState { .. } => Ok(()),
+            manifold_vocab::InvocationRequest::DeleteFile { .. } => Err(Unavailable::NotApplicable),
         }
     }
 

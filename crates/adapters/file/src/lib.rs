@@ -8,12 +8,14 @@
 
 use manifold_adapter::Adapter;
 use manifold_vocab::{
-    Action, ActionId, AttributeName, AttributeShape, Facet, FacetContract, Item, Performer,
-    Registrations,
+    Action, ActionId, Attribute, AttributeName, AttributeShape, Facet, FacetContract, InvocationRequest,
+    Item, Performer, Registrations,
 };
 
 const PATH_FACET: &str = "path";
 const PATH_ATTRIBUTE: &str = "path";
+const COPY_ACTION: &str = "copy";
+const DELETE_ACTION: &str = "delete";
 
 /// What a `path` affords (§4.3). Two placeholder actions, kept few and
 /// obvious — copy and delete. Nothing invokes them: this is declared and
@@ -35,7 +37,7 @@ impl Adapter for FileAdapter {
                 // (§4): no Layer moves, no cursor moves. Only an
                 // Integrator can carry either out.
                 Action {
-                    id: ActionId::from_str("copy"),
+                    id: ActionId::from_str(COPY_ACTION),
                     label: "Copy".to_string(),
                     glyph: "c".to_string(),
                     performer: Performer::Integrator,
@@ -46,15 +48,49 @@ impl Adapter for FileAdapter {
                     premise: None,
                 },
                 Action {
-                    id: ActionId::from_str("delete"),
+                    id: ActionId::from_str(DELETE_ACTION),
                     label: "Delete".to_string(),
                     glyph: "x".to_string(),
                     performer: Performer::Integrator,
+                    // Not yet §11.4's confirmation requirement — that
+                    // mechanism does not exist (§11.3's table has no row
+                    // for it to attach to until Core presents a
+                    // confirmation Layer). Delete performs unguarded until
+                    // then; this is the attachment point.
                     premise: None,
                 },
             ]
         } else {
             Vec::new()
+        }
+    }
+
+    /// Produces the invocation request for one of this Adapter's own
+    /// actions, in domain terms (§4.2). Delete names the path to delete
+    /// and nothing about how; copy has no destination to name yet (§11.3
+    /// is the next task's argument-resolution machinery), so `invoke`
+    /// declines it here exactly as the trait default already would —
+    /// Core reports that as unavailability (§11.5), not as an error,
+    /// which is copy's whole story for now.
+    ///
+    /// `None` for a multi-item subject: §4.4's per-member validation for
+    /// a set subject is not built yet, so — the same restriction
+    /// `RepositoryAdapter::invoke` already applies — a subject of more
+    /// than one item has no defined meaning here rather than a guessed
+    /// one.
+    fn invoke(&self, action_id: &ActionId, subject: &[Item]) -> Option<InvocationRequest> {
+        if action_id != &ActionId::from_str(DELETE_ACTION) {
+            return None;
+        }
+
+        let [item] = subject else {
+            return None;
+        };
+
+        let path_attribute = AttributeName::new(PATH_ATTRIBUTE);
+        match item.attributes.get(&path_attribute) {
+            Some(Attribute::Path(path)) => Some(InvocationRequest::DeleteFile { path: path.clone() }),
+            _ => None,
         }
     }
 
@@ -80,7 +116,8 @@ impl Adapter for FileAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::PathBuf;
 
     fn item_with_facets(facets: &[&str]) -> Item {
         Item {
@@ -91,6 +128,14 @@ mod tests {
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints::default(),
         }
+    }
+
+    fn item_with_path(path: &str) -> Item {
+        let mut item = item_with_facets(&["path"]);
+        let mut attributes = BTreeMap::new();
+        attributes.insert(AttributeName::new(PATH_ATTRIBUTE), Attribute::Path(PathBuf::from(path)));
+        item.attributes = attributes;
+        item
     }
 
     #[test]
@@ -105,5 +150,41 @@ mod tests {
         let item = item_with_facets(&["container"]);
         let actions = FileAdapter.actions(&[item]);
         assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn invoking_delete_produces_a_request_naming_the_subjects_path() {
+        let item = item_with_path("/tmp/example.txt");
+        let request = FileAdapter.invoke(&ActionId::from_str(DELETE_ACTION), &[item]);
+        assert_eq!(
+            request,
+            Some(InvocationRequest::DeleteFile { path: PathBuf::from("/tmp/example.txt") })
+        );
+    }
+
+    /// §11.3: copy requires an argument (its destination) that argument
+    /// resolution does not exist to supply yet, so it produces no
+    /// request — the same "declared and offered, never invoked" gap this
+    /// crate's own module doc comment already names.
+    #[test]
+    fn invoking_copy_produces_no_request() {
+        let item = item_with_path("/tmp/example.txt");
+        let request = FileAdapter.invoke(&ActionId::from_str(COPY_ACTION), &[item]);
+        assert_eq!(request, None);
+    }
+
+    /// The one boundary this whole crate exists to hold (§4.1): what it
+    /// offers must not name a program, a binary, or an Integrator.
+    #[test]
+    fn the_offered_actions_name_no_program_binary_or_integrator() {
+        let item = item_with_facets(&["path"]);
+        let actions = FileAdapter.actions(&[item]);
+        assert!(!actions.is_empty());
+        for action in &actions {
+            let text = format!("{:?} {} {}", action.id, action.label, action.glyph).to_lowercase();
+            for forbidden in ["rm", "cp", "bash", "sh", "git", "integrator"] {
+                assert!(!text.contains(forbidden), "an offered action must not name {forbidden}: {text}");
+            }
+        }
     }
 }

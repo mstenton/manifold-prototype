@@ -9,6 +9,7 @@ members = [
     "crates/adapters/repository",
     "crates/integrator",
     "crates/integrators/git",
+    "crates/integrators/filesystem",
     "crates/core",
     "crates/bin/manifold",
     "crates/frontend",

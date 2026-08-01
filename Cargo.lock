@@ -1168,6 +1168,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-filesystem"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-integrator-git"
 version = "0.1.0"
 dependencies = [
@@ -1211,6 +1219,7 @@ dependencies = [
  "manifold-frontend",
  "manifold-frontend-raw",
  "manifold-integrator",
+ "manifold-integrator-filesystem",
  "manifold-integrator-git",
  "manifold-provider",
  "manifold-provider-files",

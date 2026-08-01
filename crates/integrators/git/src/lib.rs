@@ -43,6 +43,11 @@ impl Integrator for GitIntegrator {
     fn invoke(&self, request: &InvocationRequest) -> Result<(), Unavailable> {
         match request {
             InvocationRequest::RepositoryState { path } => repository_state(path).map(|_state| ()),
+            // Core matches `serves()` before ever calling `invoke`
+            // (`manifold-integrator`'s own doc comment) — this
+            // Integrator declares only `RepositoryState`, so no other
+            // variant ever reaches here.
+            InvocationRequest::DeleteFile { .. } => Err(Unavailable::NotApplicable),
         }
     }
 

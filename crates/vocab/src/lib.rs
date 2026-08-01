@@ -273,10 +273,11 @@ pub enum PremiseRequestKind {
 /// invoked, so building a request for each would be work `§1.2` does not
 /// need done.
 ///
-/// One variant, because this slice needs exactly one thing done: read a
-/// repository's state for a path (§17). Not a general command vocabulary
-/// (§15) — a second Integrator's action grows this enum by one variant
-/// when it is actually built, not in anticipation of it.
+/// Two variants now: reading a repository's state for a path (§17), and
+/// deleting a file (§11.3, this crate's own doc comment on why an
+/// Integrator rather than the Adapter performs it). Not a general command
+/// vocabulary (§15) — each Integrator's action grows this enum by one
+/// variant when it is actually built, not in anticipation of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InvocationRequest {
     /// Read the version-control state of whichever worktree contains
@@ -285,6 +286,13 @@ pub enum InvocationRequest {
     /// which Integrator resolves it is Core's decision (§4.2), made by
     /// matching `kind()` below, never by this variant naming git.
     RepositoryState { path: PathBuf },
+    /// Delete the file at `path` (§17's file capability). Domain terms
+    /// only — what to delete, nothing about how — the same shape
+    /// `RepositoryState` already has. Files only: a directory is a
+    /// different operation with different confirmation needs (§11.4),
+    /// and the filesystem Integrator that carries this out reports
+    /// `Unavailable::NotApplicable` rather than recursing into one.
+    DeleteFile { path: PathBuf },
 }
 
 impl InvocationRequest {
@@ -296,6 +304,7 @@ impl InvocationRequest {
     pub fn kind(&self) -> InvocationRequestKind {
         match self {
             InvocationRequest::RepositoryState { .. } => InvocationRequestKind::RepositoryState,
+            InvocationRequest::DeleteFile { .. } => InvocationRequestKind::DeleteFile,
         }
     }
 }
@@ -307,6 +316,7 @@ impl InvocationRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvocationRequestKind {
     RepositoryState,
+    DeleteFile,
 }
 
 /// Where an Action's effect lands (§4, §11): on Core's own state — the
