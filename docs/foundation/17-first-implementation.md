@@ -12,7 +12,7 @@ Files is the domain with the most touch points and the heaviest real use. It exe
 
 **Provider:** files. **Capabilities:** file, text, container, git. **Integrator:** git.
 
-The filesystem is the operating system rather than an external program (§5.1), so a files Provider needs no Integrator of its own — which is why the git capability is included. Without it, §4's central boundary would go untested.
+The filesystem is the operating system rather than an external program (§5.1), so a files Provider needs no Integrator to emit items. Git is included because it is a real external dependency: a premise that can fail, and a not-installed condition — nothing a filesystem Integrator would have. Git tests what an Integrator boundary must survive, not merely that requests reach one.
 
 **Both Frontends,** plus standard input (§7.2). Render neutrality is only observable with more than one, and stdin proves the §10.2 floor is real rather than aspirational.
 
