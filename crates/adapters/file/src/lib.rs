@@ -7,7 +7,7 @@
 //! Adapter's (§4.2).
 
 use manifold_adapter::Adapter;
-use manifold_vocab::{Action, AttributeName, AttributeShape, Facet, FacetContract, Item, Registrations};
+use manifold_vocab::{Action, ActionId, AttributeName, AttributeShape, Facet, FacetContract, Item, Registrations};
 
 const PATH_FACET: &str = "path";
 const PATH_ATTRIBUTE: &str = "path";
@@ -29,12 +29,12 @@ impl Adapter for FileAdapter {
         if matches {
             vec![
                 Action {
-                    id: "copy".to_string(),
+                    id: ActionId::from_str("copy"),
                     label: "Copy".to_string(),
                     glyph: "c".to_string(),
                 },
                 Action {
-                    id: "delete".to_string(),
+                    id: ActionId::from_str("delete"),
                     label: "Delete".to_string(),
                     glyph: "x".to_string(),
                 },

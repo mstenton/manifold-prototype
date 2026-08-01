@@ -3,12 +3,14 @@
 //!
 //! §4 gives the Frontend exactly one input job — converting input into
 //! typed intent — and assigns everything downstream to Core. Nothing here
-//! knows what an item means: Cursor and Selection operate on `ItemId`
-//! and position only, never on kind, facets or attributes.
+//! knows what an item means: Cursor and Selection operate on a key and
+//! position only, never on kind, facets or attributes. Generic over the
+//! key type (`K`) rather than fixed to `ItemId`, because a Cursor only
+//! ever compares keys and never reads one back — it genuinely does not
+//! care what it points at. A Scope Layer's Cursor is instantiated over
+//! `ItemId`; an Action Layer's over `ActionId` (see `crate::layer`).
 
 use std::collections::BTreeSet;
-
-use manifold_vocab::ItemId;
 
 /// What a Frontend may send (§4, §9.5). Phrased as meaning, never as keys
 /// — §9.5 puts the binding table in Core and the suggesting role is never
@@ -32,23 +34,31 @@ pub enum Intent {
     TextCursorRight,
 }
 
-/// Where the user is (§2): exactly one card, always. Anchored by
-/// `ItemId`, never by index (§7.1) — a result set may be replaced under
-/// the cursor (a live re-run, a fresh query) and the cursor must follow
-/// the item, not the row.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Cursor {
-    current: Option<ItemId>,
+/// Where the user is (§2): exactly one card, always. Anchored by a key,
+/// never by index (§7.1) — a result set may be replaced under the cursor
+/// (a live re-run, a fresh query) and the cursor must follow the item,
+/// not the row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor<K> {
+    current: Option<K>,
 }
 
-impl Cursor {
+impl<K> Cursor<K> {
     pub fn new() -> Self {
         Self { current: None }
     }
+}
 
+impl<K> Default for Cursor<K> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K: Clone + Eq> Cursor<K> {
     /// The item the cursor is on, if any result set has ever been
     /// non-empty.
-    pub fn current(&self) -> Option<&ItemId> {
+    pub fn current(&self) -> Option<&K> {
         self.current.as_ref()
     }
 
@@ -56,16 +66,16 @@ impl Cursor {
     /// the last row rather than wrapping: see the module-level rationale
     /// in the crate's explanation for why stopping was chosen over
     /// wrapping. A no-op on an empty set.
-    pub fn move_down(&mut self, results: &[ItemId]) {
+    pub fn move_down(&mut self, results: &[K]) {
         self.move_by(results, 1);
     }
 
     /// Moves one row up through `results`. Stops at the first row.
-    pub fn move_up(&mut self, results: &[ItemId]) {
+    pub fn move_up(&mut self, results: &[K]) {
         self.move_by(results, -1);
     }
 
-    fn move_by(&mut self, results: &[ItemId], delta: isize) {
+    fn move_by(&mut self, results: &[K], delta: isize) {
         if results.is_empty() {
             self.current = None;
             return;
@@ -93,7 +103,10 @@ impl Cursor {
     /// `previous` is the result set the cursor was last anchored against;
     /// `next` is the replacement. Both are needed — §7.1 is explicit that
     /// an index-only cursor is half of this, not a simpler version of it.
-    pub fn reanchor(&mut self, previous: &[ItemId], next: &[ItemId]) {
+    pub fn reanchor(&mut self, previous: &[K], next: &[K])
+    where
+        K: Ord,
+    {
         // Nothing was anchored, so there is nothing to reanchor — a
         // Cursor stays `None` until the user actually moves it (see
         // `move_by`'s own "no prior position" handling), even across a
@@ -111,7 +124,7 @@ impl Cursor {
             return;
         }
 
-        let surviving: BTreeSet<&ItemId> = next.iter().collect();
+        let surviving: BTreeSet<&K> = next.iter().collect();
         let prior_index = previous.iter().position(|id| *id == current);
 
         let Some(prior_index) = prior_index else {
@@ -119,7 +132,7 @@ impl Cursor {
             return;
         };
 
-        let mut best: Option<(usize, &ItemId)> = None;
+        let mut best: Option<(usize, &K)> = None;
         for (index, id) in previous.iter().enumerate() {
             if *id == current || !surviving.contains(id) {
                 continue;
@@ -136,43 +149,51 @@ impl Cursor {
     }
 }
 
-/// What the user has marked (§2): zero or more cards, anchored by
-/// `ItemId` for the same reason the Cursor is.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Selection {
-    members: BTreeSet<ItemId>,
+/// What the user has marked (§2): zero or more cards, anchored by a key
+/// for the same reason the Cursor is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection<K> {
+    members: BTreeSet<K>,
 }
 
-impl Selection {
+impl<K> Selection<K> {
     pub fn new() -> Self {
-        Self::default()
+        Self { members: BTreeSet::new() }
     }
+}
 
+impl<K> Default for Selection<K> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K: Ord + Clone> Selection<K> {
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
     }
 
-    pub fn contains(&self, id: &ItemId) -> bool {
+    pub fn contains(&self, id: &K) -> bool {
         self.members.contains(id)
     }
 
     /// Marks `id` if unmarked, unmarks it if marked (§4.4's toggle,
     /// bound to a key by Core per §9.5).
-    pub fn toggle(&mut self, id: ItemId) {
+    pub fn toggle(&mut self, id: K) {
         if !self.members.remove(&id) {
             self.members.insert(id);
         }
     }
 
-    pub fn members(&self) -> impl Iterator<Item = &ItemId> {
+    pub fn members(&self) -> impl Iterator<Item = &K> {
         self.members.iter()
     }
 
     /// Drops members no longer present in `surviving` (§7.1: "a Selection
     /// shrinks silently as members disappear"). Silent means exactly
     /// that — no event, no report, just a smaller set on the next read.
-    pub fn retain_survivors(&mut self, surviving: &[ItemId]) {
-        let surviving: BTreeSet<&ItemId> = surviving.iter().collect();
+    pub fn retain_survivors(&mut self, surviving: &[K]) {
+        let surviving: BTreeSet<&K> = surviving.iter().collect();
         self.members.retain(|id| surviving.contains(id));
     }
 }
@@ -188,7 +209,7 @@ impl Selection {
 /// live on each `Layer` (see `crate::layer`), not on `Interaction` itself,
 /// and this is the one computation both a Layer and (in tests) a bare
 /// Cursor/Selection pair need.
-pub fn subject<'a>(cursor: &'a Cursor, selection: &'a Selection) -> Vec<&'a ItemId> {
+pub fn subject<'a, K: Ord + Clone>(cursor: &'a Cursor<K>, selection: &'a Selection<K>) -> Vec<&'a K> {
     if !selection.is_empty() {
         selection.members().collect()
     } else {
@@ -297,10 +318,11 @@ impl Interaction {
     }
 
     /// Dispatches one `Intent`. Movement reads the top Layer's own result
-    /// set (see `Layer::movement_set`) — a Scope layer moves over what it
-    /// last searched for, an Action layer over its own bid cards — rather
-    /// than being handed a set by the caller. `Activate`, `Back` and
-    /// `Complete` are accepted and currently do nothing here:
+    /// set (see `Layer::move_down`/`Layer::move_up`) — a Scope layer moves
+    /// over what it last searched for (as `ItemId`), an Action layer over
+    /// its own bid cards (as `ActionId`) — rather than being handed a set
+    /// by the caller. `Activate`, `Back` and `Complete` are accepted and
+    /// currently do nothing here:
     ///
     /// - `Activate` and `Back` are handled by `Core::handle_intent`
     ///   itself, one level up, because both need more than this type
@@ -336,6 +358,7 @@ impl Default for Interaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_vocab::ItemId;
 
     fn ids(values: &[&str]) -> Vec<ItemId> {
         values.iter().map(|v| ItemId::from_str(v)).collect()
@@ -520,10 +543,10 @@ mod tests {
         interaction.layers.top_mut().refresh_items("", items);
 
         interaction.handle(Intent::CursorDown);
-        assert_eq!(interaction.layers.top().cursor().current(), Some(&results[0]));
+        assert_eq!(interaction.layers.top().item_cursor().unwrap().current(), Some(&results[0]));
 
         interaction.handle(Intent::ToggleSelection);
-        assert!(interaction.layers.top().selection().contains(&results[0]));
+        assert!(interaction.layers.top().item_selection().unwrap().contains(&results[0]));
 
         interaction.handle(Intent::Insert('x'));
         assert_eq!(interaction.entry.buffer(), "x");

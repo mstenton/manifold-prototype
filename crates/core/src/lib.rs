@@ -170,7 +170,7 @@ impl Core {
     /// no default; today it is the only path, not yet the fallback it
     /// will become.
     fn activate(&mut self) {
-        if !matches!(self.interaction.layers.top().kind(), LayerKind::Scope) {
+        if !matches!(self.interaction.layers.top().kind(), LayerKind::Scope { .. }) {
             return;
         }
 
@@ -178,7 +178,7 @@ impl Core {
             .interaction
             .layers
             .top()
-            .subject()
+            .item_subject()
             .into_iter()
             .cloned()
             .collect();
@@ -222,14 +222,18 @@ impl Core {
 
     /// Where the user is (§2), on the Layer currently on top of the stack
     /// — each Layer owns its own Cursor now (§9.1), so this always reads
-    /// the top one, never a Layer beneath it.
-    pub fn cursor(&self) -> &Cursor {
-        self.interaction.layers.top().cursor()
+    /// the top one, never a Layer beneath it. `None` when the top Layer's
+    /// Cursor is not an `ItemId` Cursor — an Action layer, for instance —
+    /// rather than a `Cursor<ItemId>` that happens to be empty: there is
+    /// no such Cursor to hand back on a Layer whose content is not Items.
+    pub fn cursor(&self) -> Option<&Cursor<ItemId>> {
+        self.interaction.layers.top().item_cursor()
     }
 
     /// What the user has marked (§2), on the Layer currently on top.
-    pub fn selection(&self) -> &Selection {
-        self.interaction.layers.top().selection()
+    /// `None` for the same reason `cursor` is.
+    pub fn selection(&self) -> Option<&Selection<ItemId>> {
+        self.interaction.layers.top().item_selection()
     }
 
     /// The text input region's current buffer and text-cursor position
@@ -244,9 +248,13 @@ impl Core {
 
     /// The Subject (§2, §4.4): the Selection if non-empty, otherwise the
     /// Cursor's card — read from the top of the Layer stack. Computed on
-    /// every call, never stored.
+    /// every call, never stored. Empty when the top Layer is not a Scope
+    /// layer: §4.4's Subject is what an action targets, and only Items
+    /// are ever targeted, so an Action layer's own Cursor/Selection over
+    /// its bid cards is not a Subject in this sense (see
+    /// `Layer::item_subject`).
     pub fn subject(&self) -> Vec<&ItemId> {
-        self.interaction.layers.top().subject()
+        self.interaction.layers.top().item_subject()
     }
 
     /// The Layer currently on top of the stack (§9.1) — how a caller
@@ -291,7 +299,7 @@ impl Core {
     /// Layer's cards yet, so every action it holds is always shown.
     pub fn render(&mut self) -> QueryTimings {
         match self.interaction.layers.top().kind() {
-            LayerKind::Scope => self.render_scope(),
+            LayerKind::Scope { .. } => self.render_scope(),
             LayerKind::Action { .. } => self.render_action(),
             LayerKind::Confirmation | LayerKind::Inspection => {
                 // Neither is constructed in this slice (see `layer`'s
@@ -336,16 +344,24 @@ impl Core {
         // across as bools rather than requiring the Frontend to do the
         // same comparison itself (see `PresentedCard`'s doc comment) —
         // Core owns both (§2) and this is the one place they are read
-        // for presentation.
+        // for presentation. `expect` rather than a fallback: `render`
+        // only dispatches here when the top Layer is a Scope layer, so
+        // its `ItemId` Cursor and Selection always exist.
         let top = self.interaction.layers.top();
-        let cursor = top.cursor().current();
+        let cursor = top
+            .item_cursor()
+            .expect("render_scope only runs on a Scope layer")
+            .current();
+        let selection = top
+            .item_selection()
+            .expect("render_scope only runs on a Scope layer");
         let presented: Vec<PresentedCard> = top
             .items()
             .iter()
             .map(|item| PresentedCard {
                 spec: card_spec(item),
                 cursor: cursor == Some(&item.identity),
-                selected: top.selection().contains(&item.identity),
+                selected: selection.contains(&item.identity),
             })
             .collect();
         let cardspecs_built = Instant::now();
@@ -363,9 +379,10 @@ impl Core {
 
     /// Renders an action Layer's own bid cards (§9.1) rather than a fresh
     /// provider search — the actions were already decided at push time
-    /// (§5.13) and are never re-queried. An action's `id` stands in for
-    /// an `ItemId` here for the same reason `Layer::movement_set` does
-    /// (see its doc comment): only ever compared, never read back out.
+    /// (§5.13) and are never re-queried. Compared by `ActionId` now
+    /// rather than an `ItemId` built from the action's `id` string — the
+    /// misuse that stand-in was (§3.3: an Action is not an Item, and has
+    /// no provenance for §3.2's identity to apply to).
     fn render_action(&self) -> QueryTimings {
         let providers_searched = Instant::now();
 
@@ -373,16 +390,19 @@ impl Core {
         let LayerKind::Action { actions, .. } = top.kind() else {
             unreachable!("render dispatches here only when the top Layer is an Action layer");
         };
-        let cursor = top.cursor().current();
+        let cursor = top
+            .action_cursor()
+            .expect("render_action only runs on an Action layer")
+            .current();
+        let selection = top
+            .action_selection()
+            .expect("render_action only runs on an Action layer");
         let presented: Vec<PresentedCard> = actions
             .iter()
-            .map(|action| {
-                let id = ItemId::from_str(&action.id);
-                PresentedCard {
-                    spec: action_card_spec(action),
-                    cursor: cursor == Some(&id),
-                    selected: top.selection().contains(&id),
-                }
+            .map(|action| PresentedCard {
+                spec: action_card_spec(action),
+                cursor: cursor == Some(&action.id),
+                selected: selection.contains(&action.id),
             })
             .collect();
         let cardspecs_built = Instant::now();
@@ -463,7 +483,7 @@ fn action_card_spec(action: &Action) -> CardSpec {
 mod tests {
     use super::*;
     use manifold_provider::SearchResult;
-    use manifold_vocab::{Action, AttributeName, AttributeShape, Facet, FacetContract, Item};
+    use manifold_vocab::{Action, ActionId, AttributeName, AttributeShape, Facet, FacetContract, Item};
 
     struct SilentProvider;
     impl Provider for SilentProvider {
@@ -634,9 +654,9 @@ mod tests {
         let file_item = item_with_facets(&["path"]);
 
         let actions = core.actions_for(std::slice::from_ref(&file_item));
-        let ids: Vec<_> = actions.iter().map(|action| action.id.as_str()).collect();
+        let ids: Vec<_> = actions.iter().map(|action| action.id.clone()).collect();
 
-        assert_eq!(ids, ["copy", "delete"]);
+        assert_eq!(ids, [ActionId::from_str("copy"), ActionId::from_str("delete")]);
     }
 
     #[test]
@@ -645,12 +665,15 @@ mod tests {
         let dir_item = item_with_facets(&["path", "container"]);
 
         let actions = core.actions_for(std::slice::from_ref(&dir_item));
-        let mut ids: Vec<_> = actions.iter().map(|action| action.id.as_str()).collect();
+        let mut ids: Vec<_> = actions.iter().map(|action| action.id.clone()).collect();
         ids.sort();
 
         // copy (file), delete (file), open (container) — copy is also
         // offered by the container capability, and must appear once.
-        assert_eq!(ids, ["copy", "delete", "open"]);
+        assert_eq!(
+            ids,
+            [ActionId::from_str("copy"), ActionId::from_str("delete"), ActionId::from_str("open")]
+        );
     }
 
     #[test]
@@ -659,7 +682,7 @@ mod tests {
         let dir_item = item_with_facets(&["path", "container"]);
 
         let actions = core.actions_for(std::slice::from_ref(&dir_item));
-        let copy_bids: Vec<_> = actions.iter().filter(|action| action.id == "copy").collect();
+        let copy_bids: Vec<_> = actions.iter().filter(|action| action.id == ActionId::from_str("copy")).collect();
 
         assert_eq!(copy_bids.len(), 1, "expected exactly one copy action, got {copy_bids:?}");
     }

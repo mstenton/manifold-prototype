@@ -74,6 +74,31 @@ impl std::fmt::Debug for ItemId {
     }
 }
 
+/// An Action's stable id (§3.3, §4.3: what actions deduplicate by). Not
+/// an `ItemId` — §3.2 defines identity as unique *within its provenance*,
+/// and an Action has no provenance (§3.3 lists Action and Item as
+/// distinct selectable roles, declared by Adapter and Provider
+/// respectively; representing one as the other is the false equivalence
+/// §3.3 names directly). Same shape as `ItemId` for the same reason: a
+/// newtype over bytes, compared for equality only, with no method that
+/// hands the bytes back out as text.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ActionId(Vec<u8>);
+
+impl ActionId {
+    pub fn from_str(value: &str) -> Self {
+        Self(value.as_bytes().to_vec())
+    }
+}
+
+impl std::fmt::Debug for ActionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ActionId")
+            .field(&String::from_utf8_lossy(&self.0).into_owned())
+            .finish()
+    }
+}
+
 /// An addressable thing (§3, §3.2). Carries no actions and no styling.
 ///
 /// Six things, and conflating any two of them is the failure §3.2 exists
@@ -162,7 +187,7 @@ pub enum Unavailable {
 /// value meant for equality, not display.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Action {
-    pub id: String,
+    pub id: ActionId,
     pub label: String,
     pub glyph: String,
 }

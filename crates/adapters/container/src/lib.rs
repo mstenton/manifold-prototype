@@ -5,7 +5,7 @@
 //! file manager or command is named anywhere in this crate.
 
 use manifold_adapter::Adapter;
-use manifold_vocab::{Action, Facet, FacetContract, Item, Registrations};
+use manifold_vocab::{Action, ActionId, Facet, FacetContract, Item, Registrations};
 
 const CONTAINER_FACET: &str = "container";
 
@@ -28,7 +28,7 @@ impl Adapter for ContainerAdapter {
         if matches {
             vec![
                 Action {
-                    id: "open".to_string(),
+                    id: ActionId::from_str("open"),
                     label: "Open".to_string(),
                     glyph: "o".to_string(),
                 },
@@ -38,7 +38,7 @@ impl Adapter for ContainerAdapter {
                 // thing, which is exactly what §4.3's "one card appears"
                 // depends on.
                 Action {
-                    id: "copy".to_string(),
+                    id: ActionId::from_str("copy"),
                     label: "Copy".to_string(),
                     glyph: "c".to_string(),
                 },
