@@ -1,6 +1,6 @@
 //! The Provider role (§4, §7). Finds and describes items.
 
-use manifold_vocab::{CommittedToken, Item, Registrations, Unavailable};
+use manifold_vocab::{CommittedToken, Item, PresentationHints, Registrations, Unavailable};
 
 /// The answer to one search (§6.2, §7). A search has one answer, not a
 /// stream — but that answer may be partial or empty under a time budget,
@@ -58,6 +58,26 @@ pub trait Provider {
     /// guessing.
     fn commit(&self, item: &Item) -> Option<CommittedToken> {
         let _ = item;
+        None
+    }
+
+    /// What a Back Control should look like when returning to a Layer
+    /// this Provider owns (§9.1, §4.2). `container` is the *destination*
+    /// Layer's own container binding — the Layer Back would return to,
+    /// not the container that was just entered — `None` for an unbound
+    /// destination (the root, or a Layer reached by typing a prefix).
+    /// Routed the same way `children` and `commit` already are: an
+    /// override checks `container.provenance` (or declines when
+    /// `container` is `None` and the Provider has no opinion about an
+    /// unbound destination) rather than guessing from shape.
+    ///
+    /// `None` back covers two things this method must not conflate: "this
+    /// destination is not mine to answer for" and "I have no idiom of my
+    /// own for it" — either way Core's own default label and glyph apply,
+    /// so the distinction costs nothing to elide here. Asked at the point
+    /// the Control is authored (§9.1), never precomputed or cached.
+    fn back_presentation(&self, container: Option<&Item>) -> Option<PresentationHints> {
+        let _ = container;
         None
     }
 }

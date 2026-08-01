@@ -7,8 +7,8 @@ use manifold_adapter::Adapter;
 use manifold_frontend::{EntryView, Frontend, PresentedCard};
 use manifold_provider::Provider;
 use manifold_vocab::{
-    Action, CardKey, CardSpec, CommittedToken, CoreEffect, ItemId, Item, Performer, Registry,
-    RegistryError, Unavailable,
+    Action, CardKey, CardSpec, CommittedToken, Control, ControlId, CoreEffect, ItemId, Item,
+    Performer, PresentationHints, Registry, RegistryError, Unavailable,
 };
 
 mod bindings;
@@ -132,23 +132,35 @@ impl Core {
     /// neither when a search happens nor what it searches over. Skipped
     /// on exit: nothing is left to show.
     ///
-    /// `Activate` and `Back` are special-cased here rather than inside
-    /// `Interaction::handle`, because both need something that type does
-    /// not have: `Activate` needs the Adapters, to bid actions for a
-    /// pushed action Layer (§4.3); `Back` needs to report exit-at-root to
-    /// its caller (§9.1) rather than silently doing nothing. Every other
-    /// `Intent` is unaffected by a Layer push or pop, so it still goes
-    /// straight through to `Interaction::handle`.
+    /// `Activate`, `Back`, `CursorDown` and `CursorUp` are special-cased
+    /// here rather than inside `Interaction::handle`, because each needs
+    /// something that type does not have: `Activate` needs the Adapters,
+    /// to bid actions for a pushed action Layer (§4.3), and now also
+    /// needs to read a Control's own declaration when the Cursor is on
+    /// one (§3.3, §4.2); `Back` needs to report exit-at-root to its
+    /// caller (§9.1) rather than silently doing nothing; `CursorDown` and
+    /// `CursorUp` need the Controls Core authors (§4.2, §9.1) prepended
+    /// ahead of the Layer's own cards before the Cursor moves, and only
+    /// Core can ask a Provider whether it owns the destination Back would
+    /// return to. Every other `Intent` is unaffected by any of this, so
+    /// it still goes straight through to `Interaction::handle`.
     pub fn handle_intent(&mut self, intent: Intent) -> IntentOutcome {
         let outcome = match intent {
-            Intent::Activate => {
-                self.activate();
-                IntentOutcome::Continue
-            }
+            Intent::Activate => self.activate(),
             Intent::Back => match self.interaction.layers.pop() {
                 PopOutcome::Popped => IntentOutcome::Continue,
                 PopOutcome::ExitedAtRoot => IntentOutcome::Exited,
             },
+            Intent::CursorDown => {
+                let leading = self.control_keys();
+                self.interaction.layers.move_down_with_leading(&leading);
+                IntentOutcome::Continue
+            }
+            Intent::CursorUp => {
+                let leading = self.control_keys();
+                self.interaction.layers.move_up_with_leading(&leading);
+                IntentOutcome::Continue
+            }
             _ => {
                 self.interaction.handle(intent);
                 IntentOutcome::Continue
@@ -175,9 +187,19 @@ impl Core {
     /// pushed, from the Layer beneath), and the `Item`s a Subject's
     /// `ItemId`s name come from that same Scope layer's own result set
     /// (§9.1) — never re-searched and never handed in by a caller.
-    fn activate(&mut self) {
+    fn activate(&mut self) -> IntentOutcome {
         if !matches!(self.interaction.layers.top().kind(), LayerKind::Scope { .. }) {
-            return;
+            return IntentOutcome::Continue;
+        }
+
+        // Activation is uniform across Items, Actions and Controls
+        // (§3.3, §4.2): whatever the Cursor is on declares what
+        // activating it does, and Core dispatches on that declaration
+        // rather than on which role produced the card. A Control card
+        // takes this branch instead of falling into the Item-subject
+        // logic below, which only ever knows how to read `ItemId`s.
+        if matches!(self.interaction.layers.top().cursor().current(), Some(CardKey::Control(_))) {
+            return self.activate_control();
         }
 
         let subject_ids: Vec<ItemId> = self
@@ -189,7 +211,7 @@ impl Core {
             .cloned()
             .collect();
         if subject_ids.is_empty() {
-            return;
+            return IntentOutcome::Continue;
         }
 
         let subject_items: Vec<Item> = self
@@ -202,7 +224,7 @@ impl Core {
             .cloned()
             .collect();
         if subject_items.is_empty() {
-            return;
+            return IntentOutcome::Continue;
         }
 
         if let Some(action) = self.default_action_for(&subject_items) {
@@ -233,11 +255,110 @@ impl Core {
                     self.last_unavailable = Some(self.unavailable_reason(&action));
                 }
             }
-            return;
+            return IntentOutcome::Continue;
         }
 
         let actions = self.actions_for(&subject_items);
         self.interaction.layers.push_action(subject_ids, actions);
+        IntentOutcome::Continue
+    }
+
+    /// Activating the Control the Cursor is on (§3.3, §4.2, §9.1). Reads
+    /// `self.controls()` — the same authoring Core does at render time —
+    /// rather than assuming which Control it must be: today that is
+    /// always Back, but the dispatch below still goes through
+    /// `performer`, exactly as `activate`'s Item path never recognises
+    /// "open" by name. `PopLayer` is the only effect any Control
+    /// currently declares; every other arm is unreachable today and
+    /// costs nothing to leave inert rather than unwrap.
+    fn activate_control(&mut self) -> IntentOutcome {
+        let Some(control) = self.controls().into_iter().next() else {
+            return IntentOutcome::Continue;
+        };
+
+        match control.performer {
+            Performer::Core(CoreEffect::PopLayer) => match self.interaction.layers.pop() {
+                PopOutcome::Popped => IntentOutcome::Continue,
+                // Unreachable in practice: Back is never authored onto
+                // the root (§9.1), so popping the Layer it is on never
+                // pops the root. Handled rather than assumed anyway,
+                // since `pop`'s contract already allows for it.
+                PopOutcome::ExitedAtRoot => IntentOutcome::Exited,
+            },
+            _ => IntentOutcome::Continue,
+        }
+    }
+
+    /// The Controls Core authors onto the current top Layer (§3.3, §4.2,
+    /// §9.1). A container-bound Scope layer gets a Back Control; every
+    /// other Layer — the root, an action Layer, and the two kinds not
+    /// built yet — gets none, because there is nowhere "back" would go.
+    ///
+    /// Asked fresh here rather than stored on the Layer: Back's label and
+    /// glyph depend on whoever owns the Layer it would return to, and
+    /// that answer is only ever needed at the point a Control is
+    /// authored (render, or an `Activate` that lands on one) — not
+    /// precomputed for a Layer nothing has looked at yet.
+    fn controls(&self) -> Vec<Control> {
+        if self.interaction.layers.top().container().is_none() {
+            return Vec::new();
+        }
+
+        let destination = self
+            .interaction
+            .layers
+            .beneath_top()
+            .expect("a container-bound Layer is never the root, so a Layer beneath it always exists");
+        let presentation = self.back_presentation_for(destination);
+
+        vec![Control {
+            id: back_control_id(),
+            label: presentation.primary,
+            glyph: presentation.glyph,
+            performer: Performer::Core(CoreEffect::PopLayer),
+        }]
+    }
+
+    /// The Cursor-movement keys for the Controls Core authors onto the
+    /// current top Layer (§4.2, §9.1) — enough to move the Cursor onto
+    /// Back, without asking any Provider the label/glyph question
+    /// `controls` exists to answer, which pure movement never needs.
+    fn control_keys(&self) -> Vec<CardKey> {
+        if self.interaction.layers.top().container().is_some() {
+            vec![CardKey::Control(back_control_id())]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// What a Back Control looks like when returning to `destination`
+    /// (§9.1): asked of whoever owns `destination`, the same lazy routing
+    /// `children_of` and `commit_token_for` already use — Core hands the
+    /// question to the owner and does not interpret the answer. A
+    /// container-bound destination is routed by provenance, exactly like
+    /// those two; an unbound destination (the root, or a Layer reached by
+    /// typing a prefix) has a single owner only when exactly one Provider
+    /// is registered at all, since with more than one there is no way to
+    /// say which of them the listing belongs to (§9.1: "a scope Layer
+    /// with several Providers contributing has no idiom to inherit").
+    /// Core's own default fills in wherever the owner declines, or there
+    /// is no single owner to ask.
+    fn back_presentation_for(&self, destination: &Layer) -> PresentationHints {
+        let answered = match destination.container() {
+            Some(container) => self
+                .providers
+                .iter()
+                .find_map(|provider| provider.back_presentation(Some(container))),
+            None => match self.providers.as_slice() {
+                [only] => only.back_presentation(None),
+                _ => None,
+            },
+        };
+
+        answered.unwrap_or_else(|| PresentationHints {
+            glyph: DEFAULT_BACK_GLYPH.to_string(),
+            primary: DEFAULT_BACK_LABEL.to_string(),
+        })
     }
 
     /// The Subject's default action, if its kind has one (§4.3, §4.4).
@@ -444,6 +565,12 @@ impl Core {
             self.interaction.layers.top_mut().refresh_items(&buffer, items);
         }
 
+        // Core authors this Layer's own Controls fresh, ahead of
+        // converting its items (§3.3, §4.2, §9.1) — placed first in the
+        // presented list below, which is what makes Back sit first
+        // (§10.6) without a Provider ever supplying a weight for it.
+        let controls = self.controls();
+
         // Cursor and Selection are computed here, by identity, and handed
         // across as bools rather than requiring the Frontend to do the
         // same comparison itself (see `PresentedCard`'s doc comment) —
@@ -452,18 +579,25 @@ impl Core {
         let top = self.interaction.layers.top();
         let cursor = top.cursor().current();
         let selection = top.selection();
-        let presented: Vec<PresentedCard> = top
-            .items()
+        let mut presented: Vec<PresentedCard> = controls
             .iter()
-            .map(|item| {
-                let key = CardKey::Item(item.identity.clone());
+            .map(|control| {
+                let key = CardKey::Control(control.id.clone());
                 PresentedCard {
-                    spec: card_spec(item),
+                    spec: control_card_spec(control),
                     cursor: cursor == Some(&key),
                     selected: selection.contains(&key),
                 }
             })
             .collect();
+        presented.extend(top.items().iter().map(|item| {
+            let key = CardKey::Item(item.identity.clone());
+            PresentedCard {
+                spec: card_spec(item),
+                cursor: cursor == Some(&key),
+                selected: selection.contains(&key),
+            }
+        }));
         let cardspecs_built = Instant::now();
 
         let tokens = self.interaction.layers.committed_tokens();
@@ -612,6 +746,33 @@ fn action_card_spec(action: &Action) -> CardSpec {
         primary: action.label.clone(),
     }
 }
+
+/// Core's Control → CardSpec conversion, the same shape as the other two:
+/// a Control's `glyph` and `label` are already resolved by the time one
+/// exists (§4.2 — `Core::controls` asked whoever owns the destination, or
+/// fell back to Core's own default), so converting it is a field rename,
+/// not a decision.
+fn control_card_spec(control: &Control) -> CardSpec {
+    CardSpec {
+        glyph: control.glyph.clone(),
+        primary: control.label.clone(),
+    }
+}
+
+/// Back's id (§3.3, §4.2): fixed, because exactly one Control exists
+/// today. Kept in one place rather than repeated at each call site — not
+/// a name Core branches dispatch on (`Core::activate_control` reads
+/// `performer`, never this), only the key a rendered Back card and a
+/// Cursor movement over it need to agree on.
+fn back_control_id() -> ControlId {
+    ControlId::from_str("back")
+}
+
+/// Core's own Back presentation (§9.1) — used whenever the destination
+/// Layer has no single owner to ask, or that owner declines. Plain and
+/// unthemed on purpose (§10.3 is a Frontend's business, not Core's).
+const DEFAULT_BACK_GLYPH: &str = "<";
+const DEFAULT_BACK_LABEL: &str = "Back";
 
 #[cfg(test)]
 mod tests {

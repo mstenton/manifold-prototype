@@ -99,22 +99,49 @@ impl std::fmt::Debug for ActionId {
     }
 }
 
+/// A Control's stable id (§3.3, §4.2: what a Control declares itself by,
+/// the same role `ActionId` plays for an Action). Not an `ActionId` or an
+/// `ItemId` — a Control has no provenance, the way an Action has none,
+/// but it is Core's own vocabulary rather than an Adapter's, so sharing
+/// either existing type would blur two different authors into one id
+/// space. Same shape as both, for the same reason: a newtype over bytes,
+/// compared for equality only, with no method that hands the bytes back
+/// out as text.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ControlId(Vec<u8>);
+
+impl ControlId {
+    pub fn from_str(value: &str) -> Self {
+        Self(value.as_bytes().to_vec())
+    }
+}
+
+impl std::fmt::Debug for ControlId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ControlId")
+            .field(&String::from_utf8_lossy(&self.0).into_owned())
+            .finish()
+    }
+}
+
 /// One of §3.3's selectable roles, keyed for the Cursor and Selection
 /// (§2) to point at without caring which role it is. Closed, the same
-/// way §3.3's set of selectable things is closed: Item and Action today;
-/// a `Control` variant slots in when Controls (§3.3, §9.1's Back, §11.2's
-/// promoted actions) are implemented, rather than being guessed at now.
+/// way §3.3's set of selectable things is closed: Item, Action and
+/// Control — the full set §3.3 names, now that a Control (§9.1's Back)
+/// is a real thing the Cursor must be able to land on.
 ///
-/// `Item(ItemId)` and `Action(ActionId)` are wrapped rather than a bare
-/// `Vec<u8>` shared between them: an `ItemId` and an `ActionId` built
-/// from identical bytes must compare unequal, because they name
-/// different roles (§3.3 — an Action is not an Item, and representing
-/// one as the other is the false equivalence this type exists to rule
-/// out). The variant tag is what makes that hold.
+/// `Item(ItemId)`, `Action(ActionId)` and `Control(ControlId)` are
+/// wrapped rather than a bare `Vec<u8>` shared between them: an `ItemId`,
+/// an `ActionId` and a `ControlId` built from identical bytes must
+/// compare unequal, because they name different roles (§3.3 — none of
+/// the three is another with a special kind, and representing one as
+/// another is the false equivalence this type exists to rule out). The
+/// variant tag is what makes that hold.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CardKey {
     Item(ItemId),
     Action(ActionId),
+    Control(ControlId),
 }
 
 /// An addressable thing (§3, §3.2). Carries no actions and no styling.
@@ -230,6 +257,12 @@ pub enum Performer {
 pub enum CoreEffect {
     /// Push a scope Layer bound to the subject container (§8.2, §9.1).
     EnterContainer,
+    /// Pop the current Layer (§9.1) — what activating a Back Control
+    /// means. The same mechanism Escape already drives
+    /// (`LayerStack::pop`); this is `Activate`'s path to the identical
+    /// effect, read from the Control's own declaration rather than Core
+    /// recognising "Back" by name.
+    PopLayer,
 }
 
 /// Something that can be done to a subject (§3, §11). Declares semantics
@@ -258,10 +291,21 @@ pub struct Action {
 }
 
 /// Core or session behaviour presented as a selectable card: Back,
-/// Confirm, Cancel, Retry, Apply Completion, Load More (§3). Stub — not
-/// designed yet.
-#[derive(Debug, Clone)]
-pub struct Control;
+/// Confirm, Cancel, Retry, Apply Completion, Load More (§3.3). Same four
+/// fields `Action` carries, and `performer` for the same reason:
+/// activation (§4.2) reads what a card declares its effect to be,
+/// uniformly across Items, Actions and Controls, and never reads `id` to
+/// find out. Declared by Core (§3.3, §4.2) rather than an Adapter — a
+/// Control is Core's own behaviour, not a capability's — which is the
+/// one thing that distinguishes it from an Action here; the shape is
+/// otherwise identical because both are activatable the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Control {
+    pub id: ControlId,
+    pub label: String,
+    pub glyph: String,
+    pub performer: Performer,
+}
 
 /// How a selectable thing presents once committed into the Entry (§12.3,
 /// §12.4) — its own type, not `CardSpec`. A card's Selection View

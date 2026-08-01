@@ -103,9 +103,21 @@ impl Cursor {
         // than treating "nowhere" as row zero and then stepping past it.
         let clamped = match found {
             Some(index) => (index as isize + delta).clamp(0, results.len() as isize - 1) as usize,
-            None => 0,
+            None => Self::default_index(results),
         };
         self.current = Some(results[clamped].clone());
+    }
+
+    /// §7.1: "A Layer's cursor defaults to the first card that is not a
+    /// Control." Controls are always available and never what was being
+    /// looked for, so a fresh Cursor landing on one would make the
+    /// default gesture a null one. Falls back to the first card at all
+    /// if every card present is a Control — nothing else to prefer.
+    fn default_index(results: &[CardKey]) -> usize {
+        results
+            .iter()
+            .position(|key| !matches!(key, CardKey::Control(_)))
+            .unwrap_or(0)
     }
 
     /// Re-anchors the cursor after a result set changes underneath it

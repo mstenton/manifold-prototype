@@ -829,7 +829,11 @@ fn activating_a_directory_pushes_a_scope_layer_listing_its_children() {
         .iter()
         .map(|card| card.spec.primary.as_str())
         .collect();
-    assert_eq!(labels, ["a-file"], "the pushed Layer's contents must be dir-a's children");
+    assert_eq!(
+        labels,
+        ["Back", "a-file"],
+        "the pushed Layer's contents must be dir-a's children, with Back placed first"
+    );
 }
 
 /// Escape pops back, and the parent's listing, cursor and selection are
@@ -892,7 +896,7 @@ fn drilling_two_levels_and_escaping_twice_returns_through_each_level() {
         .iter()
         .map(|card| card.spec.primary.as_str())
         .collect();
-    assert_eq!(labels, ["b-file"]);
+    assert_eq!(labels, ["Back", "b-file"]);
 
     core.handle_intent(Intent::Back); // pop back to dir-a's own listing
     assert_eq!(
@@ -942,7 +946,11 @@ fn typing_inside_a_drilled_in_layer_re_queries_the_container_not_the_root() {
         .iter()
         .map(|card| card.spec.primary.as_str())
         .collect();
-    assert_eq!(labels, ["banana"]);
+    assert_eq!(
+        labels,
+        ["Back", "banana"],
+        "Back must survive the narrowing query alongside the one item that still matches"
+    );
 }
 
 /// Activating a file in a drilled-in Layer still opens the action Layer —
@@ -1136,4 +1144,173 @@ fn a_provider_asked_to_commit_an_item_it_did_not_emit_declines() {
     let foreign = item("not-mine"); // provenance "test", not TREE_PROVENANCE
 
     assert_eq!(provider.commit(&foreign), None);
+}
+
+// --- Controls: Back (§3.3, §4.2, §9.1) -----------------------------------
+
+/// §9.1: the root Layer has nowhere to go back to, so it carries no Back
+/// Control at all — not even Core's own default.
+#[test]
+fn the_root_layer_has_no_back_control() {
+    let (mut core, frontend) = core_with_items(&["a", "b"]);
+    core.render();
+
+    let transcript = frontend.transcript();
+    let labels: Vec<&str> = transcript
+        .last()
+        .unwrap()
+        .iter()
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    assert!(!labels.contains(&"Back"), "the root Layer must not carry a Back Control");
+}
+
+/// §9.1: an action Layer is a flow Layer, not a spatial one — there is a
+/// step behind it, not a location, so it gets no Back Control either.
+#[test]
+fn an_action_layer_has_no_back_control() {
+    let (mut core, frontend) = core_with_activatable_items(&["a", "b"]);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::Activate); // pushes the action Layer
+
+    let transcript = frontend.transcript();
+    let labels: Vec<&str> = transcript
+        .last()
+        .unwrap()
+        .iter()
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    assert!(!labels.contains(&"Back"), "an action Layer must not carry a Back Control");
+}
+
+/// §7.1: a fresh Cursor lands on the first card that is not a Control —
+/// Back sits first (§10.6), so the very first movement must skip over it
+/// rather than landing there.
+#[test]
+fn the_cursor_on_a_fresh_container_bound_layer_lands_on_the_first_item_not_back() {
+    let mut containers = BTreeMap::new();
+    containers.insert(
+        ItemId::from_str("dir-a"),
+        vec![tree_file("a-file"), tree_file("b-file")],
+    );
+    let (mut core, frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    core.handle_intent(Intent::Activate); // enter dir-a; nothing has moved its own cursor yet
+
+    core.handle_intent(Intent::CursorDown); // the child Layer's first movement
+
+    let transcript = frontend.transcript();
+    let last = cursor_card(transcript.last().unwrap()).unwrap();
+    assert_eq!(
+        last.spec.primary, "a-file",
+        "the default landing spot must be the first item, not Back"
+    );
+}
+
+/// §10.6: Back's survival is independent of what a query narrows down to
+/// — it is Core-authored, not part of the searched result set, so it
+/// remains even when nothing else does.
+#[test]
+fn back_survives_a_query_that_matches_nothing_else() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("apple")]);
+    let (mut core, frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    core.handle_intent(Intent::Activate); // enter dir-a
+
+    core.handle_intent(Intent::Insert('z')); // matches nothing in dir-a
+
+    let transcript = frontend.transcript();
+    let labels: Vec<&str> = transcript
+        .last()
+        .unwrap()
+        .iter()
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    assert_eq!(labels, ["Back"], "Back must remain even though nothing else matches");
+}
+
+/// §3.3, §4.2: activating Back is a different gesture from Escape but
+/// must reach the identical effect — popping the Layer and restoring the
+/// parent exactly as it was left (§9.1).
+#[test]
+fn activating_back_pops_the_layer_and_restores_the_parent_exactly() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
+    let (mut core, frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a"), tree_dir("dir-b")], containers);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    core.handle_intent(Intent::Activate); // enter dir-a
+    core.handle_intent(Intent::CursorUp); // lands on a-file (the default, not Back)
+    core.handle_intent(Intent::CursorUp); // moves onto Back, dir-a's first card
+    let outcome = core.handle_intent(Intent::Activate); // activates Back
+
+    assert_eq!(outcome, IntentOutcome::Continue, "popping a non-root Layer must not signal exit");
+    assert!(core.top_layer().container().is_none(), "activating Back must land back at the root");
+
+    let transcript = frontend.transcript();
+    let last = cursor_card(transcript.last().unwrap()).unwrap();
+    assert_eq!(
+        last.spec.primary, "dir-a",
+        "the root's cursor must be exactly where it was left before drilling in"
+    );
+}
+
+/// §9.1: escape's semantics are unconditional — a Layer with no Back
+/// Control at all (the root has none) still pops on Escape, here shown by
+/// exiting, which is what popping the root means.
+#[test]
+fn escape_still_pops_a_layer_with_no_back_control() {
+    let (mut core, _frontend) = core_with_items(&["a"]);
+
+    let outcome = core.handle_intent(Intent::Back);
+    assert_eq!(outcome, IntentOutcome::Exited, "Escape must still pop — here, exit — with no Back Control shown");
+}
+
+/// §9.1: Back's presentation is asked of whoever owns the destination
+/// Layer. The real files Provider has its own idiom (`..`); the
+/// `TreeProvider` used elsewhere in this file never overrides
+/// `back_presentation`, so every other Back-bearing test above already
+/// exercises Core's own default — this test is the other half, the case
+/// where an owner actually answers.
+#[test]
+fn backs_presentation_comes_from_the_destination_layers_owner_when_it_has_one() {
+    let dir = std::env::temp_dir().join(format!(
+        "manifold-core-back-presentation-test-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let files_provider = manifold_provider_files::FilesProvider::from_dir(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let frontend = RecordingFrontend::new();
+    let mut core = Core::new(
+        vec![Box::new(files_provider)],
+        vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
+        Box::new(frontend.clone()),
+    )
+    .expect("the files Provider and both capabilities must construct without conflict");
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> "sub"
+    core.handle_intent(Intent::Activate); // enter "sub"
+
+    let transcript = frontend.transcript();
+    let back = transcript
+        .last()
+        .unwrap()
+        .iter()
+        .find(|card| card.spec.primary == "..")
+        .expect("the files Provider's own idiom, \"..\", must be Back's label");
+    assert_eq!(back.spec.glyph, "..", "the files Provider's idiom applies to the glyph too");
 }

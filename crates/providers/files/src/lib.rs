@@ -12,6 +12,9 @@ use manifold_vocab::{
     FacetContract, ItemId, Item, PresentationHints, Registrations, Unavailable,
 };
 
+const PARENT_GLYPH: &str = "..";
+const PARENT_LABEL: &str = "..";
+
 const PROVENANCE: &str = "files";
 const DIRECTORY_GLYPH: &str = "d";
 const FILE_GLYPH: &str = "f";
@@ -214,6 +217,27 @@ impl Provider for FilesProvider {
             label: item.presentation_hints.primary.clone(),
             glyph: item.presentation_hints.glyph.clone(),
             kind: CommittedTokenKind::Container,
+        })
+    }
+
+    /// `..` is this Provider's own idiom for "the parent" (§9.1), true of
+    /// every destination it owns rather than a fact about one particular
+    /// directory — so a bound `container` only needs its provenance
+    /// checked, and an unbound destination (`None`, meaning root or a
+    /// Layer reached by typing a prefix) gets the same answer, since
+    /// nothing about the idiom changes when there is no specific
+    /// directory to name. Declines only when `container` names a
+    /// directory this Provider did not emit, the same recognition
+    /// `children` and `commit` already make.
+    fn back_presentation(&self, container: Option<&Item>) -> Option<PresentationHints> {
+        if let Some(item) = container {
+            if item.provenance != PROVENANCE {
+                return None;
+            }
+        }
+        Some(PresentationHints {
+            glyph: PARENT_GLYPH.to_string(),
+            primary: PARENT_LABEL.to_string(),
         })
     }
 }

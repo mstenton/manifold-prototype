@@ -300,49 +300,67 @@ impl Layer {
             .into_iter()
             .filter_map(|key| match key {
                 CardKey::Item(id) => Some(id),
-                CardKey::Action(_) => None,
+                CardKey::Action(_) | CardKey::Control(_) => None,
             })
             .collect()
     }
 
-    fn move_down(&mut self) {
-        match &mut self.kind {
-            LayerKind::Scope { items, cursor, .. } => {
-                let keys: Vec<CardKey> = items
-                    .iter()
-                    .map(|item| CardKey::Item(item.identity.clone()))
-                    .collect();
-                cursor.move_down(&keys);
+    /// This Layer's own cards, before any Controls Core prepends (§4.2,
+    /// §9.1): a Scope layer's result set, an Action layer's bid cards,
+    /// nothing for the two kinds not built yet. Pulled out of
+    /// `move_down`/`move_up` so both it and the Core-authored leading
+    /// cards those two need combine in one place instead of two.
+    fn own_keys(&self) -> Vec<CardKey> {
+        match &self.kind {
+            LayerKind::Scope { items, .. } => {
+                items.iter().map(|item| CardKey::Item(item.identity.clone())).collect()
             }
-            LayerKind::Action { actions, cursor, .. } => {
-                let keys: Vec<CardKey> = actions
-                    .iter()
-                    .map(|action| CardKey::Action(action.id.clone()))
-                    .collect();
-                cursor.move_down(&keys);
+            LayerKind::Action { actions, .. } => {
+                actions.iter().map(|action| CardKey::Action(action.id.clone())).collect()
             }
-            LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => {}
+            LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => Vec::new(),
         }
     }
 
-    fn move_up(&mut self) {
+    /// Mutable access to this Layer's own Cursor (§2, §9.1) — used by
+    /// `move_down`/`move_up`/`*_with_leading` below, and by Core when a
+    /// Control it authored is activated (§4.2) and the Cursor needs to
+    /// keep pointing at whatever survives.
+    pub(crate) fn cursor_mut(&mut self) -> &mut Cursor {
         match &mut self.kind {
-            LayerKind::Scope { items, cursor, .. } => {
-                let keys: Vec<CardKey> = items
-                    .iter()
-                    .map(|item| CardKey::Item(item.identity.clone()))
-                    .collect();
-                cursor.move_up(&keys);
-            }
-            LayerKind::Action { actions, cursor, .. } => {
-                let keys: Vec<CardKey> = actions
-                    .iter()
-                    .map(|action| CardKey::Action(action.id.clone()))
-                    .collect();
-                cursor.move_up(&keys);
-            }
-            LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => {}
+            LayerKind::Scope { cursor, .. } => cursor,
+            LayerKind::Action { cursor, .. } => cursor,
+            LayerKind::Confirmation { cursor, .. } => cursor,
+            LayerKind::Inspection { cursor, .. } => cursor,
         }
+    }
+
+    fn move_down(&mut self) {
+        let keys = self.own_keys();
+        self.cursor_mut().move_down(&keys);
+    }
+
+    fn move_up(&mut self) {
+        let keys = self.own_keys();
+        self.cursor_mut().move_up(&keys);
+    }
+
+    /// Same as `move_down`, but with Core's own Controls (§4.2, §9.1)
+    /// prepended ahead of this Layer's own cards before the Cursor moves
+    /// over them — Back is placed first (§10.6), so the Cursor must be
+    /// able to reach it the same way it reaches anything else. `leading`
+    /// is empty on every Layer that gets no Controls, which makes this
+    /// identical to `move_down` in that case.
+    pub(crate) fn move_down_with_leading(&mut self, leading: &[CardKey]) {
+        let mut keys = leading.to_vec();
+        keys.extend(self.own_keys());
+        self.cursor_mut().move_down(&keys);
+    }
+
+    pub(crate) fn move_up_with_leading(&mut self, leading: &[CardKey]) {
+        let mut keys = leading.to_vec();
+        keys.extend(self.own_keys());
+        self.cursor_mut().move_up(&keys);
     }
 
     fn toggle_selection(&mut self) {
@@ -440,6 +458,32 @@ impl LayerStack {
 
     pub fn move_up(&mut self) {
         self.top_mut().move_up();
+    }
+
+    /// Same as `move_down`/`move_up`, but with Core's own Controls
+    /// prepended ahead of the top Layer's own cards (§4.2, §9.1) — see
+    /// `Layer::move_down_with_leading`. Only Core calls these: computing
+    /// `leading` needs the Providers Core holds, which this type does
+    /// not.
+    pub(crate) fn move_down_with_leading(&mut self, leading: &[CardKey]) {
+        self.top_mut().move_down_with_leading(leading);
+    }
+
+    pub(crate) fn move_up_with_leading(&mut self, leading: &[CardKey]) {
+        self.top_mut().move_up_with_leading(leading);
+    }
+
+    /// The Layer beneath the top (§9.1) — the destination a Back Control
+    /// on the top Layer would return to. `None` only when the top is the
+    /// root, where nothing is beneath it; a caller asking this for a
+    /// container-bound top Layer always gets `Some`, since a
+    /// container-bound Layer is never the root (§9.1's own root/spatial
+    /// distinction).
+    pub fn beneath_top(&self) -> Option<&Layer> {
+        if self.stack.len() < 2 {
+            return None;
+        }
+        self.stack.get(self.stack.len() - 2)
     }
 
     pub fn toggle_selection(&mut self) {
