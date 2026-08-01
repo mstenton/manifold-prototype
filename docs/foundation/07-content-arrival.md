@@ -25,11 +25,13 @@ Probes and subscriptions (§6.2) are not on this axis. They never produce items;
 
 ### 7.1 Live result sets
 
+**A Layer's cursor defaults to the first card that is not a Control.** Controls are always available and are never what was being looked for, so a cursor defaulting to Back would make the default gesture a null one.
+
 A Provider may declare that a held query re-runs when an Integrator event fires. The pipeline is identical — fuzzy matching, weighting, sectioning and capability bidding all behave exactly as on a keystroke.
 
 **The section holds the lease** (§6.2). When the section unmounts, the lease releases and ticking stops.
 
-Three rules make this usable:
+Three rules make this usable, and they govern a re-run the user did not cause — an event firing underneath them, nothing asked for. Typing is a different situation: it resets the cursor to the top match, because a person typing is actively re-specifying what they want, and the cursor's previous position belonged to a query they have already abandoned.
 
 **Anchor by identity, never by position.** Cursor and Selection bind to item ids (§3.2) across a re-run. If the item under the Cursor is gone, the Cursor takes the nearest survivor by prior position. A Selection shrinks silently as members disappear, which is why validation is per-member at invocation (§4.4).
 

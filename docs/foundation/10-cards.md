@@ -63,6 +63,8 @@ Ordering is split, because the signal and its interpretation belong to different
 
 **Core owns final ordering and placement** — how weights resolve into a sequence, and how sections sit relative to one another.
 
+**Placement and survival are separate properties.** Placement is where a card sits, already Core's to decide from Provider-supplied weight. Survival is whether a card remains when the query narrows. They usually travel together — a Back Control is placed first and survives all filtering — but they are not the same property, and a card may want one without the other.
+
 **Core records invocation; Providers interpret it.** Core routes every action, so it is the only role that observes what was actually used. Providers query that record and decide what it is worth: music may weight recency heavily, files frequency, a commands Provider may ignore it entirely.
 
 This makes the usage record the one thing Core persists between invocations. It is append-only and read lazily, so it never touches cold start.

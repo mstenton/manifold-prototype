@@ -34,6 +34,10 @@ Invocation is not a call chain through the Adapter. The Adapter is **consulted**
 
 An Adapter that selects a concrete Integrator holds program knowledge inside a shape-based role, which violates §5.1 in spirit even where no program is named. It would also make `$EDITOR` an Adapter concern rather than a config one.
 
+**Core authors Controls, on the same consulted-not-commanding shape.** A Provider declares properties of itself; it does not request a Control. A Provider stating that re-running it produces different results is a fact about the Provider, and Core decides that a Refresh Control follows — the Provider asking Core to create one directly would blur §3.3's separation of Control from Action, which is the role capabilities contribute, not Providers.
+
+**A Control is presented as a Card, with the same slots as any other card (§10.1).** Being Core-authored restricts nothing about how a Control is shown.
+
 ### 4.3 Independent bidding
 
 Adapters do not form a hierarchy and do not know about each other. Every Adapter whose match succeeds bids; Core merges.

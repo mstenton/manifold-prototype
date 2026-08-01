@@ -10,7 +10,7 @@ A Layer has a source, a Selection View, a surface, and escape semantics.
 
 Sources: a scope Layer (optionally with a container binding), an action Layer, a confirmation Layer, an inspection Layer.
 
-**The Layer stack has a root. Escape pops. Popping the root exits.** This is uniform and requires no special case for how the session began.
+**The Layer stack has a root. Escape pops. Popping the root exits.** This is uniform and requires no special case for how the session began. The Back Control is presentation, not the mechanism: escape pops regardless of whether a Back Control is shown, so a Layer without one is not a Layer without a way out, and no role can trap a person by suppressing a Control.
 
 Two launch shapes follow from it:
 
@@ -18,6 +18,10 @@ Two launch shapes follow from it:
 - **Root at global, pushed to a scope.** Reached by typing a prefix; Escape returns to global.
 
 One flag distinguishes them, and it composes with Composition — a dmenu invocation is root-at-a-scope with no global scope available at all.
+
+**A Layer's kind decides whether it gets a Back Control.** A spatial Layer — a scope Layer bound to a container — gets one. A flow Layer — action, confirmation — does not, because there is no place to go back *to* in the spatial sense: the Layer beneath is a step in a sequence, not a location.
+
+**A Back Control's presentation routes to whoever owns the Layer that would be returned to** — the destination, not the container that was entered. A directory reached from a file listing returns to a file listing, and the filesystem's idiom for a parent is `..`. The same directory reached from a browser's downloads list returns to a browser listing, where `..` is meaningless because it is a path and the destination is not a directory. Where a Layer has no single owner — several Providers contributing to one listing — Core's own default applies.
 
 **Decision — Layer is a closed set.** Core matches on the four kinds rather than driving a trait. A trait would only be required if Layer kinds could arrive from outside the binary, and §13 places Layer kinds firmly outside what config may define. *Revisit if* that changes.
 
