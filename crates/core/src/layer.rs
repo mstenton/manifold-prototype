@@ -447,6 +447,7 @@ mod tests {
             id: ActionId::from_str("copy"),
             label: "Copy".to_string(),
             glyph: ">".to_string(),
+            performer: manifold_vocab::Performer::Integrator,
         }];
         stack.push_action(vec![results[0].clone()], actions.clone());
 
@@ -467,6 +468,7 @@ mod tests {
             id: ActionId::from_str("a"),
             label: "A".to_string(),
             glyph: ">".to_string(),
+            performer: manifold_vocab::Performer::Integrator,
         }]);
         stack.move_down(); // action cursor -> CardKey::Action(ActionId::from_str("a"))
 

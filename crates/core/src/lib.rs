@@ -6,7 +6,9 @@ use std::time::Instant;
 use manifold_adapter::Adapter;
 use manifold_frontend::{Frontend, PresentedCard};
 use manifold_provider::Provider;
-use manifold_vocab::{Action, CardKey, CardSpec, ItemId, Item, Registry, RegistryError};
+use manifold_vocab::{
+    Action, CardKey, CardSpec, ItemId, Item, Performer, Registry, RegistryError, Unavailable,
+};
 
 mod bindings;
 mod interaction;
@@ -39,6 +41,12 @@ pub struct Core {
     /// Frontend has reserved for itself. Starts with no reservations —
     /// a Frontend declares its own after construction, via `reserve_key`.
     bindings: Bindings,
+    /// Why the last `Activate` that resolved a default action did not run
+    /// it (§11.5). `None` until an `Activate` resolves a default and
+    /// finds it cannot be carried out — nothing clears this on other
+    /// intents; it is overwritten the next time `Activate` resolves a
+    /// default, which is the only place it is ever set.
+    last_unavailable: Option<Unavailable>,
 }
 
 /// What happened in response to an `Intent` that a caller needs to react
@@ -93,6 +101,9 @@ impl Core {
             for (name, shape) in declared.attribute_names {
                 registry.register_attribute_name(name, shape)?;
             }
+            for (kind, action_id) in adapter.default_for_kinds() {
+                registry.register_default_action(kind, action_id)?;
+            }
         }
 
         let constructed_at = Instant::now();
@@ -105,6 +116,7 @@ impl Core {
             constructed_at,
             interaction: Interaction::new(),
             bindings: Bindings::new(),
+            last_unavailable: None,
         })
     }
 
@@ -149,26 +161,19 @@ impl Core {
         outcome
     }
 
-    /// Pushes an action Layer for the current Subject (§4, §4.4), unless
-    /// the top of the stack is not a Scope layer — `Activate` on an
-    /// action Layer does nothing (invocation needs Integrators, premises
-    /// and argument resolution, none of which exist), and Confirmation
-    /// and Inspection are not constructed in this slice, so there is
-    /// nothing for `Activate` to mean there either.
+    /// Resolves the Subject's default action if its kind has one, or
+    /// pushes an action Layer if it does not (§4.3, §4.4) — unless the
+    /// top of the stack is not a Scope layer, in which case `Activate`
+    /// does nothing (invocation needs Integrators, premises and argument
+    /// resolution, none of which exist), and Confirmation and Inspection
+    /// are not constructed in this slice, so there is nothing for
+    /// `Activate` to mean there either.
     ///
-    /// The Subject is read from the Scope layer *before* pushing (§5.13:
-    /// an action Layer's subject is fixed at the moment it is pushed, from
-    /// the Layer beneath), and the `Item`s a Subject's `ItemId`s name
-    /// come from that same Scope layer's own result set (§9.1) — never
-    /// re-searched and never handed in by a caller.
-    ///
-    /// The default action (§4.3, §4.4: derived from a uniform kind) is
-    /// not implemented — kind is still a placeholder in the files
-    /// Provider, so there is nothing real to derive a default from. Every
-    /// `Activate` on a Scope layer therefore opens the action Layer,
-    /// which §4.4 already names as the fallback for a kind that supplies
-    /// no default; today it is the only path, not yet the fallback it
-    /// will become.
+    /// The Subject is read from the Scope layer *before* either branch
+    /// (§5.13: an action Layer's subject is fixed at the moment it is
+    /// pushed, from the Layer beneath), and the `Item`s a Subject's
+    /// `ItemId`s name come from that same Scope layer's own result set
+    /// (§9.1) — never re-searched and never handed in by a caller.
     fn activate(&mut self) {
         if !matches!(self.interaction.layers.top().kind(), LayerKind::Scope { .. }) {
             return;
@@ -199,8 +204,60 @@ impl Core {
             return;
         }
 
+        if let Some(action) = self.default_action_for(&subject_items) {
+            self.last_unavailable = Some(self.unavailable_reason(&action));
+            return;
+        }
+
         let actions = self.actions_for(&subject_items);
         self.interaction.layers.push_action(subject_ids, actions);
+    }
+
+    /// The Subject's default action, if its kind has one (§4.3, §4.4).
+    /// `None` either because the Subject's kinds are not uniform (§4.4:
+    /// "mixed kinds have no common kind, so there is no default") or
+    /// because the one uniform kind has no Adapter claiming a default for
+    /// it — both cases fall back to the action Layer the same way.
+    ///
+    /// Looked up from `actions_for`'s own merged, deduplicated bids
+    /// rather than re-deriving the Action from the claiming Adapter
+    /// directly: the default must be an action actually offered on this
+    /// Subject, not merely one some Adapter would offer in isolation.
+    fn default_action_for(&self, subject: &[Item]) -> Option<Action> {
+        let mut kinds = subject.iter().map(|item| item.kind.as_str());
+        let first_kind = kinds.next()?;
+        if kinds.any(|kind| kind != first_kind) {
+            return None;
+        }
+
+        let default_id = self.registry.lookup_default_action(first_kind)?;
+        self.actions_for(subject)
+            .into_iter()
+            .find(|action| &action.id == default_id)
+    }
+
+    /// What happens when Core resolves a default action it cannot yet
+    /// invoke (§11.5). Branches on `performer` — never on `action.id` —
+    /// because that is the one thing an Adapter declared for exactly this
+    /// purpose (§4). Both arms report unavailability today because
+    /// neither half of invocation exists yet: a Core-performed action
+    /// still needs drill-in, and no Integrator exists to carry out the
+    /// other kind. Only the `Core` arm is expected to change when
+    /// drill-in lands; the `Integrator` arm's reason is not a placeholder
+    /// — "no Integrator" is a legitimate, permanent answer for any
+    /// deployment that never binds one (§4.1).
+    fn unavailable_reason(&self, action: &Action) -> Unavailable {
+        match action.performer {
+            Performer::Core => Unavailable::NotApplicable,
+            Performer::Integrator => Unavailable::NotApplicable,
+        }
+    }
+
+    /// Why the last `Activate` that resolved a default action did not run
+    /// it (§11.5) — `None` if no `Activate` has resolved a default yet,
+    /// or if the last one to do so opened the action Layer instead.
+    pub fn last_unavailable(&self) -> Option<&Unavailable> {
+        self.last_unavailable.as_ref()
     }
 
     /// Declares a key this session's Frontend needs for itself (§9.5) —

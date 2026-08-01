@@ -7,7 +7,10 @@
 //! Adapter's (§4.2).
 
 use manifold_adapter::Adapter;
-use manifold_vocab::{Action, ActionId, AttributeName, AttributeShape, Facet, FacetContract, Item, Registrations};
+use manifold_vocab::{
+    Action, ActionId, AttributeName, AttributeShape, Facet, FacetContract, Item, Performer,
+    Registrations,
+};
 
 const PATH_FACET: &str = "path";
 const PATH_ATTRIBUTE: &str = "path";
@@ -28,15 +31,20 @@ impl Adapter for FileAdapter {
 
         if matches {
             vec![
+                // Copying and deleting a file touch nothing Core owns
+                // (§4): no Layer moves, no cursor moves. Only an
+                // Integrator can carry either out.
                 Action {
                     id: ActionId::from_str("copy"),
                     label: "Copy".to_string(),
                     glyph: "c".to_string(),
+                    performer: Performer::Integrator,
                 },
                 Action {
                     id: ActionId::from_str("delete"),
                     label: "Delete".to_string(),
                     glyph: "x".to_string(),
+                    performer: Performer::Integrator,
                 },
             ]
         } else {

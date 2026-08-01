@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{AttributeName, Facet};
+use crate::{ActionId, AttributeName, Facet};
 
 /// Which `Attribute` variant a name must hold. Mirrors `Attribute`'s
 /// variants without their values: declaring `path` obliges the shape
@@ -58,6 +58,16 @@ pub enum RegistryError {
         existing: AttributeShape,
         attempted: AttributeShape,
     },
+    /// Two Adapters claimed the default action (§4.3) for the same kind.
+    /// Named the same way a facet conflict is: the kind, and both
+    /// claimants — because this is the same shape of disagreement (two
+    /// roles disagreeing about what a name means), not a new failure
+    /// mode that needs its own resolution rule.
+    ConflictingDefaultAction {
+        kind: String,
+        existing: ActionId,
+        attempted: ActionId,
+    },
 }
 
 /// What a Provider or Adapter declares it needs registered (§3.2:
@@ -78,6 +88,11 @@ pub struct Registrations {
 pub struct Registry {
     facets: BTreeMap<Facet, FacetContract>,
     attribute_names: BTreeMap<AttributeName, AttributeShape>,
+    /// Which action is the default for a kind (§3.2, §4.3). Keyed on the
+    /// bare kind string, the same way `Item::kind` carries it — this is
+    /// not a vocabulary Core interprets, only one more name it can reject
+    /// a conflicting claim about.
+    default_actions: BTreeMap<String, ActionId>,
 }
 
 impl Registry {
@@ -141,6 +156,38 @@ impl Registry {
         self.attribute_names
             .get(name)
             .ok_or_else(|| RegistryError::UnregisteredAttributeName(name.clone()))
+    }
+
+    /// Claims `action` as the default for `kind` (§4.3). First claim
+    /// defines it; a later claim is permitted only if it names the same
+    /// action — the same idempotent-on-agreement rule `register_facet`
+    /// uses, since this is the same shape of thing: two roles converging
+    /// on one answer is not a conflict, two roles disagreeing is.
+    pub fn register_default_action(
+        &mut self,
+        kind: String,
+        action: ActionId,
+    ) -> Result<(), RegistryError> {
+        match self.default_actions.get(&kind) {
+            None => {
+                self.default_actions.insert(kind, action);
+                Ok(())
+            }
+            Some(existing) if *existing == action => Ok(()),
+            Some(existing) => Err(RegistryError::ConflictingDefaultAction {
+                kind,
+                existing: existing.clone(),
+                attempted: action,
+            }),
+        }
+    }
+
+    /// The default action for `kind`, if any Adapter claimed one (§4.3).
+    /// `None` is not an error here, unlike `lookup_facet` — a kind with
+    /// no default is the ordinary case §4.4 calls the fallback, not a
+    /// programming mistake.
+    pub fn lookup_default_action(&self, kind: &str) -> Option<&ActionId> {
+        self.default_actions.get(kind)
     }
 }
 

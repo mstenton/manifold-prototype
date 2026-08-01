@@ -5,9 +5,10 @@
 //! file manager or command is named anywhere in this crate.
 
 use manifold_adapter::Adapter;
-use manifold_vocab::{Action, ActionId, Facet, FacetContract, Item, Registrations};
+use manifold_vocab::{Action, ActionId, Facet, FacetContract, Item, Performer, Registrations};
 
 const CONTAINER_FACET: &str = "container";
+const DIRECTORY_KIND: &str = "Directory";
 
 /// What a `container` affords (§4.3). Two placeholder actions — open,
 /// and copy (deliberately the same id `manifold-adapter-file` offers, so
@@ -27,25 +28,41 @@ impl Adapter for ContainerAdapter {
 
         if matches {
             vec![
+                // Opening a container means entering it — pushing a Scope
+                // layer with a container binding (§4, §8.2) — which is a
+                // change to the Layer stack Core already owns. Core
+                // carries this out itself, once drill-in exists.
                 Action {
                     id: ActionId::from_str("open"),
                     label: "Open".to_string(),
                     glyph: "o".to_string(),
+                    performer: Performer::Core,
                 },
                 // Same id, label and glyph as manifold-adapter-file's
                 // copy: the two capabilities did not coordinate to make
                 // this identical, they merely happen to mean the same
                 // thing, which is exactly what §4.3's "one card appears"
-                // depends on.
+                // depends on. Same performer for the same reason — it
+                // reaches outside the process, same as the file capability's
+                // copy.
                 Action {
                     id: ActionId::from_str("copy"),
                     label: "Copy".to_string(),
                     glyph: "c".to_string(),
+                    performer: Performer::Integrator,
                 },
             ]
         } else {
             Vec::new()
         }
+    }
+
+    /// Claims `open` as the default for a `Directory` item (§4.3): the
+    /// files Provider's `Directory` kind is exactly the items this
+    /// Adapter matches (`container`-bearing), and opening — entering —
+    /// is what kind's mechanical job (§3.2) exists to select.
+    fn default_for_kinds(&self) -> Vec<(String, ActionId)> {
+        vec![(DIRECTORY_KIND.to_string(), ActionId::from_str("open"))]
     }
 
     /// Registers `container` with exactly the contract the files

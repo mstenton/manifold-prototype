@@ -189,15 +189,44 @@ pub enum Unavailable {
     NotApplicable,
 }
 
+/// Where an Action's effect lands (§4, §11): on Core's own state — the
+/// Layer stack, the cursor, the Entry — or outside the process. Core acts
+/// on this declaration and never on an Action's identity: resolving a
+/// default action means reading `performer`, not recognising that `id`
+/// happens to be `"open"` or `"enter"`. That is what keeps kind
+/// resolution (§4.3) out of the business of knowing what any action
+/// means.
+///
+/// Distinct from disposition (§11): disposition says whether an action
+/// dismisses the launcher after running, and does not follow from this.
+/// A navigation action never dismisses, but plenty of non-navigating
+/// actions do not either, so one is not derived from the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Performer {
+    /// Core carries this action out itself. Entering a container is the
+    /// worked example (§4): it changes the Layer stack, which is state
+    /// Core already owns, so no external process is ever consulted.
+    Core,
+    /// Carrying this out means reaching outside the process. Copying a
+    /// file is the worked example: nothing about it touches the Layer
+    /// stack, the cursor or the Entry, so only an Integrator can perform
+    /// it (§4.1) — and if none is bound, that is unavailability (§11.5),
+    /// not silence.
+    Integrator,
+}
+
 /// Something that can be done to a subject (§3, §11). Declares semantics
 /// only, never appearance — glyph here is a semantic marker in the same
 /// sense as an Item's, not a formatting decision.
 ///
-/// Three fields only. §3 also names kind, intent, exposure, argument
+/// Four fields. §3 also names kind, intent, exposure, argument
 /// requirement, validation premise and disposition, but each belongs to
 /// machinery that does not exist yet (invocation, premises, argument
 /// resolution, exposure); a field nothing reads would be a guess about
-/// that machinery rather than a decision about it.
+/// that machinery rather than a decision about it. `performer` is the
+/// exception: Core already has to resolve a default action (§4.3) and
+/// decide whether it can carry that action out, and `performer` is what
+/// it reads to do so.
 ///
 /// `id` is what actions deduplicate by (§4.3: "two capabilities may both
 /// offer copy; one card appears") — it must be stable across independent
@@ -208,6 +237,7 @@ pub struct Action {
     pub id: ActionId,
     pub label: String,
     pub glyph: String,
+    pub performer: Performer,
 }
 
 /// Core or session behaviour presented as a selectable card: Back,

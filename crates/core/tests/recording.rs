@@ -16,12 +16,16 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use manifold_adapter::Adapter;
+use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_file::FileAdapter;
 use manifold_core::{Core, Intent, IntentOutcome, LayerKind};
 use manifold_frontend::PresentedCard;
 use manifold_frontend_recording::RecordingFrontend;
 use manifold_provider::{Provider, SearchResult};
-use manifold_vocab::{Facet, ItemId, Item, PresentationHints};
+use manifold_vocab::{
+    Action, ActionId, Facet, ItemId, Item, PresentationHints, Performer, RegistryError, Unavailable,
+};
 
 /// A Provider whose match quality (§10.6: "a Provider's own business") is
 /// substring containment — just enough logic to make Test 4 below
@@ -96,6 +100,63 @@ fn item_with_path(name: &str) -> Item {
 
 fn items_with_path(names: &[&str]) -> Vec<Item> {
     names.iter().map(|name| item_with_path(name)).collect()
+}
+
+/// An item carrying `path` and `container` and kind `"Directory"` — the
+/// files Provider's own shape for a directory (§4.3's default-action
+/// resolution keys on this exact kind, via `ContainerAdapter`).
+fn directory_item(name: &str) -> Item {
+    Item {
+        kind: "Directory".to_string(),
+        facets: [Facet("path".to_string()), Facet("container".to_string())]
+            .into_iter()
+            .collect(),
+        ..item(name)
+    }
+}
+
+/// An item carrying `path` (only) and kind `"File"` — the files
+/// Provider's own shape for a plain file, and the counterpart to
+/// `directory_item`: `FileAdapter` bids on it but neither Adapter claims
+/// a default for `"File"`, so it has none.
+fn file_item(name: &str) -> Item {
+    Item {
+        kind: "File".to_string(),
+        ..item_with_path(name)
+    }
+}
+
+/// Builds a Core with both `FileAdapter` and `ContainerAdapter` — the
+/// combination the default-action tests need, since a `Directory` item's
+/// default (`open`) comes from `ContainerAdapter` while a plain `File`
+/// item still has no default at all.
+fn core_with_both_default_capabilities(items: Vec<Item>) -> (Core, RecordingFrontend) {
+    let frontend = RecordingFrontend::new();
+    let core = Core::new(
+        vec![Box::new(FixedProvider { items })],
+        vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
+        Box::new(frontend.clone()),
+    )
+    .expect("the files capabilities must construct without conflict");
+    (core, frontend)
+}
+
+/// An Adapter whose only purpose is claiming a default action for a kind
+/// — used to exercise the load-time conflict two Adapters produce when
+/// they claim different defaults for the same kind.
+struct ClaimsDefault {
+    kind: &'static str,
+    action: &'static str,
+}
+
+impl Adapter for ClaimsDefault {
+    fn actions(&self, _subject: &[Item]) -> Vec<Action> {
+        Vec::new()
+    }
+
+    fn default_for_kinds(&self) -> Vec<(String, ActionId)> {
+        vec![(self.kind.to_string(), ActionId::from_str(self.action))]
+    }
 }
 
 /// Builds a Core over a fixed, substring-matching item set, wired to a
@@ -489,6 +550,105 @@ fn popping_an_action_layer_exposes_the_scope_layers_previous_set_without_re_sear
     let mut labels: Vec<&str> = last.iter().map(|c| c.spec.primary.as_str()).collect();
     labels.sort();
     assert_eq!(labels, ["a", "b"], "the scope Layer's own set must still be exactly what it was searched for");
+}
+
+/// §4.3, §4.4: an item whose kind resolves to a default action does not
+/// open the action Layer — Core resolves the default instead.
+#[test]
+fn activating_a_directory_resolves_its_default_action_instead_of_opening_the_action_layer() {
+    let (mut core, _frontend) = core_with_both_default_capabilities(vec![directory_item("a")]);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::Activate);
+
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. }),
+        "a resolved default must not push an action Layer"
+    );
+}
+
+/// §11.5: an action Core resolves but cannot yet carry out — nothing
+/// implements Core-performed actions or Integrators in this slice —
+/// reports unavailability rather than doing nothing silently.
+#[test]
+fn resolving_a_default_action_core_cannot_perform_reports_unavailability() {
+    let (mut core, _frontend) = core_with_both_default_capabilities(vec![directory_item("a")]);
+    core.render();
+
+    assert_eq!(core.last_unavailable(), None, "nothing has resolved a default yet");
+
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::Activate);
+
+    assert_eq!(core.last_unavailable(), Some(&Unavailable::NotApplicable));
+}
+
+/// §4.3: `ContainerAdapter` claims `open` as the default for `Directory`;
+/// this is what `Core` reads to carry it out itself, once drill-in
+/// exists (§4).
+#[test]
+fn the_directorys_default_action_is_declared_core_performed() {
+    let (core, _frontend) = core_with_both_default_capabilities(Vec::new());
+    let subject = vec![directory_item("a")];
+
+    let actions = core.actions_for(&subject);
+    let open = actions
+        .iter()
+        .find(|action| action.id == ActionId::from_str("open"))
+        .expect("the container capability must bid \"open\" on a Directory item");
+
+    assert_eq!(open.performer, Performer::Core);
+}
+
+/// §4.4: a `File` item has no Adapter claiming a default for its kind, so
+/// `Activate` falls back to the action Layer exactly as it did before any
+/// kind had a default.
+#[test]
+fn activating_a_file_with_no_default_still_opens_the_action_layer() {
+    let (mut core, frontend) = core_with_both_default_capabilities(vec![file_item("a")]);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::Activate);
+
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        "a kind with no default must still open the action Layer"
+    );
+    assert_eq!(core.last_unavailable(), None, "nothing was resolved, so nothing is unavailable");
+
+    let transcript = frontend.transcript();
+    let last = transcript.last().unwrap();
+    let mut labels: Vec<&str> = last.iter().map(|card| card.spec.primary.as_str()).collect();
+    labels.sort();
+    assert_eq!(labels, ["Copy", "Delete"]);
+}
+
+/// §3.2, §4.3: two Adapters claiming different default actions for the
+/// same kind is the same shape of disagreement a conflicting facet
+/// registration already fails on — checked at load, naming the kind and
+/// both claimants, not resolved by iteration order.
+#[test]
+fn two_adapters_claiming_the_default_for_one_kind_fails_at_load() {
+    let result = Core::new(
+        Vec::new(),
+        vec![
+            Box::new(ClaimsDefault { kind: "Directory", action: "open" }),
+            Box::new(ClaimsDefault { kind: "Directory", action: "enter" }),
+        ],
+        Box::new(RecordingFrontend::new()),
+    );
+
+    match result {
+        Err(RegistryError::ConflictingDefaultAction { kind, existing, attempted }) => {
+            assert_eq!(kind, "Directory");
+            assert_eq!(existing, ActionId::from_str("open"));
+            assert_eq!(attempted, ActionId::from_str("enter"));
+        }
+        Err(other) => panic!("expected a conflicting default action error, got {other:?}"),
+        Ok(_) => panic!("expected a conflicting default action error, got Ok"),
+    }
 }
 
 /// §7.2: the non-interactive path must produce the same render as typing

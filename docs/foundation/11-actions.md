@@ -14,6 +14,14 @@ Availability is not a boolean. *Not installed*, *not running*, *disabled by conf
 
 Premises are how expensive discovery stays out of the keystroke path (§6). A git capability bids on `path` and carries *"this is a worktree"* as a premise resolved once the candidate set has narrowed.
 
+**An action declares whether its effect is on Core's own state or outside the process.** Entering a container changes the Layer stack; copying a file does not. The first is Core's own state, and Core carries it out itself. The second reaches outside the process, and only an Integrator can carry it out.
+
+Core acts on this declaration and never on an action's identity. Resolving a default action (§4.3) means reading what the action declares, not recognising that its id happens to be `open` or `enter` — that recognition would be domain knowledge in the one role that must hold none.
+
+This is separate from disposition (§3): disposition says whether an action dismisses the launcher after running. A navigation action never dismisses, but many non-navigating actions do not either, so one property does not follow from the other.
+
+An action producing something navigable — a search result that is itself a place to browse — reports it as an outcome rather than reaching into the Layer stack itself. An Integrator never manipulates navigation; only Core does, and only in response to what an action's outcome says happened.
+
 ### 11.2 Exposure
 
 An action declares whether it belongs only in the action Layer or may be **promoted** directly into a Selection View section. Adapters remain the sole source of actions; promotion does not make them Provider-owned commands and does not bypass validation.
