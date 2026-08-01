@@ -9,7 +9,7 @@ use std::path::Path;
 use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, Facet, FacetContract, ItemId, Item,
-    PresentationHints, Registrations,
+    PresentationHints, Registrations, Unavailable,
 };
 
 const PROVENANCE: &str = "files";
@@ -38,63 +38,7 @@ impl FilesProvider {
     /// partial. §11.5's unavailability type is the eventual home for that
     /// signal; wiring it through is not this task.
     pub fn from_dir(dir: impl AsRef<Path>) -> io::Result<Self> {
-        let dir = dir.as_ref();
-        let mut items = Vec::new();
-
-        for entry in std::fs::read_dir(dir)? {
-            let Ok(entry) = entry else {
-                continue;
-            };
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-
-            let path = entry.path();
-            // ItemId is built from the exact bytes of the path, not a
-            // lossy conversion — two entries differing only in a byte a
-            // lossy conversion would map identically must not collide
-            // (§3.2, §12.4). Presentation stays lossy (§10.4): a user
-            // seeing a replacement character in a filename is being told
-            // the truth, since something odd genuinely is there.
-            let identity = ItemId::from_os_str(path.as_os_str());
-            let name = entry.file_name().to_string_lossy().into_owned();
-
-            // §3.2's test: can the Provider know this from work it was
-            // already doing? Reading the directory already told us
-            // whether each entry is a directory; anything further (does
-            // a symlink point at one) is a per-entry stat this stage
-            // does not pay for. A symlink is therefore classed as a
-            // file here, matching what `file_type()` reports without
-            // following it.
-            let is_directory = file_type.is_dir();
-
-            let mut facets = BTreeSet::new();
-            facets.insert(Facet(PATH_FACET.to_string()));
-            if is_directory {
-                facets.insert(Facet(CONTAINER_FACET.to_string()));
-            }
-
-            let mut attributes = std::collections::BTreeMap::new();
-            attributes.insert(AttributeName::new(PATH_ATTRIBUTE), Attribute::Path(path));
-
-            items.push(Item {
-                identity,
-                // Placeholder: kind's only mechanical job is supplying a
-                // default action (§3.2), and no actions exist yet. "File"
-                // / "Directory" is simply the cheapest true label
-                // available from `file_type()` — not a considered taxonomy.
-                kind: if is_directory { "Directory" } else { "File" }.to_string(),
-                facets,
-                attributes,
-                provenance: PROVENANCE.to_string(),
-                presentation_hints: PresentationHints {
-                    glyph: if is_directory { DIRECTORY_GLYPH } else { FILE_GLYPH }.to_string(),
-                    primary: name,
-                },
-            });
-        }
-
-        Ok(Self { items })
+        Ok(Self { items: list_dir(dir.as_ref())? })
     }
 
     /// Lists the user's home directory. Fixed, not configurable, and not
@@ -109,21 +53,87 @@ impl FilesProvider {
     }
 }
 
+/// The listing logic shared by construction (`from_dir`, over `$HOME` or
+/// whatever directory was named) and `children` (over a directory found
+/// through a container Item's `path` attribute, §8.2) — the same walk,
+/// the same per-entry rules, the only difference is where `dir` comes
+/// from.
+fn list_dir(dir: &Path) -> io::Result<Vec<Item>> {
+    let mut items = Vec::new();
+
+    for entry in std::fs::read_dir(dir)? {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+
+        let path = entry.path();
+        // ItemId is built from the exact bytes of the path, not a
+        // lossy conversion — two entries differing only in a byte a
+        // lossy conversion would map identically must not collide
+        // (§3.2, §12.4). Presentation stays lossy (§10.4): a user
+        // seeing a replacement character in a filename is being told
+        // the truth, since something odd genuinely is there.
+        let identity = ItemId::from_os_str(path.as_os_str());
+        let name = entry.file_name().to_string_lossy().into_owned();
+
+        // §3.2's test: can the Provider know this from work it was
+        // already doing? Reading the directory already told us
+        // whether each entry is a directory; anything further (does
+        // a symlink point at one) is a per-entry stat this stage
+        // does not pay for. A symlink is therefore classed as a
+        // file here, matching what `file_type()` reports without
+        // following it.
+        let is_directory = file_type.is_dir();
+
+        let mut facets = BTreeSet::new();
+        facets.insert(Facet(PATH_FACET.to_string()));
+        if is_directory {
+            facets.insert(Facet(CONTAINER_FACET.to_string()));
+        }
+
+        let mut attributes = std::collections::BTreeMap::new();
+        attributes.insert(AttributeName::new(PATH_ATTRIBUTE), Attribute::Path(path));
+
+        items.push(Item {
+            identity,
+            // Placeholder: kind's only mechanical job is supplying a
+            // default action (§3.2), and no actions exist yet. "File"
+            // / "Directory" is simply the cheapest true label
+            // available from `file_type()` — not a considered taxonomy.
+            kind: if is_directory { "Directory" } else { "File" }.to_string(),
+            facets,
+            attributes,
+            provenance: PROVENANCE.to_string(),
+            presentation_hints: PresentationHints {
+                glyph: if is_directory { DIRECTORY_GLYPH } else { FILE_GLYPH }.to_string(),
+                primary: name,
+            },
+        });
+    }
+
+    Ok(items)
+}
+
+/// Case-insensitive substring match against an entry name (§10.6: "A
+/// Provider supplies weight. Match quality is its own business"). A
+/// trivial stand-in for real weight-based matching, same as
+/// `manifold-provider-stdin` — there is no weight yet, only membership.
+/// Shared between `search` (over the listing held at construction) and
+/// `children` (over a listing read fresh for one container, §8.2) — the
+/// matching rule does not change just because the source of items did.
+fn matches_query(name: &str, query: &str) -> bool {
+    query.is_empty() || name.to_lowercase().contains(&query.to_lowercase())
+}
+
 impl Provider for FilesProvider {
-    /// Case-insensitive substring match against the entry name (§10.6:
-    /// "A Provider supplies weight. Match quality is its own business").
-    /// A trivial stand-in for real weight-based matching, same as
-    /// `manifold-provider-stdin` — there is no weight yet, only
-    /// membership.
     fn search(&self, query: &str) -> SearchResult {
-        let query = query.to_lowercase();
         let items = self
             .items
             .iter()
-            .filter(|item| {
-                query.is_empty()
-                    || item.presentation_hints.primary.to_lowercase().contains(&query)
-            })
+            .filter(|item| matches_query(&item.presentation_hints.primary, query))
             .cloned()
             .collect();
         SearchResult {
@@ -151,6 +161,42 @@ impl Provider for FilesProvider {
             ],
             attribute_names: vec![(AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path)],
         }
+    }
+
+    /// Answers §8.2's "list this container's children" for a directory
+    /// Item this Provider emitted. `None` if `container` is not one of
+    /// ours: provenance is the ownership check (§4.2), read here rather
+    /// than assumed from the presence of a `path` attribute another
+    /// Provider might also use. Core does not construct the path — it
+    /// was already sitting on the Item this Provider handed back
+    /// earlier, in the same `Attribute::Path` `from_dir`/`from_home`
+    /// always attach.
+    ///
+    /// A read failure (permission revoked between listing and drill-in,
+    /// say) is reported as unavailability rather than an empty listing
+    /// (§11.5: "empty is not unavailability").
+    fn children(&self, container: &Item, query: &str) -> Option<SearchResult> {
+        if container.provenance != PROVENANCE {
+            return None;
+        }
+        let Some(Attribute::Path(path)) = container.attributes.get(&AttributeName::new(PATH_ATTRIBUTE))
+        else {
+            return None;
+        };
+
+        Some(match list_dir(path) {
+            Ok(items) => SearchResult {
+                items: items
+                    .into_iter()
+                    .filter(|item| matches_query(&item.presentation_hints.primary, query))
+                    .collect(),
+                reason: None,
+            },
+            Err(_) => SearchResult {
+                items: Vec::new(),
+                reason: Some(Unavailable::Failed),
+            },
+        })
     }
 }
 

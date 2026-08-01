@@ -7,7 +7,8 @@ use manifold_adapter::Adapter;
 use manifold_frontend::{Frontend, PresentedCard};
 use manifold_provider::Provider;
 use manifold_vocab::{
-    Action, CardKey, CardSpec, ItemId, Item, Performer, Registry, RegistryError, Unavailable,
+    Action, CardKey, CardSpec, CoreEffect, ItemId, Item, Performer, Registry, RegistryError,
+    Unavailable,
 };
 
 mod bindings;
@@ -205,7 +206,26 @@ impl Core {
         }
 
         if let Some(action) = self.default_action_for(&subject_items) {
-            self.last_unavailable = Some(self.unavailable_reason(&action));
+            // Core reads `performer`, never `action.id` (§4.3, §11.1): an
+            // Adapter that wants Core to enter a container says so via
+            // `CoreEffect::EnterContainer`, and this is the one place
+            // that effect is carried out — not because Core recognises
+            // "open", but because this is what that effect means.
+            //
+            // Bound to exactly one subject item: §4.4 says nothing
+            // branches on the Subject's size, but entering two
+            // containers at once has no defined meaning here, so a
+            // multi-item Subject falls through to the `_` arm and is
+            // reported unavailable rather than guessing (e.g. entering
+            // only the first).
+            match (action.performer, subject_items.as_slice()) {
+                (Performer::Core(CoreEffect::EnterContainer), [container]) => {
+                    self.interaction.layers.push_scope(container.clone());
+                }
+                _ => {
+                    self.last_unavailable = Some(self.unavailable_reason(&action));
+                }
+            }
             return;
         }
 
@@ -239,16 +259,16 @@ impl Core {
     /// What happens when Core resolves a default action it cannot yet
     /// invoke (§11.5). Branches on `performer` — never on `action.id` —
     /// because that is the one thing an Adapter declared for exactly this
-    /// purpose (§4). Both arms report unavailability today because
-    /// neither half of invocation exists yet: a Core-performed action
-    /// still needs drill-in, and no Integrator exists to carry out the
-    /// other kind. Only the `Core` arm is expected to change when
-    /// drill-in lands; the `Integrator` arm's reason is not a placeholder
-    /// — "no Integrator" is a legitimate, permanent answer for any
-    /// deployment that never binds one (§4.1).
+    /// purpose (§4). `activate` now carries out `CoreEffect::EnterContainer`
+    /// directly and never reaches this function for that case; every
+    /// other `Performer::Core` effect (none exist yet) and every
+    /// `Performer::Integrator` action still land here, because nothing
+    /// implements them — the `Integrator` arm's reason is not a
+    /// placeholder, either: "no Integrator" is a legitimate, permanent
+    /// answer for any deployment that never binds one (§4.1).
     fn unavailable_reason(&self, action: &Action) -> Unavailable {
         match action.performer {
-            Performer::Core => Unavailable::NotApplicable,
+            Performer::Core(_) => Unavailable::NotApplicable,
             Performer::Integrator => Unavailable::NotApplicable,
         }
     }
@@ -391,11 +411,18 @@ impl Core {
     fn render_scope(&mut self) -> QueryTimings {
         let buffer = self.interaction.entry.buffer().to_string();
         let needs_search = self.interaction.layers.top().needs_search(&buffer);
-        // The search itself only borrows `self.providers`, so it happens
-        // before the mutable borrow of `self.interaction.layers` below —
-        // both are fields of `self`, but a method call takes the whole
-        // receiver, so the two borrows cannot overlap.
-        let searched_items = needs_search.then(|| self.search_all(&buffer));
+        // The search itself only borrows `self.providers` (through
+        // `search_all`/`children_of`) and `self.interaction.layers`
+        // (through `top().container()`) — both shared borrows, so they
+        // happen before the exclusive borrow of `self.interaction.layers`
+        // below. A container-bound Layer (§8.2) re-queries within its
+        // container via `children_of`; an unbound one searches every
+        // Provider as before — the branch is the query-routing decision
+        // §8.2 exists to keep out of the Provider itself.
+        let searched_items = needs_search.then(|| match self.interaction.layers.top().container() {
+            Some(container) => self.children_of(container, &buffer),
+            None => self.search_all(&buffer),
+        });
         let providers_searched = Instant::now();
 
         if let Some(items) = searched_items {
@@ -479,6 +506,29 @@ impl Core {
             .iter()
             .flat_map(|provider| provider.search(query).items)
             .collect()
+    }
+
+    /// Lists `container`'s children (§8.2), routed by asking every
+    /// Provider in turn and taking the first `Some` — the same shape as
+    /// `search_all`'s fan-out, except a container query has exactly one
+    /// right answer rather than a set to concatenate, because
+    /// `container.provenance` names the one Provider that could possibly
+    /// recognise it (§4.2). `Provider::children`'s own doc comment is
+    /// where that recognition actually happens; Core does not duplicate
+    /// it here, and does not construct or interpret `container` itself.
+    ///
+    /// No Provider claiming `container` (today: unreachable, since a
+    /// container binding is only ever built from an Item a Provider just
+    /// emitted) falls back to an empty, unavailable-free listing rather
+    /// than surfacing unavailability — nothing in this slice exercises
+    /// that path, and inventing a reason for it would be guessing ahead
+    /// of a real case.
+    fn children_of(&self, container: &Item, query: &str) -> Vec<Item> {
+        self.providers
+            .iter()
+            .find_map(|provider| provider.children(container, query))
+            .map(|result| result.items)
+            .unwrap_or_default()
     }
 
     /// Which actions are offered on a Subject (§4.3, §4.4, and §11's

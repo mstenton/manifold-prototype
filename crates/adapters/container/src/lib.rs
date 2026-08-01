@@ -5,7 +5,7 @@
 //! file manager or command is named anywhere in this crate.
 
 use manifold_adapter::Adapter;
-use manifold_vocab::{Action, ActionId, Facet, FacetContract, Item, Performer, Registrations};
+use manifold_vocab::{Action, ActionId, CoreEffect, Facet, FacetContract, Item, Performer, Registrations};
 
 const CONTAINER_FACET: &str = "container";
 const DIRECTORY_KIND: &str = "Directory";
@@ -36,7 +36,7 @@ impl Adapter for ContainerAdapter {
                     id: ActionId::from_str("open"),
                     label: "Open".to_string(),
                     glyph: "o".to_string(),
-                    performer: Performer::Core,
+                    performer: Performer::Core(CoreEffect::EnterContainer),
                 },
                 // Same id, label and glyph as manifold-adapter-file's
                 // copy: the two capabilities did not coordinate to make

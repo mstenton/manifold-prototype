@@ -13,7 +13,7 @@
 //! drives everything else through `handle_intent` alone.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use manifold_adapter::Adapter;
@@ -24,7 +24,8 @@ use manifold_frontend::PresentedCard;
 use manifold_frontend_recording::RecordingFrontend;
 use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::{
-    Action, ActionId, Facet, ItemId, Item, PresentationHints, Performer, RegistryError, Unavailable,
+    Action, ActionId, CoreEffect, Facet, ItemId, Item, PresentationHints, Performer, RegistryError,
+    Unavailable,
 };
 
 /// A Provider whose match quality (§10.6: "a Provider's own business") is
@@ -568,20 +569,30 @@ fn activating_a_directory_resolves_its_default_action_instead_of_opening_the_act
     );
 }
 
-/// §11.5: an action Core resolves but cannot yet carry out — nothing
-/// implements Core-performed actions or Integrators in this slice —
-/// reports unavailability rather than doing nothing silently.
+/// §11.5, §4.4: `CoreEffect::EnterContainer` is only defined for a single
+/// subject item (drilling into two containers at once has no declared
+/// meaning, per this task's own scope note) — a multi-item Subject whose
+/// uniform kind still resolves to it reports unavailability rather than
+/// entering one of the two arbitrarily.
 #[test]
 fn resolving_a_default_action_core_cannot_perform_reports_unavailability() {
-    let (mut core, _frontend) = core_with_both_default_capabilities(vec![directory_item("a")]);
+    let (mut core, _frontend) =
+        core_with_both_default_capabilities(vec![directory_item("a"), directory_item("b")]);
     core.render();
 
     assert_eq!(core.last_unavailable(), None, "nothing has resolved a default yet");
 
     core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    core.handle_intent(Intent::ToggleSelection); // select a
+    core.handle_intent(Intent::CursorDown); // scope cursor -> b
+    core.handle_intent(Intent::ToggleSelection); // select b — Subject is now {a, b}
     core.handle_intent(Intent::Activate);
 
     assert_eq!(core.last_unavailable(), Some(&Unavailable::NotApplicable));
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_none(),
+        "an unavailable default must not drill into either directory"
+    );
 }
 
 /// §4.3: `ContainerAdapter` claims `open` as the default for `Directory`;
@@ -598,7 +609,7 @@ fn the_directorys_default_action_is_declared_core_performed() {
         .find(|action| action.id == ActionId::from_str("open"))
         .expect("the container capability must bid \"open\" on a Directory item");
 
-    assert_eq!(open.performer, Performer::Core);
+    assert_eq!(open.performer, Performer::Core(CoreEffect::EnterContainer));
 }
 
 /// §4.4: a `File` item has no Adapter claiming a default for its kind, so
@@ -669,4 +680,280 @@ fn setting_the_buffer_wholesale_renders_the_same_as_typing_it_one_character_at_a
         set_frontend.transcript().last(),
         "typing \"ban\" and setting the buffer to \"ban\" must render identically"
     );
+}
+
+// --- Container drill-in (§8.2, §4, §11.1) -------------------------------
+//
+// `TreeProvider` is a small, explicitly-declared tree rather than a real
+// filesystem — enough to exercise `Provider::children` and the
+// container-bound Layer it feeds, without this crate taking on a
+// filesystem dependency. It counts `search` and `children` calls
+// separately, behind shared handles, so a test can assert exactly which
+// one a given intent triggered (§9.1: popping must not re-consult either).
+
+const TREE_PROVENANCE: &str = "tree";
+
+/// A directory Item in the shape the files Provider itself produces
+/// (§8.2's spec: identified by kind and the `container` facet, not by
+/// this test crate inventing its own vocabulary).
+fn tree_dir(id: &str) -> Item {
+    Item {
+        identity: ItemId::from_str(id),
+        kind: "Directory".to_string(),
+        facets: [Facet("container".to_string())].into_iter().collect(),
+        attributes: Default::default(),
+        provenance: TREE_PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            glyph: "d".to_string(),
+            primary: id.to_string(),
+        },
+    }
+}
+
+/// A plain file Item — carries `path` so `FileAdapter` bids Copy/Delete
+/// on it, the same way `item_with_path` does above.
+fn tree_file(id: &str) -> Item {
+    Item {
+        identity: ItemId::from_str(id),
+        kind: "File".to_string(),
+        facets: [Facet("path".to_string())].into_iter().collect(),
+        attributes: Default::default(),
+        provenance: TREE_PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            glyph: "f".to_string(),
+            primary: id.to_string(),
+        },
+    }
+}
+
+/// `top` is what `search` answers (the root listing); `containers` maps a
+/// directory's `ItemId` to its children, which is what `children` answers
+/// once Core routes a container query here by provenance (§4.2) — this
+/// Provider's own recognition check, the same shape
+/// `manifold-provider-files`'s real one uses.
+struct TreeProvider {
+    top: Vec<Item>,
+    containers: BTreeMap<ItemId, Vec<Item>>,
+    search_calls: Rc<RefCell<usize>>,
+    children_calls: Rc<RefCell<usize>>,
+}
+
+impl Provider for TreeProvider {
+    fn search(&self, query: &str) -> SearchResult {
+        *self.search_calls.borrow_mut() += 1;
+        SearchResult {
+            items: self
+                .top
+                .iter()
+                .filter(|item| item.presentation_hints.primary.contains(query))
+                .cloned()
+                .collect(),
+            reason: None,
+        }
+    }
+
+    fn children(&self, container: &Item, query: &str) -> Option<SearchResult> {
+        if container.provenance != TREE_PROVENANCE {
+            return None;
+        }
+        let children = self.containers.get(&container.identity)?;
+        *self.children_calls.borrow_mut() += 1;
+        Some(SearchResult {
+            items: children
+                .iter()
+                .filter(|item| item.presentation_hints.primary.contains(query))
+                .cloned()
+                .collect(),
+            reason: None,
+        })
+    }
+}
+
+fn core_with_tree(
+    top: Vec<Item>,
+    containers: BTreeMap<ItemId, Vec<Item>>,
+) -> (Core, RecordingFrontend, Rc<RefCell<usize>>, Rc<RefCell<usize>>) {
+    let frontend = RecordingFrontend::new();
+    let search_calls = Rc::new(RefCell::new(0));
+    let children_calls = Rc::new(RefCell::new(0));
+    let core = Core::new(
+        vec![Box::new(TreeProvider {
+            top,
+            containers,
+            search_calls: search_calls.clone(),
+            children_calls: children_calls.clone(),
+        })],
+        vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
+        Box::new(frontend.clone()),
+    )
+    .expect("the tree Provider and both capabilities must construct without conflict");
+    (core, frontend, search_calls, children_calls)
+}
+
+/// The task's own first test: activating a directory pushes a scope
+/// Layer whose contents are that directory's children.
+#[test]
+fn activating_a_directory_pushes_a_scope_layer_listing_its_children() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
+    let (mut core, frontend, _search_calls, children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    core.handle_intent(Intent::Activate); // enters dir-a
+
+    assert!(matches!(core.top_layer().kind(), LayerKind::Scope { .. }));
+    assert_eq!(*children_calls.borrow(), 1, "entering must query dir-a's children exactly once");
+
+    let transcript = frontend.transcript();
+    let labels: Vec<&str> = transcript
+        .last()
+        .unwrap()
+        .iter()
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    assert_eq!(labels, ["a-file"], "the pushed Layer's contents must be dir-a's children");
+}
+
+/// Escape pops back, and the parent's listing, cursor and selection are
+/// unchanged — the Provider is not re-consulted on pop, for either
+/// `search` (the root) or `children` (the popped Layer).
+#[test]
+fn escape_pops_back_to_the_parent_unchanged_without_re_consulting_the_provider() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
+    let (mut core, frontend, search_calls, children_calls) =
+        core_with_tree(vec![tree_dir("dir-a"), tree_dir("dir-b")], containers);
+    core.render();
+    assert_eq!(*search_calls.borrow(), 1);
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    core.handle_intent(Intent::Activate); // enter dir-a
+    assert_eq!(*children_calls.borrow(), 1);
+
+    let outcome = core.handle_intent(Intent::Back); // pop back to the root
+    assert_eq!(outcome, IntentOutcome::Continue);
+
+    assert_eq!(*search_calls.borrow(), 1, "the root must not be re-searched on pop");
+    assert_eq!(*children_calls.borrow(), 1, "no further container query happens on pop");
+
+    assert!(core.top_layer().container().is_none(), "back at the root, there is no container binding");
+    let transcript = frontend.transcript();
+    let last = cursor_card(transcript.last().unwrap()).unwrap();
+    assert_eq!(last.spec.primary, "dir-a", "the root's cursor must be exactly where it was left");
+}
+
+/// Drilling two levels and escaping twice returns through each level
+/// correctly: each pop restores the container binding, listing and
+/// cursor of the Layer it uncovers, never the root's.
+#[test]
+fn drilling_two_levels_and_escaping_twice_returns_through_each_level() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_dir("dir-b")]);
+    containers.insert(ItemId::from_str("dir-b"), vec![tree_file("b-file")]);
+    let (mut core, frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    core.handle_intent(Intent::Activate); // enter dir-a
+    assert_eq!(
+        core.top_layer().container().map(|item| item.identity.clone()),
+        Some(ItemId::from_str("dir-a"))
+    );
+
+    core.handle_intent(Intent::CursorDown); // dir-a's own cursor -> dir-b
+    core.handle_intent(Intent::Activate); // enter dir-b
+    assert_eq!(
+        core.top_layer().container().map(|item| item.identity.clone()),
+        Some(ItemId::from_str("dir-b"))
+    );
+    let transcript = frontend.transcript();
+    let labels: Vec<&str> = transcript
+        .last()
+        .unwrap()
+        .iter()
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    assert_eq!(labels, ["b-file"]);
+
+    core.handle_intent(Intent::Back); // pop back to dir-a's own listing
+    assert_eq!(
+        core.top_layer().container().map(|item| item.identity.clone()),
+        Some(ItemId::from_str("dir-a")),
+        "one Escape must land back inside dir-a, not at the root"
+    );
+    let transcript = frontend.transcript();
+    let last = cursor_card(transcript.last().unwrap()).unwrap();
+    assert_eq!(last.spec.primary, "dir-b", "dir-a's cursor must still be on dir-b");
+
+    core.handle_intent(Intent::Back); // pop back to the root
+    assert!(core.top_layer().container().is_none(), "a second Escape must reach the unbound root");
+    let transcript = frontend.transcript();
+    let last = cursor_card(transcript.last().unwrap()).unwrap();
+    assert_eq!(last.spec.primary, "dir-a", "the root's cursor must still be on dir-a");
+}
+
+/// A container-bound Layer re-queries within its container when the
+/// buffer changes — never against the root, and never producing the
+/// root's own items.
+#[test]
+fn typing_inside_a_drilled_in_layer_re_queries_the_container_not_the_root() {
+    let mut containers = BTreeMap::new();
+    containers.insert(
+        ItemId::from_str("dir-a"),
+        vec![tree_file("apple"), tree_file("banana")],
+    );
+    let (mut core, frontend, search_calls, children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+    assert_eq!(*search_calls.borrow(), 1);
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    core.handle_intent(Intent::Activate); // enter dir-a; lists [apple, banana]
+    assert_eq!(*children_calls.borrow(), 1);
+
+    core.handle_intent(Intent::Insert('b')); // narrows within dir-a to "banana"
+
+    assert_eq!(*search_calls.borrow(), 1, "typing inside dir-a must never search the root again");
+    assert_eq!(*children_calls.borrow(), 2, "typing inside dir-a must re-query its own children");
+
+    let transcript = frontend.transcript();
+    let labels: Vec<&str> = transcript
+        .last()
+        .unwrap()
+        .iter()
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    assert_eq!(labels, ["banana"]);
+}
+
+/// Activating a file in a drilled-in Layer still opens the action Layer —
+/// drill-in changes what a Scope layer's own result set is queried
+/// against, not how `Activate` behaves once the Subject is a file.
+#[test]
+fn activating_a_file_inside_a_drilled_in_layer_still_opens_the_action_layer() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
+    let (mut core, frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    core.handle_intent(Intent::Activate); // enter dir-a
+
+    core.handle_intent(Intent::CursorDown); // dir-a's own cursor -> a-file
+    core.handle_intent(Intent::Activate); // "File" has no default: opens the action Layer
+
+    assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
+    let transcript = frontend.transcript();
+    let mut labels: Vec<&str> = transcript
+        .last()
+        .unwrap()
+        .iter()
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    labels.sort();
+    assert_eq!(labels, ["Copy", "Delete"]);
 }

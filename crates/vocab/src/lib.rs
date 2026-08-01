@@ -203,16 +203,33 @@ pub enum Unavailable {
 /// actions do not either, so one is not derived from the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Performer {
-    /// Core carries this action out itself. Entering a container is the
-    /// worked example (§4): it changes the Layer stack, which is state
-    /// Core already owns, so no external process is ever consulted.
-    Core,
+    /// Core carries this action out itself. `CoreEffect` says which of
+    /// Core's own mechanisms does it (§8.2), so that Core still never
+    /// reads `id` to find out — it was already told, by the Adapter,
+    /// what the effect is.
+    Core(CoreEffect),
     /// Carrying this out means reaching outside the process. Copying a
     /// file is the worked example: nothing about it touches the Layer
     /// stack, the cursor or the Entry, so only an Integrator can perform
     /// it (§4.1) — and if none is bound, that is unavailability (§11.5),
     /// not silence.
     Integrator,
+}
+
+/// Which of Core's own mechanisms a `Performer::Core` action drives
+/// (§8.2, §9.1, §11.1). A closed set, on the same footing as
+/// `LayerKind` (§9.1's "Layer is a closed set" decision): only Core can
+/// invent a new way to act on its own state, so this vocabulary lives
+/// here rather than being open to whatever an Adapter feels like naming.
+///
+/// This is how Core resolves a Core-performed default action without
+/// branching on `ActionId` (§4.3, §11.1) — an Adapter declares which
+/// effect its action has, and Core matches on the effect, never on the
+/// id that happens to spell "open" today.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreEffect {
+    /// Push a scope Layer bound to the subject container (§8.2, §9.1).
+    EnterContainer,
 }
 
 /// Something that can be done to a subject (§3, §11). Declares semantics

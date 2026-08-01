@@ -43,6 +43,17 @@ pub enum LayerKind {
         searched_for: Option<String>,
         cursor: Cursor,
         selection: Selection,
+        /// A container binding (§8.2): the item this Layer is drilled
+        /// into, if any. `None` for the root and for a Layer pushed by
+        /// typing a prefix — this is a narrowing *within* a Provider's
+        /// scope, not the scope itself (§8, §8.2 keeps the two separate).
+        /// Held as the whole `Item`, not just its `ItemId`: querying a
+        /// container means handing it back to whichever Provider emitted
+        /// it (§4.2), and that Provider reads the container's own
+        /// attributes to know what to list — Core is not in a position
+        /// to keep only the id and expect a Provider to look the rest
+        /// back up.
+        container: Option<Item>,
     },
     /// `subject` is fixed at push time from the Layer beneath (§4.4: "An
     /// action Layer's subject is fixed at the moment it is pushed") —
@@ -82,6 +93,23 @@ impl Layer {
                 searched_for: None,
                 cursor: Cursor::new(),
                 selection: Selection::new(),
+                container: None,
+            },
+        }
+    }
+
+    /// A scope Layer bound to `container` (§8.2) — pushed when Core
+    /// carries out a container-open action itself (§4, §11.1), never
+    /// constructed by a Provider (§8.2: "Providers do not supply
+    /// callbacks").
+    fn scope_bound_to(container: Item) -> Self {
+        Self {
+            kind: LayerKind::Scope {
+                items: Vec::new(),
+                searched_for: None,
+                cursor: Cursor::new(),
+                selection: Selection::new(),
+                container: Some(container),
             },
         }
     }
@@ -145,6 +173,19 @@ impl Layer {
         }
     }
 
+    /// This Layer's container binding (§8.2), if it is a Scope layer
+    /// drilled into one. `None` for every other kind, and for a Scope
+    /// layer with no binding — the root, or a Layer reached by typing a
+    /// prefix (§8.1's qualifiers are a different narrowing, not this).
+    /// Read by `Core::render_scope` to decide whether a re-query goes to
+    /// `Provider::search` or `Provider::children`.
+    pub fn container(&self) -> Option<&Item> {
+        match &self.kind {
+            LayerKind::Scope { container, .. } => container.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Replaces this Layer's result set with `next`, reanchoring the
     /// Cursor by identity and shrinking the Selection to its survivors
     /// (§7.1) against the set being replaced — never by position, and
@@ -157,6 +198,7 @@ impl Layer {
             searched_for,
             cursor,
             selection,
+            container: _,
         } = &mut self.kind
         else {
             return;
@@ -300,6 +342,15 @@ impl LayerStack {
     /// recomputed later from a Layer that may have moved on.
     pub fn push_action(&mut self, subject: Vec<ItemId>, actions: Vec<Action>) {
         self.stack.push(Layer::action(subject, actions));
+    }
+
+    /// Pushes a scope Layer bound to `container` (§8.2) — drilling in.
+    /// Its result set starts empty and unsearched, the same as any fresh
+    /// Layer; the first `render` after this call is what actually lists
+    /// `container`'s children (§7's "the query changed" row covers the
+    /// first search too).
+    pub fn push_scope(&mut self, container: Item) {
+        self.stack.push(Layer::scope_bound_to(container));
     }
 
     /// Escape pops; popping the root exits (§9.1) — uniform, no special
