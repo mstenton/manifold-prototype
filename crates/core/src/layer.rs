@@ -10,7 +10,7 @@
 //! Confirmation needs §11.3's argument resolution and Inspection needs
 //! §13.1, and neither exists yet.
 
-use manifold_vocab::{Action, Identity, Item};
+use manifold_vocab::{Action, ItemId, Item};
 
 use crate::interaction::{Cursor, Selection, subject};
 
@@ -26,7 +26,7 @@ pub enum LayerKind {
     /// never recomputed from this Layer's own cursor, which points at an
     /// action card, not at the subject.
     Action {
-        subject: Vec<Identity>,
+        subject: Vec<ItemId>,
         actions: Vec<Action>,
     },
     /// Not constructed in this slice: §11.3's argument resolution does
@@ -103,8 +103,8 @@ impl Layer {
     /// (§7.1) against the set being replaced — never by position, and
     /// never against anything but this Layer's own prior set.
     pub fn refresh_items(&mut self, buffer: &str, next: Vec<Item>) {
-        let previous_ids: Vec<Identity> = self.items.iter().map(|item| item.identity.clone()).collect();
-        let next_ids: Vec<Identity> = next.iter().map(|item| item.identity.clone()).collect();
+        let previous_ids: Vec<ItemId> = self.items.iter().map(|item| item.identity.clone()).collect();
+        let next_ids: Vec<ItemId> = next.iter().map(|item| item.identity.clone()).collect();
         self.cursor.reanchor(&previous_ids, &next_ids);
         self.selection.retain_survivors(&next_ids);
         self.items = next;
@@ -115,21 +115,21 @@ impl Layer {
     /// not to be confused with `LayerKind::Action`'s stored `subject`,
     /// which is the fixed target of an action Layer, computed once from
     /// the Layer beneath at push time.
-    pub fn subject(&self) -> Vec<&Identity> {
+    pub fn subject(&self) -> Vec<&ItemId> {
         subject(&self.cursor, &self.selection)
     }
 
     /// Which identities this Layer's Cursor and Selection move over. A
     /// Scope layer moves over its own stored `items`; an Action layer
-    /// moves over its own bid cards instead — an action has no `Identity`
+    /// moves over its own bid cards instead — an action has no `ItemId`
     /// of its own (§3 gives that to Item), so its `id` string stands in
-    /// for one here, the same way `Cursor` treats `Identity` as a pure
+    /// for one here, the same way `Cursor` treats `ItemId` as a pure
     /// comparison key and never reads it back out as text.
-    fn movement_set(&self) -> Vec<Identity> {
+    fn movement_set(&self) -> Vec<ItemId> {
         match &self.kind {
             LayerKind::Scope => self.items.iter().map(|item| item.identity.clone()).collect(),
             LayerKind::Action { actions, .. } => {
-                actions.iter().map(|action| Identity::from_str(&action.id)).collect()
+                actions.iter().map(|action| ItemId::from_str(&action.id)).collect()
             }
             LayerKind::Confirmation | LayerKind::Inspection => Vec::new(),
         }
@@ -186,7 +186,7 @@ impl LayerStack {
     /// Pushes an action Layer (§9.1) whose subject and cards are fixed at
     /// this moment, from the Layer beneath (§4.4, §5.13) — never
     /// recomputed later from a Layer that may have moved on.
-    pub fn push_action(&mut self, subject: Vec<Identity>, actions: Vec<Action>) {
+    pub fn push_action(&mut self, subject: Vec<ItemId>, actions: Vec<Action>) {
         self.stack.push(Layer::new(LayerKind::Action { subject, actions }));
     }
 
@@ -227,15 +227,15 @@ impl Default for LayerStack {
 mod tests {
     use super::*;
 
-    fn ids(values: &[&str]) -> Vec<Identity> {
-        values.iter().map(|v| Identity::from_str(v)).collect()
+    fn ids(values: &[&str]) -> Vec<ItemId> {
+        values.iter().map(|v| ItemId::from_str(v)).collect()
     }
 
     fn items(names: &[&str]) -> Vec<Item> {
         names
             .iter()
             .map(|name| Item {
-                identity: Identity::from_str(name),
+                identity: ItemId::from_str(name),
                 kind: "Line".to_string(),
                 facets: Default::default(),
                 attributes: Default::default(),

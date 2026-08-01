@@ -6,7 +6,7 @@ use std::time::Instant;
 use manifold_adapter::Adapter;
 use manifold_frontend::{Frontend, PresentedCard};
 use manifold_provider::Provider;
-use manifold_vocab::{Action, CardSpec, Identity, Item, Registry, RegistryError};
+use manifold_vocab::{Action, CardSpec, ItemId, Item, Registry, RegistryError};
 
 mod bindings;
 mod interaction;
@@ -158,7 +158,7 @@ impl Core {
     ///
     /// The Subject is read from the Scope layer *before* pushing (§5.13:
     /// an action Layer's subject is fixed at the moment it is pushed, from
-    /// the Layer beneath), and the `Item`s a Subject's `Identity`s name
+    /// the Layer beneath), and the `Item`s a Subject's `ItemId`s name
     /// come from that same Scope layer's own result set (§9.1) — never
     /// re-searched and never handed in by a caller.
     ///
@@ -174,7 +174,7 @@ impl Core {
             return;
         }
 
-        let subject_ids: Vec<Identity> = self
+        let subject_ids: Vec<ItemId> = self
             .interaction
             .layers
             .top()
@@ -245,7 +245,7 @@ impl Core {
     /// The Subject (§2, §4.4): the Selection if non-empty, otherwise the
     /// Cursor's card — read from the top of the Layer stack. Computed on
     /// every call, never stored.
-    pub fn subject(&self) -> Vec<&Identity> {
+    pub fn subject(&self) -> Vec<&ItemId> {
         self.interaction.layers.top().subject()
     }
 
@@ -364,7 +364,7 @@ impl Core {
     /// Renders an action Layer's own bid cards (§9.1) rather than a fresh
     /// provider search — the actions were already decided at push time
     /// (§5.13) and are never re-queried. An action's `id` stands in for
-    /// an `Identity` here for the same reason `Layer::movement_set` does
+    /// an `ItemId` here for the same reason `Layer::movement_set` does
     /// (see its doc comment): only ever compared, never read back out.
     fn render_action(&self) -> QueryTimings {
         let providers_searched = Instant::now();
@@ -377,7 +377,7 @@ impl Core {
         let presented: Vec<PresentedCard> = actions
             .iter()
             .map(|action| {
-                let id = Identity::from_str(&action.id);
+                let id = ItemId::from_str(&action.id);
                 PresentedCard {
                     spec: action_card_spec(action),
                     cursor: cursor == Some(&id),
@@ -585,7 +585,7 @@ mod tests {
 
     fn item_with_hints(glyph: &str, primary: &str) -> Item {
         Item {
-            identity: manifold_vocab::Identity::from_str(primary),
+            identity: manifold_vocab::ItemId::from_str(primary),
             kind: "Line".to_string(),
             facets: Default::default(),
             attributes: Default::default(),
@@ -619,7 +619,7 @@ mod tests {
 
     fn item_with_facets(facets: &[&str]) -> Item {
         Item {
-            identity: manifold_vocab::Identity::from_str("test"),
+            identity: manifold_vocab::ItemId::from_str("test"),
             kind: "Item".to_string(),
             facets: facets.iter().map(|f| Facet(f.to_string())).collect(),
             attributes: Default::default(),

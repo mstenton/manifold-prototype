@@ -70,7 +70,7 @@ mod tests {
 
     fn item_with_facets(facets: &[&str]) -> Item {
         Item {
-            identity: manifold_vocab::Identity::from_str("test"),
+            identity: manifold_vocab::ItemId::from_str("test"),
             kind: "File".to_string(),
             facets: facets.iter().map(|f| Facet(f.to_string())).collect::<BTreeSet<_>>(),
             attributes: Default::default(),

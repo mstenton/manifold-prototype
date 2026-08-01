@@ -15,5 +15,6 @@
 | **Subject** | What an action targets: the Selection if non-empty, otherwise the Cursor's card. One or more items. | Core |
 | **Card** | The single presentation form. Presents an Item, an Action, or a Control. | See §9 |
 | **Entry** | The text input region. Nothing else is called an entry. | Core |
+| **ItemId** | An item's stable id, unique within its provenance. What deduplication, usage records and subject binding key on. | Provider |
 
 "Layer" also describes the architectural tiers in casual speech. Those are called **roles**; Layer is reserved for the navigation stack.

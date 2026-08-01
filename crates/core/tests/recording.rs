@@ -21,7 +21,7 @@ use manifold_core::{Core, Intent, IntentOutcome, LayerKind};
 use manifold_frontend::PresentedCard;
 use manifold_frontend_recording::RecordingFrontend;
 use manifold_provider::{Provider, SearchResult};
-use manifold_vocab::{Facet, Identity, Item, PresentationHints};
+use manifold_vocab::{Facet, ItemId, Item, PresentationHints};
 
 /// A Provider whose match quality (§10.6: "a Provider's own business") is
 /// substring containment — just enough logic to make Test 4 below
@@ -68,7 +68,7 @@ impl Provider for ScriptedProvider {
 
 fn item(name: &str) -> Item {
     Item {
-        identity: Identity::from_str(name),
+        identity: ItemId::from_str(name),
         kind: "Line".to_string(),
         facets: Default::default(),
         attributes: Default::default(),
@@ -305,7 +305,7 @@ fn an_action_layers_subject_is_the_activated_item_not_the_action_layers_own_curs
     let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
         panic!("expected an action Layer");
     };
-    assert_eq!(subject, &vec![Identity::from_str("a")]);
+    assert_eq!(subject, &vec![ItemId::from_str("a")]);
 
     // The action Layer's own Cursor/Selection — over its action cards,
     // nothing has moved it yet — is a different thing from the fixed
@@ -329,7 +329,7 @@ fn with_a_selection_of_two_items_the_action_layers_subject_is_both() {
     };
     let mut got = subject.clone();
     got.sort();
-    let mut want = vec![Identity::from_str("a"), Identity::from_str("b")];
+    let mut want = vec![ItemId::from_str("a"), ItemId::from_str("b")];
     want.sort();
     assert_eq!(got, want);
 }
@@ -354,7 +354,7 @@ fn an_action_layers_bid_cards_do_not_change_when_its_own_cursor_moves() {
     let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
         panic!("expected an action Layer");
     };
-    assert_eq!(subject, &vec![Identity::from_str("a")], "the fixed subject must not change either");
+    assert_eq!(subject, &vec![ItemId::from_str("a")], "the fixed subject must not change either");
 }
 
 /// §7.1: "If the item under the Cursor is gone, the Cursor takes the
@@ -446,8 +446,8 @@ fn a_re_query_that_drops_a_selected_item_shrinks_the_selection_silently() {
 
     core.handle_intent(Intent::Insert('z')); // buffer "z" -> [a, b], "c" is gone
 
-    let remaining: Vec<Identity> = core.selection().members().cloned().collect();
-    assert_eq!(remaining, vec![Identity::from_str("a")], "\"c\" must have dropped out of the selection silently");
+    let remaining: Vec<ItemId> = core.selection().members().cloned().collect();
+    assert_eq!(remaining, vec![ItemId::from_str("a")], "\"c\" must have dropped out of the selection silently");
 }
 
 /// §9.1: a Layer's result set dies with the Layer, but the Layer beneath

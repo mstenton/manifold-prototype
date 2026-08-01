@@ -13,7 +13,7 @@ use manifold_vocab::CardSpec;
 /// A flag per card, not a separate `cursor_index` and `selected: Vec<_>`
 /// alongside the card list: this way each card is self-contained and a
 /// Frontend cannot get a card and its flags out of sync by indexing two
-/// slices differently. It also means nothing here needs `Identity` to
+/// slices differently. It also means nothing here needs `ItemId` to
 /// cross the trait boundary — Core has already resolved cursor/selection
 /// membership into two bools before this type exists.
 #[derive(Debug, Clone, PartialEq, Eq)]

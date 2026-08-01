@@ -50,12 +50,12 @@ pub struct CardSpec {
 /// get used as one. `Debug` is implemented by hand instead of derived, so
 /// it prints the lossy string form rather than a byte array: this type
 /// is not for display, but a debugger or a panic message showing
-/// `Identity("/home/marcus/notes.md")` is still legible, where a raw
+/// `ItemId("/home/marcus/notes.md")` is still legible, where a raw
 /// `Vec<u8>` dump would not be.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Identity(Vec<u8>);
+pub struct ItemId(Vec<u8>);
 
-impl Identity {
+impl ItemId {
     pub fn from_str(value: &str) -> Self {
         Self(value.as_bytes().to_vec())
     }
@@ -66,9 +66,9 @@ impl Identity {
     }
 }
 
-impl std::fmt::Debug for Identity {
+impl std::fmt::Debug for ItemId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Identity")
+        f.debug_tuple("ItemId")
             .field(&String::from_utf8_lossy(&self.0).into_owned())
             .finish()
     }
@@ -82,7 +82,7 @@ impl std::fmt::Debug for Identity {
 #[derive(Debug, Clone)]
 pub struct Item {
     /// A stable id, unique within its provenance (§3.2).
-    pub identity: Identity,
+    pub identity: ItemId,
     /// What the emitting Provider says this thing is, in context. Exactly
     /// one (§3.2).
     pub kind: String,
@@ -205,7 +205,7 @@ mod tests {
         // "fo<byte>o" with two different, both-invalid continuation
         // bytes. A lossy conversion maps both to the same replacement
         // character ("fo\u{FFFD}o"), which is exactly the collision
-        // Identity exists to prevent.
+        // ItemId exists to prevent.
         let a = OsStr::from_bytes(&[0x66, 0x6f, 0x80, 0x6f]);
         let b = OsStr::from_bytes(&[0x66, 0x6f, 0x81, 0x6f]);
         assert_eq!(
@@ -214,7 +214,7 @@ mod tests {
             "the test fixture should collide under a lossy string conversion"
         );
 
-        assert_ne!(Identity::from_os_str(a), Identity::from_os_str(b));
+        assert_ne!(ItemId::from_os_str(a), ItemId::from_os_str(b));
     }
 
     #[test]
@@ -223,17 +223,17 @@ mod tests {
         // "round-trips" is checked the only way available: the same
         // text, built through either constructor, must compare equal.
         let text = "/home/marcus/notes.md";
-        let via_str = Identity::from_str(text);
-        let via_os_str = Identity::from_os_str(std::ffi::OsStr::new(text));
+        let via_str = ItemId::from_str(text);
+        let via_os_str = ItemId::from_os_str(std::ffi::OsStr::new(text));
         assert_eq!(via_str, via_os_str);
     }
 
     #[test]
     fn debug_output_is_readable_for_an_ordinary_path() {
-        let identity = Identity::from_str("/home/marcus/notes.md");
+        let identity = ItemId::from_str("/home/marcus/notes.md");
         assert_eq!(
             format!("{identity:?}"),
-            "Identity(\"/home/marcus/notes.md\")"
+            "ItemId(\"/home/marcus/notes.md\")"
         );
     }
 }

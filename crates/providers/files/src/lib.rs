@@ -8,7 +8,7 @@ use std::path::Path;
 
 use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, Facet, FacetContract, Identity, Item,
+    Attribute, AttributeName, AttributeShape, Facet, FacetContract, ItemId, Item,
     PresentationHints, Registrations,
 };
 
@@ -50,13 +50,13 @@ impl FilesProvider {
             };
 
             let path = entry.path();
-            // Identity is built from the exact bytes of the path, not a
+            // ItemId is built from the exact bytes of the path, not a
             // lossy conversion — two entries differing only in a byte a
             // lossy conversion would map identically must not collide
             // (§3.2, §12.4). Presentation stays lossy (§10.4): a user
             // seeing a replacement character in a filename is being told
             // the truth, since something odd genuinely is there.
-            let identity = Identity::from_os_str(path.as_os_str());
+            let identity = ItemId::from_os_str(path.as_os_str());
             let name = entry.file_name().to_string_lossy().into_owned();
 
             // §3.2's test: can the Provider know this from work it was
@@ -242,7 +242,7 @@ mod tests {
         let result = provider.search("");
 
         for item in &result.items {
-            // Identity has no accessor back to a path or a string
+            // ItemId has no accessor back to a path or a string
             // (by design), so "matching" is checked the only way
             // available: the path attribute's bytes, run back through
             // the same constructor, must equal the item's identity.
@@ -251,7 +251,7 @@ mod tests {
             else {
                 panic!("expected a Path attribute");
             };
-            assert_eq!(item.identity, Identity::from_os_str(path.as_os_str()));
+            assert_eq!(item.identity, ItemId::from_os_str(path.as_os_str()));
         }
     }
 

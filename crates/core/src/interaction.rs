@@ -3,12 +3,12 @@
 //!
 //! §4 gives the Frontend exactly one input job — converting input into
 //! typed intent — and assigns everything downstream to Core. Nothing here
-//! knows what an item means: Cursor and Selection operate on `Identity`
+//! knows what an item means: Cursor and Selection operate on `ItemId`
 //! and position only, never on kind, facets or attributes.
 
 use std::collections::BTreeSet;
 
-use manifold_vocab::Identity;
+use manifold_vocab::ItemId;
 
 /// What a Frontend may send (§4, §9.5). Phrased as meaning, never as keys
 /// — §9.5 puts the binding table in Core and the suggesting role is never
@@ -33,12 +33,12 @@ pub enum Intent {
 }
 
 /// Where the user is (§2): exactly one card, always. Anchored by
-/// `Identity`, never by index (§7.1) — a result set may be replaced under
+/// `ItemId`, never by index (§7.1) — a result set may be replaced under
 /// the cursor (a live re-run, a fresh query) and the cursor must follow
 /// the item, not the row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cursor {
-    current: Option<Identity>,
+    current: Option<ItemId>,
 }
 
 impl Cursor {
@@ -48,7 +48,7 @@ impl Cursor {
 
     /// The item the cursor is on, if any result set has ever been
     /// non-empty.
-    pub fn current(&self) -> Option<&Identity> {
+    pub fn current(&self) -> Option<&ItemId> {
         self.current.as_ref()
     }
 
@@ -56,16 +56,16 @@ impl Cursor {
     /// the last row rather than wrapping: see the module-level rationale
     /// in the crate's explanation for why stopping was chosen over
     /// wrapping. A no-op on an empty set.
-    pub fn move_down(&mut self, results: &[Identity]) {
+    pub fn move_down(&mut self, results: &[ItemId]) {
         self.move_by(results, 1);
     }
 
     /// Moves one row up through `results`. Stops at the first row.
-    pub fn move_up(&mut self, results: &[Identity]) {
+    pub fn move_up(&mut self, results: &[ItemId]) {
         self.move_by(results, -1);
     }
 
-    fn move_by(&mut self, results: &[Identity], delta: isize) {
+    fn move_by(&mut self, results: &[ItemId], delta: isize) {
         if results.is_empty() {
             self.current = None;
             return;
@@ -93,7 +93,7 @@ impl Cursor {
     /// `previous` is the result set the cursor was last anchored against;
     /// `next` is the replacement. Both are needed — §7.1 is explicit that
     /// an index-only cursor is half of this, not a simpler version of it.
-    pub fn reanchor(&mut self, previous: &[Identity], next: &[Identity]) {
+    pub fn reanchor(&mut self, previous: &[ItemId], next: &[ItemId]) {
         // Nothing was anchored, so there is nothing to reanchor — a
         // Cursor stays `None` until the user actually moves it (see
         // `move_by`'s own "no prior position" handling), even across a
@@ -111,7 +111,7 @@ impl Cursor {
             return;
         }
 
-        let surviving: BTreeSet<&Identity> = next.iter().collect();
+        let surviving: BTreeSet<&ItemId> = next.iter().collect();
         let prior_index = previous.iter().position(|id| *id == current);
 
         let Some(prior_index) = prior_index else {
@@ -119,7 +119,7 @@ impl Cursor {
             return;
         };
 
-        let mut best: Option<(usize, &Identity)> = None;
+        let mut best: Option<(usize, &ItemId)> = None;
         for (index, id) in previous.iter().enumerate() {
             if *id == current || !surviving.contains(id) {
                 continue;
@@ -137,10 +137,10 @@ impl Cursor {
 }
 
 /// What the user has marked (§2): zero or more cards, anchored by
-/// `Identity` for the same reason the Cursor is.
+/// `ItemId` for the same reason the Cursor is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
-    members: BTreeSet<Identity>,
+    members: BTreeSet<ItemId>,
 }
 
 impl Selection {
@@ -152,27 +152,27 @@ impl Selection {
         self.members.is_empty()
     }
 
-    pub fn contains(&self, id: &Identity) -> bool {
+    pub fn contains(&self, id: &ItemId) -> bool {
         self.members.contains(id)
     }
 
     /// Marks `id` if unmarked, unmarks it if marked (§4.4's toggle,
     /// bound to a key by Core per §9.5).
-    pub fn toggle(&mut self, id: Identity) {
+    pub fn toggle(&mut self, id: ItemId) {
         if !self.members.remove(&id) {
             self.members.insert(id);
         }
     }
 
-    pub fn members(&self) -> impl Iterator<Item = &Identity> {
+    pub fn members(&self) -> impl Iterator<Item = &ItemId> {
         self.members.iter()
     }
 
     /// Drops members no longer present in `surviving` (§7.1: "a Selection
     /// shrinks silently as members disappear"). Silent means exactly
     /// that — no event, no report, just a smaller set on the next read.
-    pub fn retain_survivors(&mut self, surviving: &[Identity]) {
-        let surviving: BTreeSet<&Identity> = surviving.iter().collect();
+    pub fn retain_survivors(&mut self, surviving: &[ItemId]) {
+        let surviving: BTreeSet<&ItemId> = surviving.iter().collect();
         self.members.retain(|id| surviving.contains(id));
     }
 }
@@ -188,7 +188,7 @@ impl Selection {
 /// live on each `Layer` (see `crate::layer`), not on `Interaction` itself,
 /// and this is the one computation both a Layer and (in tests) a bare
 /// Cursor/Selection pair need.
-pub fn subject<'a>(cursor: &'a Cursor, selection: &'a Selection) -> Vec<&'a Identity> {
+pub fn subject<'a>(cursor: &'a Cursor, selection: &'a Selection) -> Vec<&'a ItemId> {
     if !selection.is_empty() {
         selection.members().collect()
     } else {
@@ -337,8 +337,8 @@ impl Default for Interaction {
 mod tests {
     use super::*;
 
-    fn ids(values: &[&str]) -> Vec<Identity> {
-        values.iter().map(|v| Identity::from_str(v)).collect()
+    fn ids(values: &[&str]) -> Vec<ItemId> {
+        values.iter().map(|v| ItemId::from_str(v)).collect()
     }
 
     #[test]
@@ -400,7 +400,7 @@ mod tests {
         let next = ids(&["a", "b", "e"]);
         cursor.reanchor(&previous, &next);
 
-        assert_eq!(cursor.current(), Some(&Identity::from_str("b")));
+        assert_eq!(cursor.current(), Some(&ItemId::from_str("b")));
     }
 
     #[test]
@@ -409,7 +409,7 @@ mod tests {
         let mut cursor = Cursor::new();
         cursor.move_down(&previous);
 
-        let next: Vec<Identity> = Vec::new();
+        let next: Vec<ItemId> = Vec::new();
         cursor.reanchor(&previous, &next);
 
         assert_eq!(cursor.current(), None);
@@ -417,8 +417,8 @@ mod tests {
 
     #[test]
     fn selection_toggles_on_and_off_and_holds_more_than_one_member() {
-        let a = Identity::from_str("a");
-        let b = Identity::from_str("b");
+        let a = ItemId::from_str("a");
+        let b = ItemId::from_str("b");
         let mut selection = Selection::new();
 
         selection.toggle(a.clone());
@@ -456,8 +456,8 @@ mod tests {
 
     #[test]
     fn a_disappearing_selected_item_shrinks_the_selection_silently() {
-        let a = Identity::from_str("a");
-        let b = Identity::from_str("b");
+        let a = ItemId::from_str("a");
+        let b = ItemId::from_str("b");
         let mut selection = Selection::new();
         selection.toggle(a.clone());
         selection.toggle(b.clone());
