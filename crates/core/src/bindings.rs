@@ -97,17 +97,20 @@ impl Key {
 /// `frontends/raw` used before this table existed, so the key the user
 /// already has does not change.
 ///
-/// Ctrl+Enter is `ShowActions` (§4.4, §9.1, §11.2), for the same reason:
+/// Ctrl+A is `ShowActions` (§4.4, §9.1, §11.2), for the same reason:
 /// §4.4's action-Layer fallback only fires when a Subject's kind has no
 /// default, which makes every other action on a Subject that *does* have
 /// one unreachable by key. This key choice is provisional — recorded here
 /// because the binding table is where it lives, not promoted into §1.1
-/// yet.
+/// yet. Was Ctrl+Enter; moved here for testing, since Ctrl+Enter and
+/// plain Enter are the same byte (`0x0D`) on any terminal that does not
+/// speak the Kitty keyboard protocol, so most terminals cannot send the
+/// two apart.
 fn fixed_binding(key: &Key) -> Option<Intent> {
     if key.modifiers.control {
         return match key.code {
             KeyCode::Char(' ') => Some(Intent::ToggleSelection),
-            KeyCode::Named(NamedKey::Enter) => Some(Intent::ShowActions),
+            KeyCode::Char('a') => Some(Intent::ShowActions),
             _ => None,
         };
     }
@@ -191,14 +194,15 @@ mod tests {
             bindings.resolve(Key::char(' ').with_control()),
             Some(Intent::ToggleSelection)
         );
+        assert_eq!(bindings.resolve(Key::char('a').with_control()), Some(Intent::ShowActions));
     }
 
     #[test]
     fn an_unbound_key_resolves_to_nothing_and_is_not_an_error() {
         let bindings = Bindings::new();
 
-        // Control held with any character but Space names nothing in
-        // the fixed table.
+        // Control held with any character but Space or 'a' names nothing
+        // in the fixed table.
         assert_eq!(bindings.resolve(Key::char('x').with_control()), None);
     }
 
