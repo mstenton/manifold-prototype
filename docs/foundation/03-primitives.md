@@ -98,7 +98,7 @@ Exactly three things are selectable, each presented as a Card. There is no Butto
 |---|---|---|
 | **Item** | A thing found by a Provider or supplied by input | Provider |
 | **Action** | An operation targeting a known subject | Adapter, assembled by Core |
-| **Control** | Core or session navigation and lifecycle behaviour | Core, sometimes requested by a Provider |
+| **Control** | Core or session navigation and lifecycle behaviour | Core, from facts a Provider declares about itself |
 
 Action is a real role. It must never be represented as an Item with a special kind; that equivalence is false and produces a double vocabulary.
 
