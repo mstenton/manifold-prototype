@@ -1449,7 +1449,6 @@ fn backs_presentation_comes_from_the_destination_layers_owner_when_it_has_one() 
     ));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     let files_provider = manifold_provider_files::FilesProvider::from_dir(&dir).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 
     let frontend = RecordingFrontend::new();
     let mut core = Core::new(
@@ -1472,6 +1471,8 @@ fn backs_presentation_comes_from_the_destination_layers_owner_when_it_has_one() 
         .find(|card| card.spec.primary == "..")
         .expect("the files Provider's own idiom, \"..\", must be Back's label");
     assert_eq!(back.spec.glyph, "..", "the files Provider's idiom applies to the glyph too");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- The Cursor is established, not merely moved (§2, §7.1) -------------

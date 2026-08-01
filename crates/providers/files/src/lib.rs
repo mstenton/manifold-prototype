@@ -23,25 +23,32 @@ const PATH_ATTRIBUTE: &str = "path";
 const PATH_FACET: &str = "path";
 const CONTAINER_FACET: &str = "container";
 
-/// Lists one directory, once, at construction — the same "read once, hold
-/// what was read" shape as `manifold-provider-stdin`. No navigation: a
-/// directory becomes an Item, not a place `search` can descend into.
+/// Lists one directory, fresh, on every `search` — the same "a Provider
+/// is stateless about results; the Layer holds them" shape §7 requires,
+/// and the same freshness `children` already gave a bound container
+/// query. No navigation: a directory becomes an Item, not a place
+/// `search` can descend into.
 pub struct FilesProvider {
-    items: Vec<Item>,
+    dir: std::path::PathBuf,
 }
 
 impl FilesProvider {
-    /// Lists `dir`. A failure to open `dir` itself (missing, permission
-    /// denied) is returned to the caller rather than panicking. A failure
-    /// reading one *entry* inside an otherwise-readable directory (a
-    /// racing delete, a permission oddity on a single inode) is skipped
-    /// rather than aborting the whole listing — flagged here because the
-    /// alternative (fail the whole directory for one bad entry) seemed
-    /// worse for a lister, but nothing surfaces that a listing was
-    /// partial. §11.5's unavailability type is the eventual home for that
-    /// signal; wiring it through is not this task.
+    /// Holds `dir` for `search` to list on every call. A failure to open
+    /// `dir` itself (missing, permission denied) is returned to the
+    /// caller here, at construction, rather than surfacing only on the
+    /// first search — the same up-front check `dir` deserves whether it
+    /// is read once or on every call. A failure reading one *entry*
+    /// inside an otherwise-readable directory (a racing delete, a
+    /// permission oddity on a single inode) is skipped rather than
+    /// aborting the whole listing — flagged here because the alternative
+    /// (fail the whole directory for one bad entry) seemed worse for a
+    /// lister, but nothing surfaces that a listing was partial. §11.5's
+    /// unavailability type is the eventual home for that signal; wiring
+    /// it through is not this task.
     pub fn from_dir(dir: impl AsRef<Path>) -> io::Result<Self> {
-        Ok(Self { items: list_dir(dir.as_ref())? })
+        let dir = dir.as_ref().to_path_buf();
+        list_dir(&dir)?; // validate now, at construction, not silently deferred to the first search
+        Ok(Self { dir })
     }
 
     /// Lists the user's home directory. Fixed, not configurable, and not
@@ -132,16 +139,28 @@ fn matches_query(name: &str, query: &str) -> bool {
 }
 
 impl Provider for FilesProvider {
+    /// Re-reads `self.dir` on every call — the same freshness `children`
+    /// already gives a bound container query (§7: "a Provider is
+    /// stateless about results; the Layer holds them"). A read failure is
+    /// reported as unavailability rather than an empty listing, the same
+    /// choice `children` already makes (§11.5: "empty is not
+    /// unavailability") — `from_dir` already proved `self.dir` was
+    /// readable once, so a failure here means something changed
+    /// underneath this Provider between calls, not a construction-time
+    /// problem recurring.
     fn search(&self, query: &str) -> SearchResult {
-        let items = self
-            .items
-            .iter()
-            .filter(|item| matches_query(&item.presentation_hints.primary, query))
-            .cloned()
-            .collect();
-        SearchResult {
-            items,
-            reason: None,
+        match list_dir(&self.dir) {
+            Ok(items) => SearchResult {
+                items: items
+                    .into_iter()
+                    .filter(|item| matches_query(&item.presentation_hints.primary, query))
+                    .collect(),
+                reason: None,
+            },
+            Err(_) => SearchResult {
+                items: Vec::new(),
+                reason: Some(Unavailable::Failed),
+            },
         }
     }
 
@@ -300,6 +319,57 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.txt", "b.txt", "sub"]);
+    }
+
+    /// §7: the root listing must be as fresh as a container query already
+    /// is — a file that did not exist when the Provider was constructed
+    /// must still show up once it exists, because `search` re-reads the
+    /// directory rather than replaying what `from_dir` saw.
+    #[test]
+    fn a_file_created_after_construction_appears_in_a_later_search() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("a.txt"), b"").unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        assert_eq!(provider.search("").items.len(), 1, "only \"a.txt\" exists yet");
+
+        std::fs::write(dir.path.join("b.txt"), b"").unwrap();
+
+        let names: Vec<_> = provider
+            .search("")
+            .items
+            .iter()
+            .map(|item| item.presentation_hints.primary.clone())
+            .collect();
+        assert!(
+            names.contains(&"b.txt".to_string()),
+            "a file created after construction must appear in a later search, got {names:?}"
+        );
+    }
+
+    /// The mirror image: a file deleted after construction must stop
+    /// appearing, the same freshness in the other direction.
+    #[test]
+    fn a_file_deleted_after_construction_does_not_appear_in_a_later_search() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("a.txt"), b"").unwrap();
+        std::fs::write(dir.path.join("b.txt"), b"").unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        assert_eq!(provider.search("").items.len(), 2, "both files exist yet");
+
+        std::fs::remove_file(dir.path.join("b.txt")).unwrap();
+
+        let names: Vec<_> = provider
+            .search("")
+            .items
+            .iter()
+            .map(|item| item.presentation_hints.primary.clone())
+            .collect();
+        assert!(
+            !names.contains(&"b.txt".to_string()),
+            "a file deleted after construction must not appear in a later search, got {names:?}"
+        );
     }
 
     #[test]
