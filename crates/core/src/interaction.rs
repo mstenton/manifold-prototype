@@ -43,7 +43,15 @@ pub enum Intent {
     Complete,
     Insert(char),
     DeleteBackward,
+    /// Left (§1.1, amended): moves the text cursor left when there is text
+    /// to its left. At the start of the tail it means something Core, not
+    /// this type, decides — retreating through the Layer stack needs
+    /// nothing this type holds, the same reason `Activate` is decided one
+    /// level up (see `Interaction::handle`'s doc comment).
     TextCursorLeft,
+    /// Right (§1.1, amended): moves the text cursor right when there is
+    /// text to its right. At the end of the tail it means something Core
+    /// decides, for the same reason `TextCursorLeft` does.
     TextCursorRight,
 }
 
@@ -386,8 +394,8 @@ impl Interaction {
     /// set (see `Layer::move_down`/`Layer::move_up`) — a Scope layer moves
     /// over what it last searched for (as `ItemId`), an Action layer over
     /// its own bid cards (as `ActionId`) — rather than being handed a set
-    /// by the caller. `Activate`, `Back` and `Complete` are accepted and
-    /// currently do nothing here:
+    /// by the caller. `Activate`, `Back`, `Complete`, `TextCursorLeft` and
+    /// `TextCursorRight` are accepted and currently do nothing here:
     ///
     /// - `Activate`, `ShowActions` and `Back` are handled by
     ///   `Core::handle_intent` itself, one level up, because each needs
@@ -395,6 +403,13 @@ impl Interaction {
     ///   actions, `ShowActions` needs the same, and `Back` needs to
     ///   report exit-at-root to its caller rather than return nothing.
     /// - `Complete` will drive §12 once completion sources exist.
+    /// - `TextCursorLeft` and `TextCursorRight` are handled by
+    ///   `Core::handle_intent` too (§1.1, amended): only moving the text
+    ///   cursor within existing text is a plain `Entry` operation: at
+    ///   the boundary, advancing needs the Adapters (to resolve whether
+    ///   the card under the cursor is a container) and retreating needs
+    ///   nothing this type holds either, so both are decided one level
+    ///   up, the same reason `Activate` is.
     ///
     /// Typing (`Insert`, `DeleteBackward`) changes the top Layer's own
     /// tail only (§12.3) — never a token, and never the Layer stack; a
@@ -411,9 +426,12 @@ impl Interaction {
             Intent::ToggleSelection => self.layers.toggle_selection(),
             Intent::Insert(c) => self.layers.top_mut().tail_mut().insert(c),
             Intent::DeleteBackward => self.layers.top_mut().tail_mut().delete_backward(),
-            Intent::TextCursorLeft => self.layers.top_mut().tail_mut().move_left(),
-            Intent::TextCursorRight => self.layers.top_mut().tail_mut().move_right(),
-            Intent::Activate | Intent::ShowActions | Intent::Back | Intent::Complete => {}
+            Intent::Activate
+            | Intent::ShowActions
+            | Intent::Back
+            | Intent::Complete
+            | Intent::TextCursorLeft
+            | Intent::TextCursorRight => {}
         }
     }
 }

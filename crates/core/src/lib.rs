@@ -161,21 +161,26 @@ impl Core {
     /// neither when a search happens nor what it searches over. Skipped
     /// on exit: nothing is left to show.
     ///
-    /// `Activate`, `ShowActions`, `Back`, `CursorDown` and `CursorUp` are
-    /// special-cased here rather than inside `Interaction::handle`,
-    /// because each needs something that type does not have: `Activate`
-    /// needs the Adapters, to bid actions for a pushed action Layer
-    /// (§4.3), and now also needs to read a Control's own declaration
-    /// when the Cursor is on one (§3.3, §4.2); `ShowActions` needs the
-    /// same bidding, to push the same kind of action Layer directly
-    /// (§4.4, §9.1, §11.2) rather than only as `Activate`'s fallback;
-    /// `Back` needs to report exit-at-root to its caller (§9.1) rather
-    /// than silently doing nothing; `CursorDown` and `CursorUp` need the
-    /// Controls Core authors (§4.2, §9.1) prepended ahead of the Layer's
-    /// own cards before the Cursor moves, and only Core can ask a
-    /// Provider whether it owns the destination Back would return to.
-    /// Every other `Intent` is unaffected by any of this, so it still
-    /// goes straight through to `Interaction::handle`.
+    /// `Activate`, `ShowActions`, `Back`, `CursorDown`, `CursorUp`,
+    /// `TextCursorRight` and `TextCursorLeft` are special-cased here
+    /// rather than inside `Interaction::handle`, because each needs
+    /// something that type does not have: `Activate` needs the Adapters,
+    /// to bid actions for a pushed action Layer (§4.3), and now also
+    /// needs to read a Control's own declaration when the Cursor is on
+    /// one (§3.3, §4.2); `ShowActions` needs the same bidding, to push
+    /// the same kind of action Layer directly (§4.4, §9.1, §11.2) rather
+    /// than only as `Activate`'s fallback; `Back` needs to report
+    /// exit-at-root to its caller (§9.1) rather than silently doing
+    /// nothing; `CursorDown` and `CursorUp` need the Controls Core
+    /// authors (§4.2, §9.1) prepended ahead of the Layer's own cards
+    /// before the Cursor moves, and only Core can ask a Provider whether
+    /// it owns the destination Back would return to; `TextCursorRight`
+    /// and `TextCursorLeft` need the Adapters and Providers `advance`
+    /// and `retreat` read at the tail's boundary (§1.1, amended — see
+    /// their own doc comments), the same dependency `Activate`'s
+    /// container-entering arm already has. Every other `Intent` is
+    /// unaffected by any of this, so it still goes straight through to
+    /// `Interaction::handle`.
     pub fn handle_intent(&mut self, intent: Intent) -> IntentOutcome {
         let outcome = match intent {
             Intent::Activate => self.activate(),
@@ -197,6 +202,8 @@ impl Core {
                 self.interaction.layers.move_up_with_leading(&leading);
                 IntentOutcome::Continue
             }
+            Intent::TextCursorRight => self.advance(),
+            Intent::TextCursorLeft => self.retreat(),
             _ => {
                 self.interaction.handle(intent);
                 IntentOutcome::Continue
@@ -277,26 +284,14 @@ impl Core {
             // reported unavailable rather than guessing (e.g. entering
             // only the first).
             match (action.performer, subject_items.as_slice()) {
+                // §11.3: this arm is never reached while a destination
+                // resolution is in progress on this Layer — the pending
+                // check above returns first, so Enter picks rather than
+                // drills here. Right drills on a pending Layer instead
+                // (`advance`), sharing this same push through
+                // `enter_container`.
                 (Performer::Core(CoreEffect::EnterContainer), [container]) => {
-                    // §12.3, §12.4: entering a container commits a token,
-                    // in lockstep with the push below — never one without
-                    // the other. Asked here, at the moment of the push,
-                    // not precomputed for every item a search returns
-                    // (§1.2, and the Provider trait's own doc comment on
-                    // `commit`).
-                    let committed_token = self.commit_token_for(container);
-                    // §11.3: this arm is never reached while a
-                    // destination resolution is in progress on this
-                    // Layer — the pending check above returns first, so
-                    // Enter picks rather than drills. `pending_argument`
-                    // therefore always reads `None` here today; it is
-                    // still read off the Layer being left, not
-                    // hardcoded, so drilling while pending resumes
-                    // carrying it forward automatically once Left/Right
-                    // give drilling its own binding on a pending Layer
-                    // (`Layer::pending_argument`'s own doc comment).
-                    let pending = self.interaction.layers.top().pending_argument().cloned();
-                    self.interaction.layers.push_scope(container.clone(), committed_token, pending);
+                    self.enter_container(container);
                 }
                 _ => {
                     self.dispatch_action(&action, &subject_items);
@@ -307,6 +302,128 @@ impl Core {
 
         self.push_action_layer_for(subject_ids, &subject_items);
         IntentOutcome::Continue
+    }
+
+    /// Right (§1.1, amended): moves the text cursor if there is text to
+    /// its right, exactly as before. At the end of the tail it commits
+    /// the card under the cursor and advances to whatever comes next —
+    /// the movement §12.3 describes as "the Entry and the Layer stack are
+    /// two renderings of one state" made literal: advancing through text
+    /// and advancing through the stack are the same act, so this is the
+    /// one place both are decided, on the same terms `activate_in_scope`
+    /// already decides them for Enter.
+    ///
+    /// Meaningful only on a Scope layer with the Cursor on an Item — a
+    /// Control has nothing to drill into, an Action layer's cards are not
+    /// containers, and Confirmation/Inspection are not built. **Reached
+    /// the same way regardless of a pending argument resolution (§11.3):**
+    /// unlike `activate_in_scope`, this does not check
+    /// `pending_argument` first, because Right's meaning does not change
+    /// on that kind of Layer — only Enter's does (it picks there instead
+    /// of drilling). This is what restores drilling on an
+    /// argument-resolution Layer without giving Right a second meaning.
+    ///
+    /// On a container the Subject's default action supplies
+    /// (`enter_container`, shared with `activate_in_scope`'s Enter path).
+    /// On a leaf — no default action, or one that is not
+    /// `CoreEffect::EnterContainer` — §12.3's next position would be the
+    /// action position, which is not built (task constraint), so this
+    /// commits nothing and simply stops: the key press is consumed, nothing
+    /// about the Layer stack or the tail changes. Left undoes exactly the
+    /// container case (`retreat`); there is nothing for it to undo in the
+    /// leaf case because nothing happened.
+    fn advance(&mut self) -> IntentOutcome {
+        let tail = self.interaction.layers.top().tail();
+        if tail.text_cursor() < tail.buffer().len() {
+            self.interaction.layers.top_mut().tail_mut().move_right();
+            return IntentOutcome::Continue;
+        }
+
+        if !matches!(self.interaction.layers.top().kind(), LayerKind::Scope { .. }) {
+            return IntentOutcome::Continue;
+        }
+        if matches!(self.interaction.layers.top().cursor().current(), Some(CardKey::Control(_))) {
+            return IntentOutcome::Continue;
+        }
+
+        let Some((_, subject_items)) = self.item_subject_on_top() else {
+            return IntentOutcome::Continue;
+        };
+
+        if let Some(action) = self.default_action_for(&subject_items) {
+            if let (Performer::Core(CoreEffect::EnterContainer), [container]) =
+                (action.performer, subject_items.as_slice())
+            {
+                self.enter_container(container);
+            }
+            // A leaf whose default action is something other than
+            // `EnterContainer` has nowhere for this to attach either
+            // (see the doc comment above) — falls through with nothing
+            // changed, the same as no default action at all.
+        }
+
+        IntentOutcome::Continue
+    }
+
+    /// Left (§1.1, amended): moves the text cursor if there is text to
+    /// its left, exactly as before. At the start of the tail it retreats
+    /// — the exact inverse of `advance`'s container arm, in one press
+    /// rather than an uncommit-then-delete pair (§1.1: "a half-committed
+    /// token is a state §12.3's one-state claim has no room for"). What
+    /// makes this the inverse rather than a second, separate pop:
+    /// `LayerStack::pop` already discards the popped Layer's own tail and
+    /// `committed_token` together with the rest of it, so popping is
+    /// simultaneously "remove the last committed token" and "restore the
+    /// Layer beneath exactly as it was left" — nothing here has to
+    /// reconstruct either half.
+    ///
+    /// A Layer with nothing committed onto it — the root, an Action
+    /// layer, a Layer pushed to resolve a pending argument via
+    /// `dispatch_action` rather than by drilling — has no token to
+    /// retreat through (`Layer::committed_token` reads `None` for all of
+    /// these), so this is an honest no-op there, the same honesty
+    /// `Entry::delete_backward` already has at an empty tail. Escape
+    /// still pops any of these unconditionally (§9.1) — this is a second,
+    /// narrower route to the same pop, not a replacement for it.
+    fn retreat(&mut self) -> IntentOutcome {
+        let tail = self.interaction.layers.top().tail();
+        if tail.text_cursor() > 0 {
+            self.interaction.layers.top_mut().tail_mut().move_left();
+            return IntentOutcome::Continue;
+        }
+
+        if self.interaction.layers.top().committed_token().is_none() {
+            return IntentOutcome::Continue;
+        }
+
+        match self.interaction.layers.pop() {
+            PopOutcome::Popped => self.evict_probe_cache(),
+            // Unreachable: a Layer carrying a committed token is never
+            // the root (§9.1 — the root has no container binding, so
+            // `committed_token` reads `None` there too, which the check
+            // above already returned on). Handled rather than assumed,
+            // since `pop`'s own contract already allows for it.
+            PopOutcome::ExitedAtRoot => {}
+        }
+        IntentOutcome::Continue
+    }
+
+    /// Enters `container` (§8.2, §9.1's `CoreEffect::EnterContainer`):
+    /// commits its token and pushes a Scope layer bound to it, carrying
+    /// forward whatever pending argument resolution (§11.3) the Layer
+    /// being left was carrying. Shared by `activate_in_scope`'s
+    /// Enter-driven path and `advance`'s Right-driven path so drilling
+    /// has exactly one implementation regardless of which key reached it
+    /// (§12.3: the Entry and the Layer stack are one state).
+    fn enter_container(&mut self, container: &Item) {
+        // §12.3, §12.4: entering a container commits a token, in
+        // lockstep with the push below — never one without the other.
+        // Asked here, at the moment of the push, not precomputed for
+        // every item a search returns (§1.2, and the Provider trait's
+        // own doc comment on `commit`).
+        let committed_token = self.commit_token_for(container);
+        let pending = self.interaction.layers.top().pending_argument().cloned();
+        self.interaction.layers.push_scope(container.clone(), committed_token, pending);
     }
 
     /// Shows the actions available on the current Subject (§4.4, §9.1,

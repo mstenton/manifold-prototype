@@ -1307,6 +1307,221 @@ fn a_provider_asked_to_commit_an_item_it_did_not_emit_declines() {
     assert_eq!(provider.commit(&foreign), None);
 }
 
+// --- Left and Right traverse the stack (§1.1, amended) -------------------
+//
+// §12.3: the Entry and the Layer stack are two renderings of one state, so
+// advancing through text (Right) and advancing through the stack (drilling
+// into a container) are the same act, and retreating (Left) is that act's
+// exact inverse. These tests drive the amended §1.1 rule directly through
+// `Intent::TextCursorRight`/`Intent::TextCursorLeft` — never `Activate` or
+// `Back` — to show the new bindings stand on their own.
+
+/// Right with text still to its right is unchanged: the text cursor moves,
+/// and nothing about the Layer stack is touched.
+#[test]
+fn right_with_text_to_the_right_moves_the_text_cursor_and_pushes_nothing() {
+    let (mut core, _frontend) = core_with_items(&["apple", "banana"]);
+    core.render();
+
+    core.handle_intent(Intent::Insert('a'));
+    core.handle_intent(Intent::Insert('p'));
+    core.handle_intent(Intent::Insert('p'));
+    core.handle_intent(Intent::TextCursorLeft);
+    core.handle_intent(Intent::TextCursorLeft);
+    assert_eq!(core.entry().text_cursor(), 1, "\"a|pp\"");
+
+    core.handle_intent(Intent::TextCursorRight);
+
+    assert_eq!(core.entry().text_cursor(), 2, "the text cursor must move right within existing text");
+    assert_eq!(core.entry().buffer(), "app", "the buffer itself must be untouched");
+    assert!(core.top_layer().container().is_none(), "moving within text must not push a Layer");
+    assert!(core.committed_tokens().is_empty(), "moving within text must not commit anything");
+}
+
+/// Right at the end of the tail on a container commits its token and
+/// pushes a Scope layer bound to it — the same push `Activate`'s
+/// default-action path already performs, reached here without sending
+/// `Activate` at all.
+#[test]
+fn right_at_the_end_of_the_tail_on_a_container_pushes_its_layer_and_commits_a_token() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
+    let (mut core, _frontend, _search_calls, children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render(); // root cursor already on "dir-a"; tail starts empty, so the cursor is already at its end
+
+    assert!(core.committed_tokens().is_empty());
+
+    core.handle_intent(Intent::TextCursorRight);
+
+    assert_eq!(*children_calls.borrow(), 1, "drilling via Right must query dir-a's children exactly once");
+    assert!(core.top_layer().container().is_some(), "Right must have pushed a Layer bound to dir-a");
+    let tokens = core.committed_tokens();
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0].label, "dir-a");
+    assert_eq!(core.entry().buffer(), "", "the freshly pushed child Layer starts with an empty tail");
+}
+
+/// Right at the end of the tail on a leaf — no default action at all, the
+/// same as an item whose kind supplies one that is not
+/// `CoreEffect::EnterContainer` — has nothing to advance into yet (§12.3's
+/// action position is not built): the press is consumed, and nothing about
+/// the Layer stack or the tail changes.
+#[test]
+fn right_at_the_end_of_the_tail_on_a_leaf_commits_without_pushing_a_layer() {
+    let (mut core, _frontend) = core_with_items(&["apple", "banana"]);
+    core.render();
+
+    for c in "apple".chars() {
+        core.handle_intent(Intent::Insert(c)); // narrows to "apple"; text cursor already at the end
+    }
+    assert_eq!(core.entry().text_cursor(), core.entry().buffer().len());
+
+    core.handle_intent(Intent::TextCursorRight);
+
+    assert_eq!(core.entry().buffer(), "apple", "the tail must be unchanged");
+    assert!(core.top_layer().container().is_none(), "a leaf commit must not push a Layer");
+    assert!(core.committed_tokens().is_empty(), "a leaf commit produces no token to show in the Entry");
+}
+
+/// Left with text still to its left is unchanged: the text cursor moves,
+/// and the committed token it is still standing under (this Layer's own)
+/// is untouched.
+#[test]
+fn left_with_text_to_the_left_moves_the_text_cursor_and_pops_nothing() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    core.handle_intent(Intent::TextCursorRight); // drill into dir-a
+    core.handle_intent(Intent::Insert('a'));
+    core.handle_intent(Intent::Insert('p'));
+    assert_eq!(core.entry().text_cursor(), 2);
+
+    core.handle_intent(Intent::TextCursorLeft);
+
+    assert_eq!(core.entry().text_cursor(), 1, "the text cursor must move left within existing text");
+    assert_eq!(core.entry().buffer(), "ap", "the buffer itself must be untouched");
+    assert_eq!(core.committed_tokens().len(), 1, "moving within text must not pop the Layer or its token");
+}
+
+/// Left at the start of the tail retreats: the last committed token is
+/// removed and its Layer popped, in one press — the exact inverse of
+/// `advance`'s container arm, undoing it without a second keystroke.
+#[test]
+fn left_at_the_start_of_the_tail_pops_the_layer_and_removes_the_token_in_one_press() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_dir("dir-b")]);
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a"), tree_dir("dir-c")], containers);
+    core.render();
+
+    core.handle_intent(Intent::Insert('d')); // root's own tail is "d"; still matches everything here
+    assert_eq!(core.entry().buffer(), "d");
+
+    core.handle_intent(Intent::TextCursorRight); // drill into dir-a
+    assert_eq!(core.committed_tokens().len(), 1);
+    assert_eq!(core.entry().buffer(), "");
+
+    core.handle_intent(Intent::TextCursorLeft); // retreat: pop dir-a, remove its token
+
+    assert!(core.committed_tokens().is_empty(), "the token must be removed");
+    assert!(core.top_layer().container().is_none(), "the Layer must be popped back to the root");
+    assert_eq!(core.entry().buffer(), "d", "the root's own tail must be restored exactly");
+}
+
+/// A Layer with nothing committed onto it — here, the root — has no token
+/// for Left to retreat through: an honest no-op, the same honesty
+/// `Entry::delete_backward` already has at an empty tail. Crucially, this
+/// must not fall through to Escape's unconditional pop: `Back` at the root
+/// signals exit, and Left must not.
+#[test]
+fn left_at_the_start_of_the_tail_on_the_root_layer_with_no_committed_token_does_nothing() {
+    let (mut core, _frontend) = core_with_items(&["a", "b"]);
+    core.render();
+
+    let outcome = core.handle_intent(Intent::TextCursorLeft);
+
+    assert_eq!(outcome, IntentOutcome::Continue, "Left at the root must not signal exit");
+    assert_eq!(core.entry().buffer(), "");
+    assert!(core.committed_tokens().is_empty());
+}
+
+/// Right then Left returns to the previous state exactly: same listing,
+/// same cursor, same tail — the general guarantee `LayerStack::pop`
+/// already provides (it drops the pushed Layer, including its own tail
+/// and token, without having touched the one beneath), exercised here
+/// through the new bindings rather than `Activate`/`Back`.
+#[test]
+fn right_then_left_returns_to_the_previous_state_exactly() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
+    let (mut core, frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a"), tree_dir("dir-b")], containers);
+    core.render(); // root cursor -> dir-a
+    core.handle_intent(Intent::Insert('d')); // root tail "d"; both dir-a and dir-b still match
+
+    let before = frontend.transcript().last().unwrap().clone();
+    let tail_before = core.entry().buffer().to_string();
+    let text_cursor_before = core.entry().text_cursor();
+
+    core.handle_intent(Intent::TextCursorRight); // drill into dir-a
+    core.handle_intent(Intent::CursorDown); // move around inside dir-a
+    core.handle_intent(Intent::TextCursorLeft); // retreat back to the root
+
+    assert_eq!(core.entry().buffer(), tail_before, "same tail");
+    assert_eq!(core.entry().text_cursor(), text_cursor_before, "same text cursor");
+    let after = frontend.transcript().last().unwrap().clone();
+    let labels = |cards: &[PresentedCard]| -> Vec<(String, bool)> {
+        cards.iter().map(|c| (c.spec.primary.clone(), c.cursor)).collect()
+    };
+    assert_eq!(labels(&after), labels(&before), "same listing, same cursor");
+}
+
+/// §11.3, §1.1: on an argument-resolution Layer, Right and Enter are
+/// different operations. Right drills into a container candidate — here,
+/// into "destdir" to find "nested" — without picking or invoking anything;
+/// Enter still picks whatever the cursor lands on as the argument, exactly
+/// as `entering_a_container_candidate_on_a_pending_layer_picks_it_rather_than_drilling_in`
+/// already shows for Enter alone.
+#[test]
+fn on_a_pending_layer_right_drills_and_enter_picks() {
+    let dir = ScratchDir::new("copy-right-drills-on-pending");
+    std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+    std::fs::create_dir(dir.path.join("destdir").join("nested")).unwrap();
+
+    let (mut core, frontend) = core_for_real_copy(&dir.path);
+    core.render();
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    core.handle_intent(Intent::ShowActions);
+    move_cursor_to_bid_labelled(&mut core, "Copy");
+    core.handle_intent(Intent::Activate); // pushes the destination Layer: [destdir]
+    assert!(core.top_layer().pending_argument().is_some());
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    core.handle_intent(Intent::TextCursorRight); // drill into destdir — must not pick it
+
+    assert_eq!(core.last_outcome(), None, "drilling must not have invoked copy");
+    assert!(!dir.path.join("destdir").join("a.txt").exists(), "drilling must not have picked destdir either");
+    assert!(
+        core.top_layer().pending_argument().is_some(),
+        "the pushed Layer must still be resolving the same pending argument"
+    );
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "nested");
+    core.handle_intent(Intent::Activate); // Enter still picks
+
+    assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
+    assert!(
+        dir.path.join("destdir").join("nested").join("a.txt").exists(),
+        "picking \"nested\" after drilling into destdir must land the copy there"
+    );
+}
+
 // --- Controls: Back (§3.3, §4.2, §9.1) -----------------------------------
 
 /// §9.1: the root Layer has nowhere to go back to, so it carries no Back

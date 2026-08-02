@@ -17,7 +17,7 @@ Non-negotiable. Richer presentation must not turn this into a windowed command c
 - Text interaction happens in the Entry.
 - Selection interaction happens in the Selection View.
 - **Focus never leaves the Entry or the Selection View.**
-- **Every key means one thing everywhere.** Up and down move selection; left and right move the cursor; Enter activates; Escape goes back or exits; Tab completes. A key's meaning never depends on what a Provider declared.
+- **Every key means one thing everywhere.** Up and down move selection; Enter activates; Escape goes back or exits; Tab completes. **Right advances, left retreats.** Each moves the text cursor when there is text on that side of it; at the tail's boundary, each acts on the Layer stack instead of the text — Right commits the card under the cursor and advances into what it opens onto (a container's children, or the next position in the Entry's grammar), Left removes the last commitment and retreats to the Layer beneath, in one press each way. This is one meaning per key, not two: the Entry and the Layer stack are two renderings of one state (§12.3), so advancing through typed text and advancing through the stack are the same act seen from two sides, and a binding that gave them separate keys would implement that one state twice. A key's meaning never depends on what a Provider declared.
 - Panels, previews, notices and hints are passive. Passive is not inert — a passive region may be scrolled by an explicit binding — but scrolling is a gesture, not a transfer of focus.
 - A confirmation, an action, a navigation control and a found item all appear in the same selection path.
 
