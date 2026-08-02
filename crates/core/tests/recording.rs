@@ -96,9 +96,34 @@ fn items(names: &[&str]) -> Vec<Item> {
 /// — used by every test below that activates an item and needs real bid
 /// cards, rather than an empty action Layer.
 fn item_with_path(name: &str) -> Item {
-    Item {
+    let mut item = Item {
         facets: [Facet("path".to_string())].into_iter().collect(),
         ..item(name)
+    };
+    item.attributes.insert(
+        AttributeName::new("path"),
+        Attribute::Path(std::path::PathBuf::from(format!("/fixture/{name}"))),
+    );
+    item
+}
+
+struct ExistingPathIntegrator;
+
+impl manifold_integrator::Integrator for ExistingPathIntegrator {
+    fn serves(&self) -> Vec<manifold_vocab::InvocationRequestKind> {
+        Vec::new()
+    }
+
+    fn invoke(&self, _request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
+        Err(Unavailable::NotApplicable)
+    }
+
+    fn probes(&self) -> Vec<manifold_vocab::PremiseRequestKind> {
+        vec![manifold_vocab::PremiseRequestKind::PathsExist]
+    }
+
+    fn probe(&self, _request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
+        Ok(true)
     }
 }
 
@@ -110,13 +135,18 @@ fn items_with_path(names: &[&str]) -> Vec<Item> {
 /// files Provider's own shape for a directory (§4.3's default-action
 /// resolution keys on this exact kind, via `ContainerAdapter`).
 fn directory_item(name: &str) -> Item {
-    Item {
+    let mut item = Item {
         kind: "Directory".to_string(),
         facets: [Facet("path".to_string()), Facet("container".to_string())]
             .into_iter()
             .collect(),
         ..item(name)
-    }
+    };
+    item.attributes.insert(
+        AttributeName::new("path"),
+        Attribute::Path(std::path::PathBuf::from(format!("/fixture/{name}"))),
+    );
+    item
 }
 
 /// An item carrying `path` (only) and kind `"File"` — the files
@@ -139,7 +169,7 @@ fn core_with_both_default_capabilities(items: Vec<Item>) -> (Core, RecordingFron
     let core = Core::new(
         vec![Box::new(FixedProvider { items })],
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
-        Vec::new(),
+        vec![Box::new(ExistingPathIntegrator)],
         Box::new(frontend.clone()),
     )
     .expect("the files capabilities must construct without conflict");
@@ -192,7 +222,7 @@ fn core_with_activatable_items(names: &[&str]) -> (Core, RecordingFrontend) {
             items: items_with_path(names),
         })],
         vec![Box::new(FileAdapter)],
-        Vec::new(),
+        vec![Box::new(ExistingPathIntegrator)],
         Box::new(frontend.clone()),
     )
     .expect("a files Provider and the file capability must construct without conflict");
@@ -874,7 +904,7 @@ fn tree_dir(id: &str) -> Item {
 /// A plain file Item — carries `path` so `FileAdapter` bids Copy/Delete
 /// on it, the same way `item_with_path` does above.
 fn tree_file(id: &str) -> Item {
-    Item {
+    let mut item = Item {
         identity: ItemId::from_str(id),
         kind: "File".to_string(),
         facets: [Facet("path".to_string())].into_iter().collect(),
@@ -884,7 +914,12 @@ fn tree_file(id: &str) -> Item {
             glyph: "f".to_string(),
             primary: id.to_string(),
         },
-    }
+    };
+    item.attributes.insert(
+        AttributeName::new("path"),
+        Attribute::Path(std::path::PathBuf::from(format!("/fixture/{id}"))),
+    );
+    item
 }
 
 /// `top` is what `search` answers (the root listing); `containers` maps a
@@ -961,7 +996,7 @@ fn core_with_tree(
             children_calls: children_calls.clone(),
         })],
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
-        Vec::new(),
+        vec![Box::new(ExistingPathIntegrator)],
         Box::new(frontend.clone()),
     )
     .expect("the tree Provider and both capabilities must construct without conflict");
@@ -2235,6 +2270,22 @@ fn move_cursor_to_bid_labelled(core: &mut Core, label: &str) {
     }
 }
 
+fn activate_delete(core: &mut Core) {
+    core.handle_intent(Intent::Activate);
+    assert!(matches!(core.top_layer().kind(), LayerKind::Confirmation { .. }));
+    assert_eq!(
+        core.cursor().current(),
+        Some(&CardKey::Control(ControlId::from_str("cancel"))),
+        "Cancel is the preferred confirmation Control"
+    );
+}
+
+fn confirm_delete(core: &mut Core) {
+    core.handle_intent(Intent::CursorDown);
+    assert_eq!(core.cursor().current(), Some(&CardKey::Control(ControlId::from_str("confirm"))));
+    core.handle_intent(Intent::Activate);
+}
+
 #[test]
 fn invoking_delete_on_a_file_pops_the_action_layer() {
     let dir = ScratchDir::new("pops-action-layer");
@@ -2248,7 +2299,8 @@ fn invoking_delete_on_a_file_pops_the_action_layer() {
     assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
 
     move_cursor_to_bid_labelled(&mut core, "Delete");
-    core.handle_intent(Intent::Activate); // invokes delete
+    activate_delete(&mut core);
+    confirm_delete(&mut core);
 
     assert!(
         matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_some(),
@@ -2258,6 +2310,55 @@ fn invoking_delete_on_a_file_pops_the_action_layer() {
         !dir.path.join("sub").join("victim.txt").exists(),
         "the file itself must actually be gone"
     );
+}
+
+#[test]
+fn activating_delete_pushes_confirmation_without_deleting() {
+    let dir = ScratchDir::new("delete-needs-confirmation");
+    std::fs::create_dir(dir.path.join("sub")).unwrap();
+    let file = dir.path.join("sub").join("victim.txt");
+    std::fs::write(&file, b"still here").unwrap();
+
+    let (mut core, frontend) = core_for_real_delete(&dir.path);
+    drill_into_sub(&mut core);
+    core.handle_intent(Intent::Activate);
+    move_cursor_to_bid_labelled(&mut core, "Delete");
+    activate_delete(&mut core);
+
+    let Some((_, prompt)) = core.top_layer().confirmation() else {
+        panic!("expected the confirmation Layer to retain its prompt");
+    };
+    assert_eq!(prompt, "Delete this item? This cannot be undone.");
+    assert!(file.exists(), "a pending confirmation must not invoke Delete");
+    let transcript = frontend.transcript();
+    let cards = transcript.last().unwrap();
+    assert_eq!(
+        cards.iter().map(|card| card.spec.primary.as_str()).collect::<Vec<_>>(),
+        ["Cancel", "Confirm"],
+        "a confirmation Layer contains exactly its two Controls"
+    );
+    assert!(cards[0].cursor, "Cancel, not Confirm, is the default cursor target");
+}
+
+#[test]
+fn cancelling_or_escaping_delete_abandons_the_pending_action() {
+    for (label, intent) in [("delete-cancel", Intent::Activate), ("delete-escape", Intent::Back)] {
+        let dir = ScratchDir::new(label);
+        std::fs::create_dir(dir.path.join("sub")).unwrap();
+        let file = dir.path.join("sub").join("victim.txt");
+        std::fs::write(&file, b"still here").unwrap();
+
+        let (mut core, _frontend) = core_for_real_delete(&dir.path);
+        drill_into_sub(&mut core);
+        core.handle_intent(Intent::Activate);
+        move_cursor_to_bid_labelled(&mut core, "Delete");
+        activate_delete(&mut core);
+        core.handle_intent(intent);
+
+        assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
+        assert!(file.exists());
+        assert_eq!(core.last_outcome(), None, "cancellation must not invoke or fail Delete");
+    }
 }
 
 #[test]
@@ -2281,7 +2382,8 @@ fn after_popping_the_parents_listing_no_longer_contains_the_deleted_file_without
     core.handle_intent(Intent::Activate); // opens the action Layer
 
     move_cursor_to_bid_labelled(&mut core, "Delete");
-    core.handle_intent(Intent::Activate); // invokes delete; no further Intent is sent
+    activate_delete(&mut core);
+    confirm_delete(&mut core); // no further Intent is sent
 
     let transcript = frontend.transcript();
     let labels: Vec<&str> = transcript
@@ -2325,7 +2427,8 @@ fn deleting_two_selected_files_produces_two_requests_and_removes_both() {
 
     core.handle_intent(Intent::ShowActions); // opens the action Layer for the two-item Subject
     move_cursor_to_bid_labelled(&mut core, "Delete");
-    core.handle_intent(Intent::Activate); // invokes delete against both
+    activate_delete(&mut core);
+    confirm_delete(&mut core); // invokes delete against both
 
     assert_eq!(
         core.last_outcome(),
@@ -2462,7 +2565,8 @@ fn the_cursor_after_the_eager_requery_lands_on_the_nearest_survivor_by_prior_pos
 
     core.handle_intent(Intent::Activate); // opens the action Layer for "c"
     move_cursor_to_bid_labelled(&mut core, "Delete");
-    core.handle_intent(Intent::Activate); // deletes c.txt; pops; eager re-query -> [a, b, d, e]
+    activate_delete(&mut core);
+    confirm_delete(&mut core); // deletes c.txt; pops; eager re-query -> [a, b, d, e]
 
     assert!(matches!(core.top_layer().kind(), LayerKind::Scope { .. }));
     let transcript = frontend.transcript();
@@ -2515,8 +2619,9 @@ fn a_failed_invocation_pops_nothing_and_the_listing_is_unchanged() {
     // `NotFound` branch exists for, forced here instead of waited for.
     std::fs::remove_file(dir.path.join("sub").join("ghost.txt")).unwrap();
 
+    activate_delete(&mut core);
     let before = frontend.transcript().last().unwrap().clone();
-    core.handle_intent(Intent::Activate); // invokes delete; the file is already gone
+    confirm_delete(&mut core); // second checkpoint finds the file already gone
 
     assert_eq!(
         core.last_outcome(),
@@ -2524,14 +2629,33 @@ fn a_failed_invocation_pops_nothing_and_the_listing_is_unchanged() {
         "a delete that finds nothing left to delete must report unavailability, not success"
     );
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
-        "a failed invocation must not pop the action Layer"
+        matches!(core.top_layer().kind(), LayerKind::Confirmation { .. }),
+        "a failed second checkpoint must not pop the confirmation Layer"
     );
     let after = frontend.transcript().last().unwrap().clone();
     fn labels(cards: &[PresentedCard]) -> Vec<&str> {
         cards.iter().map(|c| c.spec.primary.as_str()).collect()
     }
-    assert_eq!(labels(&before), labels(&after), "a failed invocation must not change what is rendered");
+    assert_eq!(labels(&before), labels(&after), "a failed invocation must leave confirmation in place");
+}
+
+#[test]
+fn delete_is_not_offered_when_its_subject_is_already_gone() {
+    let dir = ScratchDir::new("delete-first-checkpoint");
+    let missing = dir.path.join("missing.txt");
+    let mut core = Core::new(
+        vec![Box::new(FixedProvider {
+            items: vec![item_with_path_attribute("missing.txt", &missing)],
+        })],
+        vec![Box::new(FileAdapter)],
+        vec![Box::new(FilesystemIntegrator)],
+        Box::new(RecordingFrontend::new()),
+    )
+    .expect("the file capability and filesystem Integrator must construct");
+
+    let actions = core.actions_for(&[item_with_path_attribute("missing.txt", &missing)]);
+    assert!(!actions.iter().any(|action| action.label == "Delete"));
+    assert!(actions.iter().any(|action| action.label == "Copy"), "Copy has no new existence premise");
 }
 
 #[test]
@@ -2547,7 +2671,8 @@ fn core_holds_the_last_outcome_distinguishably_for_success_and_for_failure() {
     drill_into_sub(&mut core); // cursor already on victim.txt, sub's only item
     core.handle_intent(Intent::Activate); // opens the action Layer
     move_cursor_to_bid_labelled(&mut core, "Delete");
-    core.handle_intent(Intent::Activate); // invokes delete; succeeds and the subject is gone
+    activate_delete(&mut core);
+    confirm_delete(&mut core); // invokes delete; succeeds and the subject is gone
 
     assert_eq!(
         core.last_outcome(),
@@ -2961,7 +3086,8 @@ fn deleting_successfully_still_leaves_the_stack_correct_with_both_mechanisms_app
 
     core.handle_intent(Intent::Activate); // opens the action Layer: Copy, Delete
     move_cursor_to_bid_labelled(&mut core, "Delete");
-    core.handle_intent(Intent::Activate); // invokes delete
+    activate_delete(&mut core);
+    confirm_delete(&mut core);
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::SubjectGone)));
     assert!(

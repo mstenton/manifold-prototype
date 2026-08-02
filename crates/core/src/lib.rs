@@ -9,8 +9,8 @@ use manifold_frontend::{EntryView, Frontend, PresentedCard};
 use manifold_integrator::Integrator;
 use manifold_provider::Provider;
 use manifold_vocab::{
-    Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, Control, ControlId,
-    CoreEffect, ItemId, Item, Outcome, Performer, PremiseRequest, PresentationHints, Registry,
+    Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, Control, ControlEmphasis,
+    ControlId, CoreEffect, ItemId, Item, Outcome, Performer, PremiseRequest, PresentationHints, Registry,
     RegistryError, Unavailable,
 };
 
@@ -232,7 +232,8 @@ impl Core {
         match self.interaction.layers.top().kind() {
             LayerKind::Scope { .. } => self.activate_in_scope(),
             LayerKind::Action { .. } => self.activate_bid_action(),
-            LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => IntentOutcome::Continue,
+            LayerKind::Confirmation { .. } => self.activate_control(),
+            LayerKind::Inspection { .. } => IntentOutcome::Continue,
         }
     }
 
@@ -502,12 +503,20 @@ impl Core {
     fn dispatch_action(&mut self, action: &Action, subject: &[Item]) {
         match &action.argument {
             None => self.invoke_action(action, subject, None),
-            Some(ArgumentRequirement::Selection { facets }) => {
-                self.interaction.layers.push_scope_for_pending(PendingArgument {
+            Some(requirement) => {
+                let pending = PendingArgument {
                     action: action.clone(),
                     subject: subject.to_vec(),
-                    required: facets.clone(),
-                });
+                    requirement: requirement.clone(),
+                };
+                match requirement {
+                    ArgumentRequirement::Selection { .. } => {
+                        self.interaction.layers.push_scope_for_pending(pending);
+                    }
+                    ArgumentRequirement::Confirmation => {
+                        self.interaction.layers.push_confirmation(pending, confirmation_prompt(action, subject));
+                    }
+                }
             }
         }
     }
@@ -688,10 +697,10 @@ impl Core {
     /// completed successfully (`invoke_action`'s own doc comment states
     /// the rule). Structural, not declared: no action opts in or out, and
     /// this never reads `action.id` or an Integrator's identity — it
-    /// walks down from the top of the stack while a Layer is either an
-    /// action Layer or a Scope layer still carrying an argument
-    /// resolution in progress (`Layer::pending_argument`, §11.3), and
-    /// stops at the first Layer that is neither. That first Layer is,
+    /// walks down from the top of the stack while a Layer is an action
+    /// Layer, a confirmation Layer, or a Scope layer still carrying an
+    /// argument resolution in progress (`Layer::pending_argument`, §11.3),
+    /// and stops at the first Layer that is neither. That first Layer is,
     /// structurally, always the Layer the action was invoked from: an
     /// action Layer's subject is fixed at push time from the Layer
     /// beneath it (§4.4, §5.13), and every Scope layer pushed above it
@@ -700,7 +709,7 @@ impl Core {
     /// so the chain from the action Layer to wherever browsing for the
     /// argument stopped is contiguous — nothing outside it ever carries a
     /// `pending`, and nothing inside it is ever anything but one of these
-    /// two kinds.
+    /// construction kinds.
     ///
     /// A no-op when nothing was pushed to build this invocation — an
     /// action with no argument requirement, invoked directly from a Scope
@@ -724,7 +733,8 @@ impl Core {
             let is_invocation_construction = match top.kind() {
                 LayerKind::Action { .. } => true,
                 LayerKind::Scope { .. } => top.pending_argument().is_some(),
-                LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => false,
+                LayerKind::Confirmation { .. } => true,
+                LayerKind::Inspection { .. } => false,
             };
             if !is_invocation_construction {
                 break;
@@ -918,14 +928,13 @@ impl Core {
 
     /// Activating the Control the Cursor is on (§3.3, §4.2, §9.1). Reads
     /// `self.controls()` — the same authoring Core does at render time —
-    /// rather than assuming which Control it must be: today that is
-    /// always Back, but the dispatch below still goes through
-    /// `performer`, exactly as `activate`'s Item path never recognises
-    /// "open" by name. `PopLayer` is the only effect any Control
-    /// currently declares; every other arm is unreachable today and
-    /// costs nothing to leave inert rather than unwrap.
+    /// and the Cursor's `CardKey`, rather than assuming which Control it
+    /// must be. Dispatch reads the Control's declared effect, never its id.
     fn activate_control(&mut self) -> IntentOutcome {
-        let Some(control) = self.controls().into_iter().next() else {
+        let Some(CardKey::Control(id)) = self.interaction.layers.top().cursor().current() else {
+            return IntentOutcome::Continue;
+        };
+        let Some(control) = self.controls().into_iter().find(|control| control.id == *id) else {
             return IntentOutcome::Continue;
         };
 
@@ -941,14 +950,22 @@ impl Core {
                 // since `pop`'s contract already allows for it.
                 PopOutcome::ExitedAtRoot => IntentOutcome::Exited,
             },
+            Performer::Core(CoreEffect::InvokePending) => {
+                let Some((pending, _)) = self.interaction.layers.top().confirmation() else {
+                    return IntentOutcome::Continue;
+                };
+                let pending = pending.clone();
+                self.invoke_action(&pending.action, &pending.subject, None);
+                IntentOutcome::Continue
+            }
             _ => IntentOutcome::Continue,
         }
     }
 
     /// The Controls Core authors onto the current top Layer (§3.3, §4.2,
-    /// §9.1). A container-bound Scope layer gets a Back Control; every
-    /// other Layer — the root, an action Layer, and the two kinds not
-    /// built yet — gets none, because there is nowhere "back" would go.
+    /// §9.1). A container-bound Scope layer gets a Back Control. A
+    /// confirmation Layer gets Cancel and Confirm (§11.4); its flow shape
+    /// deliberately gets no Back Control.
     ///
     /// Asked fresh here rather than stored on the Layer: Back's label and
     /// glyph depend on whoever owns the Layer it would return to, and
@@ -956,6 +973,27 @@ impl Core {
     /// authored (render, or an `Activate` that lands on one) — not
     /// precomputed for a Layer nothing has looked at yet.
     fn controls(&self) -> Vec<Control> {
+        if matches!(self.interaction.layers.top().kind(), LayerKind::Confirmation { .. }) {
+            return vec![
+                Control {
+                    id: cancel_control_id(),
+                    label: "Cancel".to_string(),
+                    glyph: "<".to_string(),
+                    performer: Performer::Core(CoreEffect::PopLayer),
+                    emphasis: ControlEmphasis::Normal,
+                    default_cursor_eligible: true,
+                },
+                Control {
+                    id: confirm_control_id(),
+                    label: "Confirm".to_string(),
+                    glyph: "!".to_string(),
+                    performer: Performer::Core(CoreEffect::InvokePending),
+                    emphasis: ControlEmphasis::Destructive,
+                    default_cursor_eligible: false,
+                },
+            ];
+        }
+
         if self.interaction.layers.top().container().is_none() {
             return Vec::new();
         }
@@ -972,6 +1010,7 @@ impl Core {
             label: presentation.primary,
             glyph: presentation.glyph,
             performer: Performer::Core(CoreEffect::PopLayer),
+            emphasis: ControlEmphasis::Normal,
             // §7.1, §10.6: Back is always available and never what was
             // being looked for, so it declares itself ineligible to be
             // where a fresh Cursor lands — the same property `establish`
@@ -986,11 +1025,10 @@ impl Core {
     /// Back, without asking any Provider the label/glyph question
     /// `controls` exists to answer, which pure movement never needs.
     fn control_keys(&self) -> Vec<CardKey> {
-        if self.interaction.layers.top().container().is_some() {
-            vec![CardKey::Control(back_control_id())]
-        } else {
-            Vec::new()
-        }
+        self.controls()
+            .into_iter()
+            .map(|control| CardKey::Control(control.id))
+            .collect()
     }
 
     /// What a Back Control looks like when returning to `destination`
@@ -1175,11 +1213,11 @@ impl Core {
         match self.interaction.layers.top().kind() {
             LayerKind::Scope { .. } => self.render_scope(query_changed),
             LayerKind::Action { .. } => self.render_action(),
-            LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => {
-                // Neither is constructed in this slice (see `layer`'s
-                // module doc comment), so the top of the stack can never
-                // actually be one of these — nothing to render, and
-                // nothing exercises this arm yet.
+            LayerKind::Confirmation { .. } => self.render_confirmation(),
+            LayerKind::Inspection { .. } => {
+                // Inspection is not constructed in this slice (see
+                // `layer`'s module doc comment), so nothing exercises this
+                // arm yet.
                 let now = Instant::now();
                 QueryTimings {
                     providers_searched: now,
@@ -1232,10 +1270,17 @@ impl Core {
             // would make one of those invisible as a destination despite
             // both carrying the facets that actually matter.
             let items = match self.interaction.layers.top().pending_argument() {
-                Some(pending) => items
+                Some(PendingArgument {
+                    requirement: ArgumentRequirement::Selection { facets },
+                    ..
+                }) => items
                     .into_iter()
-                    .filter(|item| pending.required.is_subset(&item.facets))
+                    .filter(|item| facets.is_subset(&item.facets))
                     .collect(),
+                Some(PendingArgument {
+                    requirement: ArgumentRequirement::Confirmation,
+                    ..
+                }) => Vec::new(),
                 None => items,
             };
             if query_changed {
@@ -1340,6 +1385,52 @@ impl Core {
                 let key = CardKey::Action(action.id.clone());
                 PresentedCard {
                     spec: action_card_spec(action),
+                    cursor: cursor == Some(&key),
+                    selected: selection.contains(&key),
+                }
+            })
+            .collect();
+        let cardspecs_built = Instant::now();
+
+        let tokens = self.interaction.layers.committed_tokens();
+        let tail = self.interaction.layers.top().tail().buffer();
+        self.frontend.present(EntryView { tokens: &tokens, tail }, &presented);
+        let frontend_finished = Instant::now();
+
+        QueryTimings {
+            providers_searched,
+            cardspecs_built,
+            frontend_finished,
+        }
+    }
+
+    /// Renders the two Core-authored confirmation Controls (§11.4). The
+    /// Layer owns its prompt until a context panel exists (§9.4); this
+    /// frontend-neutral card interface cannot carry panel content, so this
+    /// render intentionally contains only Cancel and Confirm.
+    fn render_confirmation(&mut self) -> QueryTimings {
+        let providers_searched = Instant::now();
+        let controls = self.controls();
+        let keys: Vec<CardKey> = controls
+            .iter()
+            .map(|control| CardKey::Control(control.id.clone()))
+            .collect();
+        let ineligible: Vec<CardKey> = controls
+            .iter()
+            .filter(|control| !control.default_cursor_eligible)
+            .map(|control| CardKey::Control(control.id.clone()))
+            .collect();
+        self.interaction.layers.top_mut().cursor_mut().establish(&keys, &ineligible);
+
+        let top = self.interaction.layers.top();
+        let cursor = top.cursor().current();
+        let selection = top.selection();
+        let presented: Vec<PresentedCard> = controls
+            .iter()
+            .map(|control| {
+                let key = CardKey::Control(control.id.clone());
+                PresentedCard {
+                    spec: control_card_spec(control),
                     cursor: cursor == Some(&key),
                     selected: selection.contains(&key),
                 }
@@ -1514,6 +1605,14 @@ fn control_card_spec(control: &Control) -> CardSpec {
     }
 }
 
+/// The temporary Layer-owned confirmation content (§11.4). It is derived
+/// only from the action's declaration, never its id; when §9.4's context
+/// panel exists this string moves there while the two Controls stay put.
+fn confirmation_prompt(action: &Action, subject: &[Item]) -> String {
+    let noun = if subject.len() == 1 { "this item" } else { "these items" };
+    format!("{} {noun}? This cannot be undone.", action.label)
+}
+
 /// Back's id (§3.3, §4.2): fixed, because exactly one Control exists
 /// today. Kept in one place rather than repeated at each call site — not
 /// a name Core branches dispatch on (`Core::activate_control` reads
@@ -1521,6 +1620,14 @@ fn control_card_spec(control: &Control) -> CardSpec {
 /// Cursor movement over it need to agree on.
 fn back_control_id() -> ControlId {
     ControlId::from_str("back")
+}
+
+fn cancel_control_id() -> ControlId {
+    ControlId::from_str("cancel")
+}
+
+fn confirm_control_id() -> ControlId {
+    ControlId::from_str("confirm")
 }
 
 /// Core's own Back presentation (§9.1) — used whenever the destination
@@ -1599,6 +1706,25 @@ mod tests {
                 facets: vec![(Facet("path".into()), FacetContract::None)],
                 attribute_names: Vec::new(),
             }
+        }
+    }
+
+    struct ExistingPathIntegrator;
+    impl Integrator for ExistingPathIntegrator {
+        fn serves(&self) -> Vec<manifold_vocab::InvocationRequestKind> {
+            Vec::new()
+        }
+
+        fn invoke(&self, _request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
+            Err(Unavailable::NotApplicable)
+        }
+
+        fn probes(&self) -> Vec<manifold_vocab::PremiseRequestKind> {
+            vec![manifold_vocab::PremiseRequestKind::PathsExist]
+        }
+
+        fn probe(&self, _request: &PremiseRequest) -> Result<bool, Unavailable> {
+            Ok(true)
         }
     }
 
@@ -1685,21 +1811,28 @@ mod tests {
                 Box::new(manifold_adapter_file::FileAdapter),
                 Box::new(manifold_adapter_container::ContainerAdapter),
             ],
-            Vec::new(),
+            vec![Box::new(ExistingPathIntegrator)],
             Box::new(NullFrontend),
         )
         .expect("the file and container capabilities must register without conflict")
     }
 
     fn item_with_facets(facets: &[&str]) -> Item {
-        Item {
+        let mut item = Item {
             identity: manifold_vocab::ItemId::from_str("test"),
             kind: "Item".to_string(),
             facets: facets.iter().map(|f| Facet(f.to_string())).collect(),
             attributes: Default::default(),
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints::default(),
+        };
+        if facets.contains(&"path") {
+            item.attributes.insert(
+                AttributeName::new("path"),
+                manifold_vocab::Attribute::Path(std::path::PathBuf::from("/test")),
+            );
         }
+        item
     }
 
     #[test]
@@ -1814,6 +1947,35 @@ mod tests {
         let actions = core.actions_for(&subject);
 
         assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn confirmation_controls_declare_preferred_cancel_and_destructive_confirm() {
+        let mut core = core_with_both_capabilities();
+        core.interaction.layers.push_confirmation(
+            PendingArgument {
+                action: Action {
+                    id: ActionId::from_str("test"),
+                    label: "Test".to_string(),
+                    glyph: "!".to_string(),
+                    performer: Performer::Integrator,
+                    premise: None,
+                    argument: Some(ArgumentRequirement::Confirmation),
+                },
+                subject: Vec::new(),
+                requirement: ArgumentRequirement::Confirmation,
+            },
+            "Test confirmation.".to_string(),
+        );
+
+        let controls = core.controls();
+        assert_eq!(controls.len(), 2);
+        assert_eq!(controls[0].label, "Cancel");
+        assert!(controls[0].default_cursor_eligible);
+        assert_eq!(controls[0].emphasis, ControlEmphasis::Normal);
+        assert_eq!(controls[1].label, "Confirm");
+        assert!(!controls[1].default_cursor_eligible);
+        assert_eq!(controls[1].emphasis, ControlEmphasis::Destructive);
     }
 
     #[test]

@@ -268,6 +268,10 @@ pub enum PremiseRequest {
     /// resolves it is Core's decision (§4.2), made by matching `kind()`
     /// below, never by this variant naming git.
     Worktree { path: PathBuf },
+    /// Whether every path in the fixed subject still exists. The file
+    /// capability declares this before Delete is offered; the filesystem
+    /// Integrator answers it again immediately before invocation (§6.1).
+    PathsExist { paths: Vec<PathBuf> },
 }
 
 impl PremiseRequest {
@@ -278,6 +282,7 @@ impl PremiseRequest {
     pub fn kind(&self) -> PremiseRequestKind {
         match self {
             PremiseRequest::Worktree { .. } => PremiseRequestKind::Worktree,
+            PremiseRequest::PathsExist { .. } => PremiseRequestKind::PathsExist,
         }
     }
 }
@@ -288,6 +293,7 @@ impl PremiseRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PremiseRequestKind {
     Worktree,
+    PathsExist,
 }
 
 /// What an Adapter hands Core in order to invoke one of its own actions
@@ -403,6 +409,9 @@ pub enum CoreEffect {
     /// effect, read from the Control's own declaration rather than Core
     /// recognising "Back" by name.
     PopLayer,
+    /// Complete a confirmation requirement by invoking the incomplete
+    /// action held by the confirmation Layer (§11.3, §11.4).
+    InvokePending,
 }
 
 /// What an action needs before it may be invoked, beyond its subject
@@ -410,14 +419,14 @@ pub enum CoreEffect {
 /// the source — Core resolves that (§11.3: "An action declares what it
 /// needs; Core resolves it. The Adapter never names the source").
 ///
-/// One variant, for the same reason `InvocationRequest` and
-/// `PremiseRequest` each started with one: this slice builds exactly
-/// §11.3's selection-of-some-type row, a destination for copy. The
-/// table's other two non-trivial rows — confirmation, typed text — grow
-/// this enum by one variant each when something is actually built
-/// against them, not in anticipation of it now.
+/// Each variant is one row of §11.3's argument-resolution table. The
+/// Adapter declares the missing value and Core presents the corresponding
+/// Layer; the action is pending, never running, until the value is filled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgumentRequirement {
+    /// A deliberate confirmation (§11.4). It has no candidates: Confirm
+    /// fills the incomplete value and Cancel abandons it.
+    Confirmation,
     /// An item carrying every one of `facets` (§11.3, §4.4). Matching is
     /// set containment — the same rule capability bidding already uses
     /// over a Subject — reused rather than a second matching path built
@@ -466,9 +475,8 @@ pub struct Action {
     /// What this action needs before it may be invoked, beyond its
     /// subject (§11.3). `None` means §11.3's "Nothing" row: activating
     /// this action invokes it directly. `Some` means Core must resolve
-    /// the named requirement first — this slice only ever produces
-    /// `Some(ArgumentRequirement::Selection { .. })`, and only Core acts
-    /// on it (§11.3: "the Adapter never names the source").
+    /// the named requirement first; only Core acts on it (§11.3: "the
+    /// Adapter never names the source").
     pub argument: Option<ArgumentRequirement>,
 }
 
@@ -498,7 +506,19 @@ pub struct Control {
     pub label: String,
     pub glyph: String,
     pub performer: Performer,
+    /// Semantic emphasis declared by the Control and realised by a
+    /// Frontend's theme (§10.3). It carries no colour or geometry.
+    pub emphasis: ControlEmphasis,
     pub default_cursor_eligible: bool,
+}
+
+/// A Control's semantic emphasis (§10.3). The Frontend decides how, or
+/// whether, its medium distinguishes these meanings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ControlEmphasis {
+    #[default]
+    Normal,
+    Destructive,
 }
 
 /// How a selectable thing presents once committed into the Entry (§12.3,

@@ -15,9 +15,12 @@
 
 use std::io::ErrorKind;
 use std::path::Path;
+use std::time::Duration;
 
 use manifold_integrator::Integrator;
-use manifold_vocab::{InvocationRequest, InvocationRequestKind, Outcome, Unavailable};
+use manifold_vocab::{
+    InvocationRequest, InvocationRequestKind, Outcome, PremiseRequest, PremiseRequestKind, Unavailable,
+};
 
 pub struct FilesystemIntegrator;
 
@@ -35,6 +38,27 @@ impl Integrator for FilesystemIntegrator {
             // Integrator declares only `DeleteFile` and `CopyFile`, so
             // no other variant ever reaches here.
             _ => Err(Unavailable::NotApplicable),
+        }
+    }
+
+    fn probes(&self) -> Vec<PremiseRequestKind> {
+        vec![PremiseRequestKind::PathsExist]
+    }
+
+    fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
+        match request {
+            PremiseRequest::PathsExist { paths } => Ok(paths.iter().all(|path| std::fs::symlink_metadata(path).is_ok())),
+            _ => Err(Unavailable::NotApplicable),
+        }
+    }
+
+    /// The state behind an existence premise can change between the action
+    /// Layer and confirmation, so a cached answer must never mask §6.1's
+    /// second checkpoint.
+    fn probe_freshness(&self, kind: PremiseRequestKind) -> Duration {
+        match kind {
+            PremiseRequestKind::PathsExist => Duration::ZERO,
+            PremiseRequestKind::Worktree => Duration::ZERO,
         }
     }
 }
@@ -212,6 +236,32 @@ mod tests {
     fn the_integrator_declares_it_serves_delete_file_and_copy_file() {
         let served = FilesystemIntegrator.serves();
         assert_eq!(served, vec![InvocationRequestKind::DeleteFile, InvocationRequestKind::CopyFile]);
+    }
+
+    #[test]
+    fn probing_subject_existence_answers_for_every_path_without_mutating_them() {
+        let dir = temp_dir("probe-exists");
+        let present = dir.join("present.txt");
+        let missing = dir.join("missing.txt");
+        fs::write(&present, b"present").unwrap();
+
+        let present_answer = FilesystemIntegrator.probe(&PremiseRequest::PathsExist {
+            paths: vec![present.clone()],
+        });
+        let missing_answer = FilesystemIntegrator.probe(&PremiseRequest::PathsExist {
+            paths: vec![present.clone(), missing],
+        });
+
+        assert_eq!(present_answer, Ok(true));
+        assert_eq!(missing_answer, Ok(false));
+        assert!(present.exists(), "a premise probe only observes the filesystem");
+        assert_eq!(
+            FilesystemIntegrator.probe_freshness(PremiseRequestKind::PathsExist),
+            Duration::ZERO,
+            "the second §6.1 checkpoint must not reuse the offering answer"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

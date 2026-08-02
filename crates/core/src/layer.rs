@@ -25,19 +25,13 @@
 
 use std::collections::BTreeSet;
 
-use manifold_vocab::{Action, CardKey, CommittedToken, Facet, Item, ItemId};
+use manifold_vocab::{Action, ArgumentRequirement, CardKey, CommittedToken, Item, ItemId};
 
 use crate::interaction::{Cursor, Entry, Selection, subject};
 
-/// A destination-argument resolution in progress (§11.3): the action a
-/// Scope layer exists to supply an argument for, its subject, and the
-/// facets a candidate must carry to be shown here at all. Fixed at the
-/// moment Core decides an action's argument requirement cannot be met
-/// immediately (§4.4, §5.13's "fixed at push time" rule, applied here to
-/// argument resolution rather than to an action Layer's subject) — never
-/// recomputed from wherever the Layer beneath has since moved on to,
-/// which is exactly what keeps §5.13 true while the user browses around
-/// looking for a destination.
+/// An incomplete invocation (§11.3): the action, fixed subject, and one
+/// requirement Core still has to fill. A selection Layer and a confirmation
+/// Layer carry the same value; neither has started the action yet.
 ///
 /// `subject` is the full `Item`s, not `ItemId`s the way `LayerKind::Action`
 /// stores its own fixed subject: an action Layer's items are always one
@@ -51,14 +45,13 @@ use crate::interaction::{Cursor, Entry, Selection, subject};
 pub struct PendingArgument {
     pub action: Action,
     pub subject: Vec<Item>,
-    pub required: BTreeSet<Facet>,
+    pub requirement: ArgumentRequirement,
 }
 
 /// What a Layer is showing (§9.1), and what its own Cursor and Selection
-/// move over. Scope and Confirmation and Inspection carry nothing extra
-/// beyond that; an Action layer also carries the subject it was pushed
-/// for, because it is fixed at push time (§4.4, §5.13) rather than
-/// recomputed later.
+/// move over. An Action layer also carries the subject it was pushed for,
+/// and a confirmation Layer carries its pending invocation and prompt;
+/// both are fixed at push time (§4.4, §5.13) rather than recomputed later.
 ///
 /// Every variant also carries its own `tail` (§12.3, §12.4): the Entry's
 /// editable text belongs to whichever Layer is current, the same way its
@@ -121,11 +114,16 @@ pub enum LayerKind {
         selection: Selection,
         tail: Entry,
     },
-    /// Not constructed in this slice: §11.3's argument resolution does
-    /// not exist yet. Carries a Cursor/Selection like every other kind —
-    /// Confirm and Cancel are Controls (§3.3, §11.4), so a real
-    /// confirmation Layer will move over them the same way.
-    Confirmation { cursor: Cursor, selection: Selection, tail: Entry },
+    /// §11.4's confirmation Layer. The prompt belongs to this Layer until
+    /// §9.4's context panel exists, when it moves there without changing
+    /// the pending invocation or either Control.
+    Confirmation {
+        pending: PendingArgument,
+        prompt: String,
+        cursor: Cursor,
+        selection: Selection,
+        tail: Entry,
+    },
     /// Not constructed in this slice: §13.1's inspection does not exist
     /// yet.
     Inspection { cursor: Cursor, selection: Selection, tail: Entry },
@@ -211,6 +209,18 @@ impl Layer {
             kind: LayerKind::Action {
                 subject,
                 actions,
+                cursor: Cursor::new(),
+                selection: Selection::new(),
+                tail: Entry::new(),
+            },
+        }
+    }
+
+    fn new_confirmation(pending: PendingArgument, prompt: String) -> Self {
+        Self {
+            kind: LayerKind::Confirmation {
+                pending,
+                prompt,
                 cursor: Cursor::new(),
                 selection: Selection::new(),
                 tail: Entry::new(),
@@ -315,6 +325,16 @@ impl Layer {
     pub fn pending_argument(&self) -> Option<&PendingArgument> {
         match &self.kind {
             LayerKind::Scope { pending, .. } => pending.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The incomplete invocation held by a confirmation Layer (§11.3),
+    /// together with the Layer-owned prompt that will move to the context
+    /// panel once that surface exists (§11.4).
+    pub fn confirmation(&self) -> Option<(&PendingArgument, &str)> {
+        match &self.kind {
+            LayerKind::Confirmation { pending, prompt, .. } => Some((pending, prompt)),
             _ => None,
         }
     }
@@ -570,6 +590,13 @@ impl LayerStack {
     /// candidate is picked (`Core::show_actions`'s pending arm).
     pub fn push_scope_for_pending(&mut self, pending: PendingArgument) {
         self.stack.push(Layer::scope_pending(pending));
+    }
+
+    /// Pushes the flow Layer that resolves a confirmation requirement
+    /// (§9.1, §11.3). The pending invocation is fixed before this point;
+    /// Confirm fills it and Cancel simply drops this Layer.
+    pub fn push_confirmation(&mut self, pending: PendingArgument, prompt: String) {
+        self.stack.push(Layer::new_confirmation(pending, prompt));
     }
 
     /// Escape pops; popping the root exits (§9.1) — uniform, no special

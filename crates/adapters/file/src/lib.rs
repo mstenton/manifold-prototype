@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use manifold_adapter::Adapter;
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, Attribute, AttributeName, AttributeShape, Facet,
-    FacetContract, InvocationRequest, Item, Performer, Registrations,
+    FacetContract, InvocationRequest, Item, Performer, PremiseRequest, Registrations,
 };
 
 const PATH_FACET: &str = "path";
@@ -36,6 +36,21 @@ fn copy_destination_requirement() -> ArgumentRequirement {
     }
 }
 
+/// Delete's world premise (§6.1, §11.4): every fixed subject member still
+/// exists. The Adapter only names the question; the filesystem Integrator
+/// answers it at both checkpoints.
+fn delete_premise(subject: &[Item]) -> Option<PremiseRequest> {
+    let path_attribute = AttributeName::new(PATH_ATTRIBUTE);
+    let paths = subject
+        .iter()
+        .map(|item| match item.attributes.get(&path_attribute) {
+            Some(Attribute::Path(path)) => Some(path.clone()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!paths.is_empty()).then_some(PremiseRequest::PathsExist { paths })
+}
+
 /// What a `path` affords (§4.3). Two placeholder actions, kept few and
 /// obvious — copy and delete. Nothing invokes them: this is declared and
 /// offered only (§11), not an action taxonomy.
@@ -51,7 +66,7 @@ impl Adapter for FileAdapter {
         let matches = !subject.is_empty() && subject.iter().all(|item| item.facets.contains(&path_facet));
 
         if matches {
-            vec![
+            let mut actions = vec![
                 // Copying and deleting a file touch nothing Core owns
                 // (§4): no Layer moves, no cursor moves. Only an
                 // Integrator can carry either out.
@@ -60,10 +75,9 @@ impl Adapter for FileAdapter {
                     label: "Copy".to_string(),
                     glyph: "c".to_string(),
                     performer: Performer::Integrator,
-                    // §11.1: copy and delete stay silent on any premise —
-                    // their only condition is the `path` facet match this
-                    // function already required to reach here, which is a
-                    // shape fact, not a world one.
+                    // Copy has no world premise. Its source may still
+                    // vanish later; that is the Integrator's invocation
+                    // result, not a condition to offer copy on (§11.1).
                     premise: None,
                     // §11.3: copy needs a destination before it can
                     // invoke — Core resolves it by pushing a scope Layer
@@ -72,23 +86,25 @@ impl Adapter for FileAdapter {
                     // the source).
                     argument: Some(copy_destination_requirement()),
                 },
-                Action {
+            ];
+
+            // A malformed path-facet item cannot name the world question,
+            // so Delete is not declared for it rather than pretending its
+            // premise holds. Registered items always carry this attribute.
+            if let Some(premise) = delete_premise(subject) {
+                actions.push(Action {
                     id: ActionId::from_str(DELETE_ACTION),
                     label: "Delete".to_string(),
                     glyph: "x".to_string(),
                     performer: Performer::Integrator,
-                    // Not yet §11.4's confirmation requirement — that
-                    // mechanism does not exist (§11.3's table has no row
-                    // for it to attach to until Core presents a
-                    // confirmation Layer). Delete performs unguarded until
-                    // then; this is the attachment point.
-                    premise: None,
-                    // Delete needs nothing beyond its subject (§11.3's
-                    // "Nothing" row) — it invokes as soon as it is
-                    // activated.
-                    argument: None,
-                },
-            ]
+                    premise: Some(premise),
+                    // §11.3: confirmation is a requirement like Copy's
+                    // destination. Core holds this incomplete invocation
+                    // until Confirm fills it, or Cancel abandons it.
+                    argument: Some(ArgumentRequirement::Confirmation),
+                });
+            }
+            actions
         } else {
             Vec::new()
         }
@@ -332,5 +348,23 @@ mod tests {
         let mut names: Vec<&str> = facets.iter().map(|facet| facet.0.as_str()).collect();
         names.sort();
         assert_eq!(names, vec!["container", "path"]);
+    }
+
+    #[test]
+    fn delete_declares_confirmation_and_an_existence_premise() {
+        let item = item_with_path("/tmp/example.txt");
+        let actions = FileAdapter.actions(&[item]);
+        let delete = actions
+            .iter()
+            .find(|action| action.id == ActionId::from_str(DELETE_ACTION))
+            .expect("a path item with its required attribute affords Delete");
+
+        assert_eq!(delete.argument, Some(ArgumentRequirement::Confirmation));
+        assert_eq!(
+            delete.premise,
+            Some(manifold_vocab::PremiseRequest::PathsExist {
+                paths: vec![PathBuf::from("/tmp/example.txt")],
+            })
+        );
     }
 }

@@ -72,6 +72,7 @@ impl Integrator for GitIntegrator {
     fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
         match request {
             PremiseRequest::Worktree { path } => repository_state(path).map(|state| state.is_some()),
+            PremiseRequest::PathsExist { .. } => Err(Unavailable::NotApplicable),
         }
     }
 
@@ -85,6 +86,7 @@ impl Integrator for GitIntegrator {
     fn probe_freshness(&self, kind: PremiseRequestKind) -> Duration {
         match kind {
             PremiseRequestKind::Worktree => Duration::from_secs(30),
+            PremiseRequestKind::PathsExist => Duration::ZERO,
         }
     }
 }
