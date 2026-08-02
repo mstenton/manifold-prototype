@@ -1845,8 +1845,8 @@ fn invoking_the_repository_action_against_a_real_repository_reports_no_unavailab
         "an Integrator bound to serve the request, invoked on a real repository, must not report unavailability"
     );
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
-        "a plain success, with no subject gone, must not pop the action Layer"
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. }),
+        "a successful invocation unwinds the action Layer it was built from, subject-gone or not"
     );
 }
 
@@ -2474,7 +2474,14 @@ fn the_cursor_after_the_eager_requery_lands_on_the_nearest_survivor_by_prior_pos
 }
 
 #[test]
-fn an_action_that_succeeds_without_its_subject_vanishing_does_not_pop_its_layer() {
+fn an_action_that_succeeds_without_its_subject_vanishing_still_unwinds_the_action_layer() {
+    // The unwind rule (`Core::unwind_invocation_layers`) is structural,
+    // not tied to `SubjectGone`: the action Layer was pushed to build
+    // this invocation, so it pops once the invocation succeeds,
+    // regardless of whether the subject itself is still there.
+    // `SubjectGone` is a *separate* mechanism (`pop_layers_for_vanished_subject`)
+    // that happens not to be involved here at all — repository-state
+    // never reports a subject gone.
     let path = this_crates_repository_path();
     let (mut core, _frontend) = core_with_repository_capability(
         vec![item_with_path_attribute("a", &path)],
@@ -2486,8 +2493,8 @@ fn an_action_that_succeeds_without_its_subject_vanishing_does_not_pop_its_layer(
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
-        "success with no subject gone must leave the action Layer exactly where it was"
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. }),
+        "a successful invocation unwinds the action Layer it was built from, subject-gone or not"
     );
 }
 
@@ -2812,4 +2819,195 @@ fn copying_two_selected_files_into_one_directory_places_both() {
     assert!(dir.path.join("destdir").join("b.txt").exists());
     assert!(dir.path.join("a.txt").exists(), "the originals must remain");
     assert!(dir.path.join("b.txt").exists());
+}
+
+// --- Unwind: Layers built to construct an invocation pop on success ------
+
+/// The unwind rule's own worked example: copy succeeds and leaves the
+/// action Layer and the destination Layer behind (neither has anything
+/// left to be about), landing back on the scope Layer copy was activated
+/// from — not on `destdir`, where the Cursor happened to be when Enter
+/// picked it.
+#[test]
+fn copying_successfully_returns_to_the_scope_layer_the_action_was_invoked_from() {
+    let dir = ScratchDir::new("unwind-copy-returns-to-origin");
+    std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+
+    let (mut core, frontend) = core_for_real_copy(&dir.path);
+    core.render();
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    core.handle_intent(Intent::ShowActions);
+    move_cursor_to_bid_labelled(&mut core, "Copy");
+    core.handle_intent(Intent::Activate); // pushes the destination Layer
+    let tail_before = core.entry().buffer().to_string();
+    let text_cursor_before = core.entry().text_cursor();
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    core.handle_intent(Intent::Activate); // Enter picks destdir, invoking copy
+
+    assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_none(),
+        "a successful copy must unwind the action Layer and the destination Layer, landing on the root scope Layer it was invoked from"
+    );
+    let transcript = frontend.transcript();
+    let cursor = cursor_card(transcript.last().unwrap()).unwrap();
+    assert_eq!(
+        cursor.spec.primary, "a.txt",
+        "the Layer returned to must have the Cursor it had before the action was invoked, not one left over from the destination Layer"
+    );
+    assert_eq!(core.entry().buffer(), tail_before, "the tail must be exactly what it was before the action was invoked");
+    assert_eq!(core.entry().text_cursor(), text_cursor_before);
+}
+
+/// Drilling two directories deep while browsing for a destination, then
+/// picking, still returns to the Layer the action was invoked from — not
+/// to some intermediate point in that browse. Right (`TextCursorRight`)
+/// is what drills on a pending Layer; Enter only ever picks there (see
+/// `on_a_pending_layer_right_drills_and_enter_picks`).
+#[test]
+fn drilling_two_levels_for_a_destination_still_returns_to_the_original_layer_on_success() {
+    let dir = ScratchDir::new("unwind-copy-two-levels-of-drill-in");
+    std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+    std::fs::create_dir(dir.path.join("destdir").join("nested")).unwrap();
+    std::fs::create_dir(dir.path.join("destdir").join("nested").join("deeper")).unwrap();
+
+    let (mut core, frontend) = core_for_real_copy(&dir.path);
+    core.render();
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    core.handle_intent(Intent::ShowActions);
+    move_cursor_to_bid_labelled(&mut core, "Copy");
+    core.handle_intent(Intent::Activate); // pushes the destination Layer: [destdir]
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    core.handle_intent(Intent::TextCursorRight); // drill into destdir
+    move_cursor_to_item_labelled(&mut core, &frontend, "nested");
+    core.handle_intent(Intent::TextCursorRight); // drill into destdir/nested — two levels deep now
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "deeper");
+    core.handle_intent(Intent::Activate); // Enter picks "deeper"
+
+    assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
+    assert!(
+        dir.path.join("destdir").join("nested").join("deeper").join("a.txt").exists(),
+        "the copy must land in the picked, two-levels-deep destination"
+    );
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_none(),
+        "browsing two directories deep for a destination must still unwind all of it, landing back on the root Layer copy was invoked from"
+    );
+    let transcript = frontend.transcript();
+    let cursor = cursor_card(transcript.last().unwrap()).unwrap();
+    assert_eq!(cursor.spec.primary, "a.txt", "the original Layer's Cursor must be exactly where it was left");
+}
+
+/// Success only: a failed copy pops nothing, so the destination Layer —
+/// where the failure happened — stays on top, ready to retry.
+#[test]
+fn a_failed_copy_pops_nothing_and_the_destination_layer_stays_on_top() {
+    let dir = ScratchDir::new("unwind-failed-copy-pops-nothing");
+    std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+
+    let (mut core, frontend) = core_for_real_copy(&dir.path);
+    core.render();
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    core.handle_intent(Intent::ShowActions);
+    move_cursor_to_bid_labelled(&mut core, "Copy");
+    core.handle_intent(Intent::Activate); // pushes the destination Layer
+    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+
+    // The source vanishes out from under the action, between offer and
+    // invocation — the same race `a_failed_invocation_pops_nothing_and_the_listing_is_unchanged`
+    // forces for delete, applied here to copy's own subject instead.
+    std::fs::remove_file(dir.path.join("a.txt")).unwrap();
+
+    core.handle_intent(Intent::Activate); // Enter picks destdir; copy has nothing left to read
+
+    assert_eq!(
+        core.last_outcome(),
+        Some(&Err(Unavailable::NotApplicable)),
+        "a copy whose source vanished must report unavailability, not success"
+    );
+    assert!(
+        core.top_layer().pending_argument().is_some(),
+        "a failed invocation must not unwind — the destination Layer must still be the one resolving copy's argument"
+    );
+    let transcript = frontend.transcript();
+    let cursor = cursor_card(transcript.last().unwrap()).unwrap();
+    assert_eq!(cursor.spec.primary, "destdir", "the destination Layer, where the failure happened, must stay on top");
+    assert!(!dir.path.join("destdir").join("a.txt").exists());
+}
+
+/// Delete's own outcome (`SubjectGone`) and the unwind rule both apply to
+/// the same invocation: unwind pops the action Layer because it was built
+/// to construct this invocation, and `SubjectGone` finds nothing left of
+/// its own to pop — the stack still ends up exactly where it did before
+/// this task, by two mechanisms agreeing rather than one substituting for
+/// the other.
+#[test]
+fn deleting_successfully_still_leaves_the_stack_correct_with_both_mechanisms_applying() {
+    let dir = ScratchDir::new("unwind-delete-both-mechanisms");
+    std::fs::create_dir(dir.path.join("sub")).unwrap();
+    std::fs::write(dir.path.join("sub").join("victim.txt"), b"gone soon").unwrap();
+
+    let (mut core, _frontend) = core_for_real_delete(&dir.path);
+    drill_into_sub(&mut core); // cursor already on victim.txt, sub's only item
+
+    core.handle_intent(Intent::Activate); // opens the action Layer: Copy, Delete
+    move_cursor_to_bid_labelled(&mut core, "Delete");
+    core.handle_intent(Intent::Activate); // invokes delete
+
+    assert_eq!(core.last_outcome(), Some(&Ok(Outcome::SubjectGone)));
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_some(),
+        "the action Layer must be gone, landing back inside \"sub\" — whichever mechanism actually popped it"
+    );
+    assert!(!dir.path.join("sub").join("victim.txt").exists());
+}
+
+/// An action invoked from a Layer reached by drilling in returns to that
+/// drilled-in Layer, not to the root — unwind stops at the Layer the
+/// action was invoked from, wherever in the stack that happens to be.
+#[test]
+fn an_action_invoked_from_a_drilled_in_layer_returns_to_that_layer_not_the_root() {
+    let dir = ScratchDir::new("unwind-returns-to-drilled-in-layer");
+    std::fs::create_dir(dir.path.join("sub")).unwrap();
+    std::fs::write(dir.path.join("sub").join("a.txt"), b"payload").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+
+    let (mut core, frontend) = core_for_real_copy(&dir.path);
+    core.render(); // root lists [sub, destdir]
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "sub");
+    core.handle_intent(Intent::Activate); // drills into sub
+    assert!(core.top_layer().container().is_some());
+
+    // sub's only item is a.txt, already under the Cursor (§7.1: a freshly
+    // populated Layer already has one).
+    core.handle_intent(Intent::ShowActions);
+    move_cursor_to_bid_labelled(&mut core, "Copy");
+    core.handle_intent(Intent::Activate); // pushes the destination Layer: [destdir], read from root
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    core.handle_intent(Intent::Activate); // Enter picks destdir, invoking copy
+
+    assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
+    assert!(dir.path.join("destdir").join("a.txt").exists());
+    let LayerKind::Scope { container, .. } = core.top_layer().kind() else {
+        panic!("expected a Scope layer");
+    };
+    assert_eq!(
+        container.as_ref().map(|item| item.presentation_hints.primary.as_str()),
+        Some("sub"),
+        "the invocation was built from \"sub\", so unwind must land back inside \"sub\", not the root"
+    );
+    let transcript = frontend.transcript();
+    let cursor = cursor_card(transcript.last().unwrap()).unwrap();
+    assert_eq!(cursor.spec.primary, "a.txt");
 }

@@ -646,11 +646,100 @@ impl Core {
 
         let outcome = aggregate_outcome(outcomes);
 
+        // The unwind rule: Layers pushed to construct this invocation —
+        // an action Layer, and any Scope layers pushed above it while
+        // resolving an argument (§11.3), including drill-in done while
+        // browsing for one — pop once the invocation they exist to build
+        // has completed successfully. Run *before* the `SubjectGone`
+        // check below, on purpose: `unwind_invocation_layers` already
+        // pops the action Layer whenever one was pushed (every path that
+        // can produce `SubjectGone` goes through one), so by the time
+        // `pop_layers_for_vanished_subject` looks at the top of the
+        // stack, the Layer it exists to pop is usually already gone —
+        // that call becomes a no-op rather than a second pop of the same
+        // Layer. It still runs unconditionally on `SubjectGone`, because
+        // it answers a different question than unwind does (see its own
+        // doc comment): a Layer whose subject vanished but that was never
+        // part of building *this* invocation is not something unwind
+        // would ever remove.
+        //
+        // No unwind on `Err`: a failed invocation pops nothing, so the
+        // Layers where it failed — the argument Layer, any drill-in done
+        // while browsing for one — stay exactly as they were, in view,
+        // ready to retry without being rebuilt from scratch. This matters
+        // most for a destructive action: a failed delete must not read as
+        // though it succeeded by dropping the person back to a listing.
+        if outcome.is_ok() {
+            self.unwind_invocation_layers();
+        }
+
         if let Ok(Outcome::SubjectGone) = &outcome {
             self.pop_layers_for_vanished_subject(subject);
         }
 
         self.last_outcome = Some(outcome);
+    }
+
+    /// Pops every Layer pushed to construct the invocation that just
+    /// completed successfully (`invoke_action`'s own doc comment states
+    /// the rule). Structural, not declared: no action opts in or out, and
+    /// this never reads `action.id` or an Integrator's identity — it
+    /// walks down from the top of the stack while a Layer is either an
+    /// action Layer or a Scope layer still carrying an argument
+    /// resolution in progress (`Layer::pending_argument`, §11.3), and
+    /// stops at the first Layer that is neither. That first Layer is,
+    /// structurally, always the Layer the action was invoked from: an
+    /// action Layer's subject is fixed at push time from the Layer
+    /// beneath it (§4.4, §5.13), and every Scope layer pushed above it
+    /// while resolving an argument carries the same fixed `pending`
+    /// forward unchanged (`LayerStack::push_scope`'s own doc comment),
+    /// so the chain from the action Layer to wherever browsing for the
+    /// argument stopped is contiguous — nothing outside it ever carries a
+    /// `pending`, and nothing inside it is ever anything but one of these
+    /// two kinds.
+    ///
+    /// A no-op when nothing was pushed to build this invocation — an
+    /// action with no argument requirement, invoked directly from a Scope
+    /// layer with no action Layer ever pushed for it — because the first
+    /// Layer checked already fails the walk's own condition, matching
+    /// "unwind to the Layer the action was invoked from" when that Layer
+    /// is already the one on top.
+    ///
+    /// Evicts the probe cache and marks every Scope layer's captured
+    /// result set stale (§6.2, §7.1) exactly when something actually
+    /// popped — the same two side effects every other pop in this file
+    /// carries out together, and needed here for the same reason as
+    /// `pop_layers_for_vanished_subject`: the Layer landed on may have
+    /// been the one a destructive action's subject was selected from, and
+    /// its captured result set is what still shows the now-gone item
+    /// until the next search replaces it.
+    fn unwind_invocation_layers(&mut self) {
+        let mut popped_any = false;
+        loop {
+            let top = self.interaction.layers.top();
+            let is_invocation_construction = match top.kind() {
+                LayerKind::Action { .. } => true,
+                LayerKind::Scope { .. } => top.pending_argument().is_some(),
+                LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => false,
+            };
+            if !is_invocation_construction {
+                break;
+            }
+            match self.interaction.layers.pop() {
+                PopOutcome::Popped => popped_any = true,
+                // Unreachable: the root is always a Scope layer with no
+                // argument resolution in progress (nothing ever assigns
+                // one to it), so the walk's own condition above already
+                // stops before `pop` could ever be asked to remove it.
+                // Handled rather than assumed, since `pop`'s contract
+                // already allows for it.
+                PopOutcome::ExitedAtRoot => break,
+            }
+        }
+        if popped_any {
+            self.evict_probe_cache();
+            self.interaction.layers.mark_scope_layers_stale();
+        }
     }
 
     /// Reacts to an outcome reporting `subject` gone (§11's last
@@ -671,6 +760,26 @@ impl Core {
     /// Core reads only `subject`'s identities here — never the action
     /// that produced this outcome, and never anything Integrator-specific
     /// — which is what keeps this ignorant of *why* the subject vanished.
+    ///
+    /// **Answers a different question than `unwind_invocation_layers`,
+    /// even though `invoke_action` calls both on the same `SubjectGone`
+    /// outcome.** Unwind removes Layers that existed to build this
+    /// invocation, by walking down from the top; this removes Layers
+    /// *anywhere in the stack* whose fixed subject no longer exists, by
+    /// checking each one's own recorded subject, regardless of whether it
+    /// had anything to do with the invocation that just ran. In every
+    /// case reachable today the two overlap — the only kind of Layer this
+    /// function ever pops is an action Layer, and every path that can
+    /// produce `SubjectGone` pushes one, so `unwind_invocation_layers`
+    /// (called first, unconditionally on success) has already popped it
+    /// by the time this runs. `pop_layers_with_subject` then finds no
+    /// action Layer left on top whose subject matches and returns
+    /// `false`, so this is a real no-op, not a second pop of the same
+    /// Layer — kept anyway, because unwind's own walk stops at the first
+    /// Layer that is not part of building the invocation, and nothing
+    /// prevents a *different*, unrelated action Layer from sitting lower
+    /// in the stack with the same subject once more than one can exist at
+    /// once.
     fn pop_layers_for_vanished_subject(&mut self, subject: &[Item]) {
         let gone: BTreeSet<ItemId> = subject.iter().map(|item| item.identity.clone()).collect();
         if self.interaction.layers.pop_layers_with_subject(&gone) {
