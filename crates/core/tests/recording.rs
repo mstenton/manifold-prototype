@@ -3178,9 +3178,16 @@ fn a_tail_matching_zero_items_produces_no_pending_candidate() {
     assert!(core.entry().pending_completion().is_none(), "nothing in the result set matches \"zzz\"");
 }
 
+/// §12.1/§12.2: several content-tier candidates ("apple" and "approve"
+/// both start with "app") surface as cards, not ghost text — an Apply
+/// Completion Control per candidate (§3.3, §12.2), distinguishable from
+/// the ordinary item cards beside them by `COMPLETION_GLYPH`. No default
+/// candidate is pending until the Cursor actually lands on one of them
+/// (`completion_control`'s own doc comment: not default-cursor-eligible,
+/// the same declaration Back makes), which this test also checks.
 #[test]
-fn a_tail_matching_several_items_produces_no_pending_candidate() {
-    let (mut core, _frontend) = core_with_items(&["apple", "approve", "banana"]);
+fn a_tail_matching_several_items_surfaces_cards_not_ghost_text() {
+    let (mut core, frontend) = core_with_items(&["apple", "approve", "banana"]);
     core.render();
 
     for c in "app".chars() {
@@ -3189,8 +3196,127 @@ fn a_tail_matching_several_items_produces_no_pending_candidate() {
 
     assert!(
         core.entry().pending_completion().is_none(),
-        "\"apple\" and \"approve\" both start with \"app\" — ambiguous, so no ghost text (cards mode is not built)"
+        "cards mode offers no default candidate until the Cursor is on one"
     );
+
+    let transcript = frontend.transcript();
+    let cards = transcript.last().unwrap();
+    let mut completion_labels: Vec<&str> = cards
+        .iter()
+        .filter(|card| card.spec.glyph == "~")
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    completion_labels.sort();
+    assert_eq!(
+        completion_labels,
+        ["apple", "approve"],
+        "one Apply Completion Control per candidate, \"banana\" excluded"
+    );
+}
+
+/// §12.1's tier precedence: subject-derived beats content even though a
+/// content-tier candidate also matches. The only item present,
+/// "mycopy", contains "cop" but does not *start* with it, so it is kept
+/// in the result set by the Provider's own substring search (giving the
+/// Cursor a Subject to bid actions on) without itself qualifying as a
+/// completion candidate — isolating the assertion to the action label
+/// alone, per `FileAdapter`'s "Copy".
+#[test]
+fn a_tail_matching_one_action_label_surfaces_it_as_ghost_text_not_confused_with_an_item() {
+    let (mut core, _frontend) = core_with_activatable_items(&["mycopy"]);
+    core.render();
+
+    for c in "cop".chars() {
+        core.handle_intent(Intent::Insert(c));
+    }
+
+    let pending = core
+        .entry()
+        .pending_completion()
+        .expect("\"Copy\" is the only subject-derived candidate matching \"cop\"");
+    assert_eq!(pending.candidate, "Copy");
+    assert_eq!(pending.remainder(), "y");
+}
+
+/// The same precedence, but with an item that *also* qualifies as a
+/// content-tier candidate ("copy-file" starts with "cop") — the
+/// subject-derived tier still wins outright, so the surfaced candidate
+/// is the action label, not the item name.
+#[test]
+fn a_tail_matching_one_item_and_one_action_label_resolves_to_the_action() {
+    let (mut core, _frontend) = core_with_activatable_items(&["copy-file"]);
+    core.render();
+
+    for c in "cop".chars() {
+        core.handle_intent(Intent::Insert(c));
+    }
+
+    let pending = core.entry().pending_completion().expect("subject-derived has a candidate");
+    assert_eq!(
+        pending.candidate, "Copy",
+        "subject-derived (\"Copy\") must win over content (\"copy-file\"), never merge the two"
+    );
+}
+
+/// §12.1's subject-derived tier names Controls too, not only actions: a
+/// Back Control present in the current view is a valid completion
+/// candidate on the same footing an action's label is.
+#[test]
+fn a_tail_matching_a_controls_label_is_a_valid_subject_derived_candidate() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("widget.txt")]);
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    core.handle_intent(Intent::Activate); // enter dir-a; Back is now in view
+
+    for c in "Bac".chars() {
+        core.handle_intent(Intent::Insert(c));
+    }
+
+    let pending = core
+        .entry()
+        .pending_completion()
+        .expect("\"Back\" is the only candidate matching \"Bac\" — \"widget.txt\" does not");
+    assert_eq!(pending.candidate, "Back");
+}
+
+/// §12.2: Tab on a card in cards mode commits it, the same way ghost
+/// text commits — moving the Cursor onto an Apply Completion Control
+/// makes it the pending candidate, and Tab replaces the tail with it.
+#[test]
+fn tab_on_a_card_in_cards_mode_commits_it_the_same_way_ghost_text_commits() {
+    let (mut core, frontend) = core_with_items(&["apple", "approve", "banana"]);
+    core.render();
+
+    for c in "app".chars() {
+        core.handle_intent(Intent::Insert(c));
+    }
+    // The Cursor lands on the real "apple" item by default (cards are
+    // not default-cursor-eligible); one CursorUp reaches the second Apply
+    // Completion Control in the leading list — "approve", authored right
+    // after "apple" (§12.1's within-tier tie-break: encounter order, the
+    // Layer's own item order).
+    core.handle_intent(Intent::CursorUp);
+
+    let on_a_card = matches!(core.cursor().current(), Some(CardKey::Control(_)));
+    assert!(on_a_card, "CursorUp must reach an Apply Completion Control");
+    assert!(core.entry().pending_completion().is_some(), "the Cursor's own card is now pending");
+
+    core.handle_intent(Intent::Complete);
+
+    assert_eq!(core.entry().buffer(), "approve");
+    assert!(core.entry().pending_completion().is_none(), "committing consumes the pending slot");
+
+    // No structural side effects: the transcript still shows exactly the
+    // cards cards mode already had, just as ghost text's own commit test
+    // (`tab_with_a_pending_candidate_commits_it_replacing_exactly_the_declared_range`)
+    // never adds or removes a card either.
+    let transcript = frontend.transcript();
+    let labels: Vec<&str> = transcript.last().unwrap().iter().map(|c| c.spec.primary.as_str()).collect();
+    assert!(labels.contains(&"approve"), "the committed item is still a real result: {labels:?}");
 }
 
 #[test]

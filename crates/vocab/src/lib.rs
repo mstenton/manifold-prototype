@@ -412,6 +412,14 @@ pub enum CoreEffect {
     /// Complete a confirmation requirement by invoking the incomplete
     /// action held by the confirmation Layer (§11.3, §11.4).
     InvokePending,
+    /// Commit whatever the pending completion slot currently holds
+    /// (§12.2, §12.3) — the effect an Apply Completion Control declares,
+    /// read the same way activating any other Control is (never by id).
+    /// Reached by Activate on the same footing as Tab already reaches
+    /// `Entry::commit_pending_completion` directly (`Core::complete`):
+    /// this is that same commit, offered as a second path to it for a
+    /// card the Cursor is sitting on rather than only a bound key.
+    CommitCompletion,
 }
 
 /// What an action needs before it may be invoked, beyond its subject
