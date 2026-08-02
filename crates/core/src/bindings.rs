@@ -128,8 +128,9 @@ fn fixed_binding(key: &Key) -> Option<Intent> {
     }
 }
 
-/// Core's binding table (§9.5): the fixed §1.1 bindings, resolved against
-/// whatever a Frontend has reserved for itself. Holds no suggestions yet
+/// Core's binding table (§9.5): the fixed §1.1 bindings, followed by
+/// suggested bindings resolved against whatever a Frontend has reserved
+/// for itself. Holds no suggestions yet
 /// — no action is bindable, so there is nothing for an Adapter to
 /// propose a key for — and no config, which does not exist. Both are
 /// noted at the point they will enter, in `resolve` below, rather than
@@ -146,10 +147,9 @@ impl Bindings {
 
     /// Declares a key a Frontend needs for its own purposes — an escape
     /// hatch, not an action (§9.5's example: a terminal Frontend that
-    /// already uses a chord for something else). Core resolves around a
-    /// reservation rather than assigning over it: the key stops
-    /// resolving to any Intent, fixed table included, and the Frontend
-    /// that reserved it is the only thing that acts on it.
+    /// already uses a chord for something else). Core resolves suggested
+    /// bindings around a reservation rather than assigning over it. A
+    /// reservation cannot displace a fixed §1.1 binding.
     ///
     /// With no suggestions yet, nothing is actually being displaced —
     /// this is currently meaningful only for a Frontend's own escape
@@ -160,21 +160,25 @@ impl Bindings {
     }
 
     /// What `key` means (§9.5). `None` is not an error — an unbound key,
-    /// or a key its own Frontend reserved, is a legitimate answer, and
-    /// the caller's job is to do nothing, not to report a failure.
+    /// or a non-fixed key its own Frontend reserved, is a legitimate
+    /// answer, and the caller's job is to do nothing, not to report a
+    /// failure.
     ///
     /// Once actions are bindable, an Adapter's suggestion (an action id
     /// and a preferred key, per §9.5) is resolved here: after the fixed
-    /// table — §1.1's bindings are not suggestions and a suggestion must
-    /// not be able to shadow one — and before falling through to `None`,
-    /// against both config and `self.reserved`, the same as the fixed
-    /// table is here.
+    /// table — §1.1's bindings are not suggestions and neither a
+    /// suggestion nor a reservation may shadow one — and before falling
+    /// through to `None`, against both config and `self.reserved`.
     pub fn resolve(&self, key: Key) -> Option<Intent> {
+        if let Some(intent) = fixed_binding(&key) {
+            return Some(intent);
+        }
+
         if self.reserved.contains(&key) {
             return None;
         }
 
-        fixed_binding(&key)
+        None
     }
 }
 
@@ -207,13 +211,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reserved_key_does_not_resolve_even_though_the_fixed_table_would_bind_it() {
+    fn reserving_a_fixed_key_does_not_displace_its_intent() {
         let mut bindings = Bindings::new();
         let key = Key::named(NamedKey::Down);
 
         assert_eq!(bindings.resolve(key), Some(Intent::CursorDown));
 
         bindings.reserve(key);
-        assert_eq!(bindings.resolve(key), None);
+        assert_eq!(bindings.resolve(key), Some(Intent::CursorDown));
     }
 }

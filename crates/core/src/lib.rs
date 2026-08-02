@@ -1063,11 +1063,12 @@ impl Core {
         self.bindings.reserve(key);
     }
 
-    /// What `key` means (§9.5, §1.1): the fixed table, minus whatever
-    /// the Frontend has reserved for itself. `None` is a legitimate
-    /// answer — an unbound key, or one the Frontend reserved, is not an
-    /// error — and the caller decides what to do with it (a reserved key
-    /// is the Frontend's own to handle; an unbound one is ignored).
+    /// What `key` means (§9.5, §1.1): the fixed table, followed by
+    /// suggested bindings resolved around Frontend reservations. `None`
+    /// is a legitimate answer — an unbound key, or a non-fixed key the
+    /// Frontend reserved, is not an error — and the caller decides what
+    /// to do with it (a reserved key is the Frontend's own to handle; an
+    /// unbound one is ignored).
     pub fn resolve_key(&self, key: Key) -> Option<Intent> {
         self.bindings.resolve(key)
     }
