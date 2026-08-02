@@ -422,14 +422,13 @@ fn an_action_layers_bid_cards_do_not_change_when_its_own_cursor_moves() {
     assert_eq!(subject, &vec![ItemId::from_str("a")], "the fixed subject must not change either");
 }
 
-/// §7.1: "If the item under the Cursor is gone, the Cursor takes the
-/// nearest survivor by prior position" — reanchoring's other half, the
-/// case where the item is *not* gone, just moved.
+/// §7.1: typing re-specifies the query, so its replacement starts at the
+/// top match instead of carrying the prior query's cursor by identity.
 #[test]
-fn a_re_query_that_reorders_the_result_set_leaves_the_cursor_on_the_same_item() {
+fn typing_resets_the_cursor_to_the_top_match() {
     let mut responses = HashMap::new();
     responses.insert(String::new(), items(&["a", "b", "c"]));
-    responses.insert("x".to_string(), items(&["b", "a", "c"]));
+    responses.insert("x".to_string(), items(&["a", "c", "b"]));
     let calls = Rc::new(RefCell::new(0));
     let frontend = RecordingFrontend::new();
     let mut core = Core::new(
@@ -446,17 +445,18 @@ fn a_re_query_that_reorders_the_result_set_leaves_the_cursor_on_the_same_item() 
     core.render(); // searches "" -> [a, b, c]; cursor already on "a" (§2, §7.1)
     core.handle_intent(Intent::CursorDown); // cursor -> b
 
-    core.handle_intent(Intent::Insert('x')); // buffer "x" -> re-query to [b, a, c]
+    core.handle_intent(Intent::Insert('x')); // buffer "x" -> [a, c, b]
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
-    assert_eq!(last.spec.primary, "b", "the cursor must follow \"b\" by identity, not by row");
+    assert_eq!(last.spec.primary, "a", "typing must reset the cursor to the top match");
 }
 
-/// §7.1: the item the Cursor was on disappeared, so it falls back to the
-/// nearest survivor measured against its prior position.
+/// §7.1: even when the prior item disappears, typing resets to the top
+/// match rather than choosing the nearest survivor from the abandoned
+/// query.
 #[test]
-fn a_re_query_that_drops_the_cursors_item_lands_on_the_nearest_survivor() {
+fn typing_that_drops_the_cursors_item_resets_to_the_top_match() {
     let mut responses = HashMap::new();
     responses.insert(String::new(), items(&["a", "b", "c", "d", "e"]));
     responses.insert("y".to_string(), items(&["a", "b", "e"]));
@@ -481,7 +481,7 @@ fn a_re_query_that_drops_the_cursors_item_lands_on_the_nearest_survivor() {
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
-    assert_eq!(last.spec.primary, "b", "\"b\" is the nearest survivor to \"c\"'s prior position");
+    assert_eq!(last.spec.primary, "a", "typing must reset the cursor to the top match");
 }
 
 /// §7.1: "A Selection shrinks silently as members disappear."

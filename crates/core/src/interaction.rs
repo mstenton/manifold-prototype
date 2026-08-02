@@ -56,9 +56,8 @@ pub enum Intent {
 }
 
 /// Where the user is (§2): exactly one card, always. Anchored by a key,
-/// never by index (§7.1) — a result set may be replaced under the cursor
-/// (a live re-run, a fresh query) and the cursor must follow the item,
-/// not the row.
+/// never by index (§7.1) — a live result set may be replaced under the
+/// cursor, and the cursor must follow the item, not the row.
 ///
 /// Keyed on `CardKey`, not on `ItemId` alone: every `LayerKind` shares
 /// this one type, and a scope Layer's cards are not only items (see the
@@ -90,6 +89,12 @@ impl Cursor {
     /// non-empty.
     pub fn current(&self) -> Option<&CardKey> {
         self.current.as_ref()
+    }
+
+    /// Removes the prior query's position so the next render establishes
+    /// the first eligible card for a newly specified query (§7.1).
+    pub fn clear(&mut self) {
+        self.current = None;
     }
 
     /// Moves one row down through `results` (in display order). Stops at

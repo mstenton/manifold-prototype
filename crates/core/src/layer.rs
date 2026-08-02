@@ -376,6 +376,14 @@ impl Layer {
         *searched_for = Some(buffer.to_string());
     }
 
+    /// Replaces this Layer's result set after its query changed (§7.1).
+    /// The old cursor belonged to the abandoned query, so clearing it lets
+    /// Core establish the first eligible card in the replacement.
+    pub fn replace_items(&mut self, buffer: &str, next: Vec<Item>) {
+        self.cursor_mut().clear();
+        self.refresh_items(buffer, next);
+    }
+
     /// The Subject (§2, §4.4) of *this* Layer's own Cursor and
     /// Selection, narrowed to items: §4.4's Subject is what an action
     /// targets, and only Items are ever targeted, so this filters

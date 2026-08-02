@@ -182,6 +182,8 @@ impl Core {
     /// unaffected by any of this, so it still goes straight through to
     /// `Interaction::handle`.
     pub fn handle_intent(&mut self, intent: Intent) -> IntentOutcome {
+        let query_before = matches!(intent, Intent::Insert(_) | Intent::DeleteBackward)
+            .then(|| self.interaction.layers.top().tail().buffer().to_string());
         let outcome = match intent {
             Intent::Activate => self.activate(),
             Intent::ShowActions => self.show_actions(),
@@ -211,7 +213,9 @@ impl Core {
         };
 
         if outcome != IntentOutcome::Exited {
-            self.render();
+            let query_changed = query_before
+                .is_some_and(|before| before != self.interaction.layers.top().tail().buffer());
+            self.render_for_query_change(query_changed);
         }
 
         outcome
@@ -1164,8 +1168,12 @@ impl Core {
     /// Entry buffer — there is no completion or filtering over an action
     /// Layer's cards yet, so every action it holds is always shown.
     pub fn render(&mut self) -> QueryTimings {
+        self.render_for_query_change(false)
+    }
+
+    fn render_for_query_change(&mut self, query_changed: bool) -> QueryTimings {
         match self.interaction.layers.top().kind() {
-            LayerKind::Scope { .. } => self.render_scope(),
+            LayerKind::Scope { .. } => self.render_scope(query_changed),
             LayerKind::Action { .. } => self.render_action(),
             LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => {
                 // Neither is constructed in this slice (see `layer`'s
@@ -1188,11 +1196,12 @@ impl Core {
     /// result a person typing it would (§12.3's grammar is text, so a
     /// complete line is the natural non-interactive shape).
     pub fn set_buffer(&mut self, text: &str) -> QueryTimings {
+        let query_changed = self.interaction.layers.top().tail().buffer() != text;
         self.interaction.layers.top_mut().tail_mut().set_buffer(text);
-        self.render()
+        self.render_for_query_change(query_changed)
     }
 
-    fn render_scope(&mut self) -> QueryTimings {
+    fn render_scope(&mut self, query_changed: bool) -> QueryTimings {
         let buffer = self.interaction.layers.top().tail().buffer().to_string();
         let needs_search = self.interaction.layers.top().needs_search(&buffer);
         // The search itself only borrows `self.providers` (through
@@ -1229,7 +1238,11 @@ impl Core {
                     .collect(),
                 None => items,
             };
-            self.interaction.layers.top_mut().refresh_items(&buffer, items);
+            if query_changed {
+                self.interaction.layers.top_mut().replace_items(&buffer, items);
+            } else {
+                self.interaction.layers.top_mut().refresh_items(&buffer, items);
+            }
         }
 
         // Core authors this Layer's own Controls fresh, ahead of
