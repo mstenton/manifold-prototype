@@ -65,8 +65,9 @@ mod tests {
             selected: false,
         };
 
-        frontend.present(EntryView { tokens: &[], tail: "" }, &[card("a", true)]);
-        frontend.present(EntryView { tokens: &[], tail: "" }, &[card("a", false), card("b", true)]);
+        let entry = || EntryView { tokens: &[], tail: "", text_cursor: 0, ghost: None };
+        frontend.present(entry(), &[card("a", true)]);
+        frontend.present(entry(), &[card("a", false), card("b", true)]);
 
         let transcript = frontend.transcript();
         assert_eq!(transcript.len(), 2);

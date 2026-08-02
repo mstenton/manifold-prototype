@@ -3137,3 +3137,141 @@ fn an_action_invoked_from_a_drilled_in_layer_returns_to_that_layer_not_the_root(
     let cursor = cursor_card(transcript.last().unwrap()).unwrap();
     assert_eq!(cursor.spec.primary, "a.txt");
 }
+
+// §12.2's pending completion slot and §12's Tab, exercised through a real
+// Core rather than `Entry` in isolation (the `interaction` module's own
+// unit tests already cover `Entry::commit_pending_completion`'s mechanics).
+// `core_with_items` uses `FixedProvider`, whose own match quality is
+// substring containment (this file's own doc comment on it) — the stub
+// completion source (task brief: "not the completion feature... a stub
+// source only to exercise the mechanism") narrows that further to a
+// prefix match, so these tests pick item names where "contains" and
+// "starts with" agree.
+
+#[test]
+fn a_uniquely_matching_tail_produces_a_pending_candidate_covering_the_unmatched_remainder() {
+    let (mut core, _frontend) = core_with_items(&["apple", "banana"]);
+    core.render();
+
+    for c in "app".chars() {
+        core.handle_intent(Intent::Insert(c));
+    }
+
+    let pending = core
+        .entry()
+        .pending_completion()
+        .expect("\"app\" matches only \"apple\", which starts with it");
+    assert_eq!(pending.candidate, "apple");
+    assert_eq!(pending.range, 0..3);
+    assert_eq!(pending.remainder(), "le", "only the unmatched remainder, not the whole candidate");
+}
+
+#[test]
+fn a_tail_matching_zero_items_produces_no_pending_candidate() {
+    let (mut core, _frontend) = core_with_items(&["apple", "banana"]);
+    core.render();
+
+    for c in "zzz".chars() {
+        core.handle_intent(Intent::Insert(c));
+    }
+
+    assert!(core.entry().pending_completion().is_none(), "nothing in the result set matches \"zzz\"");
+}
+
+#[test]
+fn a_tail_matching_several_items_produces_no_pending_candidate() {
+    let (mut core, _frontend) = core_with_items(&["apple", "approve", "banana"]);
+    core.render();
+
+    for c in "app".chars() {
+        core.handle_intent(Intent::Insert(c));
+    }
+
+    assert!(
+        core.entry().pending_completion().is_none(),
+        "\"apple\" and \"approve\" both start with \"app\" — ambiguous, so no ghost text (cards mode is not built)"
+    );
+}
+
+#[test]
+fn tab_with_a_pending_candidate_commits_it_replacing_exactly_the_declared_range() {
+    let (mut core, _frontend) = core_with_items(&["apple", "banana"]);
+    core.render();
+    for c in "app".chars() {
+        core.handle_intent(Intent::Insert(c));
+    }
+    assert!(core.entry().pending_completion().is_some());
+
+    core.handle_intent(Intent::Complete);
+
+    assert_eq!(core.entry().buffer(), "apple");
+    assert_eq!(core.entry().text_cursor(), 5, "the text cursor lands just past the committed text");
+    assert!(core.entry().pending_completion().is_none(), "committing consumes the pending slot");
+}
+
+#[test]
+fn tab_with_no_pending_candidate_does_nothing() {
+    let (mut core, _frontend) = core_with_items(&["apple", "banana"]);
+    core.render();
+    core.handle_intent(Intent::Insert('z')); // matches neither item
+
+    core.handle_intent(Intent::Complete);
+
+    assert_eq!(core.entry().buffer(), "z", "Tab with nothing pending changes nothing");
+    assert_eq!(core.entry().text_cursor(), 1);
+}
+
+/// Committing inside a drilled-in Layer must not disturb the Layer stack
+/// or the committed token that put the Cursor there — only the tail
+/// changes (§12.2: "It must never reflow the Entry or move the cursor",
+/// read together with §5's invariant 14, "the Entry and the Layer stack
+/// are one state").
+#[test]
+fn committing_does_not_move_the_layer_stack_or_reflow_committed_tokens() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("apple"), tree_file("banana")]);
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    core.render();
+
+    core.handle_intent(Intent::Activate); // enters dir-a (root cursor already on it, §7.1)
+    assert!(core.top_layer().container().is_some());
+    let tokens_before = core.committed_tokens();
+
+    for c in "app".chars() {
+        core.handle_intent(Intent::Insert(c));
+    }
+    core.handle_intent(Intent::Complete);
+
+    assert_eq!(core.entry().buffer(), "apple");
+    assert!(core.top_layer().container().is_some(), "still inside dir-a, not popped or pushed");
+    assert_eq!(core.committed_tokens(), tokens_before, "the dir-a token must be untouched");
+}
+
+/// Ghost text is an affordance, not a selectable thing (§12.2: "it does
+/// not compete with §3.3") — it produces no card of its own, so the
+/// Cursor and Selection can only ever land on the real items a Provider
+/// actually returned.
+#[test]
+fn the_pending_candidate_produces_no_card_and_cannot_be_activated_or_selected() {
+    let (mut core, frontend) = core_with_items(&["apple", "banana"]);
+    core.render();
+
+    for c in "app".chars() {
+        core.handle_intent(Intent::Insert(c));
+    }
+    assert!(core.entry().pending_completion().is_some());
+
+    let transcript = frontend.transcript();
+    let cards = transcript.last().unwrap();
+    let labels: Vec<&str> = cards.iter().map(|card| card.spec.primary.as_str()).collect();
+    assert_eq!(labels, ["apple"], "no phantom card for the ghost text — only the real search result");
+    assert_eq!(core.cursor().current(), Some(&CardKey::Item(ItemId::from_str("apple"))));
+    assert!(core.selection().is_empty());
+
+    core.handle_intent(Intent::ToggleSelection);
+    assert!(
+        core.selection().contains(&CardKey::Item(ItemId::from_str("apple"))),
+        "toggling selects the real item under the Cursor, never the ghost text"
+    );
+}

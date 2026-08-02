@@ -18,7 +18,7 @@ mod bindings;
 mod interaction;
 mod layer;
 pub use bindings::{Bindings, Key, KeyCode, Modifiers, NamedKey};
-pub use interaction::{Cursor, Entry, Intent, Interaction, Selection, subject};
+pub use interaction::{Cursor, Entry, Intent, Interaction, PendingCompletion, Selection, subject};
 pub use layer::{Layer, LayerKind, LayerStack, PendingArgument, PopOutcome};
 
 pub struct Core {
@@ -162,28 +162,33 @@ impl Core {
     /// on exit: nothing is left to show.
     ///
     /// `Activate`, `ShowActions`, `Back`, `CursorDown`, `CursorUp`,
-    /// `TextCursorRight` and `TextCursorLeft` are special-cased here
-    /// rather than inside `Interaction::handle`, because each needs
-    /// something that type does not have: `Activate` needs the Adapters,
-    /// to bid actions for a pushed action Layer (§4.3), and now also
-    /// needs to read a Control's own declaration when the Cursor is on
-    /// one (§3.3, §4.2); `ShowActions` needs the same bidding, to push
-    /// the same kind of action Layer directly (§4.4, §9.1, §11.2) rather
-    /// than only as `Activate`'s fallback; `Back` needs to report
-    /// exit-at-root to its caller (§9.1) rather than silently doing
-    /// nothing; `CursorDown` and `CursorUp` need the Controls Core
-    /// authors (§4.2, §9.1) prepended ahead of the Layer's own cards
-    /// before the Cursor moves, and only Core can ask a Provider whether
-    /// it owns the destination Back would return to; `TextCursorRight`
-    /// and `TextCursorLeft` need the Adapters and Providers `advance`
-    /// and `retreat` read at the tail's boundary (§1.1, amended — see
-    /// their own doc comments), the same dependency `Activate`'s
-    /// container-entering arm already has. Every other `Intent` is
-    /// unaffected by any of this, so it still goes straight through to
-    /// `Interaction::handle`.
+    /// `TextCursorRight`, `TextCursorLeft` and `Complete` are
+    /// special-cased here rather than inside `Interaction::handle`,
+    /// because each needs something that type does not have: `Activate`
+    /// needs the Adapters, to bid actions for a pushed action Layer
+    /// (§4.3), and now also needs to read a Control's own declaration
+    /// when the Cursor is on one (§3.3, §4.2); `ShowActions` needs the
+    /// same bidding, to push the same kind of action Layer directly
+    /// (§4.4, §9.1, §11.2) rather than only as `Activate`'s fallback;
+    /// `Back` needs to report exit-at-root to its caller (§9.1) rather
+    /// than silently doing nothing; `CursorDown` and `CursorUp` need the
+    /// Controls Core authors (§4.2, §9.1) prepended ahead of the Layer's
+    /// own cards before the Cursor moves, and only Core can ask a
+    /// Provider whether it owns the destination Back would return to;
+    /// `TextCursorRight` and `TextCursorLeft` need the Adapters and
+    /// Providers `advance` and `retreat` read at the tail's boundary
+    /// (§1.1, amended — see their own doc comments), the same dependency
+    /// `Activate`'s container-entering arm already has; `Complete` is
+    /// listed here on the same footing, even though `complete` itself
+    /// needs nothing beyond `Entry::commit_pending_completion` — every
+    /// other key that crosses this boundary is decided here, not split
+    /// between the two places by how much each one happens to need.
+    /// Every other `Intent` is unaffected by any of this, so it still
+    /// goes straight through to `Interaction::handle`.
     pub fn handle_intent(&mut self, intent: Intent) -> IntentOutcome {
-        let query_before = matches!(intent, Intent::Insert(_) | Intent::DeleteBackward)
-            .then(|| self.interaction.layers.top().tail().buffer().to_string());
+        let query_before =
+            matches!(intent, Intent::Insert(_) | Intent::DeleteBackward | Intent::Complete)
+                .then(|| self.interaction.layers.top().tail().buffer().to_string());
         let outcome = match intent {
             Intent::Activate => self.activate(),
             Intent::ShowActions => self.show_actions(),
@@ -206,6 +211,7 @@ impl Core {
             }
             Intent::TextCursorRight => self.advance(),
             Intent::TextCursorLeft => self.retreat(),
+            Intent::Complete => self.complete(),
             _ => {
                 self.interaction.handle(intent);
                 IntentOutcome::Continue
@@ -410,6 +416,20 @@ impl Core {
             // since `pop`'s own contract already allows for it.
             PopOutcome::ExitedAtRoot => {}
         }
+        IntentOutcome::Continue
+    }
+
+    /// Tab (§12): commits the pending completion slot in one press, if
+    /// the top Layer's tail has one. Surfacing already happened as a
+    /// side effect of typing — `render_scope`'s call to
+    /// `surfacing_for` on the render that follows every keystroke — so
+    /// this is the only thing left for Tab to do (§12.2: "Tab completes.
+    /// It never changes focus"). A no-op when nothing is pending,
+    /// including on every Layer kind but Scope, since only
+    /// `render_scope` ever populates this slot — the same honesty
+    /// `Entry::delete_backward` has on an empty tail.
+    fn complete(&mut self) -> IntentOutcome {
+        self.interaction.layers.top_mut().tail_mut().commit_pending_completion();
         IntentOutcome::Continue
     }
 
@@ -1290,6 +1310,21 @@ impl Core {
             }
         }
 
+        // §12.2: recomputed fresh from this Layer's current tail and
+        // result set on every render, not only when the search above
+        // actually ran — cheap enough that "fresh every time" is simpler
+        // than tracking a second "did this change" condition alongside
+        // `needs_search`'s own. `surfacing_for` is the one place this is
+        // decided (§12.2: "Core decides which, on candidate count and
+        // confidence — never the Provider"); see its own doc comment for
+        // where cards mode attaches once it exists.
+        let pending_completion = surfacing_for(&buffer, self.interaction.layers.top().items());
+        self.interaction
+            .layers
+            .top_mut()
+            .tail_mut()
+            .set_pending_completion(pending_completion);
+
         // Core authors this Layer's own Controls fresh, ahead of
         // converting its items (§3.3, §4.2, §9.1) — placed first in the
         // presented list below, which is what makes Back sit first
@@ -1345,8 +1380,11 @@ impl Core {
         let cardspecs_built = Instant::now();
 
         let tokens = self.interaction.layers.committed_tokens();
-        let tail = self.interaction.layers.top().tail().buffer();
-        self.frontend.present(EntryView { tokens: &tokens, tail }, &presented);
+        let tail_entry = self.interaction.layers.top().tail();
+        let tail = tail_entry.buffer();
+        let text_cursor = tail_entry.text_cursor();
+        let ghost = tail_entry.pending_completion().map(PendingCompletion::remainder);
+        self.frontend.present(EntryView { tokens: &tokens, tail, text_cursor, ghost }, &presented);
         let frontend_finished = Instant::now();
 
         QueryTimings {
@@ -1393,8 +1431,11 @@ impl Core {
         let cardspecs_built = Instant::now();
 
         let tokens = self.interaction.layers.committed_tokens();
-        let tail = self.interaction.layers.top().tail().buffer();
-        self.frontend.present(EntryView { tokens: &tokens, tail }, &presented);
+        let tail_entry = self.interaction.layers.top().tail();
+        let tail = tail_entry.buffer();
+        let text_cursor = tail_entry.text_cursor();
+        let ghost = tail_entry.pending_completion().map(PendingCompletion::remainder);
+        self.frontend.present(EntryView { tokens: &tokens, tail, text_cursor, ghost }, &presented);
         let frontend_finished = Instant::now();
 
         QueryTimings {
@@ -1439,8 +1480,11 @@ impl Core {
         let cardspecs_built = Instant::now();
 
         let tokens = self.interaction.layers.committed_tokens();
-        let tail = self.interaction.layers.top().tail().buffer();
-        self.frontend.present(EntryView { tokens: &tokens, tail }, &presented);
+        let tail_entry = self.interaction.layers.top().tail();
+        let tail = tail_entry.buffer();
+        let text_cursor = tail_entry.text_cursor();
+        let ghost = tail_entry.pending_completion().map(PendingCompletion::remainder);
+        self.frontend.present(EntryView { tokens: &tokens, tail, text_cursor, ghost }, &presented);
         let frontend_finished = Instant::now();
 
         QueryTimings {
@@ -1569,6 +1613,48 @@ fn aggregate_outcome(outcomes: Vec<Result<Outcome, Unavailable>>) -> Result<Outc
         Ok(Outcome::SubjectGone)
     } else {
         Ok(Outcome::Succeeded)
+    }
+}
+
+/// **STUB — this task only.** The completion source §12.2 needs to
+/// exercise the pending-slot mechanism, before §12.1's real sources (the
+/// scope, qualifier, action and container registries) exist to supply
+/// one properly. The rule is deliberately the smallest one that can
+/// prove the mechanism works: exactly one Item in `items` whose primary
+/// starts with `tail`, and `tail` non-empty. It must not gain a second
+/// rule — the next task deletes this function outright and replaces it
+/// with real sources, rather than growing it into one.
+fn stub_candidates<'a>(tail: &str, items: &'a [Item]) -> Vec<&'a Item> {
+    if tail.is_empty() {
+        return Vec::new();
+    }
+    items
+        .iter()
+        .filter(|item| item.presentation_hints.primary.starts_with(tail))
+        .collect()
+}
+
+/// §12.2's surfacing decision: what the pending completion slot should
+/// hold, decided here on candidate count and confidence — **never a
+/// Provider** (§12.2 gives the reason directly: "if a Provider could
+/// choose, the same keystroke would behave differently in different
+/// scopes"). This is the one place that decision is made, so this is
+/// also where cards mode attaches once real sources can tell "several
+/// candidates, ask the user" from "nothing matched" — the `_` arm below,
+/// not a new call site elsewhere.
+///
+/// One clear continuation surfaces as ghost text. A candidate whose
+/// primary is no longer than `tail` has nothing left to complete (the
+/// user has already typed the whole thing), so that is folded into "no
+/// candidate" alongside zero and several matches, rather than surfacing
+/// an empty remainder.
+fn surfacing_for(tail: &str, items: &[Item]) -> Option<PendingCompletion> {
+    match stub_candidates(tail, items).as_slice() {
+        [only] if only.presentation_hints.primary.len() > tail.len() => Some(PendingCompletion {
+            candidate: only.presentation_hints.primary.clone(),
+            range: 0..tail.len(),
+        }),
+        _ => None,
     }
 }
 

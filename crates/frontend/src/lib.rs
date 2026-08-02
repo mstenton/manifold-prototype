@@ -42,6 +42,24 @@ pub struct PresentedCard {
 pub struct EntryView<'a> {
     pub tokens: &'a [CommittedToken],
     pub tail: &'a str,
+    /// The text cursor's byte offset within `tail` (§1.1, §12.3) — Core
+    /// owns this position (`Entry::text_cursor`) the same way it owns
+    /// `cursor`/`selected` on `PresentedCard`, so a Frontend positioning
+    /// a real cursor reads it here rather than assuming it always sits
+    /// at the end of `tail`. Where a Frontend renders `tokens` ahead of
+    /// `tail`, accounting for their width before placing the cursor is
+    /// this trait's business (§10.3), not something Core can do without
+    /// knowing how wide a token renders in this Frontend's medium.
+    pub text_cursor: usize,
+    /// The pending completion slot's ghost text (§12.2): the unmatched
+    /// remainder of a candidate, already reduced to just that (never the
+    /// whole candidate, never the range it would replace — a Frontend
+    /// has no business reconstructing text it only needs to draw).
+    /// `None` when nothing is pending. Rendered immediately after `tail`
+    /// with no separating space, dim — the zsh-autosuggestion
+    /// convention (§12.2) — which is this trait's business to realise,
+    /// not Core's to dictate.
+    pub ghost: Option<&'a str>,
 }
 
 /// Realises presented cards in a medium (§4). What a glyph and a primary

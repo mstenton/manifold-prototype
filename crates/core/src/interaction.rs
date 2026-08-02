@@ -40,6 +40,10 @@ pub enum Intent {
     ShowActions,
     Back,
     ToggleSelection,
+    /// Tab (§12): commits whatever the pending completion slot (§12.2)
+    /// currently holds. Handled by `Core::handle_intent`, not here — see
+    /// `Interaction::handle`'s doc comment, the same reason
+    /// `TextCursorLeft`/`TextCursorRight` are handled one level up.
     Complete,
     Insert(char),
     DeleteBackward,
@@ -295,6 +299,36 @@ pub fn subject<'a>(cursor: &'a Cursor, selection: &'a Selection) -> Vec<&'a Card
     }
 }
 
+/// Ghost text's own state (§12.2): the pending completion slot the Entry
+/// gains here. **Not a selectable thing** — §3.3 names exactly three
+/// selectable roles (Item, Action, Control) and this is none of them, so
+/// it carries no `CardKey`, no cursor of its own, and cannot be
+/// activated or added to a Selection. It is semantic, passive and
+/// non-reflowing: its presence changes what is displayed after the text
+/// cursor, and nothing else about the Entry's layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingCompletion {
+    /// The full text that would replace `range` if Tab commits this
+    /// candidate — not merely the unmatched remainder shown as ghost
+    /// text, so committing never has to reconstruct the whole
+    /// replacement from a fragment (§12: candidates "replace a known
+    /// text range rather than appending").
+    pub candidate: String,
+    /// The byte range within the tail buffer this candidate replaces.
+    pub range: std::ops::Range<usize>,
+}
+
+impl PendingCompletion {
+    /// The part of `candidate` not already present in the buffer
+    /// (§12.2's ghost text: only the unmatched remainder is drawn, since
+    /// the rest is already what the user typed) — rendered after the
+    /// cursor, dim, with no separating space (§12.2, and the raw
+    /// frontend's own zsh-autosuggestion convention).
+    pub fn remainder(&self) -> &str {
+        &self.candidate[self.range.end - self.range.start..]
+    }
+}
+
 /// The text input region (§2, §12.3). A string and a text-cursor byte
 /// offset, and nothing else for now: §12.3's grammar — an optional scope,
 /// subject, action, then argument text, each committed token corresponding
@@ -302,10 +336,18 @@ pub fn subject<'a>(cursor: &'a Cursor, selection: &'a Selection) -> Vec<&'a Card
 /// buffer, not implemented here. It belongs in Core (the grammar is
 /// Core-owned and fixed per §12.3) as a later addition that reads this
 /// buffer, not a replacement for it.
+///
+/// §12.2 adds one thing on top: the pending completion slot. It lives
+/// here, not on `Layer`, because it is Entry-adjacent state on exactly
+/// the same footing as the buffer and the text cursor — recomputed by
+/// Core on every render, never carried across a buffer change by this
+/// type, and cleared here whenever the buffer changes underneath it so a
+/// stale range is never left referencing text that no longer exists.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Entry {
     buffer: String,
     text_cursor: usize,
+    pending_completion: Option<PendingCompletion>,
 }
 
 impl Entry {
@@ -329,18 +371,26 @@ impl Entry {
     pub fn set_buffer(&mut self, text: &str) {
         self.buffer = text.to_string();
         self.text_cursor = self.buffer.len();
+        self.pending_completion = None;
     }
 
     /// Inserts one character at the text cursor and advances past it.
     /// The Frontend sends one `Insert(char)` per keystroke (see the
     /// module docs on `Intent`) — Core owns the buffer, so a finished
-    /// string is never assembled outside it.
+    /// string is never assembled outside it. Clears any pending
+    /// completion (§12.2): its `range` was measured against the buffer
+    /// before this edit, and Core recomputes a fresh candidate against
+    /// the new buffer on the render that follows every `Intent` anyway,
+    /// so nothing is lost — this only closes the gap where a stale range
+    /// could otherwise be read.
     pub fn insert(&mut self, c: char) {
         self.buffer.insert(self.text_cursor, c);
         self.text_cursor += c.len_utf8();
+        self.pending_completion = None;
     }
 
     /// Deletes the character immediately before the text cursor, if any.
+    /// Clears any pending completion, for the same reason `insert` does.
     pub fn delete_backward(&mut self) {
         if self.text_cursor == 0 {
             return;
@@ -351,6 +401,7 @@ impl Entry {
         }
         self.buffer.drain(start..self.text_cursor);
         self.text_cursor = start;
+        self.pending_completion = None;
     }
 
     pub fn move_left(&mut self) {
@@ -373,6 +424,40 @@ impl Entry {
             target += 1;
         }
         self.text_cursor = target;
+    }
+
+    /// The pending completion slot (§12.2), if this tail has one right
+    /// now. `None` far more often than not — only a Scope layer's tail
+    /// ever has this set (`Core::render_scope`), and only when exactly
+    /// one candidate was found.
+    pub fn pending_completion(&self) -> Option<&PendingCompletion> {
+        self.pending_completion.as_ref()
+    }
+
+    /// Sets or clears the pending completion slot (§12.2). Core's call
+    /// alone (`Core::render_scope`), recomputed fresh from the current
+    /// tail and result set on every render — never inferred here, and
+    /// never something this type decides for itself, on the same
+    /// footing §12.2 states for a Provider: "Core decides which, on
+    /// candidate count and confidence."
+    pub(crate) fn set_pending_completion(&mut self, pending: Option<PendingCompletion>) {
+        self.pending_completion = pending;
+    }
+
+    /// Tab (§12): commits the pending candidate in one press, replacing
+    /// exactly the range it declared — never the whole tail — and
+    /// leaving the text cursor just past what was inserted. Returns
+    /// whether anything was pending; a no-op that honestly reports
+    /// `false` is what makes "Tab with no pending candidate does
+    /// nothing" true without a caller having to check first, the same
+    /// shape `delete_backward` already uses at an empty tail.
+    pub fn commit_pending_completion(&mut self) -> bool {
+        let Some(pending) = self.pending_completion.take() else {
+            return false;
+        };
+        self.buffer.replace_range(pending.range.clone(), &pending.candidate);
+        self.text_cursor = pending.range.start + pending.candidate.len();
+        true
     }
 }
 
@@ -407,7 +492,12 @@ impl Interaction {
     ///   more than this type holds: `Activate` needs the Adapters to bid
     ///   actions, `ShowActions` needs the same, and `Back` needs to
     ///   report exit-at-root to its caller rather than return nothing.
-    /// - `Complete` will drive §12 once completion sources exist.
+    /// - `Complete` is handled by `Core::handle_intent` too: committing
+    ///   reaches into the top Layer's own tail (`Entry::
+    ///   commit_pending_completion`), which this type could reach, but
+    ///   `handle_intent` is where every other boundary-crossing key is
+    ///   decided (this list), so `Complete` joins them there rather than
+    ///   being the one exception routed through this function instead.
     /// - `TextCursorLeft` and `TextCursorRight` are handled by
     ///   `Core::handle_intent` too (§1.1, amended): only moving the text
     ///   cursor within existing text is a plain `Entry` operation: at
@@ -615,6 +705,55 @@ mod tests {
         entry.delete_backward();
         assert_eq!(entry.buffer(), "");
         assert_eq!(entry.text_cursor(), 0);
+    }
+
+    #[test]
+    fn committing_a_pending_completion_replaces_exactly_the_declared_range() {
+        let mut entry = Entry::new();
+        entry.insert('a');
+        entry.insert('p');
+        entry.insert('p');
+        entry.set_pending_completion(Some(PendingCompletion {
+            candidate: "apple".to_string(),
+            range: 0..3,
+        }));
+
+        let committed = entry.commit_pending_completion();
+
+        assert!(committed);
+        assert_eq!(entry.buffer(), "apple");
+        assert_eq!(entry.text_cursor(), 5, "cursor lands just past what was inserted");
+        assert!(entry.pending_completion().is_none(), "committing consumes the pending slot");
+    }
+
+    #[test]
+    fn committing_with_nothing_pending_does_nothing() {
+        let mut entry = Entry::new();
+        entry.insert('h');
+        entry.insert('i');
+
+        let committed = entry.commit_pending_completion();
+
+        assert!(!committed);
+        assert_eq!(entry.buffer(), "hi", "an honest no-op, the same as backspace on an empty tail");
+        assert_eq!(entry.text_cursor(), 2);
+    }
+
+    #[test]
+    fn typing_clears_a_pending_completion_measured_against_the_old_buffer() {
+        let mut entry = Entry::new();
+        entry.insert('a');
+        entry.set_pending_completion(Some(PendingCompletion {
+            candidate: "apple".to_string(),
+            range: 0..1,
+        }));
+
+        entry.insert('p');
+
+        assert!(
+            entry.pending_completion().is_none(),
+            "a range measured against the pre-edit buffer must not survive the edit that invalidates it"
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@
 use std::io::{self, Write};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::style::{Attribute, SetAttribute};
 use crossterm::{cursor, execute, terminal};
 
 use manifold_core::{Core, IntentOutcome};
@@ -43,20 +44,45 @@ impl Frontend for RawFrontend {
         // ASCII, no styling beyond the brackets themselves (task
         // instructions). The bracket is this Frontend's own choice of
         // separator; Core never constructs one (§10.3).
-        let mut line = String::new();
+        let mut prefix = String::new();
         for token in entry.tokens {
-            line.push('[');
-            line.push_str(&token.glyph);
-            line.push(' ');
-            line.push_str(&token.label);
-            line.push_str("] ");
+            prefix.push('[');
+            prefix.push_str(&token.glyph);
+            prefix.push(' ');
+            prefix.push_str(&token.label);
+            prefix.push_str("] ");
         }
-        line.push_str(entry.tail);
+
+        // The real terminal cursor tracks the text cursor (§1.1, §12.3):
+        // its column is the token prefix's own width plus however far
+        // into the tail the text cursor sits — both counted in
+        // characters, not bytes, since `entry.text_cursor` is a byte
+        // offset (`Entry::text_cursor`'s own doc comment) and a
+        // multi-byte character ahead of it would otherwise overcount the
+        // column this Frontend asks the terminal to move to.
+        let cursor_column =
+            prefix.chars().count() + entry.tail[..entry.text_cursor].chars().count();
+
+        let _ = write!(stdout, "{prefix}{}", entry.tail);
+
+        // Ghost text (§12.2): dim, immediately after the typed text with
+        // no separating space — the zsh-autosuggestion convention (task
+        // instructions). It is not something the user typed, so it must
+        // never move where the real cursor ends up — `cursor_column`
+        // above is computed from `entry.tail` alone, before this is
+        // drawn, and the explicit `cursor::MoveTo` below puts the
+        // terminal cursor back there regardless of how much ghost text
+        // was just printed after it.
+        if let Some(ghost) = entry.ghost {
+            let _ = execute!(stdout, SetAttribute(Attribute::Dim));
+            let _ = write!(stdout, "{ghost}");
+            let _ = execute!(stdout, SetAttribute(Attribute::Reset));
+        }
 
         // Raw mode turns off the terminal's own newline translation
         // (POSIX OPOST/ONLCR), so a bare "\n" would not return the
         // carriage — every line ends "\r\n" explicitly instead.
-        let _ = write!(stdout, "{line}\r\n");
+        let _ = write!(stdout, "\r\n");
 
         for card in cards {
             // §10.2's floor, marked with a leading ASCII character per
@@ -72,6 +98,12 @@ impl Frontend for RawFrontend {
                 card.spec.glyph, card.spec.primary
             );
         }
+
+        // The card list left the hardware cursor several lines below the
+        // Entry (a plain consequence of writing text to a terminal, raw
+        // mode or not) — moved back to the Entry line, at the column
+        // computed above, once everything else has been drawn.
+        let _ = execute!(stdout, cursor::MoveTo(cursor_column as u16, 0));
 
         let _ = stdout.flush();
     }
