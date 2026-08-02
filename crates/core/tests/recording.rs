@@ -2079,6 +2079,110 @@ fn after_popping_the_parents_listing_no_longer_contains_the_deleted_file_without
     );
 }
 
+/// §4.4's own worked example, driven end to end: deleting a two-item
+/// Subject produces two `DeleteFile` requests (`FileAdapter::invoke`,
+/// one per member) and two `SubjectGone` outcomes, folded by
+/// `aggregate_outcome` into one — both files must actually be gone on
+/// disk, not just reported as such.
+#[test]
+fn deleting_two_selected_files_produces_two_requests_and_removes_both() {
+    let dir = ScratchDir::new("multi-delete");
+    std::fs::write(dir.path.join("a.txt"), b"a").unwrap();
+    std::fs::write(dir.path.join("b.txt"), b"b").unwrap();
+
+    let frontend = RecordingFrontend::new();
+    let provider = manifold_provider_files::FilesProvider::from_dir(&dir.path)
+        .expect("the scratch directory must be readable");
+    let mut core = Core::new(
+        vec![Box::new(provider)],
+        vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
+        vec![Box::new(FilesystemIntegrator)],
+        Box::new(frontend.clone()),
+    )
+    .expect("the files Provider and both capabilities must construct without conflict");
+
+    core.render(); // [a.txt, b.txt]; cursor on the first
+    core.handle_intent(Intent::ToggleSelection); // select the first
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::ToggleSelection); // select the second — Subject is now both
+
+    core.handle_intent(Intent::ShowActions); // opens the action Layer for the two-item Subject
+    move_cursor_to_bid_labelled(&mut core, "Delete");
+    core.handle_intent(Intent::Activate); // invokes delete against both
+
+    assert_eq!(
+        core.last_outcome(),
+        Some(&Ok(Outcome::SubjectGone)),
+        "a batch of requests that all succeed and all report gone folds to one SubjectGone"
+    );
+    assert!(!dir.path.join("a.txt").exists(), "the first file must actually be gone");
+    assert!(!dir.path.join("b.txt").exists(), "the second file must actually be gone");
+}
+
+/// An Adapter whose only purpose is recording exactly the `subject` slice
+/// it was invoked with — bidding unconditionally, on every item, so a
+/// test can drive `ShowActions`/`Activate` over a multi-item Subject and
+/// then inspect what actually reached `invoke`, rather than only what was
+/// offered.
+struct SubjectRecordingAdapter {
+    seen: Rc<RefCell<Option<Vec<Item>>>>,
+}
+
+impl Adapter for SubjectRecordingAdapter {
+    fn actions(&self, subject: &[Item]) -> Vec<Action> {
+        if subject.is_empty() {
+            return Vec::new();
+        }
+        vec![Action {
+            id: ActionId::from_str("record"),
+            label: "Record".to_string(),
+            glyph: "r".to_string(),
+            performer: Performer::Integrator,
+            premise: None,
+        }]
+    }
+
+    fn invoke(&self, action_id: &ActionId, subject: &[Item]) -> Vec<manifold_vocab::InvocationRequest> {
+        if action_id == &ActionId::from_str("record") {
+            *self.seen.borrow_mut() = Some(subject.to_vec());
+        }
+        Vec::new()
+    }
+}
+
+/// §4.4: "An action's subject is the thing its Layer says it is" — for a
+/// two-item Subject, that means both items, not the first one Core
+/// happens to reach first. `SubjectRecordingAdapter::invoke` is the one
+/// place that can tell the two apart: a bug that quietly narrowed to the
+/// first member would still offer the action correctly, so this checks
+/// what was actually handed to `invoke`, not what was offered.
+#[test]
+fn an_action_invoked_on_a_multi_item_subject_receives_every_member() {
+    let seen: Rc<RefCell<Option<Vec<Item>>>> = Rc::new(RefCell::new(None));
+    let frontend = RecordingFrontend::new();
+    let mut core = Core::new(
+        vec![Box::new(FixedProvider { items: items(&["a", "b", "c"]) })],
+        vec![Box::new(SubjectRecordingAdapter { seen: seen.clone() })],
+        Vec::new(),
+        Box::new(frontend),
+    )
+    .expect("a single Adapter with no registrations must construct");
+
+    core.render(); // [a, b, c]; cursor -> a
+    core.handle_intent(Intent::ToggleSelection); // select a
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::ToggleSelection); // select b — Subject is now {a, b}
+
+    core.handle_intent(Intent::ShowActions); // opens the action Layer for {a, b}
+    core.handle_intent(Intent::Activate); // invokes the only bid card, "record"
+
+    let recorded = seen.borrow().clone().expect("invoke must have been reached");
+    let mut names: Vec<&str> =
+        recorded.iter().map(|item| item.presentation_hints.primary.as_str()).collect();
+    names.sort();
+    assert_eq!(names, vec!["a", "b"], "invoke must receive every Subject member, not just the first");
+}
+
 /// A Provider standing in for the files Provider, but over a fixed,
 /// known order of real files (§7.1's reanchoring needs to know exactly
 /// what a re-query returns to prove "nearest survivor" is a real

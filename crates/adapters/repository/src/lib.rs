@@ -87,25 +87,27 @@ impl Adapter for RepositoryAdapter {
     }
 
     /// Produces the invocation request in domain terms (§4.2): which path
-    /// to read state for, nothing about how. `None` if `action_id` is not
+    /// to read state for, nothing about how. Empty if `action_id` is not
     /// `repository-state` (not this Adapter's action), if the subject is
-    /// not exactly one item (§4.4's per-member validation for a set
-    /// subject is not built yet, so a multi-item subject has no defined
-    /// meaning here rather than a guessed one), or if that one item lacks
-    /// the `path` attribute `actions` already required to bid.
-    fn invoke(&self, action_id: &ActionId, subject: &[Item]) -> Option<InvocationRequest> {
+    /// not exactly one item — this Adapter's own decision, unlike
+    /// `FileAdapter`'s delete: a single premise names one path (`actions`
+    /// above already declines to bid at all on a multi-item subject for
+    /// the same reason), so there is exactly one request to produce or
+    /// none, never several — or if that one item lacks the `path`
+    /// attribute `actions` already required to bid.
+    fn invoke(&self, action_id: &ActionId, subject: &[Item]) -> Vec<InvocationRequest> {
         if action_id != &ActionId::from_str(REPOSITORY_STATE_ACTION) {
-            return None;
+            return Vec::new();
         }
 
         let [item] = subject else {
-            return None;
+            return Vec::new();
         };
 
         let path_attribute = AttributeName::new(PATH_ATTRIBUTE);
         match item.attributes.get(&path_attribute) {
-            Some(Attribute::Path(path)) => Some(InvocationRequest::RepositoryState { path: path.clone() }),
-            _ => None,
+            Some(Attribute::Path(path)) => vec![InvocationRequest::RepositoryState { path: path.clone() }],
+            _ => Vec::new(),
         }
     }
 }
@@ -193,18 +195,18 @@ mod tests {
     #[test]
     fn produces_a_request_naming_the_subjects_path() {
         let item = item_with_path("/home/marcus/notes.md");
-        let request = RepositoryAdapter.invoke(&ActionId::from_str(REPOSITORY_STATE_ACTION), &[item]);
+        let requests = RepositoryAdapter.invoke(&ActionId::from_str(REPOSITORY_STATE_ACTION), &[item]);
         assert_eq!(
-            request,
-            Some(InvocationRequest::RepositoryState { path: PathBuf::from("/home/marcus/notes.md") })
+            requests,
+            vec![InvocationRequest::RepositoryState { path: PathBuf::from("/home/marcus/notes.md") }]
         );
     }
 
     #[test]
     fn produces_no_request_for_an_action_id_it_does_not_offer() {
         let item = item_with_path("/home/marcus/notes.md");
-        let request = RepositoryAdapter.invoke(&ActionId::from_str("copy"), &[item]);
-        assert_eq!(request, None);
+        let requests = RepositoryAdapter.invoke(&ActionId::from_str("copy"), &[item]);
+        assert!(requests.is_empty());
     }
 
     /// The one boundary this whole crate exists to hold (§4.1): the

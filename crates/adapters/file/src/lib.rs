@@ -65,33 +65,41 @@ impl Adapter for FileAdapter {
         }
     }
 
-    /// Produces the invocation request for one of this Adapter's own
-    /// actions, in domain terms (§4.2). Delete names the path to delete
-    /// and nothing about how; copy has no destination to name yet (§11.3
-    /// is the next task's argument-resolution machinery), so `invoke`
-    /// declines it here exactly as the trait default already would —
-    /// Core reports that as unavailability (§11.5), not as an error,
-    /// which is copy's whole story for now.
+    /// Produces one delete request per subject member (§4.2, multi-item-
+    /// subject task brief): deleting four files is four requests, because
+    /// deleting is a per-file filesystem call and this Adapter is the one
+    /// role that knows that — not a property Core asked for or that this
+    /// Adapter declares anywhere else. A subject of one still produces
+    /// exactly one request; nothing here special-cases that count.
     ///
-    /// `None` for a multi-item subject: §4.4's per-member validation for
-    /// a set subject is not built yet, so — the same restriction
-    /// `RepositoryAdapter::invoke` already applies — a subject of more
-    /// than one item has no defined meaning here rather than a guessed
-    /// one.
-    fn invoke(&self, action_id: &ActionId, subject: &[Item]) -> Option<InvocationRequest> {
+    /// Copy has no destination to name yet (§11.3 is the next task's
+    /// argument-resolution machinery), so `invoke` declines it here
+    /// exactly as the trait default already would — Core reports that as
+    /// unavailability (§11.5), not as an error, which is copy's whole
+    /// story for now.
+    ///
+    /// A subject member missing the `path` attribute — never true through
+    /// the registry's own contract, since `actions` already required the
+    /// facet, but not re-checked there — is skipped rather than aborting
+    /// the whole batch: per-member validation, and naming which member was
+    /// the problem, is the next-but-one task (§4.4), and Core does not
+    /// correlate a returned request back to whichever member produced it
+    /// (see `Core::invoke_action`'s own doc comment on why a batch's
+    /// outcome is folded to one report rather than kept per member for
+    /// now).
+    fn invoke(&self, action_id: &ActionId, subject: &[Item]) -> Vec<InvocationRequest> {
         if action_id != &ActionId::from_str(DELETE_ACTION) {
-            return None;
+            return Vec::new();
         }
-
-        let [item] = subject else {
-            return None;
-        };
 
         let path_attribute = AttributeName::new(PATH_ATTRIBUTE);
-        match item.attributes.get(&path_attribute) {
-            Some(Attribute::Path(path)) => Some(InvocationRequest::DeleteFile { path: path.clone() }),
-            _ => None,
-        }
+        subject
+            .iter()
+            .filter_map(|item| match item.attributes.get(&path_attribute) {
+                Some(Attribute::Path(path)) => Some(InvocationRequest::DeleteFile { path: path.clone() }),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Registers `path` with exactly the contract the files Provider
@@ -155,10 +163,10 @@ mod tests {
     #[test]
     fn invoking_delete_produces_a_request_naming_the_subjects_path() {
         let item = item_with_path("/tmp/example.txt");
-        let request = FileAdapter.invoke(&ActionId::from_str(DELETE_ACTION), &[item]);
+        let requests = FileAdapter.invoke(&ActionId::from_str(DELETE_ACTION), &[item]);
         assert_eq!(
-            request,
-            Some(InvocationRequest::DeleteFile { path: PathBuf::from("/tmp/example.txt") })
+            requests,
+            vec![InvocationRequest::DeleteFile { path: PathBuf::from("/tmp/example.txt") }]
         );
     }
 
@@ -169,8 +177,26 @@ mod tests {
     #[test]
     fn invoking_copy_produces_no_request() {
         let item = item_with_path("/tmp/example.txt");
-        let request = FileAdapter.invoke(&ActionId::from_str(COPY_ACTION), &[item]);
-        assert_eq!(request, None);
+        let requests = FileAdapter.invoke(&ActionId::from_str(COPY_ACTION), &[item]);
+        assert!(requests.is_empty());
+    }
+
+    /// The multi-item-subject task brief's own worked example: deleting
+    /// several files is several requests, one per file, because deleting
+    /// is a per-file operation this Adapter — not Core — decided has that
+    /// shape.
+    #[test]
+    fn invoking_delete_on_several_items_produces_one_request_per_item() {
+        let a = item_with_path("/tmp/a.txt");
+        let b = item_with_path("/tmp/b.txt");
+        let requests = FileAdapter.invoke(&ActionId::from_str(DELETE_ACTION), &[a, b]);
+        assert_eq!(
+            requests,
+            vec![
+                InvocationRequest::DeleteFile { path: PathBuf::from("/tmp/a.txt") },
+                InvocationRequest::DeleteFile { path: PathBuf::from("/tmp/b.txt") },
+            ]
+        );
     }
 
     /// The one boundary this whole crate exists to hold (§4.1): what it

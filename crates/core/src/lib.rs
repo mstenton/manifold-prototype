@@ -419,27 +419,34 @@ impl Core {
     /// action's precondition is gone, the other says carrying it out
     /// itself did not work.
     ///
-    /// `Ok(Outcome::SubjectGone)` is the one outcome Core reacts to
-    /// structurally (§11's last paragraph, §5.13) — read here, right
-    /// after the invocation that produced it, and handed to
-    /// `pop_layers_for_vanished_subject` before this function returns.
-    /// Core never learns *why* the subject is gone, only that it is: the
-    /// same `subject` this function was already carrying, not something
-    /// read back out of the outcome.
+    /// `invoke_via_integrator` now answers with one outcome *per request*
+    /// (multi-item-subject task brief: "Adapters produce a list of
+    /// requests") — `aggregate_outcome` folds that batch down to the
+    /// single value `last_outcome` holds, deliberately without
+    /// partial-failure semantics (see its own doc comment). `Ok(Outcome::SubjectGone)`
+    /// is the one aggregate outcome Core reacts to structurally (§11's
+    /// last paragraph, §5.13) — handed to `pop_layers_for_vanished_subject`
+    /// with the whole original `subject`, unchanged: a batch that reaches
+    /// `Ok` at all reached it because every request in it succeeded (see
+    /// `aggregate_outcome`), so treating the whole fixed Subject as gone
+    /// is correct here, not a guess. Core never learns *why* the subject
+    /// is gone, only that it is.
     fn invoke_action(&mut self, action: &Action, subject: &[Item]) {
-        let outcome = match action.performer {
+        let outcomes = match action.performer {
             // No second `Performer::Core` effect exists yet (§9.1's
             // `CoreEffect` is a closed set of one variant, carried out
             // directly above), so this is unreachable today rather than
             // a case this slice builds for — kept rather than `unwrap`,
             // since `performer` is a value this function receives, not
             // one it controls.
-            Performer::Core(_) => Err(Unavailable::NotApplicable),
+            Performer::Core(_) => vec![Err(Unavailable::NotApplicable)],
             Performer::Integrator => match self.premise_holds(action) {
                 true => self.invoke_via_integrator(&action.id, subject),
-                false => Err(Unavailable::NotApplicable),
+                false => vec![Err(Unavailable::NotApplicable)],
             },
         };
+
+        let outcome = aggregate_outcome(outcomes);
 
         if let Ok(Outcome::SubjectGone) = &outcome {
             self.pop_layers_for_vanished_subject(subject);
@@ -474,34 +481,57 @@ impl Core {
         }
     }
 
-    /// Resolves an Integrator for `action_id` and carries it out (§4.2):
-    /// asks every Adapter, in turn, whether it recognises `action_id` and
-    /// can produce a request for it — the same "ask everyone, take the
-    /// first answer" routing `commit_token_for` and
-    /// `back_presentation_for` already use, because no Adapter names
-    /// another role, and `actions_for`'s merge has already thrown away
-    /// which Adapter's bid produced which `Action` (§4.3 dedicates that
-    /// choice to the first Adapter seen, by design, and does not keep a
-    /// second map back to it).
+    /// Resolves an Integrator for `action_id` and carries out every
+    /// request it produces (§4.2): asks every Adapter, in turn, whether
+    /// it recognises `action_id` and can produce a (possibly empty) list
+    /// of requests for it — the same "ask everyone, take the first
+    /// answer" routing `commit_token_for` and `back_presentation_for`
+    /// already use, because no Adapter names another role, and
+    /// `actions_for`'s merge has already thrown away which Adapter's bid
+    /// produced which `Action` (§4.3 dedicates that choice to the first
+    /// Adapter seen, by design, and does not keep a second map back to
+    /// it). The first Adapter whose list is *non-empty* wins, the same
+    /// way `Option::find_map` chose the first `Some` before this took a
+    /// list instead of one request.
     ///
-    /// No Adapter answering, or no Integrator declaring it serves the
-    /// resulting request's kind, is `Unavailable::NotApplicable` either
-    /// way (§11.5) — "no Integrator is bound for this" is a legitimate,
-    /// permanent answer for a deployment that never binds one (§4.1), not
-    /// a development-time placeholder.
-    fn invoke_via_integrator(&self, action_id: &ActionId, subject: &[Item]) -> Result<Outcome, Unavailable> {
-        let Some(request) = self.adapters.iter().find_map(|adapter| adapter.invoke(action_id, subject))
-        else {
-            return Err(Unavailable::NotApplicable);
+    /// **How many requests come back is the answering Adapter's own
+    /// decision, never Core's** (multi-item-subject task brief): deleting
+    /// four files is four requests, zipping four files is one. Core does
+    /// not ask why there are that many — it simply routes each one to
+    /// whichever Integrator serves its kind and collects one outcome per
+    /// request, in the same order, for `invoke_action`'s
+    /// `aggregate_outcome` to fold.
+    ///
+    /// No Adapter answering with anything, or no Integrator declaring it
+    /// serves a given request's kind, is `Unavailable::NotApplicable`
+    /// either way (§11.5) — "no Integrator is bound for this" is a
+    /// legitimate, permanent answer for a deployment that never binds one
+    /// (§4.1), not a development-time placeholder. No Adapter answering
+    /// at all is reported as one such outcome, not zero — `invoke_action`
+    /// always has at least one outcome to fold, whether or not any
+    /// request was ever produced.
+    fn invoke_via_integrator(&self, action_id: &ActionId, subject: &[Item]) -> Vec<Result<Outcome, Unavailable>> {
+        let requests = self.adapters.iter().find_map(|adapter| {
+            let requests = adapter.invoke(action_id, subject);
+            (!requests.is_empty()).then_some(requests)
+        });
+
+        let Some(requests) = requests else {
+            return vec![Err(Unavailable::NotApplicable)];
         };
 
-        let kind = request.kind();
-        let Some(integrator) = self.integrators.iter().find(|integrator| integrator.serves().contains(&kind))
-        else {
-            return Err(Unavailable::NotApplicable);
-        };
-
-        integrator.invoke(&request)
+        requests
+            .iter()
+            .map(|request| {
+                let kind = request.kind();
+                let Some(integrator) =
+                    self.integrators.iter().find(|integrator| integrator.serves().contains(&kind))
+                else {
+                    return Err(Unavailable::NotApplicable);
+                };
+                integrator.invoke(request)
+            })
+            .collect()
     }
 
     /// Whether `action` may be offered or invoked right now (§6.1,
@@ -1068,6 +1098,44 @@ impl Core {
     }
 }
 
+/// Folds a batch of per-request outcomes (§4.2: "Adapters produce a list
+/// of requests") into the single value `Core::invoke_action` stores as
+/// `last_outcome` (§11's last paragraph). **Deliberately no
+/// partial-failure semantics**: the first `Err` short-circuits the whole
+/// fold, reported as the aggregate — the same way one request's failure
+/// already worked before a request could ever be a list. This means a
+/// batch that partially succeeds (three files deleted, a fourth left in
+/// place) is reported as failure with no distinction from a batch that
+/// failed outright, and `invoke_action` never pops any Layer for it, even
+/// though the filesystem already reflects the three that did go — naming
+/// which member failed, and popping only what actually vanished, is
+/// §4.4's per-member validation, the next-but-one task; this is the
+/// attachment point for it, not an attempt to build it early.
+///
+/// A batch with no failures folds to `Ok(Outcome::SubjectGone)` if any
+/// request reported it, `Ok(Outcome::Succeeded)` otherwise — deleting
+/// four files is four `SubjectGone`s, all folded to one, which is why
+/// `invoke_action` still hands `pop_layers_for_vanished_subject` the
+/// *whole* original Subject unchanged rather than a per-request subset:
+/// every request in a batch that reaches `Ok` here succeeded, so the
+/// whole originally-fixed Subject is correctly gone, not a guess at which
+/// part of it is.
+fn aggregate_outcome(outcomes: Vec<Result<Outcome, Unavailable>>) -> Result<Outcome, Unavailable> {
+    let mut any_subject_gone = false;
+    for outcome in outcomes {
+        match outcome {
+            Err(reason) => return Err(reason),
+            Ok(Outcome::SubjectGone) => any_subject_gone = true,
+            Ok(Outcome::Succeeded) => {}
+        }
+    }
+    if any_subject_gone {
+        Ok(Outcome::SubjectGone)
+    } else {
+        Ok(Outcome::Succeeded)
+    }
+}
+
 /// Core's Item → CardSpec conversion (§10.2), built only from an Item's
 /// presentation hints — nothing else on Item is presentation, so nothing
 /// else is read here.
@@ -1334,6 +1402,71 @@ mod tests {
         let bare_item = item_with_facets(&[]);
 
         let actions = core.actions_for(std::slice::from_ref(&bare_item));
+
+        assert!(actions.is_empty());
+    }
+
+    // --- §4.4: the Subject is a set, and bidding over it is facet
+    // intersection --------------------------------------------------------
+
+    #[test]
+    fn two_files_selected_are_offered_path_based_actions() {
+        let mut core = core_with_both_capabilities();
+        let files = vec![item_with_facets(&["path"]), item_with_facets(&["path"])];
+
+        let actions = core.actions_for(&files);
+        let mut ids: Vec<_> = actions.iter().map(|action| action.id.clone()).collect();
+        ids.sort();
+
+        assert_eq!(ids, [ActionId::from_str("copy"), ActionId::from_str("delete")]);
+    }
+
+    #[test]
+    fn a_file_and_a_directory_selected_lose_container_but_keep_path() {
+        let mut core = core_with_both_capabilities();
+        // A plain file (`path` only) and a directory (`path` and
+        // `container`): the intersection is `path` alone, so `open` —
+        // `container`'s action — must not appear, while `copy`/`delete`,
+        // which only need `path`, still do (§4.4: "a file and a directory
+        // together lose `container` from the intersection, so entering is
+        // not offered").
+        let subject = vec![item_with_facets(&["path"]), item_with_facets(&["path", "container"])];
+
+        let actions = core.actions_for(&subject);
+        let mut ids: Vec<_> = actions.iter().map(|action| action.id.clone()).collect();
+        ids.sort();
+
+        assert_eq!(ids, [ActionId::from_str("copy"), ActionId::from_str("delete")]);
+        assert!(
+            !ids.contains(&ActionId::from_str("open")),
+            "no single container is common to a file and a directory, so entering must not be offered"
+        );
+    }
+
+    #[test]
+    fn a_subject_of_one_bids_identically_to_a_bare_item_call() {
+        // §4.4: "nothing branches on the Subject's size." A subject built
+        // as a one-element `Vec` must produce exactly what the existing
+        // single-item tests already expect — no special case, no
+        // different path.
+        let mut core = core_with_both_capabilities();
+        let file_item = item_with_facets(&["path"]);
+
+        let actions = core.actions_for(&vec![file_item]);
+        let ids: Vec<_> = actions.iter().map(|action| action.id.clone()).collect();
+
+        assert_eq!(ids, [ActionId::from_str("copy"), ActionId::from_str("delete")]);
+    }
+
+    #[test]
+    fn two_items_with_no_facets_in_common_offer_nothing_and_this_is_not_an_error() {
+        let mut core = core_with_both_capabilities();
+        // One item carries `path`, the other only `container` — no facet
+        // is common to both, so the intersection is empty and neither
+        // capability may bid (§4.4, §4.5).
+        let subject = vec![item_with_facets(&["path"]), item_with_facets(&["container"])];
+
+        let actions = core.actions_for(&subject);
 
         assert!(actions.is_empty());
     }

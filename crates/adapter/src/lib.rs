@@ -6,25 +6,35 @@ use manifold_vocab::{Action, ActionId, InvocationRequest, Item, Registrations};
 pub trait Adapter {
     fn actions(&self, subject: &[Item]) -> Vec<Action>;
 
-    /// Produces the invocation request for one of this Adapter's own
+    /// Produces the invocation request(s) for one of this Adapter's own
     /// actions, in domain terms (§4.2) — never a program, a binary, or a
     /// concrete Integrator. Asked only when Core actually carries out
     /// `action_id` against `subject`, never at bid time (`actions`
     /// above): most bids are never invoked, and building a request for
     /// each would spend `§1.2`'s budget on cards nobody activates.
     ///
-    /// `None` covers two things this method must not conflate, the same
-    /// distinction `Provider::children`'s doc comment draws: `action_id`
-    /// is not one this Adapter offers at all, or it is one this Adapter
-    /// offers but declares no request for (`manifold-adapter-file`'s
-    /// `copy`/`delete` today — declared and offered, never invoked, so
-    /// neither has a request to produce yet). Either way Core reports
-    /// unavailability (§11.5) rather than treating this as an error; an
-    /// override tells the two apart by checking `action_id`, never by
-    /// guessing from `subject`.
-    fn invoke(&self, action_id: &ActionId, subject: &[Item]) -> Option<InvocationRequest> {
+    /// A list, not one request: how many requests a subject becomes is
+    /// this Adapter's own decision, and it is not a property it declares
+    /// anywhere else (multi-item-subject task brief). Deleting four files
+    /// is four requests, because deleting is a per-file filesystem call;
+    /// zipping four files is one request carrying four paths, because
+    /// zipping is one operation with one output. Only the Adapter offering
+    /// the action knows which shape its own operation has — Core asks for
+    /// the list and routes each entry to whichever Integrator serves its
+    /// kind, without ever asking why there are that many (`Core::invoke_via_integrator`).
+    ///
+    /// An empty `Vec` covers two things this method must not conflate, the
+    /// same distinction `Provider::children`'s doc comment draws:
+    /// `action_id` is not one this Adapter offers at all, or it is one
+    /// this Adapter offers but declares no request for
+    /// (`manifold-adapter-file`'s `copy` today — declared and offered,
+    /// never invoked, so it has no request to produce yet). Either way
+    /// Core reports unavailability (§11.5) rather than treating this as
+    /// an error; an override tells the two apart by checking `action_id`,
+    /// never by guessing from `subject`.
+    fn invoke(&self, action_id: &ActionId, subject: &[Item]) -> Vec<InvocationRequest> {
         let _ = (action_id, subject);
-        None
+        Vec::new()
     }
 
     /// The facets and attribute names this Adapter needs registered
