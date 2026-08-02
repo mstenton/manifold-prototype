@@ -245,6 +245,20 @@ impl Core {
             return self.activate_control();
         }
 
+        // §11.3, §1.1: on a Layer pushed to resolve a pending action's
+        // requirement, this is what Enter resolves to — not a new
+        // meaning, the same "act on the thing under the cursor" Enter
+        // always means, applied to a context where the thing to do with
+        // a candidate is supply it as the argument. This is checked
+        // before the default-action logic below, so a candidate's own
+        // kind (e.g. a directory affording Enter-to-drill-in) never gets
+        // a say here: picking is the only thing Enter does on this kind
+        // of Layer until Left/Right gain stack semantics (a separate,
+        // not-yet-built task) give drilling in its own binding.
+        if let Some(pending) = self.interaction.layers.top().pending_argument().cloned() {
+            return self.pick_argument(&pending);
+        }
+
         let Some((subject_ids, subject_items)) = self.item_subject_on_top() else {
             return IntentOutcome::Continue;
         };
@@ -271,14 +285,16 @@ impl Core {
                     // (§1.2, and the Provider trait's own doc comment on
                     // `commit`).
                     let committed_token = self.commit_token_for(container);
-                    // §11.3: drilling in while a destination resolution
-                    // is already in progress on this Layer must keep
-                    // resolving the same one on the Layer just pushed —
-                    // read off the Layer being left, never reconstructed,
-                    // so the fixed subject and the facet filter both
-                    // survive the drill (`Layer::pending_argument`'s own
-                    // doc comment). `None` here for ordinary browsing,
-                    // which is most of it.
+                    // §11.3: this arm is never reached while a
+                    // destination resolution is in progress on this
+                    // Layer — the pending check above returns first, so
+                    // Enter picks rather than drills. `pending_argument`
+                    // therefore always reads `None` here today; it is
+                    // still read off the Layer being left, not
+                    // hardcoded, so drilling while pending resumes
+                    // carrying it forward automatically once Left/Right
+                    // give drilling its own binding on a pending Layer
+                    // (`Layer::pending_argument`'s own doc comment).
                     let pending = self.interaction.layers.top().pending_argument().cloned();
                     self.interaction.layers.push_scope(container.clone(), committed_token, pending);
                 }
@@ -303,26 +319,18 @@ impl Core {
     /// from; a no-op on any other Layer kind, and a no-op when the Cursor
     /// is on a Control (§3.3, §4.2), which has no actions of its own to
     /// show.
+    ///
+    /// §1.1: this key means show-actions everywhere, including on a Layer
+    /// pushed to resolve a pending argument (§11.3) — it opens the action
+    /// Layer for whichever candidate the Cursor is on, exactly as it
+    /// would on any other Scope layer. Picking a candidate as the
+    /// argument is Enter's job (`activate_in_scope`), not this one.
     fn show_actions(&mut self) -> IntentOutcome {
         if !matches!(self.interaction.layers.top().kind(), LayerKind::Scope { .. }) {
             return IntentOutcome::Continue;
         }
         if matches!(self.interaction.layers.top().cursor().current(), Some(CardKey::Control(_))) {
             return IntentOutcome::Continue;
-        }
-
-        // §11.3's argument-resolution task: on a Layer pushed to resolve
-        // a pending action's requirement, this key picks the cursor's
-        // card as the argument instead of showing actions on it — a
-        // destination candidate has nothing of its own to show actions
-        // for in this context, so the key is free to mean something else
-        // here, the same way `Activate` already means something
-        // different depending on which `LayerKind` it lands on. Ordinary
-        // drill-in (`Activate` on a directory) is completely unchanged —
-        // this is the one additional gesture "picking" needs, reusing an
-        // Intent that already exists rather than inventing one.
-        if let Some(pending) = self.interaction.layers.top().pending_argument().cloned() {
-            return self.pick_argument(&pending);
         }
 
         let Some((subject_ids, subject_items)) = self.item_subject_on_top() else {

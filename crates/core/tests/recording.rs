@@ -2446,7 +2446,9 @@ fn activating_copy_pushes_a_pending_layer_listing_only_items_with_both_required_
 
 /// Picking one of the listed candidates supplies the argument and
 /// invokes copy (§11.3): the file lands at the picked destination and
-/// the original is untouched — a copy, not a move.
+/// the original is untouched — a copy, not a move. Enter is what picks
+/// (§1.1): it is still "act on the thing under the cursor", resolved to
+/// "supply it as the argument" on this kind of Layer.
 #[test]
 fn picking_a_destination_copies_the_subject_there_and_the_original_remains() {
     let dir = ScratchDir::new("copy-pick");
@@ -2462,7 +2464,7 @@ fn picking_a_destination_copies_the_subject_there_and_the_original_remains() {
     core.handle_intent(Intent::Activate); // pushes the destination Layer
 
     move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
-    core.handle_intent(Intent::ShowActions); // picks destdir, invoking copy
+    core.handle_intent(Intent::Activate); // Enter picks destdir, invoking copy
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
     assert!(dir.path.join("a.txt").exists(), "the original must remain");
@@ -2502,16 +2504,46 @@ fn escaping_the_destination_layer_copies_nothing_and_reports_no_failure() {
     assert!(dir.path.join("a.txt").exists());
 }
 
-/// §5.13, exercised through browsing rather than asserted directly: the
-/// Subject fixed when copy was activated must survive drilling into a
-/// subdirectory before the destination is finally picked — the
-/// destination Layer's own cursor moves through several directories, but
-/// none of that browsing is the Subject.
+/// §1.1: a key means one thing everywhere. `ShowActions` (Ctrl+A) on a
+/// pending destination Layer still only means show-actions — it opens
+/// the action Layer for the candidate under the cursor, exactly as it
+/// would on any other Scope layer, and does not pick that candidate as
+/// the argument. Picking is Enter's job (the tests above).
 #[test]
-fn drilling_into_a_subdirectory_before_picking_still_copies_the_originally_selected_files() {
-    let dir = ScratchDir::new("copy-drill-then-pick");
-    std::fs::write(dir.path.join("a.txt"), b"a").unwrap();
-    std::fs::write(dir.path.join("b.txt"), b"b").unwrap();
+fn show_actions_on_a_pending_layer_opens_the_action_layer_for_the_candidate_instead_of_picking_it() {
+    let dir = ScratchDir::new("copy-showactions-on-pending");
+    std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+
+    let (mut core, frontend) = core_for_real_copy(&dir.path);
+    core.render();
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    core.handle_intent(Intent::ShowActions);
+    move_cursor_to_bid_labelled(&mut core, "Copy");
+    core.handle_intent(Intent::Activate); // pushes the destination Layer
+    assert!(core.top_layer().pending_argument().is_some());
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    core.handle_intent(Intent::ShowActions); // must show actions on destdir, not pick it
+
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        "ShowActions on a pending Layer must open an action Layer for the candidate under the cursor"
+    );
+    assert_eq!(core.last_outcome(), None, "nothing must have been invoked");
+    assert!(!dir.path.join("destdir").join("a.txt").exists(), "copy must not have been picked/invoked");
+}
+
+/// Drilling into a container candidate is, for now, without a binding
+/// (§1.1, §11.3): Enter on a pending Layer always picks, even when the
+/// card under the cursor is itself a container. `destdir` is therefore
+/// picked as the argument directly — copy lands there, not in some
+/// subdirectory of it, and nothing is entered.
+#[test]
+fn entering_a_container_candidate_on_a_pending_layer_picks_it_rather_than_drilling_in() {
+    let dir = ScratchDir::new("copy-container-candidate");
+    std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
     std::fs::create_dir(dir.path.join("destdir")).unwrap();
     std::fs::create_dir(dir.path.join("destdir").join("nested")).unwrap();
 
@@ -2519,29 +2551,20 @@ fn drilling_into_a_subdirectory_before_picking_still_copies_the_originally_selec
     core.render();
 
     move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
-    core.handle_intent(Intent::ToggleSelection);
-    move_cursor_to_item_labelled(&mut core, &frontend, "b.txt");
-    core.handle_intent(Intent::ToggleSelection); // Subject is now {a.txt, b.txt}
-
-    core.handle_intent(Intent::ShowActions); // opens the action Layer for the two-item Subject
+    core.handle_intent(Intent::ShowActions);
     move_cursor_to_bid_labelled(&mut core, "Copy");
     core.handle_intent(Intent::Activate); // pushes the destination Layer: [destdir]
 
     move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
-    core.handle_intent(Intent::Activate); // ordinary drill-in: EnterContainer, unchanged
-    assert!(
-        core.top_layer().pending_argument().is_some(),
-        "drilling in must carry the same pending resolution forward onto the Layer it pushes"
-    );
-
-    move_cursor_to_item_labelled(&mut core, &frontend, "nested");
-    core.handle_intent(Intent::ShowActions); // picks "nested", invoking copy against the fixed subject
+    core.handle_intent(Intent::Activate); // picks destdir — must not drill in
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
-    assert!(dir.path.join("destdir").join("nested").join("a.txt").exists());
-    assert!(dir.path.join("destdir").join("nested").join("b.txt").exists());
-    assert!(dir.path.join("a.txt").exists(), "browsing the destination Layer must not touch the originals");
-    assert!(dir.path.join("b.txt").exists());
+    assert!(dir.path.join("destdir").join("a.txt").exists(), "copy must land directly in the picked destdir");
+    assert!(
+        !dir.path.join("destdir").join("nested").join("a.txt").exists(),
+        "picking must not have drilled into nested first"
+    );
+    assert!(dir.path.join("a.txt").exists());
 }
 
 /// The multi-item-subject shape, exercised for copy the same way it
@@ -2567,7 +2590,7 @@ fn copying_two_selected_files_into_one_directory_places_both() {
     core.handle_intent(Intent::Activate); // pushes the destination Layer
 
     move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
-    core.handle_intent(Intent::ShowActions); // picks destdir, invoking copy against both
+    core.handle_intent(Intent::Activate); // Enter picks destdir, invoking copy against both
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
     assert!(dir.path.join("destdir").join("a.txt").exists());

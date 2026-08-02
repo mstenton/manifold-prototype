@@ -309,11 +309,9 @@ impl Layer {
     /// any. `None` for every kind but a Scope layer pushed to resolve one
     /// — most Scope layers carry nothing here, the same as `container`.
     /// Read by `Core::render_scope` to filter this Layer's own items down
-    /// to candidates, by `Core::activate_in_scope` to decide whether
-    /// drilling into a container must carry the same resolution forward
-    /// onto the Layer it pushes, and by `Core::show_actions` to know
-    /// whether the cursor's card should pick rather than open an action
-    /// Layer.
+    /// to candidates, and by `Core::activate_in_scope` to know whether
+    /// Enter should pick the cursor's card as the argument (§1.1, §11.3)
+    /// rather than resolve a default action.
     pub fn pending_argument(&self) -> Option<&PendingArgument> {
         match &self.kind {
             LayerKind::Scope { pending, .. } => pending.as_ref(),
