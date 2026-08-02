@@ -35,7 +35,7 @@ This was a pure move: no crate was renamed, no dependency changed, no source edi
 
 A crate exists to enforce a boundary that must hold. A module exists to make code findable.
 
-Provider and Adapter implementations are separate crates — not modules inside `manifold-core` — because §5.2 (Provider and Adapter crates must not depend on each other) has to be a build failure, not a convention someone remembers. A registry, by contrast, is a module: nothing in the model requires that lookups and registration live in a separately-compiled unit, so making it a crate would buy no enforcement, only ceremony.
+Provider and Adapter implementations are separate crates — not modules inside `manifold-core` — so the `role_dependencies` integration test can read Cargo's metadata, derive their roles from their directories, and reject direct or transitive dependencies across §5.2. A registry, by contrast, is a module: nothing in the model requires that lookups and registration live in a separately-compiled unit, so making it a crate would buy no enforcement, only ceremony.
 
 Before adding a new crate, ask what it would prevent that a module wouldn't. If the answer is "nothing," it's a module.
 
