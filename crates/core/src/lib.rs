@@ -422,16 +422,15 @@ impl Core {
     /// Tab (§12): commits the pending completion slot in one press, if
     /// the top Layer's tail has one. Surfacing already happened as a
     /// side effect of typing — `render_scope`'s call to
-    /// `completion_state` on the render that follows every keystroke —
-    /// so this is the only thing left for Tab to do (§12.2: "Tab
-    /// completes. It never changes focus"). A no-op when nothing is
-    /// pending, including on every Layer kind but Scope, since only
-    /// `render_scope` ever populates this slot — the same honesty
-    /// `Entry::delete_backward` has on an empty tail. In cards mode this
-    /// commits whichever Apply Completion Control the Cursor currently
-    /// highlights, the same way `activate_control`'s
-    /// `CoreEffect::CommitCompletion` arm does for Enter — both read the
-    /// same slot, they just reach it by different keys.
+    /// `pending_completion_for` on the render that follows every
+    /// keystroke — so this is the only thing left for Tab to do (§12.2:
+    /// "Tab completes. It never changes focus"). This commits the same
+    /// item Enter would activate as the subject: the pending slot is a
+    /// read of the real Cursor's current item, never a second, private
+    /// candidate. A no-op when nothing is pending, including on every
+    /// Layer kind but Scope, since only `render_scope` ever populates
+    /// this slot — the same honesty `Entry::delete_backward` has on an
+    /// empty tail.
     fn complete(&mut self) -> IntentOutcome {
         self.interaction.layers.top_mut().tail_mut().commit_pending_completion();
         IntentOutcome::Continue
@@ -982,35 +981,23 @@ impl Core {
                 self.invoke_action(&pending.action, &pending.subject, None);
                 IntentOutcome::Continue
             }
-            // §12.2's Apply Completion Control, activated by Enter on the
-            // same footing every other Control is (§3.3, §4.2) rather
-            // than only by Tab: the effect is exactly what Tab already
-            // does (`Core::complete`), reached a second way for a card
-            // the Cursor is sitting on.
-            Performer::Core(CoreEffect::CommitCompletion) => {
-                self.interaction.layers.top_mut().tail_mut().commit_pending_completion();
-                IntentOutcome::Continue
-            }
             _ => IntentOutcome::Continue,
         }
     }
 
-    /// The Controls Core authors onto the current top Layer that owe
-    /// nothing to §12's completion (§3.3, §4.2, §9.1): a container-bound
-    /// Scope layer's Back Control, or a confirmation Layer's Cancel and
-    /// Confirm (§11.4) — its flow shape deliberately gets no Back
-    /// Control. Split out from `controls` so §12.1's subject-derived tier
-    /// can ask "which Controls are present in the current view" without
-    /// asking a question whose own answer depends on the answer (a
-    /// completion Control could otherwise be a candidate for completing
-    /// itself).
+    /// The Controls Core authors onto the current top Layer (§3.3, §4.2,
+    /// §9.1): a container-bound Scope layer's Back Control, or a
+    /// confirmation Layer's Cancel and Confirm (§11.4) — its flow shape
+    /// deliberately gets no Back Control. Completion authors nothing here
+    /// (§12.2): ghost text is a read of the Cursor's own item, not a
+    /// Control.
     ///
     /// Asked fresh here rather than stored on the Layer: Back's label and
     /// glyph depend on whoever owns the Layer it would return to, and
     /// that answer is only ever needed at the point a Control is
     /// authored (render, or an `Activate` that lands on one) — not
     /// precomputed for a Layer nothing has looked at yet.
-    fn base_controls(&self) -> Vec<Control> {
+    fn controls(&self) -> Vec<Control> {
         if matches!(self.interaction.layers.top().kind(), LayerKind::Confirmation { .. }) {
             return vec![
                 Control {
@@ -1058,29 +1045,12 @@ impl Core {
         }]
     }
 
-    /// `base_controls`, plus §12.2's Apply Completion Controls when this
-    /// Scope layer's tail currently resolves to cards mode
-    /// (`completion_state`) — the full Control list a render, or a Cursor
-    /// movement over Controls, actually needs. Kept separate from
-    /// `base_controls` only for the reason given on that method's own
-    /// doc comment; every other caller wants this one.
-    fn controls(&mut self) -> Vec<Control> {
-        let mut controls = self.base_controls();
-        if matches!(self.interaction.layers.top().kind(), LayerKind::Scope { .. }) {
-            let tail = self.interaction.layers.top().tail().buffer().to_string();
-            if let CompletionState::Cards(candidates) = self.completion_state(&tail) {
-                controls.extend(candidates);
-            }
-        }
-        controls
-    }
-
     /// The Cursor-movement keys for the Controls Core authors onto the
-    /// current top Layer (§4.2, §9.1, §12.2) — enough to move the Cursor
-    /// onto Back or an Apply Completion Control, without asking any
-    /// Provider or Adapter the label/glyph question `controls` exists to
-    /// answer, which pure movement never needs.
-    fn control_keys(&mut self) -> Vec<CardKey> {
+    /// current top Layer (§4.2, §9.1) — enough to move the Cursor onto
+    /// Back, Cancel or Confirm, without asking any Provider or Adapter
+    /// the label/glyph question `controls` exists to answer, which pure
+    /// movement never needs.
+    fn control_keys(&self) -> Vec<CardKey> {
         self.controls()
             .into_iter()
             .map(|control| CardKey::Control(control.id))
@@ -1348,53 +1318,10 @@ impl Core {
 
         // §2's Cursor invariant ("exactly one card, always") is enforced
         // here rather than left to whichever `Intent` first happens to
-        // move it — established first against `base_controls` alone,
-        // before §12.1's subject-derived tier is allowed to ask what the
-        // Subject is (`completion_state`, next): that tier reads the
-        // Cursor's own card (`item_subject_on_top`), and a query that
-        // just changed has already cleared it (`replace_items`, above),
-        // so establishing against the ordinary list first is what gives
-        // completion a settled Subject to ask about, on the very same
-        // render that cleared it — not a second place cursor movement is
-        // decided, only where the gap §2 forbids gets filled the moment
-        // it could otherwise appear, done in the order completion's own
-        // dependency on the Subject requires.
-        let base_controls = self.base_controls();
-        let base_leading: Vec<CardKey> =
-            base_controls.iter().map(|control| CardKey::Control(control.id.clone())).collect();
-        let base_ineligible: Vec<CardKey> = base_controls
-            .iter()
-            .filter(|control| !control.default_cursor_eligible)
-            .map(|control| CardKey::Control(control.id.clone()))
-            .collect();
-        let mut base_keys = base_leading;
-        base_keys.extend(self.interaction.layers.top().own_keys());
-        self.interaction.layers.top_mut().cursor_mut().establish(&base_keys, &base_ineligible);
-
-        // §12.1's precedence, decided fresh from this Layer's current
-        // tail and result set on every render, not only when the search
-        // above actually ran — cheap enough that "fresh every time" is
-        // simpler than tracking a second "did this change" condition
-        // alongside `needs_search`'s own. `completion_state` is the one
-        // place this is decided (§12.2: "Core decides which, on
-        // candidate count and confidence — never the Provider").
-        let completion_state = self.completion_state(&buffer);
-
-        // Core authors this Layer's own Controls fresh, ahead of
-        // converting its items (§3.3, §4.2, §9.1) — placed first in the
-        // presented list below, which is what makes Back (and, in cards
-        // mode, an Apply Completion Control) sit first (§10.6) without a
-        // Provider ever supplying a weight for it. Apply Completion
-        // Controls are `default_cursor_eligible: false` (`completion_control`'s
-        // own doc comment), the same declaration Back makes and for the
-        // same reason, so re-running `establish` below is a genuine no-op
-        // whenever `base_keys` already gave the Cursor somewhere to be —
-        // it only ever matters for a Layer with no items and no base
-        // Controls, where this is the first thing that gives it one.
-        let mut controls = base_controls;
-        if let CompletionState::Cards(candidates) = &completion_state {
-            controls.extend(candidates.clone());
-        }
+        // move it — established before completion is read (next), so
+        // ghost text always has a settled Cursor to read rather than the
+        // gap `replace_items` may just have left.
+        let controls = self.controls();
         let leading_keys: Vec<CardKey> =
             controls.iter().map(|control| CardKey::Control(control.id.clone())).collect();
         let ineligible_keys: Vec<CardKey> = controls
@@ -1406,28 +1333,11 @@ impl Core {
         all_keys.extend(self.interaction.layers.top().own_keys());
         self.interaction.layers.top_mut().cursor_mut().establish(&all_keys, &ineligible_keys);
 
-        // §12.2's surfacing: a Ghost candidate is unconditional; a Cards
-        // candidate feeds the pending slot only once the Cursor is
-        // actually sitting on one of the Apply Completion Controls just
-        // authored above — Tab commits "whatever the pending completion
-        // slot currently holds" (§12.2), and in cards mode that is
-        // whichever card the Cursor highlights, not a fixed choice made
-        // the moment several candidates first appeared.
-        let pending_completion = match &completion_state {
-            CompletionState::None => None,
-            CompletionState::Ghost(pending) => Some(pending.clone()),
-            CompletionState::Cards(candidates) => {
-                self.interaction.layers.top().cursor().current().cloned().and_then(|key| {
-                    candidates
-                        .iter()
-                        .find(|control| CardKey::Control(control.id.clone()) == key)
-                        .map(|control| PendingCompletion {
-                            candidate: control.label.clone(),
-                            range: 0..buffer.len(),
-                        })
-                })
-            }
-        };
+        // §12.2's ghost text: a read of the Cursor's own item, computed
+        // fresh from the settled Cursor above — not a search, not a rank,
+        // no candidate set held anywhere (`pending_completion_for`'s own
+        // doc comment).
+        let pending_completion = self.pending_completion_for(&buffer);
         self.interaction.layers.top_mut().tail_mut().set_pending_completion(pending_completion);
 
         // Cursor and Selection are computed here, by identity, and handed
@@ -1657,81 +1567,38 @@ impl Core {
         merged
     }
 
-    /// §12.1's precedence over §12.2's surfacing, for this Scope layer's
-    /// current `tail`: which tier of candidates wins, and what Core does
-    /// with the tier that does. Structural (scope prefixes, qualifiers)
-    /// is never computed — neither exists yet (§8's qualifiers have no
-    /// consumer) — so this starts at subject-derived.
+    /// §12.2's ghost text, for this Scope layer's current `tail`: reads
+    /// the real Cursor's current position in the real, already-rendered
+    /// list, and asks whether that item's primary is a genuine
+    /// continuation of what has been typed
+    /// (`completion_candidate_matches`). Nothing else. Completion holds
+    /// no candidate set of its own — there is no ranking, no precedence
+    /// between tiers, no ambiguity to resolve, because the Cursor is
+    /// already on exactly one card (§7.1's default-cursor-target rule
+    /// decides which, the same as for any other render). Moving the
+    /// Cursor is the entire mechanism for previewing a different match;
+    /// this function only ever reads where it currently is.
     ///
-    /// **Subject-derived**: actions bid on the current Subject, asked
-    /// exactly as bidding already is (`item_subject_on_top`,
-    /// `actions_for` — the same two calls `activate_in_scope` and
-    /// `show_actions` make, not a second bidding path), plus the labels
-    /// of the Controls Core would author onto this Layer right now
-    /// (`base_controls` — deliberately not `controls`, which may itself
-    /// include the very Apply Completion Controls this function is about
-    /// to decide whether to produce). **Content**: this Layer's own
-    /// current result set, already matched by whichever Provider
-    /// searched for `tail` — no second matching pass runs over it here,
-    /// which is what "completion and search agree on what counts as a
-    /// match" (§12.1) means in code: the candidate *pool* is exactly
-    /// `items()`, and `completion_candidate_matches` only ever narrows
-    /// it further, never re-decides membership a Provider already
-    /// decided.
-    ///
-    /// **The higher tier wins outright.** If subject-derived has any
-    /// qualifying candidate, content is never even computed — not
-    /// merged, not consulted as a tiebreaker. Ties *within* one tier are
-    /// broken by encounter order: actions before Controls (the order
-    /// `actions_for` and `base_controls` themselves already return them
-    /// in — first-bid-wins for actions, per `actions_for`'s own dedup),
-    /// items in the order the Layer holds them (Provider order, per
-    /// `search_all`'s own doc comment). This ordering is provisional —
-    /// `docs/notes/ranked-completion-candidates.md` records the case for
-    /// a considered rank rather than encounter order, as a distinct
-    /// future mode (candidate cycling), not something this task decides.
-    fn completion_state(&mut self, tail: &str) -> CompletionState {
+    /// Only an Item qualifies (§3.3): the Cursor may also be on a
+    /// Control (Back), which has nothing for Tab to complete `tail` to,
+    /// so that case reads as no candidate rather than offering the
+    /// Control's own label.
+    fn pending_completion_for(&self, tail: &str) -> Option<PendingCompletion> {
         if tail.is_empty() {
-            return CompletionState::None;
+            return None;
         }
 
-        let mut subject_derived = Vec::new();
-        if let Some((_, subject_items)) = self.item_subject_on_top() {
-            for action in self.actions_for(&subject_items) {
-                if completion_candidate_matches(&action.label, tail) {
-                    subject_derived.push(action.label);
-                }
-            }
-        }
-        for control in self.base_controls() {
-            if completion_candidate_matches(&control.label, tail) {
-                subject_derived.push(control.label);
-            }
-        }
-
-        let winning = if !subject_derived.is_empty() {
-            subject_derived
-        } else {
-            self.interaction
-                .layers
-                .top()
-                .items()
-                .iter()
-                .map(|item| item.presentation_hints.primary.clone())
-                .filter(|primary| completion_candidate_matches(primary, tail))
-                .collect()
+        let top = self.interaction.layers.top();
+        let CardKey::Item(id) = top.cursor().current()? else {
+            return None;
         };
+        let item = top.items().iter().find(|item| &item.identity == id)?;
+        let primary = &item.presentation_hints.primary;
 
-        match winning.as_slice() {
-            [] => CompletionState::None,
-            [only] => CompletionState::Ghost(PendingCompletion {
-                candidate: only.clone(),
-                range: 0..tail.len(),
-            }),
-            _ => CompletionState::Cards(
-                winning.iter().map(|text| completion_control(text)).collect(),
-            ),
-        }
+        completion_candidate_matches(primary, tail).then(|| PendingCompletion {
+            candidate: primary.clone(),
+            range: 0..tail.len(),
+        })
     }
 }
 
@@ -1773,27 +1640,6 @@ fn aggregate_outcome(outcomes: Vec<Result<Outcome, Unavailable>>) -> Result<Outc
     }
 }
 
-/// §12.2's surfacing decision, once §12.1's precedence has picked a
-/// single winning tier of candidates (`Core::completion_state`): exactly
-/// one candidate is unambiguous enough for ghost text; zero is nothing to
-/// show; two or more is a choice only the person typing can make.
-/// Structural (§12.1's first tier) never appears here — neither scope
-/// prefixes nor qualifiers exist yet (§8's qualifiers have no consumer),
-/// so it is not represented by a variant of its own; it simply never
-/// contributes a winning tier.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum CompletionState {
-    None,
-    Ghost(PendingCompletion),
-    /// §12.2: "Apply Completion Controls" — Core's own vocabulary
-    /// (§3.3), not an Item card, precisely because a subject-derived
-    /// candidate may be an action's or a Control's label, neither of
-    /// which is an Item (§3.3: an Action or a Control is never
-    /// represented as one). This is what lets a candidate from any tier
-    /// share one presentation.
-    Cards(Vec<Control>),
-}
-
 /// A candidate qualifies only if `text` is a genuine continuation of
 /// `tail` — strictly longer, and a case-insensitive prefix — even where
 /// a Provider's own search matches more loosely (the files Provider
@@ -1807,42 +1653,6 @@ enum CompletionState {
 /// ghost text least of all (§12.2's own "one clear continuation").
 fn completion_candidate_matches(text: &str, tail: &str) -> bool {
     text.len() > tail.len() && text.to_lowercase().starts_with(&tail.to_lowercase())
-}
-
-/// §12.2's completion glyph — plain and unthemed, on the same footing as
-/// `DEFAULT_BACK_GLYPH` (§10.3 is a Frontend's business, not Core's).
-const COMPLETION_GLYPH: &str = "~";
-
-/// Builds the Apply Completion Control §12.2 names for one candidate
-/// (§3.3, §4.2): Core's own behaviour, declared the same way Back is,
-/// with `CoreEffect::CommitCompletion` as its effect so activating it —
-/// by Enter, on the same footing as any other Control, or by Tab through
-/// the pending completion slot — commits `text` exactly the way ghost
-/// text already does.
-///
-/// `default_cursor_eligible: false`, for the same reason `base_controls`
-/// gives Back that declaration: an Apply Completion Control is always
-/// offered once cards mode is showing, but it is never what a person was
-/// looking for the moment several candidates first appear — a fresh
-/// Cursor lands on the real results beneath it, and reaches a candidate
-/// by moving onto it deliberately (§7.1, §10.6).
-///
-/// `id` is built from `text` itself: distinct candidate text is the only
-/// thing this function has to make a `ControlId` from, and every
-/// candidate a single tier ever produces is already distinct (an
-/// Adapter's own `Action::id` dedup for actions, one label per Control,
-/// unique names within one Provider's own listing for items) — so this
-/// does not collide in practice, though nothing here enforces it as a
-/// contract the way a registered name would.
-fn completion_control(text: &str) -> Control {
-    Control {
-        id: ControlId::from_str(&format!("complete:{text}")),
-        label: text.to_string(),
-        glyph: COMPLETION_GLYPH.to_string(),
-        performer: Performer::Core(CoreEffect::CommitCompletion),
-        emphasis: ControlEmphasis::Normal,
-        default_cursor_eligible: false,
-    }
 }
 
 /// Core's Item → CardSpec conversion (§10.2), built only from an Item's
