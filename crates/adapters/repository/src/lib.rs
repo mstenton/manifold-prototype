@@ -83,6 +83,9 @@ impl Adapter for RepositoryAdapter {
             // metadata — so this touches nothing Core owns (§4).
             performer: Performer::Integrator,
             premise: Some(premise),
+            // Reading state needs nothing beyond its subject (§11.3's
+            // "Nothing" row) — it invokes as soon as its premise holds.
+            argument: None,
         }]
     }
 
@@ -95,7 +98,7 @@ impl Adapter for RepositoryAdapter {
     /// the same reason), so there is exactly one request to produce or
     /// none, never several — or if that one item lacks the `path`
     /// attribute `actions` already required to bid.
-    fn invoke(&self, action_id: &ActionId, subject: &[Item]) -> Vec<InvocationRequest> {
+    fn invoke(&self, action_id: &ActionId, subject: &[Item], _argument: Option<&Item>) -> Vec<InvocationRequest> {
         if action_id != &ActionId::from_str(REPOSITORY_STATE_ACTION) {
             return Vec::new();
         }
@@ -195,7 +198,7 @@ mod tests {
     #[test]
     fn produces_a_request_naming_the_subjects_path() {
         let item = item_with_path("/home/marcus/notes.md");
-        let requests = RepositoryAdapter.invoke(&ActionId::from_str(REPOSITORY_STATE_ACTION), &[item]);
+        let requests = RepositoryAdapter.invoke(&ActionId::from_str(REPOSITORY_STATE_ACTION), &[item], None);
         assert_eq!(
             requests,
             vec![InvocationRequest::RepositoryState { path: PathBuf::from("/home/marcus/notes.md") }]
@@ -205,7 +208,7 @@ mod tests {
     #[test]
     fn produces_no_request_for_an_action_id_it_does_not_offer() {
         let item = item_with_path("/home/marcus/notes.md");
-        let requests = RepositoryAdapter.invoke(&ActionId::from_str("copy"), &[item]);
+        let requests = RepositoryAdapter.invoke(&ActionId::from_str("copy"), &[item], None);
         assert!(requests.is_empty());
     }
 

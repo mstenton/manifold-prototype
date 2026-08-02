@@ -1746,7 +1746,8 @@ impl manifold_integrator::Integrator for FlakyWorktreeIntegrator {
     fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
         match request {
             manifold_vocab::InvocationRequest::RepositoryState { .. } => Ok(Outcome::Succeeded),
-            manifold_vocab::InvocationRequest::DeleteFile { .. } => Err(Unavailable::NotApplicable),
+            manifold_vocab::InvocationRequest::DeleteFile { .. }
+            | manifold_vocab::InvocationRequest::CopyFile { .. } => Err(Unavailable::NotApplicable),
         }
     }
 
@@ -1812,7 +1813,8 @@ impl manifold_integrator::Integrator for CountingWorktreeIntegrator {
     fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
         match request {
             manifold_vocab::InvocationRequest::RepositoryState { .. } => Ok(Outcome::Succeeded),
-            manifold_vocab::InvocationRequest::DeleteFile { .. } => Err(Unavailable::NotApplicable),
+            manifold_vocab::InvocationRequest::DeleteFile { .. }
+            | manifold_vocab::InvocationRequest::CopyFile { .. } => Err(Unavailable::NotApplicable),
         }
     }
 
@@ -2139,10 +2141,16 @@ impl Adapter for SubjectRecordingAdapter {
             glyph: "r".to_string(),
             performer: Performer::Integrator,
             premise: None,
+            argument: None,
         }]
     }
 
-    fn invoke(&self, action_id: &ActionId, subject: &[Item]) -> Vec<manifold_vocab::InvocationRequest> {
+    fn invoke(
+        &self,
+        action_id: &ActionId,
+        subject: &[Item],
+        _argument: Option<&Item>,
+    ) -> Vec<manifold_vocab::InvocationRequest> {
         if action_id == &ActionId::from_str("record") {
             *self.seen.borrow_mut() = Some(subject.to_vec());
         }
@@ -2344,4 +2352,226 @@ fn core_holds_the_last_outcome_distinguishably_for_success_and_for_failure() {
         Some(&Err(Unavailable::NotApplicable)),
         "a failed invocation must be held as a typed reason, distinguishable from success"
     );
+}
+
+// --- §11.3: argument resolution — copy's destination ------------------
+
+/// Builds a Core wired for a real copy: the files Provider rooted at
+/// `dir`, both `FileAdapter` and `ContainerAdapter` (copy needs the
+/// second for drilling into a candidate directory — the same reason
+/// `core_for_real_delete` pulls it in), and `FilesystemIntegrator` to
+/// actually carry `CopyFile` out. Unlike `core_for_real_delete`, `dir`
+/// may hold anything: nothing here ever deletes from the root, so the
+/// root listing `FilesProvider` read once at construction never needs to
+/// go stale to stay correct.
+fn core_for_real_copy(dir: &std::path::Path) -> (Core, RecordingFrontend) {
+    let frontend = RecordingFrontend::new();
+    let provider = manifold_provider_files::FilesProvider::from_dir(dir)
+        .expect("the scratch directory must be readable");
+    let core = Core::new(
+        vec![Box::new(provider)],
+        vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
+        vec![Box::new(FilesystemIntegrator)],
+        Box::new(frontend.clone()),
+    )
+    .expect("the files Provider and both capabilities must construct without conflict");
+    (core, frontend)
+}
+
+/// Drives the Cursor onto whichever card the Frontend was last told to
+/// render has `label` — the Scope-layer counterpart to
+/// `move_cursor_to_bid_labelled`, used here because a destination
+/// candidate's own row (not a bid card) is what every copy test needs to
+/// land on, at whatever depth the destination Layer happens to be
+/// browsing.
+///
+/// Resets to the first card before searching forward: `std::fs::read_dir`
+/// gives no ordering guarantee, so a label earlier in this Layer's own
+/// list than wherever the Cursor already sits would otherwise be
+/// unreachable by `CursorDown` alone (`Cursor::move_down` stops at the
+/// last row rather than wrapping). Pressing `CursorUp` once per card
+/// already on screen always reaches the first row, since it stops there
+/// the same way; searching forward from a known start then finds any
+/// label present exactly once, regardless of the order the filesystem
+/// happened to hand back.
+fn move_cursor_to_item_labelled(core: &mut Core, frontend: &RecordingFrontend, label: &str) {
+    let card_count = frontend.transcript().last().map(|cards| cards.len()).unwrap_or(0);
+    for _ in 0..card_count {
+        core.handle_intent(Intent::CursorUp);
+    }
+
+    while cursor_card(frontend.transcript().last().unwrap())
+        .map(|card| card.spec.primary != label)
+        .unwrap_or(true)
+    {
+        core.handle_intent(Intent::CursorDown);
+    }
+}
+
+/// §11.3's argument-resolution task: activating an action whose
+/// `Action::argument` is `Some` must not invoke it — it pushes a Scope
+/// layer resolving the requirement instead (§11's pending state), and
+/// that Layer's own candidates are exactly the items carrying both facets
+/// copy requires. A plain file lacks `container` and must not appear; the
+/// scratch directory's own subdirectory has both and must.
+#[test]
+fn activating_copy_pushes_a_pending_layer_listing_only_items_with_both_required_facets() {
+    let dir = ScratchDir::new("copy-candidates");
+    std::fs::write(dir.path.join("a.txt"), b"a").unwrap();
+    std::fs::write(dir.path.join("plain.txt"), b"x").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+
+    let (mut core, frontend) = core_for_real_copy(&dir.path);
+    core.render(); // [a.txt, destdir, plain.txt] in some order
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    core.handle_intent(Intent::ShowActions); // opens the action Layer for a.txt
+    move_cursor_to_bid_labelled(&mut core, "Copy");
+    core.handle_intent(Intent::Activate); // Copy needs a destination — pushes a pending Layer
+
+    assert!(
+        core.top_layer().pending_argument().is_some(),
+        "activating an action with an argument requirement must push a Layer resolving it, not invoke"
+    );
+    let LayerKind::Scope { items, .. } = core.top_layer().kind() else {
+        panic!("expected a Scope layer resolving copy's destination");
+    };
+    let labels: Vec<&str> = items.iter().map(|item| item.presentation_hints.primary.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec!["destdir"],
+        "only the directory, which carries both path and container, may appear as a candidate destination"
+    );
+}
+
+/// Picking one of the listed candidates supplies the argument and
+/// invokes copy (§11.3): the file lands at the picked destination and
+/// the original is untouched — a copy, not a move.
+#[test]
+fn picking_a_destination_copies_the_subject_there_and_the_original_remains() {
+    let dir = ScratchDir::new("copy-pick");
+    std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+
+    let (mut core, frontend) = core_for_real_copy(&dir.path);
+    core.render();
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    core.handle_intent(Intent::ShowActions);
+    move_cursor_to_bid_labelled(&mut core, "Copy");
+    core.handle_intent(Intent::Activate); // pushes the destination Layer
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    core.handle_intent(Intent::ShowActions); // picks destdir, invoking copy
+
+    assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
+    assert!(dir.path.join("a.txt").exists(), "the original must remain");
+    assert_eq!(
+        std::fs::read(dir.path.join("destdir").join("a.txt")).unwrap(),
+        b"payload",
+        "the copy must land at the picked destination"
+    );
+}
+
+/// §11's pending state: popping the Layer that resolves an argument
+/// abandons the action rather than failing it — nothing is invoked, and
+/// nothing is reported through `last_outcome`.
+#[test]
+fn escaping_the_destination_layer_copies_nothing_and_reports_no_failure() {
+    let dir = ScratchDir::new("copy-escape");
+    std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+
+    let (mut core, frontend) = core_for_real_copy(&dir.path);
+    core.render();
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    core.handle_intent(Intent::ShowActions);
+    move_cursor_to_bid_labelled(&mut core, "Copy");
+    core.handle_intent(Intent::Activate); // pushes the destination Layer
+    assert!(core.top_layer().pending_argument().is_some());
+
+    core.handle_intent(Intent::Back); // Escape: abandons the pending action
+
+    assert_eq!(core.last_outcome(), None, "an abandoned action is never invoked, so nothing is reported");
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        "escaping the destination Layer must return to the action Layer copy was activated from"
+    );
+    assert!(!dir.path.join("destdir").join("a.txt").exists());
+    assert!(dir.path.join("a.txt").exists());
+}
+
+/// §5.13, exercised through browsing rather than asserted directly: the
+/// Subject fixed when copy was activated must survive drilling into a
+/// subdirectory before the destination is finally picked — the
+/// destination Layer's own cursor moves through several directories, but
+/// none of that browsing is the Subject.
+#[test]
+fn drilling_into_a_subdirectory_before_picking_still_copies_the_originally_selected_files() {
+    let dir = ScratchDir::new("copy-drill-then-pick");
+    std::fs::write(dir.path.join("a.txt"), b"a").unwrap();
+    std::fs::write(dir.path.join("b.txt"), b"b").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+    std::fs::create_dir(dir.path.join("destdir").join("nested")).unwrap();
+
+    let (mut core, frontend) = core_for_real_copy(&dir.path);
+    core.render();
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    core.handle_intent(Intent::ToggleSelection);
+    move_cursor_to_item_labelled(&mut core, &frontend, "b.txt");
+    core.handle_intent(Intent::ToggleSelection); // Subject is now {a.txt, b.txt}
+
+    core.handle_intent(Intent::ShowActions); // opens the action Layer for the two-item Subject
+    move_cursor_to_bid_labelled(&mut core, "Copy");
+    core.handle_intent(Intent::Activate); // pushes the destination Layer: [destdir]
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    core.handle_intent(Intent::Activate); // ordinary drill-in: EnterContainer, unchanged
+    assert!(
+        core.top_layer().pending_argument().is_some(),
+        "drilling in must carry the same pending resolution forward onto the Layer it pushes"
+    );
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "nested");
+    core.handle_intent(Intent::ShowActions); // picks "nested", invoking copy against the fixed subject
+
+    assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
+    assert!(dir.path.join("destdir").join("nested").join("a.txt").exists());
+    assert!(dir.path.join("destdir").join("nested").join("b.txt").exists());
+    assert!(dir.path.join("a.txt").exists(), "browsing the destination Layer must not touch the originals");
+    assert!(dir.path.join("b.txt").exists());
+}
+
+/// The multi-item-subject shape, exercised for copy the same way it
+/// already is for delete: two selected files copied into one directory
+/// both arrive, in one invocation.
+#[test]
+fn copying_two_selected_files_into_one_directory_places_both() {
+    let dir = ScratchDir::new("copy-two-into-one");
+    std::fs::write(dir.path.join("a.txt"), b"a").unwrap();
+    std::fs::write(dir.path.join("b.txt"), b"b").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+
+    let (mut core, frontend) = core_for_real_copy(&dir.path);
+    core.render();
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    core.handle_intent(Intent::ToggleSelection);
+    move_cursor_to_item_labelled(&mut core, &frontend, "b.txt");
+    core.handle_intent(Intent::ToggleSelection);
+
+    core.handle_intent(Intent::ShowActions);
+    move_cursor_to_bid_labelled(&mut core, "Copy");
+    core.handle_intent(Intent::Activate); // pushes the destination Layer
+
+    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    core.handle_intent(Intent::ShowActions); // picks destdir, invoking copy against both
+
+    assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
+    assert!(dir.path.join("destdir").join("a.txt").exists());
+    assert!(dir.path.join("destdir").join("b.txt").exists());
+    assert!(dir.path.join("a.txt").exists(), "the originals must remain");
+    assert!(dir.path.join("b.txt").exists());
 }

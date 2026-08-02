@@ -32,8 +32,18 @@ pub trait Adapter {
     /// Core reports unavailability (§11.5) rather than treating this as
     /// an error; an override tells the two apart by checking `action_id`,
     /// never by guessing from `subject`.
-    fn invoke(&self, action_id: &ActionId, subject: &[Item]) -> Vec<InvocationRequest> {
-        let _ = (action_id, subject);
+    ///
+    /// `argument` is whatever Core resolved for this action's declared
+    /// `Action::argument` (§11.3) — `Some` once Core has filled in a
+    /// requirement, `None` for an action that declares no requirement at
+    /// all. Never a Provider name, never a path Core constructed itself:
+    /// an Item, the same as any other Core hands across, resolved by
+    /// browsing (§11.3's argument-resolution task) rather than typed or
+    /// invented. An Adapter whose actions never declare `argument`
+    /// ignores this parameter, which is why it is not itself part of
+    /// `subject` — most Adapters have nothing to do with it.
+    fn invoke(&self, action_id: &ActionId, subject: &[Item], argument: Option<&Item>) -> Vec<InvocationRequest> {
+        let _ = (action_id, subject, argument);
         Vec::new()
     }
 

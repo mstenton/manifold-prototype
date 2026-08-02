@@ -318,6 +318,16 @@ pub enum InvocationRequest {
     /// and the filesystem Integrator that carries this out reports
     /// `Unavailable::NotApplicable` rather than recursing into one.
     DeleteFile { path: PathBuf },
+    /// Copy the file at `from` to `to` (§11.3's argument-resolution task).
+    /// `to` already names the final path — the destination file's own
+    /// name included, not just the directory it lands in — because
+    /// `FileAdapter` is the one role that knows how many requests a copy
+    /// of several files becomes (`Adapter::invoke`'s own doc comment) and
+    /// therefore the one role that decides each request's own target
+    /// name; the filesystem Integrator that carries this out just copies
+    /// bytes from one exact path to another. Files only, the same
+    /// restriction `DeleteFile` already carries and for the same reason.
+    CopyFile { from: PathBuf, to: PathBuf },
 }
 
 impl InvocationRequest {
@@ -330,6 +340,7 @@ impl InvocationRequest {
         match self {
             InvocationRequest::RepositoryState { .. } => InvocationRequestKind::RepositoryState,
             InvocationRequest::DeleteFile { .. } => InvocationRequestKind::DeleteFile,
+            InvocationRequest::CopyFile { .. } => InvocationRequestKind::CopyFile,
         }
     }
 }
@@ -342,6 +353,7 @@ impl InvocationRequest {
 pub enum InvocationRequestKind {
     RepositoryState,
     DeleteFile,
+    CopyFile,
 }
 
 /// Where an Action's effect lands (§4, §11): on Core's own state — the
@@ -393,19 +405,44 @@ pub enum CoreEffect {
     PopLayer,
 }
 
+/// What an action needs before it may be invoked, beyond its subject
+/// (§11.3's table). The Adapter names the *kind* of thing it needs, never
+/// the source — Core resolves that (§11.3: "An action declares what it
+/// needs; Core resolves it. The Adapter never names the source").
+///
+/// One variant, for the same reason `InvocationRequest` and
+/// `PremiseRequest` each started with one: this slice builds exactly
+/// §11.3's selection-of-some-type row, a destination for copy. The
+/// table's other two non-trivial rows — confirmation, typed text — grow
+/// this enum by one variant each when something is actually built
+/// against them, not in anticipation of it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArgumentRequirement {
+    /// An item carrying every one of `facets` (§11.3, §4.4). Matching is
+    /// set containment — the same rule capability bidding already uses
+    /// over a Subject — reused rather than a second matching path built
+    /// for this. **Not a fourth kind of selectable thing**: §11.3 is
+    /// explicit that the candidates behind this row are Items, supplied
+    /// by whichever Provider serves that type, so this carries facets to
+    /// filter by, never a Provider name or an item list.
+    Selection { facets: BTreeSet<Facet> },
+}
+
 /// Something that can be done to a subject (§3, §11). Declares semantics
 /// only, never appearance — glyph here is a semantic marker in the same
 /// sense as an Item's, not a formatting decision.
 ///
-/// Five fields. §3 also names kind, intent, exposure, argument
-/// requirement and disposition, but each belongs to machinery that does
-/// not exist yet (argument resolution, exposure); a field nothing reads
-/// would be a guess about that machinery rather than a decision about it.
-/// `performer` and `premise` are the exceptions: Core already has to
-/// resolve a default action (§4.3) and decide whether it can carry that
-/// action out, and `performer` is what it reads to do so; `premise` is
-/// what the two checkpoints (§6.1) read to decide whether it may be
-/// offered or invoked at all.
+/// Six fields. §3 also names kind, intent, exposure and disposition, but
+/// each belongs to machinery that does not exist yet (exposure); a field
+/// nothing reads would be a guess about that machinery rather than a
+/// decision about it. `performer`, `premise` and `argument` are the
+/// exceptions: Core already has to resolve a default action (§4.3) and
+/// decide whether it can carry that action out, and `performer` is what
+/// it reads to do so; `premise` is what the two checkpoints (§6.1) read
+/// to decide whether it may be offered or invoked at all; `argument` is
+/// what §11.3's argument resolution reads to decide whether an activated
+/// action may invoke immediately or must first resolve something it does
+/// not yet have (§11's pending state).
 ///
 /// `id` is what actions deduplicate by (§4.3: "two capabilities may both
 /// offer copy; one card appears") — it must be stable across independent
@@ -426,6 +463,13 @@ pub struct Action {
     /// this checkpoint's own logic, never by a premise that always
     /// answers true.
     pub premise: Option<PremiseRequest>,
+    /// What this action needs before it may be invoked, beyond its
+    /// subject (§11.3). `None` means §11.3's "Nothing" row: activating
+    /// this action invokes it directly. `Some` means Core must resolve
+    /// the named requirement first — this slice only ever produces
+    /// `Some(ArgumentRequirement::Selection { .. })`, and only Core acts
+    /// on it (§11.3: "the Adapter never names the source").
+    pub argument: Option<ArgumentRequirement>,
 }
 
 /// Core or session behaviour presented as a selectable card: Back,

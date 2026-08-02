@@ -54,7 +54,9 @@ impl Integrator for GitIntegrator {
             // (`manifold-integrator`'s own doc comment) — this
             // Integrator declares only `RepositoryState`, so no other
             // variant ever reaches here.
-            InvocationRequest::DeleteFile { .. } => Err(Unavailable::NotApplicable),
+            InvocationRequest::DeleteFile { .. } | InvocationRequest::CopyFile { .. } => {
+                Err(Unavailable::NotApplicable)
+            }
         }
     }
 

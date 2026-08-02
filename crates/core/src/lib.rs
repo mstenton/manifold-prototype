@@ -9,9 +9,9 @@ use manifold_frontend::{EntryView, Frontend, PresentedCard};
 use manifold_integrator::Integrator;
 use manifold_provider::Provider;
 use manifold_vocab::{
-    Action, ActionId, CardKey, CardSpec, CommittedToken, Control, ControlId, CoreEffect, ItemId,
-    Item, Outcome, Performer, PremiseRequest, PresentationHints, Registry, RegistryError,
-    Unavailable,
+    Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, Control, ControlId,
+    CoreEffect, ItemId, Item, Outcome, Performer, PremiseRequest, PresentationHints, Registry,
+    RegistryError, Unavailable,
 };
 
 mod bindings;
@@ -19,7 +19,7 @@ mod interaction;
 mod layer;
 pub use bindings::{Bindings, Key, KeyCode, Modifiers, NamedKey};
 pub use interaction::{Cursor, Entry, Intent, Interaction, Selection, subject};
-pub use layer::{Layer, LayerKind, LayerStack, PopOutcome};
+pub use layer::{Layer, LayerKind, LayerStack, PendingArgument, PopOutcome};
 
 pub struct Core {
     providers: Vec<Box<dyn Provider>>,
@@ -271,10 +271,19 @@ impl Core {
                     // (§1.2, and the Provider trait's own doc comment on
                     // `commit`).
                     let committed_token = self.commit_token_for(container);
-                    self.interaction.layers.push_scope(container.clone(), committed_token);
+                    // §11.3: drilling in while a destination resolution
+                    // is already in progress on this Layer must keep
+                    // resolving the same one on the Layer just pushed —
+                    // read off the Layer being left, never reconstructed,
+                    // so the fixed subject and the facet filter both
+                    // survive the drill (`Layer::pending_argument`'s own
+                    // doc comment). `None` here for ordinary browsing,
+                    // which is most of it.
+                    let pending = self.interaction.layers.top().pending_argument().cloned();
+                    self.interaction.layers.push_scope(container.clone(), committed_token, pending);
                 }
                 _ => {
-                    self.invoke_action(&action, &subject_items);
+                    self.dispatch_action(&action, &subject_items);
                 }
             }
             return IntentOutcome::Continue;
@@ -302,12 +311,76 @@ impl Core {
             return IntentOutcome::Continue;
         }
 
+        // §11.3's argument-resolution task: on a Layer pushed to resolve
+        // a pending action's requirement, this key picks the cursor's
+        // card as the argument instead of showing actions on it — a
+        // destination candidate has nothing of its own to show actions
+        // for in this context, so the key is free to mean something else
+        // here, the same way `Activate` already means something
+        // different depending on which `LayerKind` it lands on. Ordinary
+        // drill-in (`Activate` on a directory) is completely unchanged —
+        // this is the one additional gesture "picking" needs, reusing an
+        // Intent that already exists rather than inventing one.
+        if let Some(pending) = self.interaction.layers.top().pending_argument().cloned() {
+            return self.pick_argument(&pending);
+        }
+
         let Some((subject_ids, subject_items)) = self.item_subject_on_top() else {
             return IntentOutcome::Continue;
         };
 
         self.push_action_layer_for(subject_ids, &subject_items);
         IntentOutcome::Continue
+    }
+
+    /// Picks the cursor's item as `pending`'s argument (§11.3) and
+    /// invokes the action it belongs to, against `pending`'s own fixed
+    /// subject — never the Subject of whichever Layer happens to be on
+    /// top, which is the destination candidates, not what is being
+    /// copied (§5.13). A no-op if the cursor is not on an Item (a Back
+    /// Control, say) or names something not in this Layer's own result
+    /// set — neither should happen given `own_keys`/`items` agree, but
+    /// this does not assume it. Every candidate already carries
+    /// `pending.required` by construction (`Core::render_scope`'s
+    /// filtering step), so there is nothing left to re-check here.
+    fn pick_argument(&mut self, pending: &PendingArgument) -> IntentOutcome {
+        let Some(CardKey::Item(item_id)) = self.interaction.layers.top().cursor().current().cloned()
+        else {
+            return IntentOutcome::Continue;
+        };
+        let Some(argument) = self
+            .interaction
+            .layers
+            .top()
+            .items()
+            .iter()
+            .find(|item| item.identity == item_id)
+            .cloned()
+        else {
+            return IntentOutcome::Continue;
+        };
+
+        self.invoke_action(&pending.action, &pending.subject, Some(&argument));
+        IntentOutcome::Continue
+    }
+
+    /// Activates `action` against `subject` (§11.3): invokes directly if
+    /// it needs nothing beyond its subject, or pushes a Layer to resolve
+    /// what it needs first — the one place either `activate_in_scope`'s
+    /// non-`EnterContainer` fallthrough or `activate_bid_action` decides
+    /// which, so an action with an argument requirement is handled
+    /// identically regardless of which Layer it was activated from.
+    fn dispatch_action(&mut self, action: &Action, subject: &[Item]) {
+        match &action.argument {
+            None => self.invoke_action(action, subject, None),
+            Some(ArgumentRequirement::Selection { facets }) => {
+                self.interaction.layers.push_scope_for_pending(PendingArgument {
+                    action: action.clone(),
+                    subject: subject.to_vec(),
+                    required: facets.clone(),
+                });
+            }
+        }
     }
 
     /// Reads the Subject off the top Layer (§2, §4.4): its `ItemId`s and
@@ -393,7 +466,7 @@ impl Core {
             })
             .unwrap_or_default();
 
-        self.invoke_action(&action, &subject_items);
+        self.dispatch_action(&action, &subject_items);
         IntentOutcome::Continue
     }
 
@@ -431,7 +504,7 @@ impl Core {
     /// `aggregate_outcome`), so treating the whole fixed Subject as gone
     /// is correct here, not a guess. Core never learns *why* the subject
     /// is gone, only that it is.
-    fn invoke_action(&mut self, action: &Action, subject: &[Item]) {
+    fn invoke_action(&mut self, action: &Action, subject: &[Item], argument: Option<&Item>) {
         let outcomes = match action.performer {
             // No second `Performer::Core` effect exists yet (§9.1's
             // `CoreEffect` is a closed set of one variant, carried out
@@ -441,7 +514,7 @@ impl Core {
             // one it controls.
             Performer::Core(_) => vec![Err(Unavailable::NotApplicable)],
             Performer::Integrator => match self.premise_holds(action) {
-                true => self.invoke_via_integrator(&action.id, subject),
+                true => self.invoke_via_integrator(&action.id, subject, argument),
                 false => vec![Err(Unavailable::NotApplicable)],
             },
         };
@@ -510,9 +583,14 @@ impl Core {
     /// at all is reported as one such outcome, not zero — `invoke_action`
     /// always has at least one outcome to fold, whether or not any
     /// request was ever produced.
-    fn invoke_via_integrator(&self, action_id: &ActionId, subject: &[Item]) -> Vec<Result<Outcome, Unavailable>> {
+    fn invoke_via_integrator(
+        &self,
+        action_id: &ActionId,
+        subject: &[Item],
+        argument: Option<&Item>,
+    ) -> Vec<Result<Outcome, Unavailable>> {
         let requests = self.adapters.iter().find_map(|adapter| {
-            let requests = adapter.invoke(action_id, subject);
+            let requests = adapter.invoke(action_id, subject, argument);
             (!requests.is_empty()).then_some(requests)
         });
 
@@ -897,6 +975,25 @@ impl Core {
         let providers_searched = Instant::now();
 
         if let Some(items) = searched_items {
+            // §11.3: a Layer resolving a pending argument shows only
+            // candidates carrying every required facet — filtered here,
+            // after the ordinary search or container query above and
+            // before anything is stored, so this Layer's own `items()`
+            // never holds a card that could not be picked. Matching is
+            // set containment over `Item::facets` (§3.2, §4.4), the same
+            // rule capability bidding already uses, not a Provider name
+            // or a kind: "not kind" is this task's own boundary — the
+            // same directory can be `Directory` to one Provider and
+            // something else to another, and a filter keyed on kind
+            // would make one of those invisible as a destination despite
+            // both carrying the facets that actually matter.
+            let items = match self.interaction.layers.top().pending_argument() {
+                Some(pending) => items
+                    .into_iter()
+                    .filter(|item| pending.required.is_subset(&item.facets))
+                    .collect(),
+                None => items,
+            };
             self.interaction.layers.top_mut().refresh_items(&buffer, items);
         }
 

@@ -25,9 +25,34 @@
 
 use std::collections::BTreeSet;
 
-use manifold_vocab::{Action, CardKey, CommittedToken, Item, ItemId};
+use manifold_vocab::{Action, CardKey, CommittedToken, Facet, Item, ItemId};
 
 use crate::interaction::{Cursor, Entry, Selection, subject};
+
+/// A destination-argument resolution in progress (§11.3): the action a
+/// Scope layer exists to supply an argument for, its subject, and the
+/// facets a candidate must carry to be shown here at all. Fixed at the
+/// moment Core decides an action's argument requirement cannot be met
+/// immediately (§4.4, §5.13's "fixed at push time" rule, applied here to
+/// argument resolution rather than to an action Layer's subject) — never
+/// recomputed from wherever the Layer beneath has since moved on to,
+/// which is exactly what keeps §5.13 true while the user browses around
+/// looking for a destination.
+///
+/// `subject` is the full `Item`s, not `ItemId`s the way `LayerKind::Action`
+/// stores its own fixed subject: an action Layer's items are always one
+/// level beneath it, so `Core::activate_bid_action` can re-resolve them
+/// from that fixed neighbour; a pending resolution may end up arbitrarily
+/// many Layers deep once the user has drilled into several directories
+/// looking for the right one, with nothing at a fixed relative depth to
+/// re-resolve against. Storing the `Item`s directly is what makes "the
+/// subject stays fixed" (§5.13) true regardless of how far this browses.
+#[derive(Debug, Clone)]
+pub struct PendingArgument {
+    pub action: Action,
+    pub subject: Vec<Item>,
+    pub required: BTreeSet<Facet>,
+}
 
 /// What a Layer is showing (§9.1), and what its own Cursor and Selection
 /// move over. Scope and Confirmation and Inspection carry nothing extra
@@ -73,6 +98,16 @@ pub enum LayerKind {
         /// again on every keystroke is exactly the precomputation §1.2
         /// and the Provider trait's own doc comment rule out.
         committed_token: Option<CommittedToken>,
+        /// An argument resolution in progress on this Layer (§11.3),
+        /// pushed in place of invoking an action directly because it
+        /// declared a requirement Core could not yet fill in. `None` for
+        /// every ordinary Scope layer — most never resolve anything.
+        /// Carried forward unchanged onto a Layer pushed by drilling in
+        /// from this one (`LayerStack::push_scope`'s own doc comment),
+        /// so browsing several directories deep before picking a
+        /// destination keeps filtering and keeps the same fixed subject
+        /// throughout.
+        pending: Option<PendingArgument>,
         tail: Entry,
     },
     /// `subject` is fixed at push time from the Layer beneath (§4.4: "An
@@ -116,6 +151,7 @@ impl Layer {
                 selection: Selection::new(),
                 container: None,
                 committed_token: None,
+                pending: None,
                 tail: Entry::new(),
             },
         }
@@ -128,7 +164,11 @@ impl Layer {
     /// Provider answered when Core asked, at the moment of this push
     /// (§12.3, §12.4) — already resolved by the caller, not asked again
     /// here, since asking is a question this type has no way to route.
-    fn scope_bound_to(container: Item, committed_token: Option<CommittedToken>) -> Self {
+    /// `pending` carries forward an argument resolution in progress
+    /// (§11.3) — `Some` when this push is itself a drill-in that happened
+    /// while browsing for a destination, `None` for ordinary navigation
+    /// (`LayerStack::push_scope`'s own doc comment).
+    fn scope_bound_to(container: Item, committed_token: Option<CommittedToken>, pending: Option<PendingArgument>) -> Self {
         Self {
             kind: LayerKind::Scope {
                 items: Vec::new(),
@@ -137,6 +177,30 @@ impl Layer {
                 selection: Selection::new(),
                 container: Some(container),
                 committed_token,
+                pending,
+                tail: Entry::new(),
+            },
+        }
+    }
+
+    /// A scope Layer pushed to resolve `pending`'s own requirement
+    /// (§11.3): unbound, exactly like the root — its candidates come from
+    /// every Provider (`Core::render_scope`'s existing `search_all`),
+    /// filtered down to items carrying `pending.required` before this
+    /// Layer ever stores them (`Core::render_scope`'s new filtering
+    /// step). Drilling from here binds it to a container the same way
+    /// any Scope layer does (`scope_bound_to`), carrying `pending`
+    /// forward unchanged.
+    fn scope_pending(pending: PendingArgument) -> Self {
+        Self {
+            kind: LayerKind::Scope {
+                items: Vec::new(),
+                searched_for: None,
+                cursor: Cursor::new(),
+                selection: Selection::new(),
+                container: None,
+                committed_token: None,
+                pending: Some(pending),
                 tail: Entry::new(),
             },
         }
@@ -241,6 +305,22 @@ impl Layer {
         }
     }
 
+    /// The argument resolution this Layer exists to carry (§11.3), if
+    /// any. `None` for every kind but a Scope layer pushed to resolve one
+    /// — most Scope layers carry nothing here, the same as `container`.
+    /// Read by `Core::render_scope` to filter this Layer's own items down
+    /// to candidates, by `Core::activate_in_scope` to decide whether
+    /// drilling into a container must carry the same resolution forward
+    /// onto the Layer it pushes, and by `Core::show_actions` to know
+    /// whether the cursor's card should pick rather than open an action
+    /// Layer.
+    pub fn pending_argument(&self) -> Option<&PendingArgument> {
+        match &self.kind {
+            LayerKind::Scope { pending, .. } => pending.as_ref(),
+            _ => None,
+        }
+    }
+
     /// This Layer's own editable tail (§2, §12.3) — every kind carries
     /// one, for the same reason `cursor` and `selection` always answer:
     /// the tail is Selection-View-adjacent state that belongs to whichever
@@ -280,6 +360,7 @@ impl Layer {
             selection,
             container: _,
             committed_token: _,
+            pending: _,
             tail: _,
         } = &mut self.kind
         else {
@@ -463,8 +544,26 @@ impl LayerStack {
     /// method only stores it, alongside a fresh, empty tail (§12.3's
     /// "entering a container leaves the parent's tail behind and starts
     /// the child with an empty one").
-    pub fn push_scope(&mut self, container: Item, committed_token: Option<CommittedToken>) {
-        self.stack.push(Layer::scope_bound_to(container, committed_token));
+    ///
+    /// `pending` is the argument resolution in progress on the Layer
+    /// being drilled from, if any (§11.3) — the caller reads it off that
+    /// Layer via `Layer::pending_argument` and passes it straight
+    /// through, so a person browsing several directories deep while
+    /// picking a destination keeps the same fixed subject and the same
+    /// facet filter at every depth. `None` for ordinary navigation, which
+    /// is most of it.
+    pub fn push_scope(&mut self, container: Item, committed_token: Option<CommittedToken>, pending: Option<PendingArgument>) {
+        self.stack.push(Layer::scope_bound_to(container, committed_token, pending));
+    }
+
+    /// Pushes a scope Layer to resolve `pending`'s own requirement
+    /// (§11.3) — Core's response to activating an action whose
+    /// `Action::argument` is `Some`: instead of invoking, a Layer opens
+    /// constrained to candidates carrying `pending.required`, with
+    /// `pending.action` and `pending.subject` fixed for whenever a
+    /// candidate is picked (`Core::show_actions`'s pending arm).
+    pub fn push_scope_for_pending(&mut self, pending: PendingArgument) {
+        self.stack.push(Layer::scope_pending(pending));
     }
 
     /// Escape pops; popping the root exits (§9.1) — uniform, no special
@@ -697,6 +796,7 @@ mod tests {
             glyph: ">".to_string(),
             performer: manifold_vocab::Performer::Integrator,
             premise: None,
+            argument: None,
         }];
         stack.push_action(vec![results[0].clone()], actions.clone());
 
@@ -719,6 +819,7 @@ mod tests {
             glyph: ">".to_string(),
             performer: manifold_vocab::Performer::Integrator,
             premise: None,
+            argument: None,
         }]);
         stack.move_down(); // action cursor -> CardKey::Action(ActionId::from_str("a"))
 
@@ -762,6 +863,7 @@ mod tests {
             glyph: ">".to_string(),
             performer: manifold_vocab::Performer::Integrator,
             premise: None,
+            argument: None,
         }]);
         stack.move_down(); // action cursor -> CardKey::Action(ActionId::from_str("a"))
 

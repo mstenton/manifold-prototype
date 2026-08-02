@@ -4,11 +4,32 @@
 //! Named after the shape it matches, never after a program (§4.1) — no
 //! file manager or command is named anywhere in this crate.
 
-use manifold_adapter::Adapter;
-use manifold_vocab::{Action, ActionId, CoreEffect, Facet, FacetContract, Item, Performer, Registrations};
+use std::collections::BTreeSet;
 
+use manifold_adapter::Adapter;
+use manifold_vocab::{
+    Action, ActionId, ArgumentRequirement, CoreEffect, Facet, FacetContract, Item, Performer, Registrations,
+};
+
+const PATH_FACET: &str = "path";
 const CONTAINER_FACET: &str = "container";
 const DIRECTORY_KIND: &str = "Directory";
+
+/// Copy's argument requirement, identical to `manifold-adapter-file`'s own
+/// (see its doc comment): a destination carries both `path` and
+/// `container`. Restated here rather than shared, because the two crates
+/// do not depend on each other (§5.2) — this Adapter and the file
+/// capability merely happen to declare the same `"copy"` id, and
+/// `Core::actions_for`'s dedup keeps whichever `Action` value it saw
+/// first, so both declarations must agree rather than one winning by
+/// registration order.
+fn copy_destination_requirement() -> ArgumentRequirement {
+    ArgumentRequirement::Selection {
+        facets: [Facet(PATH_FACET.to_string()), Facet(CONTAINER_FACET.to_string())]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+    }
+}
 
 /// What a `container` affords (§4.3). Two placeholder actions — open,
 /// and copy (deliberately the same id `manifold-adapter-file` offers, so
@@ -38,6 +59,10 @@ impl Adapter for ContainerAdapter {
                     glyph: "o".to_string(),
                     performer: Performer::Core(CoreEffect::EnterContainer),
                     premise: None,
+                    // Entering a container is Core's own state change
+                    // (§11.1) — nothing outside the process, so nothing
+                    // to resolve first (§11.3's "Nothing" row).
+                    argument: None,
                 },
                 // Same id, label and glyph as manifold-adapter-file's
                 // copy: the two capabilities did not coordinate to make
@@ -45,13 +70,14 @@ impl Adapter for ContainerAdapter {
                 // thing, which is exactly what §4.3's "one card appears"
                 // depends on. Same performer for the same reason — it
                 // reaches outside the process, same as the file capability's
-                // copy.
+                // copy. Same `argument` too, for the same reason.
                 Action {
                     id: ActionId::from_str("copy"),
                     label: "Copy".to_string(),
                     glyph: "c".to_string(),
                     performer: Performer::Integrator,
                     premise: None,
+                    argument: Some(copy_destination_requirement()),
                 },
             ]
         } else {

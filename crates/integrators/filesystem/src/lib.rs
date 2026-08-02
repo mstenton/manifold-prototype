@@ -23,16 +23,17 @@ pub struct FilesystemIntegrator;
 
 impl Integrator for FilesystemIntegrator {
     fn serves(&self) -> Vec<InvocationRequestKind> {
-        vec![InvocationRequestKind::DeleteFile]
+        vec![InvocationRequestKind::DeleteFile, InvocationRequestKind::CopyFile]
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
         match request {
             InvocationRequest::DeleteFile { path } => delete_file(path),
+            InvocationRequest::CopyFile { from, to } => copy_file(from, to),
             // Core matches `serves()` before ever calling `invoke`
             // (`manifold-integrator`'s own doc comment) — this
-            // Integrator declares only `DeleteFile`, so no other variant
-            // ever reaches here.
+            // Integrator declares only `DeleteFile` and `CopyFile`, so
+            // no other variant ever reaches here.
             _ => Err(Unavailable::NotApplicable),
         }
     }
@@ -88,6 +89,45 @@ fn delete_file(path: &Path) -> Result<Outcome, Unavailable> {
 
     match std::fs::remove_file(path) {
         Ok(()) => Ok(Outcome::SubjectGone),
+        Err(err) if err.kind() == ErrorKind::NotFound => Err(Unavailable::NotApplicable),
+        Err(_) => Err(Unavailable::Failed),
+    }
+}
+
+/// Copies the file at `from` to `to` (§11.3's argument-resolution task).
+/// Files only, the same restriction `delete_file` already carries and for
+/// the same reason: a directory copy is recursive, a different operation
+/// with different failure modes, so it is reported not applicable rather
+/// than attempted.
+///
+/// Checked with `symlink_metadata`, the same reason `delete_file` is: a
+/// symlink is copied as the file-like path entry it is, never followed
+/// and misread as whatever it points at.
+///
+/// §11.5's closed set: `NotFound` is the premise no longer holding — the
+/// source vanished between offer and invocation — reported as
+/// `Unavailable::NotApplicable`, the same reason `delete_file` gives for
+/// its own version of that race. Anything else `std::fs::copy` reports
+/// (permission denied, a destination directory that has itself vanished,
+/// a full disk) is a genuine failure, reported as `Unavailable::Failed`.
+///
+/// On success, reports `Outcome::Succeeded`, not `Outcome::SubjectGone`:
+/// unlike a delete, the whole point of a copy is that `from` still names
+/// something afterwards, so nothing about the subject that was copied
+/// has vanished (§5.13) — Core's Layer stack is left exactly as it was.
+fn copy_file(from: &Path, to: &Path) -> Result<Outcome, Unavailable> {
+    let metadata = match std::fs::symlink_metadata(from) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Err(Unavailable::NotApplicable),
+        Err(_) => return Err(Unavailable::Failed),
+    };
+
+    if metadata.is_dir() {
+        return Err(Unavailable::NotApplicable);
+    }
+
+    match std::fs::copy(from, to) {
+        Ok(_) => Ok(Outcome::Succeeded),
         Err(err) if err.kind() == ErrorKind::NotFound => Err(Unavailable::NotApplicable),
         Err(_) => Err(Unavailable::Failed),
     }
@@ -169,9 +209,72 @@ mod tests {
     }
 
     #[test]
-    fn the_integrator_declares_it_serves_delete_file() {
+    fn the_integrator_declares_it_serves_delete_file_and_copy_file() {
         let served = FilesystemIntegrator.serves();
-        assert_eq!(served, vec![InvocationRequestKind::DeleteFile]);
+        assert_eq!(served, vec![InvocationRequestKind::DeleteFile, InvocationRequestKind::CopyFile]);
+    }
+
+    #[test]
+    fn copying_a_file_leaves_the_original_and_creates_the_destination() {
+        let dir = temp_dir("copy-ok");
+        let from = dir.join("source.txt");
+        let to = dir.join("destination.txt");
+        fs::write(&from, b"payload").unwrap();
+
+        let result = copy_file(&from, &to);
+
+        assert_eq!(result, Ok(Outcome::Succeeded));
+        assert!(from.exists(), "the original must remain after a copy");
+        assert_eq!(fs::read(&to).unwrap(), b"payload");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copying_a_file_that_is_already_gone_reports_a_reason_rather_than_succeeding() {
+        let dir = temp_dir("copy-missing");
+        let from = dir.join("never-existed.txt");
+        let to = dir.join("destination.txt");
+
+        let result = copy_file(&from, &to);
+
+        assert_eq!(result, Err(Unavailable::NotApplicable));
+        assert!(!to.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copying_a_directory_reports_not_applicable_and_leaves_it_in_place() {
+        let dir = temp_dir("copy-directory");
+        let subdir = dir.join("a-directory");
+        fs::create_dir(&subdir).unwrap();
+        let to = dir.join("destination");
+
+        let result = copy_file(&subdir, &to);
+
+        assert_eq!(result, Err(Unavailable::NotApplicable));
+        assert!(subdir.exists());
+        assert!(!to.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invoking_through_the_integrator_trait_copies_the_file() {
+        let dir = temp_dir("copy-via-trait");
+        let from = dir.join("source.txt");
+        let to = dir.join("destination.txt");
+        fs::write(&from, b"payload").unwrap();
+
+        let result =
+            FilesystemIntegrator.invoke(&InvocationRequest::CopyFile { from: from.clone(), to: to.clone() });
+
+        assert_eq!(result, Ok(Outcome::Succeeded));
+        assert!(from.exists());
+        assert_eq!(fs::read(&to).unwrap(), b"payload");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -6,16 +6,35 @@
 //! action is Core's job, resolved through provenance and config, not an
 //! Adapter's (§4.2).
 
+use std::collections::BTreeSet;
+
 use manifold_adapter::Adapter;
 use manifold_vocab::{
-    Action, ActionId, Attribute, AttributeName, AttributeShape, Facet, FacetContract, InvocationRequest,
-    Item, Performer, Registrations,
+    Action, ActionId, ArgumentRequirement, Attribute, AttributeName, AttributeShape, Facet,
+    FacetContract, InvocationRequest, Item, Performer, Registrations,
 };
 
 const PATH_FACET: &str = "path";
+const CONTAINER_FACET: &str = "container";
 const PATH_ATTRIBUTE: &str = "path";
 const COPY_ACTION: &str = "copy";
 const DELETE_ACTION: &str = "delete";
+
+/// Copy's argument requirement (§11.3, this crate's own task brief): a
+/// destination carrying both `path` and `container` — `path` alone is any
+/// file, `container` alone only means "you may ask me for children"
+/// (a zip archive has it with no `path` to speak of), and it takes both
+/// together to mean a place on the filesystem that holds things. **Not
+/// kind** — the task brief is explicit that expressing this as a kind
+/// would make a Provider's differently-kinded container (a `Vault`, say)
+/// invisible as a destination despite being a valid one.
+fn copy_destination_requirement() -> ArgumentRequirement {
+    ArgumentRequirement::Selection {
+        facets: [Facet(PATH_FACET.to_string()), Facet(CONTAINER_FACET.to_string())]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+    }
+}
 
 /// What a `path` affords (§4.3). Two placeholder actions, kept few and
 /// obvious — copy and delete. Nothing invokes them: this is declared and
@@ -46,6 +65,12 @@ impl Adapter for FileAdapter {
                     // function already required to reach here, which is a
                     // shape fact, not a world one.
                     premise: None,
+                    // §11.3: copy needs a destination before it can
+                    // invoke — Core resolves it by pushing a scope Layer
+                    // constrained to items carrying both `path` and
+                    // `container` (this Adapter names the facets, never
+                    // the source).
+                    argument: Some(copy_destination_requirement()),
                 },
                 Action {
                     id: ActionId::from_str(DELETE_ACTION),
@@ -58,6 +83,10 @@ impl Adapter for FileAdapter {
                     // confirmation Layer). Delete performs unguarded until
                     // then; this is the attachment point.
                     premise: None,
+                    // Delete needs nothing beyond its subject (§11.3's
+                    // "Nothing" row) — it invokes as soon as it is
+                    // activated.
+                    argument: None,
                 },
             ]
         } else {
@@ -72,11 +101,18 @@ impl Adapter for FileAdapter {
     /// Adapter declares anywhere else. A subject of one still produces
     /// exactly one request; nothing here special-cases that count.
     ///
-    /// Copy has no destination to name yet (§11.3 is the next task's
-    /// argument-resolution machinery), so `invoke` declines it here
-    /// exactly as the trait default already would — Core reports that as
-    /// unavailability (§11.5), not as an error, which is copy's whole
-    /// story for now.
+    /// Copy produces one `CopyFile` request per subject member once Core
+    /// has resolved a destination (§11.3), the same per-member shape
+    /// delete already uses and for the same reason: copying four files
+    /// into one directory is four filesystem calls, and this Adapter is
+    /// the one role that knows that. `to` is `argument`'s own `path`
+    /// joined with each source's file name — the same thing a shell's
+    /// `cp src1 src2 destdir/` does, decided here because only this
+    /// Adapter's own operation has that shape (`Adapter::invoke`'s own
+    /// doc comment). No `argument` (§11.3's pending state never resolved,
+    /// or this Adapter is asked about a subject with no name to copy
+    /// from) produces no requests — Core reports that as unavailability
+    /// (§11.5), not as an error.
     ///
     /// A subject member missing the `path` attribute — never true through
     /// the registry's own contract, since `actions` already required the
@@ -87,19 +123,39 @@ impl Adapter for FileAdapter {
     /// (see `Core::invoke_action`'s own doc comment on why a batch's
     /// outcome is folded to one report rather than kept per member for
     /// now).
-    fn invoke(&self, action_id: &ActionId, subject: &[Item]) -> Vec<InvocationRequest> {
-        if action_id != &ActionId::from_str(DELETE_ACTION) {
-            return Vec::new();
+    fn invoke(&self, action_id: &ActionId, subject: &[Item], argument: Option<&Item>) -> Vec<InvocationRequest> {
+        let path_attribute = AttributeName::new(PATH_ATTRIBUTE);
+
+        if action_id == &ActionId::from_str(DELETE_ACTION) {
+            return subject
+                .iter()
+                .filter_map(|item| match item.attributes.get(&path_attribute) {
+                    Some(Attribute::Path(path)) => Some(InvocationRequest::DeleteFile { path: path.clone() }),
+                    _ => None,
+                })
+                .collect();
         }
 
-        let path_attribute = AttributeName::new(PATH_ATTRIBUTE);
-        subject
-            .iter()
-            .filter_map(|item| match item.attributes.get(&path_attribute) {
-                Some(Attribute::Path(path)) => Some(InvocationRequest::DeleteFile { path: path.clone() }),
-                _ => None,
-            })
-            .collect()
+        if action_id == &ActionId::from_str(COPY_ACTION) {
+            let Some(Attribute::Path(destination)) =
+                argument.and_then(|item| item.attributes.get(&path_attribute))
+            else {
+                return Vec::new();
+            };
+
+            return subject
+                .iter()
+                .filter_map(|item| match item.attributes.get(&path_attribute) {
+                    Some(Attribute::Path(from)) => {
+                        let to = destination.join(from.file_name()?);
+                        Some(InvocationRequest::CopyFile { from: from.clone(), to })
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+
+        Vec::new()
     }
 
     /// Registers `path` with exactly the contract the files Provider
@@ -163,22 +219,40 @@ mod tests {
     #[test]
     fn invoking_delete_produces_a_request_naming_the_subjects_path() {
         let item = item_with_path("/tmp/example.txt");
-        let requests = FileAdapter.invoke(&ActionId::from_str(DELETE_ACTION), &[item]);
+        let requests = FileAdapter.invoke(&ActionId::from_str(DELETE_ACTION), &[item], None);
         assert_eq!(
             requests,
             vec![InvocationRequest::DeleteFile { path: PathBuf::from("/tmp/example.txt") }]
         );
     }
 
-    /// §11.3: copy requires an argument (its destination) that argument
-    /// resolution does not exist to supply yet, so it produces no
-    /// request — the same "declared and offered, never invoked" gap this
-    /// crate's own module doc comment already names.
+    /// §11.3: copy requires an argument (its destination), and this
+    /// Adapter is only ever asked with `None` when Core has not resolved
+    /// one — the pending state (§11) never started this invocation, so
+    /// it produces no request rather than guessing a destination.
     #[test]
-    fn invoking_copy_produces_no_request() {
+    fn invoking_copy_with_no_resolved_argument_produces_no_request() {
         let item = item_with_path("/tmp/example.txt");
-        let requests = FileAdapter.invoke(&ActionId::from_str(COPY_ACTION), &[item]);
+        let requests = FileAdapter.invoke(&ActionId::from_str(COPY_ACTION), &[item], None);
         assert!(requests.is_empty());
+    }
+
+    /// §11.3's argument-resolution task: once Core has resolved a
+    /// destination, copy produces a request naming both the source and
+    /// where it lands — the destination's own path joined with the
+    /// source's file name, the same shape a shell's `cp` gives each file.
+    #[test]
+    fn invoking_copy_with_a_resolved_argument_produces_a_request_naming_both_paths() {
+        let item = item_with_path("/tmp/example.txt");
+        let destination = item_with_path("/tmp/dest");
+        let requests = FileAdapter.invoke(&ActionId::from_str(COPY_ACTION), &[item], Some(&destination));
+        assert_eq!(
+            requests,
+            vec![InvocationRequest::CopyFile {
+                from: PathBuf::from("/tmp/example.txt"),
+                to: PathBuf::from("/tmp/dest/example.txt"),
+            }]
+        );
     }
 
     /// The multi-item-subject task brief's own worked example: deleting
@@ -189,12 +263,37 @@ mod tests {
     fn invoking_delete_on_several_items_produces_one_request_per_item() {
         let a = item_with_path("/tmp/a.txt");
         let b = item_with_path("/tmp/b.txt");
-        let requests = FileAdapter.invoke(&ActionId::from_str(DELETE_ACTION), &[a, b]);
+        let requests = FileAdapter.invoke(&ActionId::from_str(DELETE_ACTION), &[a, b], None);
         assert_eq!(
             requests,
             vec![
                 InvocationRequest::DeleteFile { path: PathBuf::from("/tmp/a.txt") },
                 InvocationRequest::DeleteFile { path: PathBuf::from("/tmp/b.txt") },
+            ]
+        );
+    }
+
+    /// Copying several selected files into one directory is one request
+    /// per source file, each landing under the same destination with its
+    /// own name preserved — the multi-item-subject shape, exercised for
+    /// copy the same way it already is for delete.
+    #[test]
+    fn invoking_copy_on_several_items_produces_one_request_per_item_sharing_the_destination() {
+        let a = item_with_path("/tmp/a.txt");
+        let b = item_with_path("/tmp/b.txt");
+        let destination = item_with_path("/tmp/dest");
+        let requests = FileAdapter.invoke(&ActionId::from_str(COPY_ACTION), &[a, b], Some(&destination));
+        assert_eq!(
+            requests,
+            vec![
+                InvocationRequest::CopyFile {
+                    from: PathBuf::from("/tmp/a.txt"),
+                    to: PathBuf::from("/tmp/dest/a.txt"),
+                },
+                InvocationRequest::CopyFile {
+                    from: PathBuf::from("/tmp/b.txt"),
+                    to: PathBuf::from("/tmp/dest/b.txt"),
+                },
             ]
         );
     }
@@ -212,5 +311,26 @@ mod tests {
                 assert!(!text.contains(forbidden), "an offered action must not name {forbidden}: {text}");
             }
         }
+    }
+
+    /// §11.3's own boundary: copy's argument requirement names facets and
+    /// nothing else — never the files Provider, a path, or a program. The
+    /// requirement is exactly `{path, container}`, the facets §4 already
+    /// registers, not a third name this Adapter invented.
+    #[test]
+    fn copys_argument_requirement_names_only_the_path_and_container_facets() {
+        let item = item_with_facets(&["path"]);
+        let actions = FileAdapter.actions(&[item]);
+        let copy = actions
+            .iter()
+            .find(|action| action.id == ActionId::from_str(COPY_ACTION))
+            .expect("copy must be offered");
+
+        let Some(ArgumentRequirement::Selection { facets }) = &copy.argument else {
+            panic!("expected copy to declare a selection requirement");
+        };
+        let mut names: Vec<&str> = facets.iter().map(|facet| facet.0.as_str()).collect();
+        names.sort();
+        assert_eq!(names, vec!["container", "path"]);
     }
 }
