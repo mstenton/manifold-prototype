@@ -380,13 +380,21 @@ impl Layer {
         self.cursor_mut().move_up(&keys);
     }
 
+    /// Toggles the Cursor's card into or out of the Selection — but only
+    /// when it is an Item. §4.4 makes the Subject the Selection-or-Cursor,
+    /// and the Subject is items (`Layer::item_subject`); a Selection
+    /// holding an Action or a Control would have nothing for an action to
+    /// act on. Rather than reject that with an error, toggling on a
+    /// non-Item card does nothing, the same way backspace on an empty tail
+    /// does nothing: the operation has no meaning there, not a meaning
+    /// that failed.
     fn toggle_selection(&mut self) {
         match &mut self.kind {
             LayerKind::Scope { cursor, selection, .. }
             | LayerKind::Action { cursor, selection, .. }
             | LayerKind::Confirmation { cursor, selection, .. }
             | LayerKind::Inspection { cursor, selection, .. } => {
-                if let Some(key) = cursor.current().cloned() {
+                if let Some(key @ CardKey::Item(_)) = cursor.current().cloned() {
                     selection.toggle(key);
                 }
             }
@@ -727,5 +735,64 @@ mod tests {
             stack.top().cursor().current(),
             Some(&CardKey::Item(ItemId::from_str("a")))
         );
+    }
+
+    #[test]
+    fn toggling_selection_on_a_control_changes_nothing() {
+        let mut stack = LayerStack::new();
+        let leading = vec![CardKey::Control(manifold_vocab::ControlId::from_str("back"))];
+        stack.move_down_with_leading(&leading); // cursor -> Back
+        assert_eq!(stack.top().cursor().current(), Some(&leading[0]));
+
+        stack.toggle_selection();
+
+        // §4.4: a Selection feeds the Subject, and the Subject is items.
+        // Toggling on a Control has nothing to feed, so it is a no-op —
+        // not an error, the same way backspace on an empty tail does
+        // nothing.
+        assert!(stack.top().selection().is_empty());
+    }
+
+    #[test]
+    fn toggling_selection_on_an_action_inside_an_action_layer_changes_nothing() {
+        let mut stack = LayerStack::new();
+        stack.push_action(Vec::new(), vec![Action {
+            id: ActionId::from_str("a"),
+            label: "A".to_string(),
+            glyph: ">".to_string(),
+            performer: manifold_vocab::Performer::Integrator,
+            premise: None,
+        }]);
+        stack.move_down(); // action cursor -> CardKey::Action(ActionId::from_str("a"))
+
+        stack.toggle_selection();
+
+        assert!(stack.top().selection().is_empty(), "an Action has nothing for a Subject to feed");
+    }
+
+    #[test]
+    fn toggling_selection_on_an_item_still_works() {
+        let mut stack = LayerStack::new();
+        stack.top_mut().refresh_items("", items(&["a", "b"]));
+        stack.move_down(); // scope cursor -> a
+
+        stack.toggle_selection();
+
+        assert!(stack.top().selection().contains(&item_keys(&["a"])[0]));
+    }
+
+    #[test]
+    fn two_selected_items_still_form_a_subject_of_two() {
+        let mut stack = LayerStack::new();
+        stack.top_mut().refresh_items("", items(&["a", "b", "c"]));
+        stack.move_down(); // scope cursor -> a
+        stack.toggle_selection();
+        stack.move_down(); // scope cursor -> b
+        stack.toggle_selection();
+
+        let subject = stack.top().item_subject();
+        assert_eq!(subject.len(), 2);
+        assert!(subject.contains(&&ItemId::from_str("a")));
+        assert!(subject.contains(&&ItemId::from_str("b")));
     }
 }
