@@ -98,6 +98,7 @@ pub struct WaylandFrontend {
     keys: VecDeque<Key>,
     font_system: FontSystem,
     swash_cache: SwashCache,
+    exit_after_first_frame: bool,
     closed: bool,
 }
 
@@ -177,6 +178,7 @@ impl WaylandFrontend {
             keys: VecDeque::new(),
             font_system: explicit_font_system()?,
             swash_cache: SwashCache::new(),
+            exit_after_first_frame: std::env::var_os("MANIFOLD_WAYLAND_ONESHOT").is_some(),
             closed: false,
         })
     }
@@ -474,7 +476,13 @@ fn neutral_key(event: KeyEvent, modifiers: SeatModifiers) -> Option<Key> {
 impl CompositorHandler for WaylandFrontend {
     fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        // The measurement harness exits only after the compositor has
+        // acknowledged a presented frame, not merely after an attach.
+        if self.exit_after_first_frame {
+            self.closed = true;
+        }
+    }
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
 }

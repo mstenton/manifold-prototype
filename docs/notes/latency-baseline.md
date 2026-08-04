@@ -156,3 +156,22 @@ instead of trivial pass-through), and `frontend_render_us` went from 0
 to 15µs (now printing ~36 lines instead of a handful). None of this is
 surprising — it is the same trend already noted when the files Provider
 was first measured — and the total remains far under the 100ms budget.
+
+## Wayland first frame
+
+The first working Wayland Frontend was measured on 2026-08-04 against the
+same files Provider, after `cargo build --release -p manifold-wayland`:
+
+```
+MANIFOLD_PROVIDER=files MANIFOLD_WAYLAND_ONESHOT=1 hyperfine --warmup 10 --min-runs 50 -N './target/release/manifold-wayland'
+```
+
+`MANIFOLD_WAYLAND_ONESHOT` is a measurement-only exit: it waits for the
+compositor's first frame callback after the first `wl_shm` attach, then exits.
+It does not change interactive operation. Hyperfine completed 111 runs; the
+median of its recorded samples was **27.451ms** (mean 27.7ms, standard
+deviation 1.2ms, range 26.3ms to 35.8ms). This includes the explicit
+cosmic-text fonts, the maximum-size pre-touched double `wl_shm` pool, layer
+surface configuration, Core's files result set, and the first rasterized Entry
+and cards. It is a first-frame measurement, not a claim about steady repaint
+or input latency.
