@@ -1,0 +1,15 @@
+[package]
+name = "manifold-frontend-wayland"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+calloop = "0.14.4"
+calloop-wayland-source = "0.4"
+cosmic-text = { version = "0.19.0", features = ["swash"] }
+manifold-core = { path = "../../core" }
+manifold-frontend = { path = "../../frontend" }
+manifold-vocab = { path = "../../vocab" }
+smithay-client-toolkit = "0.21.1"
+tiny-skia = "0.12.0"
+wayland-client = "0.31.13"

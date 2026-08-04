@@ -1,0 +1,18 @@
+[package]
+name = "manifold-wayland"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-adapter = { path = "../../adapter" }
+manifold-adapter-container = { path = "../../adapters/container" }
+manifold-adapter-file = { path = "../../adapters/file" }
+manifold-adapter-repository = { path = "../../adapters/repository" }
+manifold-core = { path = "../../core" }
+manifold-frontend-wayland = { path = "../../frontends/wayland" }
+manifold-integrator = { path = "../../integrator" }
+manifold-integrator-filesystem = { path = "../../integrators/filesystem" }
+manifold-integrator-git = { path = "../../integrators/git" }
+manifold-provider = { path = "../../provider" }
+manifold-provider-files = { path = "../../providers/files" }
+manifold-provider-stdin = { path = "../../providers/stdin" }
