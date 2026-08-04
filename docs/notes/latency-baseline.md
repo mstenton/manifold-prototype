@@ -168,9 +168,9 @@ MANIFOLD_PROVIDER=files MANIFOLD_WAYLAND_ONESHOT=1 hyperfine --warmup 10 --min-r
 
 `MANIFOLD_WAYLAND_ONESHOT` is a measurement-only exit: it waits for the
 compositor's first frame callback after the first `wl_shm` attach, then exits.
-It does not change interactive operation. Hyperfine completed 111 runs; the
-median of its recorded samples was **27.451ms** (mean 27.7ms, standard
-deviation 1.2ms, range 26.3ms to 35.8ms). This includes the explicit
+It does not change interactive operation. Hyperfine completed 92 runs; the
+median of its recorded samples was **31.428ms** (mean 31.7ms, standard
+deviation 1.2ms, range 30.3ms to 35.5ms). This includes the explicit
 cosmic-text fonts, the maximum-size pre-touched double `wl_shm` pool, layer
 surface configuration, Core's files result set, and the first rasterized Entry
 and cards. It is a first-frame measurement, not a claim about steady repaint
