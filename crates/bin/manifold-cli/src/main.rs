@@ -9,6 +9,7 @@ use manifold_adapter::Adapter;
 use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_file::FileAdapter;
 use manifold_core::{Core, QueryTimings};
+use manifold_frontend::Frontend;
 use manifold_frontend_cli::CliFrontend;
 use manifold_provider::Provider;
 use manifold_provider_files::FilesProvider;
@@ -36,7 +37,7 @@ fn main() {
 
     let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(FileAdapter), Box::new(ContainerAdapter)];
 
-    let mut core = Core::new(vec![provider], adapters, Vec::new(), Box::new(CliFrontend))
+    let mut core = Core::new(vec![provider], adapters, Vec::new())
         .unwrap_or_else(|conflict| {
             eprintln!("registration conflict at startup: {conflict:?}");
             std::process::exit(1);
@@ -53,7 +54,11 @@ fn main() {
     // The non-interactive path (§7.2): setting the whole buffer at once
     // and taking the one render that produces, rather than sending one
     // `Insert` per character of `query`.
-    let timings = core.set_buffer(&query);
+    let presentation = core.set_buffer(&query);
+    let frontend_render_started = Instant::now();
+    let mut frontend = CliFrontend;
+    frontend.present(presentation.entry, presentation.cards);
+    let frontend_finished = Instant::now();
 
     // Collected always, reported only when asked (§1.2): the four
     // Instant::now() calls above always run — they cost nanoseconds
@@ -62,7 +67,13 @@ fn main() {
     // policy lives in the binary, same as the registration-conflict
     // report above.
     if std::env::var_os("MANIFOLD_TIMING").is_some() {
-        report_timing(process_start, core_constructed, timings);
+        report_timing(
+            process_start,
+            core_constructed,
+            presentation.timings,
+            frontend_render_started,
+            frontend_finished,
+        );
     }
 }
 
@@ -70,7 +81,13 @@ fn main() {
 /// integers, no unit suffixes inside a value. No human-readable form —
 /// nothing reads this but a script yet, and a second format is a second
 /// thing to keep in sync with the first for no reader.
-fn report_timing(process_start: Instant, core_constructed: Instant, timings: QueryTimings) {
+fn report_timing(
+    process_start: Instant,
+    core_constructed: Instant,
+    timings: QueryTimings,
+    frontend_render_started: Instant,
+    frontend_finished: Instant,
+) {
     let core_construct_us = core_constructed.duration_since(process_start).as_micros();
     let provider_search_us = timings
         .providers_searched
@@ -80,12 +97,10 @@ fn report_timing(process_start: Instant, core_constructed: Instant, timings: Que
         .cardspecs_built
         .duration_since(timings.providers_searched)
         .as_micros();
-    let frontend_render_us = timings
-        .frontend_finished
-        .duration_since(timings.cardspecs_built)
+    let frontend_render_us = frontend_finished
+        .duration_since(frontend_render_started)
         .as_micros();
-    let total_us = timings
-        .frontend_finished
+    let total_us = frontend_finished
         .duration_since(process_start)
         .as_micros();
 
@@ -97,7 +112,6 @@ fn report_timing(process_start: Instant, core_constructed: Instant, timings: Que
 #[cfg(test)]
 mod tests {
     use manifold_core::Core;
-    use manifold_frontend_cli::CliFrontend;
     use manifold_provider::Provider;
     use manifold_provider_files::FilesProvider;
     use manifold_provider_stdin::StdinProvider;
@@ -120,7 +134,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         let providers: Vec<Box<dyn Provider>> = vec![Box::new(stdin), Box::new(files)];
-        let result = Core::new(providers, Vec::new(), Vec::new(), Box::new(CliFrontend));
+        let result = Core::new(providers, Vec::new(), Vec::new());
 
         assert!(
             result.is_ok(),

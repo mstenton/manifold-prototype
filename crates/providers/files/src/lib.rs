@@ -248,6 +248,7 @@ impl Provider for FilesProvider {
     /// directory to name. Declines only when `container` names a
     /// directory this Provider did not emit, the same recognition
     /// `children` and `commit` already make.
+    #[allow(clippy::collapsible_if)]
     fn back_presentation(&self, container: Option<&Item>) -> Option<PresentationHints> {
         if let Some(item) = container {
             if item.provenance != PROVENANCE {

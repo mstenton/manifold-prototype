@@ -1058,7 +1058,6 @@ version = "0.1.0"
 dependencies = [
  "manifold-adapter",
  "manifold-core",
- "manifold-frontend",
  "manifold-provider",
  "manifold-vocab",
 ]
@@ -1217,7 +1216,6 @@ dependencies = [
  "manifold-adapter-file",
  "manifold-adapter-repository",
  "manifold-core",
- "manifold-frontend",
  "manifold-frontend-raw",
  "manifold-integrator",
  "manifold-integrator-filesystem",

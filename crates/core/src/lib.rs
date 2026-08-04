@@ -5,13 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use manifold_adapter::Adapter;
-use manifold_frontend::{EntryView, Frontend, PresentedCard};
 use manifold_integrator::Integrator;
 use manifold_provider::Provider;
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, Control, ControlEmphasis,
     ControlId, CoreEffect, ItemId, Item, Outcome, Performer, PremiseRequest, PresentationHints, Registry,
-    RegistryError, Unavailable,
+    RegistryError, Unavailable, EntryView, PresentedCard,
 };
 
 mod bindings;
@@ -35,10 +34,11 @@ pub struct Core {
     /// stores contracts registered by Providers and Adapters, and Core
     /// never inspects what any of them mean.
     registry: Registry,
-    /// Held the same way as providers and adapters: a trait object, so
-    /// Core can hand CardSpecs to a Frontend without ever naming which
-    /// one it is holding.
-    frontend: Box<dyn Frontend>,
+    /// The current cards are retained so `render` can return a borrowed
+    /// presentation. The borrow prevents another Core operation before the
+    /// loop owner has presented this frame (§4, §9.1).
+    presented_cards: Vec<PresentedCard>,
+    presented_tokens: Vec<CommittedToken>,
     /// When construction — including registration — finished (§1.2).
     /// Recorded because Core owns this phase of the query lifecycle, not
     /// because Core has any opinion on whether it should be reported;
@@ -74,6 +74,7 @@ pub struct Core {
     /// `activate_control`) — a Layer is where a probe answer stops being
     /// likely to matter, not where it stops being valid.
     probe_cache: BTreeMap<PremiseRequest, (bool, Instant)>,
+    query_changed: bool,
 }
 
 /// What happened in response to an `Intent` that a caller needs to react
@@ -94,7 +95,14 @@ pub enum IntentOutcome {
 pub struct QueryTimings {
     pub providers_searched: Instant,
     pub cardspecs_built: Instant,
-    pub frontend_finished: Instant,
+}
+
+/// One frame of Core-owned presentation data. The loop owner presents it
+/// before it may next mutate Core (§4, §9.1).
+pub struct Presentation<'a> {
+    pub entry: EntryView<'a>,
+    pub cards: &'a [PresentedCard],
+    pub timings: QueryTimings,
 }
 
 impl Core {
@@ -107,7 +115,6 @@ impl Core {
         providers: Vec<Box<dyn Provider>>,
         adapters: Vec<Box<dyn Adapter>>,
         integrators: Vec<Box<dyn Integrator>>,
-        frontend: Box<dyn Frontend>,
     ) -> Result<Self, RegistryError> {
         let mut registry = Registry::new();
 
@@ -141,12 +148,14 @@ impl Core {
             adapters,
             integrators,
             registry,
-            frontend,
+            presented_cards: Vec::new(),
+            presented_tokens: Vec::new(),
             constructed_at,
             interaction: Interaction::new(),
             bindings: Bindings::new(),
             last_outcome: None,
             probe_cache: BTreeMap::new(),
+            query_changed: false,
         })
     }
 
@@ -155,11 +164,9 @@ impl Core {
         self.constructed_at
     }
 
-    /// Applies one `Intent` (§4) to the interaction state Core owns, then
-    /// runs the query lifecycle and hands the Frontend a render (§7,
-    /// §9.1) — a Frontend sends intents and receives renders, and decides
-    /// neither when a search happens nor what it searches over. Skipped
-    /// on exit: nothing is left to show.
+    /// Applies one `Intent` (§4) to the interaction state Core owns. The
+    /// loop owner decides when to render and present the resulting state
+    /// (§9.1).
     ///
     /// `Activate`, `ShowActions`, `Back`, `CursorDown`, `CursorUp`,
     /// `TextCursorRight`, `TextCursorLeft` and `Complete` are
@@ -218,11 +225,8 @@ impl Core {
             }
         };
 
-        if outcome != IntentOutcome::Exited {
-            let query_changed = query_before
-                .is_some_and(|before| before != self.interaction.layers.top().tail().buffer());
-            self.render_for_query_change(query_changed);
-        }
+        self.query_changed |= query_before
+            .is_some_and(|before| before != self.interaction.layers.top().tail().buffer());
 
         outcome
     }
@@ -343,6 +347,7 @@ impl Core {
     /// about the Layer stack or the tail changes. Left undoes exactly the
     /// container case (`retreat`); there is nothing for it to undo in the
     /// leaf case because nothing happened.
+    #[allow(clippy::collapsible_if)]
     fn advance(&mut self) -> IntentOutcome {
         let tail = self.interaction.layers.top().tail();
         if tail.text_cursor() < tail.buffer().len() {
@@ -1199,18 +1204,16 @@ impl Core {
         self.interaction.layers.top()
     }
 
-    /// Runs as much of §7's pipeline as this slice implements, for
-    /// whatever Layer is currently on top, and hands the result to the
-    /// Frontend — the one place Core does this, called after every
-    /// `Intent` (`handle_intent`) and once directly for the non-interactive
-    /// path (`set_buffer`) and a caller's first frame.
+    /// Runs as much of §7's pipeline as this slice implements and returns
+    /// the resulting frame for the loop owner to present (§4, §9.1).
     ///
     /// content arrives — every Provider is asked to search, and each
     /// decides for itself which of its own items match the query (§10.6:
     /// "A Provider supplies weight. Match quality is its own business")
     /// — then render (the resulting CardSpecs are handed to the
-    /// Frontend). Core does not match and does not rank; it only
-    /// converts and hands off what Providers already decided to return.
+    /// Frontend). Core does not match and does not rank; it only converts
+    /// what Providers already decided to return into the frame its caller
+    /// presents.
     /// A search only happens when the top Scope layer's own result set
     /// was not already searched for the current buffer (§7.1, and
     /// `Layer::needs_search`) — moving the cursor, toggling a selection,
@@ -1231,8 +1234,25 @@ impl Core {
     /// top, `render` shows that Layer's own bid cards regardless of the
     /// Entry buffer — there is no completion or filtering over an action
     /// Layer's cards yet, so every action it holds is always shown.
-    pub fn render(&mut self) -> QueryTimings {
-        self.render_for_query_change(false)
+    pub fn render(&mut self) -> Presentation<'_> {
+        let timings = self.render_for_query_change(self.query_changed);
+        self.query_changed = false;
+        self.presentation(timings)
+    }
+
+    fn presentation(&mut self, timings: QueryTimings) -> Presentation<'_> {
+        self.presented_tokens = self.interaction.layers.committed_tokens();
+        let tail_entry = self.interaction.layers.top().tail();
+        Presentation {
+            entry: EntryView {
+                tokens: &self.presented_tokens,
+                tail: tail_entry.buffer(),
+                text_cursor: tail_entry.text_cursor(),
+                ghost: tail_entry.pending_completion().map(PendingCompletion::remainder),
+            },
+            cards: &self.presented_cards,
+            timings,
+        }
     }
 
     fn render_for_query_change(&mut self, query_changed: bool) -> QueryTimings {
@@ -1248,7 +1268,6 @@ impl Core {
                 QueryTimings {
                     providers_searched: now,
                     cardspecs_built: now,
-                    frontend_finished: now,
                 }
             }
         }
@@ -1259,10 +1278,10 @@ impl Core {
     /// not have to send one `Insert` per character to get the same
     /// result a person typing it would (§12.3's grammar is text, so a
     /// complete line is the natural non-interactive shape).
-    pub fn set_buffer(&mut self, text: &str) -> QueryTimings {
-        let query_changed = self.interaction.layers.top().tail().buffer() != text;
+    pub fn set_buffer(&mut self, text: &str) -> Presentation<'_> {
+        self.query_changed |= self.interaction.layers.top().tail().buffer() != text;
         self.interaction.layers.top_mut().tail_mut().set_buffer(text);
-        self.render_for_query_change(query_changed)
+        self.render()
     }
 
     fn render_scope(&mut self, query_changed: bool) -> QueryTimings {
@@ -1348,7 +1367,7 @@ impl Core {
         let top = self.interaction.layers.top();
         let cursor = top.cursor().current();
         let selection = top.selection();
-        let mut presented: Vec<PresentedCard> = controls
+        self.presented_cards = controls
             .iter()
             .map(|control| {
                 let key = CardKey::Control(control.id.clone());
@@ -1359,7 +1378,7 @@ impl Core {
                 }
             })
             .collect();
-        presented.extend(top.items().iter().map(|item| {
+        self.presented_cards.extend(top.items().iter().map(|item| {
             let key = CardKey::Item(item.identity.clone());
             PresentedCard {
                 spec: card_spec(item),
@@ -1369,18 +1388,9 @@ impl Core {
         }));
         let cardspecs_built = Instant::now();
 
-        let tokens = self.interaction.layers.committed_tokens();
-        let tail_entry = self.interaction.layers.top().tail();
-        let tail = tail_entry.buffer();
-        let text_cursor = tail_entry.text_cursor();
-        let ghost = tail_entry.pending_completion().map(PendingCompletion::remainder);
-        self.frontend.present(EntryView { tokens: &tokens, tail, text_cursor, ghost }, &presented);
-        let frontend_finished = Instant::now();
-
         QueryTimings {
             providers_searched,
             cardspecs_built,
-            frontend_finished,
         }
     }
 
@@ -1407,7 +1417,7 @@ impl Core {
         };
         let cursor = top.cursor().current();
         let selection = top.selection();
-        let presented: Vec<PresentedCard> = actions
+        self.presented_cards = actions
             .iter()
             .map(|action| {
                 let key = CardKey::Action(action.id.clone());
@@ -1420,18 +1430,9 @@ impl Core {
             .collect();
         let cardspecs_built = Instant::now();
 
-        let tokens = self.interaction.layers.committed_tokens();
-        let tail_entry = self.interaction.layers.top().tail();
-        let tail = tail_entry.buffer();
-        let text_cursor = tail_entry.text_cursor();
-        let ghost = tail_entry.pending_completion().map(PendingCompletion::remainder);
-        self.frontend.present(EntryView { tokens: &tokens, tail, text_cursor, ghost }, &presented);
-        let frontend_finished = Instant::now();
-
         QueryTimings {
             providers_searched,
             cardspecs_built,
-            frontend_finished,
         }
     }
 
@@ -1456,7 +1457,7 @@ impl Core {
         let top = self.interaction.layers.top();
         let cursor = top.cursor().current();
         let selection = top.selection();
-        let presented: Vec<PresentedCard> = controls
+        self.presented_cards = controls
             .iter()
             .map(|control| {
                 let key = CardKey::Control(control.id.clone());
@@ -1469,18 +1470,9 @@ impl Core {
             .collect();
         let cardspecs_built = Instant::now();
 
-        let tokens = self.interaction.layers.committed_tokens();
-        let tail_entry = self.interaction.layers.top().tail();
-        let tail = tail_entry.buffer();
-        let text_cursor = tail_entry.text_cursor();
-        let ghost = tail_entry.pending_completion().map(PendingCompletion::remainder);
-        self.frontend.present(EntryView { tokens: &tokens, tail, text_cursor, ghost }, &presented);
-        let frontend_finished = Instant::now();
-
         QueryTimings {
             providers_searched,
             cardspecs_built,
-            frontend_finished,
         }
     }
 
@@ -1739,11 +1731,6 @@ mod tests {
         }
     }
 
-    struct NullFrontend;
-    impl Frontend for NullFrontend {
-        fn present(&self, _entry: EntryView<'_>, _cards: &[PresentedCard]) {}
-    }
-
     struct ContainerProvider;
     impl Provider for ContainerProvider {
         fn search(&self, _query: &str) -> SearchResult {
@@ -1817,7 +1804,6 @@ mod tests {
             vec![Box::new(SilentProvider)],
             vec![Box::new(SilentAdapter)],
             Vec::new(),
-            Box::new(NullFrontend),
         )
         .expect("construction with no registrations must succeed");
         assert!(core.registry.lookup_facet(&Facet("container".into())).is_err());
@@ -1825,7 +1811,7 @@ mod tests {
 
     #[test]
     fn one_role_registering_a_facet_makes_it_look_up() {
-        let core = Core::new(vec![Box::new(ContainerProvider)], vec![], Vec::new(), Box::new(NullFrontend))
+        let core = Core::new(vec![Box::new(ContainerProvider)], vec![], Vec::new())
             .expect("a single registration must succeed");
         assert_eq!(
             core.registry.lookup_facet(&Facet("container".into())),
@@ -1839,7 +1825,6 @@ mod tests {
             vec![Box::new(ContainerProvider), Box::new(ContainerProvider)],
             vec![],
             Vec::new(),
-            Box::new(NullFrontend),
         )
         .expect("an identical re-registration must not conflict");
         assert_eq!(
@@ -1854,7 +1839,6 @@ mod tests {
             vec![Box::new(PathProvider)],
             vec![Box::new(BarePathAdapter)],
             Vec::new(),
-            Box::new(NullFrontend),
         );
         match result {
             Err(RegistryError::ConflictingFacet { facet, .. }) => {
@@ -1895,7 +1879,6 @@ mod tests {
                 Box::new(manifold_adapter_container::ContainerAdapter),
             ],
             vec![Box::new(ExistingPathIntegrator)],
-            Box::new(NullFrontend),
         )
         .expect("the file and container capabilities must register without conflict")
     }
@@ -2078,7 +2061,6 @@ mod tests {
                 Box::new(manifold_adapter_container::ContainerAdapter),
             ],
             Vec::new(),
-            Box::new(NullFrontend),
         );
 
         assert!(

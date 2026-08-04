@@ -7,26 +7,16 @@
 //! test can then read back every `present` call in order and assert on
 //! the sequence a person would have seen, not just where things ended up.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use manifold_frontend::{EntryView, Frontend, PresentedCard};
 
 /// Records every call to `present`, in order, so a test can inspect the
 /// whole sequence of what this Frontend was told to render — not only the
-/// final one. `present` takes `&self` (§4's trait is written for a
-/// Frontend that paints without needing to be `mut`), so recording needs
-/// interior mutability rather than a plain field.
-///
-/// The transcript sits behind an `Rc`, not a bare `RefCell`, so that
-/// `Clone` gives two handles onto the *same* recording rather than two
-/// independent ones. Core takes ownership of the `Box<dyn Frontend>` it
-/// is constructed with and never hands it back (§4 gives Core no reason
-/// to), so a test that needs to read the transcript afterwards keeps a
-/// clone before handing the other one to `Core::new`.
-#[derive(Debug, Default, Clone)]
+/// final one. The loop owner retains this Frontend and passes it to
+/// `present` after each Core render, so the transcript is ordinary mutable
+/// state rather than interior-mutability shared with Core.
+#[derive(Debug, Default)]
 pub struct RecordingFrontend {
-    transcript: Rc<RefCell<Vec<Vec<PresentedCard>>>>,
+    transcript: Vec<Vec<PresentedCard>>,
 }
 
 impl RecordingFrontend {
@@ -37,14 +27,14 @@ impl RecordingFrontend {
     /// Every render since construction, oldest first: one entry per call
     /// to `present`, each holding the cards exactly as Core handed them
     /// over — including which was the Cursor and which were selected.
-    pub fn transcript(&self) -> Vec<Vec<PresentedCard>> {
-        self.transcript.borrow().clone()
+    pub fn transcript(&self) -> &[Vec<PresentedCard>] {
+        &self.transcript
     }
 }
 
 impl Frontend for RecordingFrontend {
-    fn present(&self, _entry: EntryView<'_>, cards: &[PresentedCard]) {
-        self.transcript.borrow_mut().push(cards.to_vec());
+    fn present(&mut self, _entry: EntryView<'_>, cards: &[PresentedCard]) {
+        self.transcript.push(cards.to_vec());
     }
 }
 
@@ -55,7 +45,7 @@ mod tests {
 
     #[test]
     fn present_appends_to_the_transcript_rather_than_overwriting_it() {
-        let frontend = RecordingFrontend::new();
+        let mut frontend = RecordingFrontend::new();
         let card = |primary: &str, cursor: bool| PresentedCard {
             spec: CardSpec {
                 glyph: ">".to_string(),

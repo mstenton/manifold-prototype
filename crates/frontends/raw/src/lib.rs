@@ -33,7 +33,7 @@ impl RawFrontend {
 }
 
 impl Frontend for RawFrontend {
-    fn present(&self, entry: EntryView<'_>, cards: &[PresentedCard]) {
+    fn present(&mut self, entry: EntryView<'_>, cards: &[PresentedCard]) {
         let mut stdout = io::stdout();
         // Redraw the whole view on every intent (task instructions) rather
         // than tracking a diff — correct and cheap at this size.
@@ -154,6 +154,7 @@ fn to_key(code: KeyCode, modifiers: KeyModifiers) -> Option<manifold_core::Key> 
 /// this Frontend decides or defends. `Core::reserve_key` exists for a
 /// Frontend that needs an escape hatch of its own; this one does not.
 pub fn run(mut core: Core) -> io::Result<()> {
+    let mut frontend = RawFrontend::new();
     terminal::enable_raw_mode()?;
 
     let previous_hook = std::panic::take_hook();
@@ -162,18 +163,19 @@ pub fn run(mut core: Core) -> io::Result<()> {
         previous_hook(info);
     }));
 
-    let result = event_loop(&mut core);
+    let result = event_loop(&mut core, &mut frontend);
 
     let _ = terminal::disable_raw_mode();
     result
 }
 
-fn event_loop(core: &mut Core) -> io::Result<()> {
+fn event_loop(core: &mut Core, frontend: &mut RawFrontend) -> io::Result<()> {
     // The first frame: nothing has searched yet, so this is Core's own
     // query lifecycle (§7) run once for the empty buffer it starts with —
     // this loop never decides when a search happens, only when to ask for
     // the render that results from one.
-    core.render();
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     loop {
         let Event::Key(key) = event::read()? else {
@@ -207,12 +209,12 @@ fn event_loop(core: &mut Core) -> io::Result<()> {
         // `Back` pops — or, at the root, tells this loop to exit, via
         // the returned `IntentOutcome` below, instead of this Frontend
         // deciding for itself that Escape always means "quit" (§9.1
-        // is Core's to decide, not a Frontend's). Either way Core has
-        // already rendered by the time this returns (§9.1: "send intents,
-        // receive renders") — this loop has nothing left to trigger.
+        // is Core's to decide, not a Frontend's).
         if core.handle_intent(intent) == IntentOutcome::Exited {
             break;
         }
+        let presentation = core.render();
+        frontend.present(presentation.entry, presentation.cards);
     }
 
     Ok(())

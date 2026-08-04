@@ -61,6 +61,7 @@ pub struct PendingArgument {
 /// time (see `Layer::scope_bound_to`) — the token that appears in the
 /// Entry for having entered *this* Layer, `None` for the root and for a
 /// Layer that is not container-bound.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum LayerKind {
     Scope {

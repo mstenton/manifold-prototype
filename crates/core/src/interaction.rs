@@ -181,6 +181,7 @@ impl Cursor {
     /// `previous` is the result set the cursor was last anchored against;
     /// `next` is the replacement. Both are needed — §7.1 is explicit that
     /// an index-only cursor is half of this, not a simpler version of it.
+    #[allow(clippy::manual_contains)]
     pub fn reanchor(&mut self, previous: &[CardKey], next: &[CardKey]) {
         // Nothing was anchored, so there is nothing to reanchor — a
         // Cursor stays `None` until the user actually moves it (see

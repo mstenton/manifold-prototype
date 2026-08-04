@@ -8,6 +8,8 @@
 
 A Layer has a source, a Selection View, a surface, and escape semantics.
 
+**Decision — the loop owner sends intents, receives renders, and presents them.** This reverses Core's ownership of the Frontend: a Frontend may hold mutable realization state across frames, while Core owns the session state it renders from. An intent still produces a render, but the loop owner, not `Core::handle_intent`, guarantees the render-present sequence.
+
 Sources: a scope Layer (optionally with a container binding), an action Layer, a confirmation Layer, an inspection Layer.
 
 **The Layer stack has a root. Escape pops. Popping the root exits.** This is uniform and requires no special case for how the session began. The Back Control is presentation, not the mechanism: escape pops regardless of whether a Back Control is shown, so a Layer without one is not a Layer without a way out, and no role can trap a person by suppressing a Control.

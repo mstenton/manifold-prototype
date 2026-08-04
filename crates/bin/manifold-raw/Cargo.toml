@@ -7,7 +7,6 @@ edition = "2024"
 manifold-vocab = { path = "../../vocab" }
 manifold-provider = { path = "../../provider" }
 manifold-adapter = { path = "../../adapter" }
-manifold-frontend = { path = "../../frontend" }
 manifold-frontend-raw = { path = "../../frontends/raw" }
 manifold-provider-stdin = { path = "../../providers/stdin" }
 manifold-provider-files = { path = "../../providers/files" }

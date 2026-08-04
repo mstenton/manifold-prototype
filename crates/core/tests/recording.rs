@@ -6,11 +6,8 @@
 //! `interaction` module's own tests already cover the state machine in
 //! isolation.
 //!
-//! `Core::handle_intent` now runs the whole query lifecycle itself (§7,
-//! §9.1) and hands the Frontend a render, so every test here calls
-//! `core.render()` once up front — the first frame, the same call a real
-//! Frontend makes before its event loop starts reading input — and then
-//! drives everything else through `handle_intent` alone.
+//! Each test drives the loop-owner sequence explicitly: render Core's
+//! state, then give that frame to the recording Frontend (§4, §9.1).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -21,7 +18,8 @@ use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_file::FileAdapter;
 use manifold_adapter_repository::RepositoryAdapter;
 use manifold_core::{Core, Intent, IntentOutcome, LayerKind};
-use manifold_frontend::PresentedCard;
+use manifold_vocab::PresentedCard;
+use manifold_frontend::Frontend;
 use manifold_frontend_recording::RecordingFrontend;
 use manifold_integrator_git::GitIntegrator;
 use manifold_provider::{Provider, SearchResult};
@@ -170,7 +168,6 @@ fn core_with_both_default_capabilities(items: Vec<Item>) -> (Core, RecordingFron
         vec![Box::new(FixedProvider { items })],
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
         vec![Box::new(ExistingPathIntegrator)],
-        Box::new(frontend.clone()),
     )
     .expect("the files capabilities must construct without conflict");
     (core, frontend)
@@ -195,18 +192,14 @@ impl Adapter for ClaimsDefault {
 }
 
 /// Builds a Core over a fixed, substring-matching item set, wired to a
-/// `RecordingFrontend` the test keeps its own handle to. Core takes
-/// ownership of the Frontend it is constructed with and never hands it
-/// back (§4 gives it no reason to), so the test clones the handle first —
-/// `RecordingFrontend::clone` shares the same underlying transcript
-/// (see its doc comment), it does not fork a second, empty recording.
+/// `RecordingFrontend` the test owns alongside Core, and presents each
+/// returned frame to directly (§4, §9.1).
 fn core_with_items(names: &[&str]) -> (Core, RecordingFrontend) {
     let frontend = RecordingFrontend::new();
     let core = Core::new(
         vec![Box::new(FixedProvider { items: items(names) })],
         Vec::new(),
         Vec::new(),
-        Box::new(frontend.clone()),
     )
     .expect("a single, non-conflicting Provider must construct");
     (core, frontend)
@@ -223,7 +216,6 @@ fn core_with_activatable_items(names: &[&str]) -> (Core, RecordingFrontend) {
         })],
         vec![Box::new(FileAdapter)],
         vec![Box::new(ExistingPathIntegrator)],
-        Box::new(frontend.clone()),
     )
     .expect("a files Provider and the file capability must construct without conflict");
     (core, frontend)
@@ -235,12 +227,19 @@ fn cursor_card<'a>(cards: &'a [PresentedCard]) -> Option<&'a PresentedCard> {
 
 #[test]
 fn down_down_up_leaves_the_cursor_on_the_expected_item_and_the_transcript_shows_each_move() {
-    let (mut core, frontend) = core_with_items(&["a", "b", "c"]);
-    core.render(); // the first frame — the Cursor is already on "a" (§2, §7.1), before anything has moved
+    let (mut core, mut frontend) = core_with_items(&["a", "b", "c"]);
+    let presentation = core.render(); // the first frame — the Cursor is already on "a" (§2, §7.1), before anything has moved
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown); // a -> b
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown); // b -> c
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorUp); // c -> b
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     assert_eq!(transcript.len(), 4, "the initial frame plus one render per intent");
@@ -255,11 +254,14 @@ fn down_down_up_leaves_the_cursor_on_the_expected_item_and_the_transcript_shows_
 
 #[test]
 fn the_cursor_stops_at_the_ends_rather_than_wrapping() {
-    let (mut core, frontend) = core_with_items(&["a", "b", "c"]);
-    core.render();
+    let (mut core, mut frontend) = core_with_items(&["a", "b", "c"]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     for _ in 0..5 {
         core.handle_intent(Intent::CursorDown);
+        let presentation = core.render();
+        frontend.present(presentation.entry, presentation.cards);
     }
 
     let transcript = frontend.transcript();
@@ -268,6 +270,8 @@ fn the_cursor_stops_at_the_ends_rather_than_wrapping() {
 
     for _ in 0..5 {
         core.handle_intent(Intent::CursorUp);
+        let presentation = core.render();
+        frontend.present(presentation.entry, presentation.cards);
     }
 
     let transcript = frontend.transcript();
@@ -277,12 +281,19 @@ fn the_cursor_stops_at_the_ends_rather_than_wrapping() {
 
 #[test]
 fn toggling_selection_on_two_items_shows_both_as_selected_in_the_transcript() {
-    let (mut core, frontend) = core_with_items(&["a", "b", "c"]);
-    core.render(); // cursor already on "a" (§2, §7.1)
+    let (mut core, mut frontend) = core_with_items(&["a", "b", "c"]);
+    let presentation = core.render(); // cursor already on "a" (§2, §7.1)
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::ToggleSelection); // select a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown); // cursor -> b
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::ToggleSelection); // select b
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     let last = transcript.last().unwrap();
@@ -297,11 +308,16 @@ fn toggling_selection_on_two_items_shows_both_as_selected_in_the_transcript() {
 
 #[test]
 fn the_cursor_remains_distinct_from_the_selection_once_something_is_selected() {
-    let (mut core, frontend) = core_with_items(&["a", "b", "c"]);
-    core.render(); // cursor already on "a" (§2, §7.1)
+    let (mut core, mut frontend) = core_with_items(&["a", "b", "c"]);
+    let presentation = core.render(); // cursor already on "a" (§2, §7.1)
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::ToggleSelection); // select a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown); // cursor -> b (a stays selected)
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     let last = transcript.last().unwrap();
@@ -315,10 +331,13 @@ fn the_cursor_remains_distinct_from_the_selection_once_something_is_selected() {
 
 #[test]
 fn typing_a_character_is_visible_in_what_the_frontend_is_told_to_render() {
-    let (mut core, frontend) = core_with_items(&["apple", "banana", "cherry"]);
+    let (mut core, mut frontend) = core_with_items(&["apple", "banana", "cherry"]);
 
-    core.render(); // everything matches an empty query
+    let presentation = core.render(); // everything matches an empty query
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Insert('b'));
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     let first = &transcript[0];
@@ -334,11 +353,16 @@ fn typing_a_character_is_visible_in_what_the_frontend_is_told_to_render() {
 
 #[test]
 fn activating_an_item_pushes_an_action_layer_whose_cards_are_its_bid_actions() {
-    let (mut core, frontend) = core_with_activatable_items(&["a", "b"]);
-    core.render();
+    let (mut core, mut frontend) = core_with_activatable_items(&["a", "b"]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     let last = transcript.last().unwrap();
@@ -349,13 +373,20 @@ fn activating_an_item_pushes_an_action_layer_whose_cards_are_its_bid_actions() {
 
 #[test]
 fn back_pops_and_the_scope_layers_cursor_is_where_it_was_before_activating() {
-    let (mut core, frontend) = core_with_activatable_items(&["a", "b", "c"]);
-    core.render(); // scope cursor already on "a" (§2, §7.1)
+    let (mut core, mut frontend) = core_with_activatable_items(&["a", "b", "c"]);
+    let presentation = core.render(); // scope cursor already on "a" (§2, §7.1)
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown); // scope cursor -> b
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate); // push an action Layer
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let outcome = core.handle_intent(Intent::Back);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert_eq!(outcome, IntentOutcome::Continue, "popping a non-root Layer must not signal exit");
 
     let transcript = frontend.transcript();
@@ -368,18 +399,26 @@ fn back_at_the_root_signals_exit_rather_than_popping_into_nothing() {
     let (mut core, _frontend) = core_with_items(&["a"]);
 
     let outcome = core.handle_intent(Intent::Back);
+    let _ = core.render();
     assert_eq!(outcome, IntentOutcome::Exited);
 }
 
 #[test]
 fn moving_in_an_action_layer_does_not_move_the_scope_layers_cursor() {
-    let (mut core, frontend) = core_with_activatable_items(&["a", "b"]);
-    core.render(); // scope cursor already on "a" (§2, §7.1)
+    let (mut core, mut frontend) = core_with_activatable_items(&["a", "b"]);
+    let presentation = core.render(); // scope cursor already on "a" (§2, §7.1)
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::Activate); // push an action Layer for "a"
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown); // moves the action Layer's own cursor only
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::Back);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
@@ -392,9 +431,10 @@ fn moving_in_an_action_layer_does_not_move_the_scope_layers_cursor() {
 #[test]
 fn an_action_layers_subject_is_the_activated_item_not_the_action_layers_own_cursor() {
     let (mut core, _frontend) = core_with_activatable_items(&["a", "b"]);
-    core.render(); // scope cursor already on "a" (§2, §7.1)
+    let _ = core.render(); // scope cursor already on "a" (§2, §7.1)
 
     core.handle_intent(Intent::Activate); // subject fixed at "a"
+    let _ = core.render();
 
     let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
         panic!("expected an action Layer");
@@ -413,12 +453,16 @@ fn an_action_layers_subject_is_the_activated_item_not_the_action_layers_own_curs
 #[test]
 fn with_a_selection_of_two_items_the_action_layers_subject_is_both() {
     let (mut core, _frontend) = core_with_activatable_items(&["a", "b", "c"]);
-    core.render(); // scope cursor already on "a" (§2, §7.1)
+    let _ = core.render(); // scope cursor already on "a" (§2, §7.1)
 
     core.handle_intent(Intent::ToggleSelection); // select a
+    let _ = core.render();
     core.handle_intent(Intent::CursorDown); // scope cursor -> b
+    let _ = core.render();
     core.handle_intent(Intent::ToggleSelection); // select b
+    let _ = core.render();
     core.handle_intent(Intent::Activate); // subject fixed at {a, b}
+    let _ = core.render();
 
     let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
         panic!("expected an action Layer");
@@ -432,13 +476,18 @@ fn with_a_selection_of_two_items_the_action_layers_subject_is_both() {
 
 #[test]
 fn an_action_layers_bid_cards_do_not_change_when_its_own_cursor_moves() {
-    let (mut core, frontend) = core_with_activatable_items(&["a", "b"]);
-    core.render(); // scope cursor already on "a" (§2, §7.1)
+    let (mut core, mut frontend) = core_with_activatable_items(&["a", "b"]);
+    let presentation = core.render(); // scope cursor already on "a" (§2, §7.1)
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::Activate); // push the action Layer for "a"
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     let before = frontend.transcript().last().unwrap().clone();
 
     core.handle_intent(Intent::CursorDown); // moves only the action Layer's own cursor
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     let after = frontend.transcript().last().unwrap().clone();
 
     fn labels(cards: &[PresentedCard]) -> Vec<&str> {
@@ -460,7 +509,7 @@ fn typing_resets_the_cursor_to_the_top_match() {
     responses.insert(String::new(), items(&["a", "b", "c"]));
     responses.insert("x".to_string(), items(&["a", "c", "b"]));
     let calls = Rc::new(RefCell::new(0));
-    let frontend = RecordingFrontend::new();
+    let mut frontend = RecordingFrontend::new();
     let mut core = Core::new(
         vec![Box::new(ScriptedProvider {
             responses,
@@ -468,14 +517,18 @@ fn typing_resets_the_cursor_to_the_top_match() {
         })],
         Vec::new(),
         Vec::new(),
-        Box::new(frontend.clone()),
     )
     .expect("a single Provider must construct");
 
-    core.render(); // searches "" -> [a, b, c]; cursor already on "a" (§2, §7.1)
+    let presentation = core.render(); // searches "" -> [a, b, c]; cursor already on "a" (§2, §7.1)
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown); // cursor -> b
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::Insert('x')); // buffer "x" -> [a, c, b]
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
@@ -491,7 +544,7 @@ fn typing_that_drops_the_cursors_item_resets_to_the_top_match() {
     responses.insert(String::new(), items(&["a", "b", "c", "d", "e"]));
     responses.insert("y".to_string(), items(&["a", "b", "e"]));
     let calls = Rc::new(RefCell::new(0));
-    let frontend = RecordingFrontend::new();
+    let mut frontend = RecordingFrontend::new();
     let mut core = Core::new(
         vec![Box::new(ScriptedProvider {
             responses,
@@ -499,15 +552,21 @@ fn typing_that_drops_the_cursors_item_resets_to_the_top_match() {
         })],
         Vec::new(),
         Vec::new(),
-        Box::new(frontend.clone()),
     )
     .expect("a single Provider must construct");
 
-    core.render(); // "" -> [a, b, c, d, e]; cursor already on "a" (§2, §7.1)
+    let presentation = core.render(); // "" -> [a, b, c, d, e]; cursor already on "a" (§2, §7.1)
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown); // b
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown); // c
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::Insert('y')); // buffer "y" -> [a, b, e], "c" is gone
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
@@ -521,7 +580,7 @@ fn a_re_query_that_drops_a_selected_item_shrinks_the_selection_silently() {
     responses.insert(String::new(), items(&["a", "b", "c"]));
     responses.insert("z".to_string(), items(&["a", "b"]));
     let calls = Rc::new(RefCell::new(0));
-    let frontend = RecordingFrontend::new();
+    let mut frontend = RecordingFrontend::new();
     let mut core = Core::new(
         vec![Box::new(ScriptedProvider {
             responses,
@@ -529,17 +588,27 @@ fn a_re_query_that_drops_a_selected_item_shrinks_the_selection_silently() {
         })],
         Vec::new(),
         Vec::new(),
-        Box::new(frontend.clone()),
     )
     .expect("a single Provider must construct");
 
-    core.render(); // "" -> [a, b, c]; cursor already on "a" (§2, §7.1)
+    let presentation = core.render(); // "" -> [a, b, c]; cursor already on "a" (§2, §7.1)
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::ToggleSelection); // select a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown); // b
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown); // c
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::ToggleSelection); // select c
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::Insert('z')); // buffer "z" -> [a, b], "c" is gone
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let remaining: Vec<_> = core.selection().members().cloned().collect();
     assert_eq!(
@@ -555,7 +624,7 @@ fn a_re_query_that_drops_a_selected_item_shrinks_the_selection_silently() {
 #[test]
 fn popping_an_action_layer_exposes_the_scope_layers_previous_set_without_re_searching() {
     let calls = Rc::new(RefCell::new(0));
-    let frontend = RecordingFrontend::new();
+    let mut frontend = RecordingFrontend::new();
     let mut core = Core::new(
         vec![Box::new(ScriptedProvider {
             responses: [(String::new(), items_with_path(&["a", "b"]))].into_iter().collect(),
@@ -563,16 +632,22 @@ fn popping_an_action_layer_exposes_the_scope_layers_previous_set_without_re_sear
         })],
         vec![Box::new(FileAdapter)],
         Vec::new(),
-        Box::new(frontend.clone()),
     )
     .expect("a Provider and the file capability must construct without conflict");
 
-    core.render(); // the only search this test expects
+    let presentation = core.render(); // the only search this test expects
+    frontend.present(presentation.entry, presentation.cards);
     assert_eq!(*calls.borrow(), 1);
 
     core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate); // push an action Layer; no search
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Back); // pop back to the scope Layer; no search
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(
         *calls.borrow(),
@@ -592,10 +667,12 @@ fn popping_an_action_layer_exposes_the_scope_layers_previous_set_without_re_sear
 #[test]
 fn activating_a_directory_resolves_its_default_action_instead_of_opening_the_action_layer() {
     let (mut core, _frontend) = core_with_both_default_capabilities(vec![directory_item("a")]);
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    let _ = core.render();
     core.handle_intent(Intent::Activate);
+    let _ = core.render();
 
     assert!(
         matches!(core.top_layer().kind(), LayerKind::Scope { .. }),
@@ -612,14 +689,18 @@ fn activating_a_directory_resolves_its_default_action_instead_of_opening_the_act
 fn resolving_a_default_action_core_cannot_perform_reports_unavailability() {
     let (mut core, _frontend) =
         core_with_both_default_capabilities(vec![directory_item("a"), directory_item("b")]);
-    core.render(); // scope cursor already on "a" (§2, §7.1)
+    let _ = core.render(); // scope cursor already on "a" (§2, §7.1)
 
     assert_eq!(core.last_outcome(), None, "nothing has resolved a default yet");
 
     core.handle_intent(Intent::ToggleSelection); // select a
+    let _ = core.render();
     core.handle_intent(Intent::CursorDown); // scope cursor -> b
+    let _ = core.render();
     core.handle_intent(Intent::ToggleSelection); // select b — Subject is now {a, b}
+    let _ = core.render();
     core.handle_intent(Intent::Activate);
+    let _ = core.render();
 
     assert_eq!(core.last_outcome(), Some(&Err(Unavailable::NotApplicable)));
     assert!(
@@ -650,11 +731,16 @@ fn the_directorys_default_action_is_declared_core_performed() {
 /// kind had a default.
 #[test]
 fn activating_a_file_with_no_default_still_opens_the_action_layer() {
-    let (mut core, frontend) = core_with_both_default_capabilities(vec![file_item("a")]);
-    core.render();
+    let (mut core, mut frontend) = core_with_both_default_capabilities(vec![file_item("a")]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert!(
         matches!(core.top_layer().kind(), LayerKind::Action { .. }),
@@ -675,11 +761,16 @@ fn activating_a_file_with_no_default_still_opens_the_action_layer() {
 /// since `Activate` always resolves `open` for it (§4.3).
 #[test]
 fn show_actions_on_a_card_with_a_default_opens_the_action_layer_instead_of_running_it() {
-    let (mut core, frontend) = core_with_both_default_capabilities(vec![directory_item("a")]);
-    core.render();
+    let (mut core, mut frontend) = core_with_both_default_capabilities(vec![directory_item("a")]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert!(
         matches!(core.top_layer().kind(), LayerKind::Action { .. }),
@@ -699,11 +790,16 @@ fn show_actions_on_a_card_with_a_default_opens_the_action_layer_instead_of_runni
 /// implementation of opening an action Layer.
 #[test]
 fn show_actions_on_a_card_without_a_default_opens_the_same_layer_the_fallback_would() {
-    let (mut core, frontend) = core_with_both_default_capabilities(vec![file_item("a")]);
-    core.render();
+    let (mut core, mut frontend) = core_with_both_default_capabilities(vec![file_item("a")]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
 
@@ -722,17 +818,22 @@ fn show_actions_on_a_card_without_a_default_opens_the_same_layer_the_fallback_wo
 fn show_actions_with_the_cursor_on_a_control_changes_nothing() {
     let mut containers = BTreeMap::new();
     containers.insert(ItemId::from_str("dir-a"), Vec::new());
-    let (mut core, frontend, _search_calls, _children_calls) =
+    let (mut core, mut frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render(); // root cursor already on "dir-a"
+    let presentation = core.render(); // root cursor already on "dir-a"
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::Activate); // enter dir-a; it has no children, cursor lands on Back
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert_eq!(core.cursor().current(), Some(&CardKey::Control(ControlId::from_str("back"))));
 
     let container_before = core.top_layer().container().map(|item| item.identity.clone());
     let cursor_before = core.cursor().current().cloned();
 
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert!(
         matches!(core.top_layer().kind(), LayerKind::Scope { .. }),
@@ -754,11 +855,16 @@ fn show_actions_with_the_cursor_on_a_control_changes_nothing() {
 /// the same no-op shape as the Control case above.
 #[test]
 fn show_actions_with_the_cursor_on_an_action_inside_an_action_layer_changes_nothing() {
-    let (mut core, frontend) = core_with_both_default_capabilities(vec![file_item("a")]);
-    core.render();
+    let (mut core, mut frontend) = core_with_both_default_capabilities(vec![file_item("a")]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate); // "File" has no default: opens the action Layer
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
 
     let labels_before: Vec<String> = frontend
@@ -770,6 +876,8 @@ fn show_actions_with_the_cursor_on_an_action_inside_an_action_layer_changes_noth
         .collect();
 
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert!(
         matches!(core.top_layer().kind(), LayerKind::Action { .. }),
@@ -791,14 +899,18 @@ fn show_actions_with_the_cursor_on_an_action_inside_an_action_layer_changes_noth
 #[test]
 fn the_action_layers_subject_is_the_same_whichever_path_opened_it() {
     let (mut core_via_fallback, _) = core_with_both_default_capabilities(vec![file_item("a")]);
-    core_via_fallback.render();
+    let _ = core_via_fallback.render();
     core_via_fallback.handle_intent(Intent::CursorDown); // scope cursor -> a
+    let _ = core_via_fallback.render();
     core_via_fallback.handle_intent(Intent::Activate); // no default: falls back
+    let _ = core_via_fallback.render();
 
     let (mut core_via_show_actions, _) = core_with_both_default_capabilities(vec![file_item("a")]);
-    core_via_show_actions.render();
+    let _ = core_via_show_actions.render();
     core_via_show_actions.handle_intent(Intent::CursorDown); // scope cursor -> a
+    let _ = core_via_show_actions.render();
     core_via_show_actions.handle_intent(Intent::ShowActions);
+    let _ = core_via_show_actions.render();
 
     let LayerKind::Action { subject: fallback_subject, .. } = core_via_fallback.top_layer().kind() else {
         panic!("expected an action Layer");
@@ -815,10 +927,12 @@ fn the_action_layers_subject_is_the_same_whichever_path_opened_it() {
 #[test]
 fn activate_still_runs_the_default_where_one_exists() {
     let (mut core, _frontend) = core_with_both_default_capabilities(vec![directory_item("a")]);
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    let _ = core.render();
     core.handle_intent(Intent::Activate);
+    let _ = core.render();
 
     assert!(
         matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_some(),
@@ -839,7 +953,6 @@ fn two_adapters_claiming_the_default_for_one_kind_fails_at_load() {
             Box::new(ClaimsDefault { kind: "Directory", action: "enter" }),
         ],
         Vec::new(),
-        Box::new(RecordingFrontend::new()),
     );
 
     match result {
@@ -857,14 +970,18 @@ fn two_adapters_claiming_the_default_for_one_kind_fails_at_load() {
 /// the same text one character at a time through the interactive path.
 #[test]
 fn setting_the_buffer_wholesale_renders_the_same_as_typing_it_one_character_at_a_time() {
-    let (mut typed_core, typed_frontend) = core_with_items(&["apple", "banana", "cherry"]);
-    typed_core.render();
+    let (mut typed_core, mut typed_frontend) = core_with_items(&["apple", "banana", "cherry"]);
+    let presentation = typed_core.render();
+    typed_frontend.present(presentation.entry, presentation.cards);
     for c in "ban".chars() {
         typed_core.handle_intent(Intent::Insert(c));
+        let presentation = typed_core.render();
+        typed_frontend.present(presentation.entry, presentation.cards);
     }
 
-    let (mut set_core, set_frontend) = core_with_items(&["apple", "banana", "cherry"]);
-    set_core.set_buffer("ban");
+    let (mut set_core, mut set_frontend) = core_with_items(&["apple", "banana", "cherry"]);
+    let presentation = set_core.set_buffer("ban");
+    set_frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(
         typed_frontend.transcript().last(),
@@ -997,7 +1114,6 @@ fn core_with_tree(
         })],
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
         vec![Box::new(ExistingPathIntegrator)],
-        Box::new(frontend.clone()),
     )
     .expect("the tree Provider and both capabilities must construct without conflict");
     (core, frontend, search_calls, children_calls)
@@ -1009,12 +1125,17 @@ fn core_with_tree(
 fn activating_a_directory_pushes_a_scope_layer_listing_its_children() {
     let mut containers = BTreeMap::new();
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
-    let (mut core, frontend, _search_calls, children_calls) =
+    let (mut core, mut frontend, _search_calls, children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate); // enters dir-a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert!(matches!(core.top_layer().kind(), LayerKind::Scope { .. }));
     assert_eq!(*children_calls.borrow(), 1, "entering must query dir-a's children exactly once");
@@ -1040,15 +1161,20 @@ fn activating_a_directory_pushes_a_scope_layer_listing_its_children() {
 fn escape_pops_back_to_the_parent_unchanged_without_re_consulting_the_provider() {
     let mut containers = BTreeMap::new();
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
-    let (mut core, frontend, search_calls, children_calls) =
+    let (mut core, mut frontend, search_calls, children_calls) =
         core_with_tree(vec![tree_dir("dir-a"), tree_dir("dir-b")], containers);
-    core.render(); // root cursor already on "dir-a" (§2, §7.1)
+    let presentation = core.render(); // root cursor already on "dir-a" (§2, §7.1)
+    frontend.present(presentation.entry, presentation.cards);
     assert_eq!(*search_calls.borrow(), 1);
 
     core.handle_intent(Intent::Activate); // enter dir-a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert_eq!(*children_calls.borrow(), 1);
 
     let outcome = core.handle_intent(Intent::Back); // pop back to the root
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert_eq!(outcome, IntentOutcome::Continue);
 
     assert_eq!(*search_calls.borrow(), 1, "the root must not be re-searched on pop");
@@ -1068,19 +1194,28 @@ fn drilling_two_levels_and_escaping_twice_returns_through_each_level() {
     let mut containers = BTreeMap::new();
     containers.insert(ItemId::from_str("dir-a"), vec![tree_dir("dir-b")]);
     containers.insert(ItemId::from_str("dir-b"), vec![tree_file("b-file")]);
-    let (mut core, frontend, _search_calls, _children_calls) =
+    let (mut core, mut frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate); // enter dir-a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert_eq!(
         core.top_layer().container().map(|item| item.identity.clone()),
         Some(ItemId::from_str("dir-a"))
     );
 
     core.handle_intent(Intent::CursorDown); // dir-a's own cursor -> dir-b
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate); // enter dir-b
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert_eq!(
         core.top_layer().container().map(|item| item.identity.clone()),
         Some(ItemId::from_str("dir-b"))
@@ -1095,6 +1230,8 @@ fn drilling_two_levels_and_escaping_twice_returns_through_each_level() {
     assert_eq!(labels, ["Back", "b-file"]);
 
     core.handle_intent(Intent::Back); // pop back to dir-a's own listing
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert_eq!(
         core.top_layer().container().map(|item| item.identity.clone()),
         Some(ItemId::from_str("dir-a")),
@@ -1105,6 +1242,8 @@ fn drilling_two_levels_and_escaping_twice_returns_through_each_level() {
     assert_eq!(last.spec.primary, "dir-b", "dir-a's cursor must still be on dir-b");
 
     core.handle_intent(Intent::Back); // pop back to the root
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert!(core.top_layer().container().is_none(), "a second Escape must reach the unbound root");
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
@@ -1121,16 +1260,23 @@ fn typing_inside_a_drilled_in_layer_re_queries_the_container_not_the_root() {
         ItemId::from_str("dir-a"),
         vec![tree_file("apple"), tree_file("banana")],
     );
-    let (mut core, frontend, search_calls, children_calls) =
+    let (mut core, mut frontend, search_calls, children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert_eq!(*search_calls.borrow(), 1);
 
     core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate); // enter dir-a; lists [apple, banana]
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert_eq!(*children_calls.borrow(), 1);
 
     core.handle_intent(Intent::Insert('b')); // narrows within dir-a to "banana"
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(*search_calls.borrow(), 1, "typing inside dir-a must never search the root again");
     assert_eq!(*children_calls.borrow(), 2, "typing inside dir-a must re-query its own children");
@@ -1156,15 +1302,24 @@ fn typing_inside_a_drilled_in_layer_re_queries_the_container_not_the_root() {
 fn activating_a_file_inside_a_drilled_in_layer_still_opens_the_action_layer() {
     let mut containers = BTreeMap::new();
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
-    let (mut core, frontend, _search_calls, _children_calls) =
+    let (mut core, mut frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate); // enter dir-a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown); // dir-a's own cursor -> a-file
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate); // "File" has no default: opens the action Layer
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
     let transcript = frontend.transcript();
@@ -1188,12 +1343,14 @@ fn drilling_into_a_container_commits_a_token_and_the_childs_tail_is_empty() {
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
     let (mut core, _frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    let _ = core.render();
 
     assert!(core.committed_tokens().is_empty(), "the root carries no committed token");
 
     core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    let _ = core.render();
     core.handle_intent(Intent::Activate); // enter dir-a
+    let _ = core.render();
 
     let tokens = core.committed_tokens();
     assert_eq!(tokens.len(), 1);
@@ -1209,10 +1366,12 @@ fn a_committed_token_retains_the_card_key_of_the_item_committed_not_just_its_lab
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
     let (mut core, _frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::CursorDown);
+    let _ = core.render();
     core.handle_intent(Intent::Activate);
+    let _ = core.render();
 
     let tokens = core.committed_tokens();
     assert_eq!(tokens[0].key, CardKey::Item(ItemId::from_str("dir-a")));
@@ -1227,17 +1386,21 @@ fn popping_removes_the_token_and_restores_the_parents_tail_exactly() {
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
     let (mut core, _frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a"), tree_dir("dir-b")], containers);
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    let _ = core.render();
     core.handle_intent(Intent::Insert('d')); // root's own tail is "d"; both dir-a and dir-b still match
+    let _ = core.render();
     assert_eq!(core.entry().buffer(), "d");
 
     core.handle_intent(Intent::Activate); // enter dir-a
+    let _ = core.render();
     assert_eq!(core.committed_tokens().len(), 1);
     assert_eq!(core.entry().buffer(), "", "the child starts with its own empty tail");
 
     core.handle_intent(Intent::Back);
+    let _ = core.render();
     assert!(core.committed_tokens().is_empty(), "the token must be removed on pop");
     assert_eq!(core.entry().buffer(), "d", "the root's own tail must be restored exactly");
 }
@@ -1251,22 +1414,28 @@ fn two_levels_of_drill_in_produce_two_tokens_in_order_and_escaping_twice_removes
     containers.insert(ItemId::from_str("dir-b"), vec![tree_file("b-file")]);
     let (mut core, _frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    let _ = core.render();
     core.handle_intent(Intent::Activate); // enter dir-a
+    let _ = core.render();
     core.handle_intent(Intent::CursorDown); // dir-a's own cursor -> dir-b
+    let _ = core.render();
     core.handle_intent(Intent::Activate); // enter dir-b
+    let _ = core.render();
 
     let tokens = core.committed_tokens();
     let token_labels: Vec<String> = tokens.iter().map(|t| t.label.clone()).collect();
     assert_eq!(token_labels, vec!["dir-a".to_string(), "dir-b".to_string()]);
 
     core.handle_intent(Intent::Back); // pop dir-b
+    let _ = core.render();
     let token_labels: Vec<String> = core.committed_tokens().iter().map(|t| t.label.clone()).collect();
     assert_eq!(token_labels, vec!["dir-a".to_string()]);
 
     core.handle_intent(Intent::Back); // pop dir-a
+    let _ = core.render();
     assert!(core.committed_tokens().is_empty());
 }
 
@@ -1281,16 +1450,20 @@ fn a_childs_tail_is_independent_of_the_parents_tail() {
     );
     let (mut core, _frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    let _ = core.render();
     core.handle_intent(Intent::Activate); // enter dir-a; tail starts empty
+    let _ = core.render();
     assert_eq!(core.entry().buffer(), "");
 
     core.handle_intent(Intent::Insert('b')); // filters within dir-a to "banana"
+    let _ = core.render();
     assert_eq!(core.entry().buffer(), "b");
 
     core.handle_intent(Intent::Back); // pop back to the root
+    let _ = core.render();
     assert_eq!(
         core.entry().buffer(),
         "",
@@ -1307,16 +1480,19 @@ fn backspace_with_an_empty_tail_changes_neither_the_tokens_nor_the_layer_stack()
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
     let (mut core, _frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::CursorDown);
+    let _ = core.render();
     core.handle_intent(Intent::Activate); // enter dir-a; tail empty
+    let _ = core.render();
     assert_eq!(core.entry().buffer(), "");
 
     let tokens_before = core.committed_tokens();
     let container_before = core.top_layer().container().map(|item| item.identity.clone());
 
     core.handle_intent(Intent::DeleteBackward);
+    let _ = core.render();
 
     assert_eq!(core.entry().buffer(), "", "backspace against an empty tail must remain a no-op");
     assert_eq!(core.committed_tokens(), tokens_before, "backspace must not touch the committed tokens");
@@ -1356,16 +1532,22 @@ fn a_provider_asked_to_commit_an_item_it_did_not_emit_declines() {
 #[test]
 fn right_with_text_to_the_right_moves_the_text_cursor_and_pushes_nothing() {
     let (mut core, _frontend) = core_with_items(&["apple", "banana"]);
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::Insert('a'));
+    let _ = core.render();
     core.handle_intent(Intent::Insert('p'));
+    let _ = core.render();
     core.handle_intent(Intent::Insert('p'));
+    let _ = core.render();
     core.handle_intent(Intent::TextCursorLeft);
+    let _ = core.render();
     core.handle_intent(Intent::TextCursorLeft);
+    let _ = core.render();
     assert_eq!(core.entry().text_cursor(), 1, "\"a|pp\"");
 
     core.handle_intent(Intent::TextCursorRight);
+    let _ = core.render();
 
     assert_eq!(core.entry().text_cursor(), 2, "the text cursor must move right within existing text");
     assert_eq!(core.entry().buffer(), "app", "the buffer itself must be untouched");
@@ -1383,11 +1565,12 @@ fn right_at_the_end_of_the_tail_on_a_container_pushes_its_layer_and_commits_a_to
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
     let (mut core, _frontend, _search_calls, children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render(); // root cursor already on "dir-a"; tail starts empty, so the cursor is already at its end
+    let _ = core.render(); // root cursor already on "dir-a"; tail starts empty, so the cursor is already at its end
 
     assert!(core.committed_tokens().is_empty());
 
     core.handle_intent(Intent::TextCursorRight);
+    let _ = core.render();
 
     assert_eq!(*children_calls.borrow(), 1, "drilling via Right must query dir-a's children exactly once");
     assert!(core.top_layer().container().is_some(), "Right must have pushed a Layer bound to dir-a");
@@ -1405,14 +1588,16 @@ fn right_at_the_end_of_the_tail_on_a_container_pushes_its_layer_and_commits_a_to
 #[test]
 fn right_at_the_end_of_the_tail_on_a_leaf_commits_without_pushing_a_layer() {
     let (mut core, _frontend) = core_with_items(&["apple", "banana"]);
-    core.render();
+    let _ = core.render();
 
     for c in "apple".chars() {
         core.handle_intent(Intent::Insert(c)); // narrows to "apple"; text cursor already at the end
+        let _ = core.render();
     }
     assert_eq!(core.entry().text_cursor(), core.entry().buffer().len());
 
     core.handle_intent(Intent::TextCursorRight);
+    let _ = core.render();
 
     assert_eq!(core.entry().buffer(), "apple", "the tail must be unchanged");
     assert!(core.top_layer().container().is_none(), "a leaf commit must not push a Layer");
@@ -1428,14 +1613,18 @@ fn left_with_text_to_the_left_moves_the_text_cursor_and_pops_nothing() {
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
     let (mut core, _frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::TextCursorRight); // drill into dir-a
+    let _ = core.render();
     core.handle_intent(Intent::Insert('a'));
+    let _ = core.render();
     core.handle_intent(Intent::Insert('p'));
+    let _ = core.render();
     assert_eq!(core.entry().text_cursor(), 2);
 
     core.handle_intent(Intent::TextCursorLeft);
+    let _ = core.render();
 
     assert_eq!(core.entry().text_cursor(), 1, "the text cursor must move left within existing text");
     assert_eq!(core.entry().buffer(), "ap", "the buffer itself must be untouched");
@@ -1451,16 +1640,19 @@ fn left_at_the_start_of_the_tail_pops_the_layer_and_removes_the_token_in_one_pre
     containers.insert(ItemId::from_str("dir-a"), vec![tree_dir("dir-b")]);
     let (mut core, _frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a"), tree_dir("dir-c")], containers);
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::Insert('d')); // root's own tail is "d"; still matches everything here
+    let _ = core.render();
     assert_eq!(core.entry().buffer(), "d");
 
     core.handle_intent(Intent::TextCursorRight); // drill into dir-a
+    let _ = core.render();
     assert_eq!(core.committed_tokens().len(), 1);
     assert_eq!(core.entry().buffer(), "");
 
     core.handle_intent(Intent::TextCursorLeft); // retreat: pop dir-a, remove its token
+    let _ = core.render();
 
     assert!(core.committed_tokens().is_empty(), "the token must be removed");
     assert!(core.top_layer().container().is_none(), "the Layer must be popped back to the root");
@@ -1475,9 +1667,10 @@ fn left_at_the_start_of_the_tail_pops_the_layer_and_removes_the_token_in_one_pre
 #[test]
 fn left_at_the_start_of_the_tail_on_the_root_layer_with_no_committed_token_does_nothing() {
     let (mut core, _frontend) = core_with_items(&["a", "b"]);
-    core.render();
+    let _ = core.render();
 
     let outcome = core.handle_intent(Intent::TextCursorLeft);
+    let _ = core.render();
 
     assert_eq!(outcome, IntentOutcome::Continue, "Left at the root must not signal exit");
     assert_eq!(core.entry().buffer(), "");
@@ -1493,18 +1686,27 @@ fn left_at_the_start_of_the_tail_on_the_root_layer_with_no_committed_token_does_
 fn right_then_left_returns_to_the_previous_state_exactly() {
     let mut containers = BTreeMap::new();
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
-    let (mut core, frontend, _search_calls, _children_calls) =
+    let (mut core, mut frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a"), tree_dir("dir-b")], containers);
-    core.render(); // root cursor -> dir-a
+    let presentation = core.render(); // root cursor -> dir-a
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Insert('d')); // root tail "d"; both dir-a and dir-b still match
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let before = frontend.transcript().last().unwrap().clone();
     let tail_before = core.entry().buffer().to_string();
     let text_cursor_before = core.entry().text_cursor();
 
     core.handle_intent(Intent::TextCursorRight); // drill into dir-a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown); // move around inside dir-a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::TextCursorLeft); // retreat back to the root
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(core.entry().buffer(), tail_before, "same tail");
     assert_eq!(core.entry().text_cursor(), text_cursor_before, "same text cursor");
@@ -1528,17 +1730,24 @@ fn on_a_pending_layer_right_drills_and_enter_picks() {
     std::fs::create_dir(dir.path.join("destdir")).unwrap();
     std::fs::create_dir(dir.path.join("destdir").join("nested")).unwrap();
 
-    let (mut core, frontend) = core_for_real_copy(&dir.path);
-    core.render();
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "a.txt");
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Copy");
     core.handle_intent(Intent::Activate); // pushes the destination Layer: [destdir]
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert!(core.top_layer().pending_argument().is_some());
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "destdir");
     core.handle_intent(Intent::TextCursorRight); // drill into destdir — must not pick it
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(core.last_outcome(), None, "drilling must not have invoked copy");
     assert!(!dir.path.join("destdir").join("a.txt").exists(), "drilling must not have picked destdir either");
@@ -1547,8 +1756,10 @@ fn on_a_pending_layer_right_drills_and_enter_picks() {
         "the pushed Layer must still be resolving the same pending argument"
     );
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "nested");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "nested");
     core.handle_intent(Intent::Activate); // Enter still picks
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
     assert!(
@@ -1563,8 +1774,9 @@ fn on_a_pending_layer_right_drills_and_enter_picks() {
 /// Control at all — not even Core's own default.
 #[test]
 fn the_root_layer_has_no_back_control() {
-    let (mut core, frontend) = core_with_items(&["a", "b"]);
-    core.render();
+    let (mut core, mut frontend) = core_with_items(&["a", "b"]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     let labels: Vec<&str> = transcript
@@ -1580,11 +1792,16 @@ fn the_root_layer_has_no_back_control() {
 /// step behind it, not a location, so it gets no Back Control either.
 #[test]
 fn an_action_layer_has_no_back_control() {
-    let (mut core, frontend) = core_with_activatable_items(&["a", "b"]);
-    core.render();
+    let (mut core, mut frontend) = core_with_activatable_items(&["a", "b"]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate); // pushes the action Layer
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     let labels: Vec<&str> = transcript
@@ -1608,11 +1825,14 @@ fn the_cursor_on_a_fresh_container_bound_layer_lands_on_the_first_item_not_back(
         ItemId::from_str("dir-a"),
         vec![tree_file("a-file"), tree_file("b-file")],
     );
-    let (mut core, frontend, _search_calls, _children_calls) =
+    let (mut core, mut frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render(); // root cursor already on "dir-a"
+    let presentation = core.render(); // root cursor already on "dir-a"
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::Activate); // enter dir-a; no CursorDown sent inside it
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
@@ -1629,14 +1849,21 @@ fn the_cursor_on_a_fresh_container_bound_layer_lands_on_the_first_item_not_back(
 fn back_survives_a_query_that_matches_nothing_else() {
     let mut containers = BTreeMap::new();
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("apple")]);
-    let (mut core, frontend, _search_calls, _children_calls) =
+    let (mut core, mut frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate); // enter dir-a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::Insert('z')); // matches nothing in dir-a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     let labels: Vec<&str> = transcript
@@ -1655,13 +1882,20 @@ fn back_survives_a_query_that_matches_nothing_else() {
 fn activating_back_pops_the_layer_and_restores_the_parent_exactly() {
     let mut containers = BTreeMap::new();
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
-    let (mut core, frontend, _search_calls, _children_calls) =
+    let (mut core, mut frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a"), tree_dir("dir-b")], containers);
-    core.render(); // root cursor already on "dir-a" (§2, §7.1)
+    let presentation = core.render(); // root cursor already on "dir-a" (§2, §7.1)
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::Activate); // enter dir-a; its own cursor lands on "a-file" automatically
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorUp); // moves onto Back, dir-a's first card
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     let outcome = core.handle_intent(Intent::Activate); // activates Back
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(outcome, IntentOutcome::Continue, "popping a non-root Layer must not signal exit");
     assert!(core.top_layer().container().is_none(), "activating Back must land back at the root");
@@ -1682,6 +1916,7 @@ fn escape_still_pops_a_layer_with_no_back_control() {
     let (mut core, _frontend) = core_with_items(&["a"]);
 
     let outcome = core.handle_intent(Intent::Back);
+    let _ = core.render();
     assert_eq!(outcome, IntentOutcome::Exited, "Escape must still pop — here, exit — with no Back Control shown");
 }
 
@@ -1700,18 +1935,22 @@ fn backs_presentation_comes_from_the_destination_layers_owner_when_it_has_one() 
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     let files_provider = manifold_provider_files::FilesProvider::from_dir(&dir).unwrap();
 
-    let frontend = RecordingFrontend::new();
+    let mut frontend = RecordingFrontend::new();
     let mut core = Core::new(
         vec![Box::new(files_provider)],
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
         Vec::new(),
-        Box::new(frontend.clone()),
     )
     .expect("the files Provider and both capabilities must construct without conflict");
-    core.render();
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::CursorDown); // root cursor -> "sub"
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate); // enter "sub"
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     let back = transcript
@@ -1734,9 +1973,10 @@ fn backs_presentation_comes_from_the_destination_layers_owner_when_it_has_one() 
 /// sent.
 #[test]
 fn a_freshly_populated_layer_has_a_cursor_before_any_intent_is_sent() {
-    let (mut core, frontend) = core_with_items(&["a", "b", "c"]);
+    let (mut core, mut frontend) = core_with_items(&["a", "b", "c"]);
 
-    core.render(); // no Intent sent yet
+    let presentation = core.render(); // no Intent sent yet
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(
         core.cursor().current(),
@@ -1761,11 +2001,14 @@ fn a_freshly_populated_layer_has_a_cursor_before_any_intent_is_sent() {
 fn a_layer_whose_cards_are_all_controls_still_has_a_cursor() {
     let mut containers = BTreeMap::new();
     containers.insert(ItemId::from_str("dir-a"), Vec::new());
-    let (mut core, frontend, _search_calls, _children_calls) =
+    let (mut core, mut frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render(); // root cursor already on "dir-a"
+    let presentation = core.render(); // root cursor already on "dir-a"
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::Activate); // enter dir-a; it has no children at all
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(
         core.cursor().current(),
@@ -1788,15 +2031,17 @@ fn typing_that_narrows_the_result_set_to_nothing_still_leaves_a_cursor_set() {
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("apple")]);
     let (mut core, _frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::Activate); // enter dir-a; cursor lands on "apple"
+    let _ = core.render();
     assert_eq!(
         core.cursor().current(),
         Some(&CardKey::Item(ItemId::from_str("apple")))
     );
 
     core.handle_intent(Intent::Insert('z')); // matches nothing in dir-a
+    let _ = core.render();
 
     assert_eq!(
         core.cursor().current(),
@@ -1836,7 +2081,6 @@ fn core_with_repository_capability(
         vec![Box::new(FixedProvider { items })],
         vec![Box::new(RepositoryAdapter)],
         integrators,
-        Box::new(frontend.clone()),
     )
     .expect("the repository capability must construct without conflict");
     (core, frontend)
@@ -1847,11 +2091,13 @@ fn core_with_repository_capability(
 /// Layer, then invoke the single card on it.
 fn push_and_invoke_the_only_bid_action(core: &mut Core) {
     core.handle_intent(Intent::Activate); // opens the action Layer (repository-state is not a default)
+    let _ = core.render();
     assert!(
         matches!(core.top_layer().kind(), LayerKind::Action { .. }),
         "repository-state is never a default action, so Activate must open the action Layer"
     );
     core.handle_intent(Intent::Activate); // invokes the (only) bid card the Cursor already starts on
+    let _ = core.render();
 }
 
 /// This project's own working tree (`CARGO_MANIFEST_DIR` is
@@ -1870,7 +2116,7 @@ fn invoking_the_repository_action_against_a_real_repository_reports_no_unavailab
         vec![item_with_path_attribute("a", &path)],
         vec![Box::new(GitIntegrator)],
     );
-    core.render();
+    let _ = core.render();
 
     push_and_invoke_the_only_bid_action(&mut core);
 
@@ -1905,9 +2151,10 @@ fn a_file_inside_a_worktree_is_offered_the_repository_action() {
         vec![item_with_path_attribute("a", &path)],
         vec![Box::new(GitIntegrator)],
     );
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::Activate);
+    let _ = core.render();
 
     assert_eq!(bid_action_ids(&core), vec![ActionId::from_str("repository-state")]);
 }
@@ -1926,9 +2173,10 @@ fn a_file_outside_any_worktree_is_not_offered_the_repository_action() {
 
     let (mut core, _frontend) =
         core_with_repository_capability(vec![item_with_path_attribute("a", &dir)], vec![Box::new(GitIntegrator)]);
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::Activate);
+    let _ = core.render();
 
     assert_eq!(bid_action_ids(&core), Vec::new());
 
@@ -1973,7 +2221,7 @@ fn a_request_no_bound_integrator_serves_reports_unavailability() {
     let path = this_crates_repository_path();
     let (mut core, _frontend) =
         core_with_repository_capability(vec![item_with_path_attribute("a", &path)], vec![Box::new(WorktreeOnlyIntegrator)]);
-    core.render();
+    let _ = core.render();
 
     push_and_invoke_the_only_bid_action(&mut core);
 
@@ -2026,9 +2274,10 @@ fn a_premise_that_held_at_the_first_checkpoint_and_fails_at_the_second_reports_t
         vec![item_with_path_attribute("a", &path)],
         vec![Box::new(FlakyWorktreeIntegrator { still_a_worktree: still_a_worktree.clone() })],
     );
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::Activate); // opens the action Layer; the premise holds
+    let _ = core.render();
     assert_eq!(
         bid_action_ids(&core),
         vec![ActionId::from_str("repository-state")],
@@ -2038,6 +2287,7 @@ fn a_premise_that_held_at_the_first_checkpoint_and_fails_at_the_second_reports_t
     *still_a_worktree.borrow_mut() = false; // the world moves between offer and invoke
 
     core.handle_intent(Intent::Activate); // invokes the bid card; the second checkpoint re-checks
+    let _ = core.render();
 
     assert_eq!(
         core.last_outcome(),
@@ -2096,7 +2346,7 @@ fn nothing_probes_before_something_asks() {
         vec![Box::new(CountingWorktreeIntegrator { calls: calls.clone(), freshness: std::time::Duration::from_secs(60) })],
     );
 
-    core.render();
+    let _ = core.render();
 
     assert_eq!(*calls.borrow(), 0, "the first frame must not probe anything the Cursor has not yet asked about");
 }
@@ -2121,7 +2371,7 @@ fn several_cards_in_one_directory_resolve_the_premise_without_one_probe_per_card
         siblings.clone(),
         vec![Box::new(CountingWorktreeIntegrator { calls: calls.clone(), freshness: std::time::Duration::from_secs(60) })],
     );
-    core.render();
+    let _ = core.render();
 
     for sibling in &siblings {
         let actions = core.actions_for(std::slice::from_ref(sibling));
@@ -2153,7 +2403,7 @@ fn a_probe_answer_is_not_reused_past_its_declared_freshness() {
         vec![item.clone()],
         vec![Box::new(CountingWorktreeIntegrator { calls: calls.clone(), freshness: std::time::Duration::ZERO })],
     );
-    core.render();
+    let _ = core.render();
 
     core.actions_for(std::slice::from_ref(&item));
     core.actions_for(std::slice::from_ref(&item));
@@ -2227,7 +2477,6 @@ fn core_for_real_delete(dir: &std::path::Path) -> (Core, RecordingFrontend) {
         // of being drilled into.
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
         vec![Box::new(FilesystemIntegrator)],
-        Box::new(frontend.clone()),
     )
     .expect("the files Provider and both capabilities must construct without conflict");
     (core, frontend)
@@ -2238,8 +2487,9 @@ fn core_for_real_delete(dir: &std::path::Path) -> (Core, RecordingFrontend) {
 /// layer's own Cursor on its first real item (§2, §7.1: a freshly
 /// populated Layer already has a Cursor, skipping Back).
 fn drill_into_sub(core: &mut Core) {
-    core.render(); // root lists exactly ["sub"]; cursor already on it
+    let _ = core.render(); // root lists exactly ["sub"]; cursor already on it
     core.handle_intent(Intent::Activate); // enters sub via children_of, a real, fresh read
+    let _ = core.render();
     assert!(
         core.top_layer().container().is_some(),
         "drilling into \"sub\" must produce a container-bound Layer"
@@ -2267,11 +2517,13 @@ fn move_cursor_to_bid_labelled(core: &mut Core, label: &str) {
             return;
         }
         core.handle_intent(Intent::CursorDown);
+        let _ = core.render();
     }
 }
 
 fn activate_delete(core: &mut Core) {
     core.handle_intent(Intent::Activate);
+    let _ = core.render();
     assert!(matches!(core.top_layer().kind(), LayerKind::Confirmation { .. }));
     assert_eq!(
         core.cursor().current(),
@@ -2282,8 +2534,10 @@ fn activate_delete(core: &mut Core) {
 
 fn confirm_delete(core: &mut Core) {
     core.handle_intent(Intent::CursorDown);
+    let _ = core.render();
     assert_eq!(core.cursor().current(), Some(&CardKey::Control(ControlId::from_str("confirm"))));
     core.handle_intent(Intent::Activate);
+    let _ = core.render();
 }
 
 #[test]
@@ -2296,6 +2550,7 @@ fn invoking_delete_on_a_file_pops_the_action_layer() {
     drill_into_sub(&mut core); // cursor already on victim.txt, sub's only item
 
     core.handle_intent(Intent::Activate); // opens the action Layer: Copy, Delete
+    let _ = core.render();
     assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
 
     move_cursor_to_bid_labelled(&mut core, "Delete");
@@ -2319,11 +2574,17 @@ fn activating_delete_pushes_confirmation_without_deleting() {
     let file = dir.path.join("sub").join("victim.txt");
     std::fs::write(&file, b"still here").unwrap();
 
-    let (mut core, frontend) = core_for_real_delete(&dir.path);
+    let (mut core, mut frontend) = core_for_real_delete(&dir.path);
     drill_into_sub(&mut core);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Delete");
     activate_delete(&mut core);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let Some((_, prompt)) = core.top_layer().confirmation() else {
         panic!("expected the confirmation Layer to retain its prompt");
@@ -2351,9 +2612,11 @@ fn cancelling_or_escaping_delete_abandons_the_pending_action() {
         let (mut core, _frontend) = core_for_real_delete(&dir.path);
         drill_into_sub(&mut core);
         core.handle_intent(Intent::Activate);
+        let _ = core.render();
         move_cursor_to_bid_labelled(&mut core, "Delete");
         activate_delete(&mut core);
         core.handle_intent(intent);
+        let _ = core.render();
 
         assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
         assert!(file.exists());
@@ -2368,8 +2631,10 @@ fn after_popping_the_parents_listing_no_longer_contains_the_deleted_file_without
     std::fs::write(dir.path.join("sub").join("victim.txt"), b"gone soon").unwrap();
     std::fs::write(dir.path.join("sub").join("keep.txt"), b"stays").unwrap();
 
-    let (mut core, frontend) = core_for_real_delete(&dir.path);
+    let (mut core, mut frontend) = core_for_real_delete(&dir.path);
     drill_into_sub(&mut core);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     // Land on victim.txt specifically, regardless of `read_dir`'s
     // unspecified listing order.
@@ -2378,12 +2643,18 @@ fn after_popping_the_parents_listing_no_longer_contains_the_deleted_file_without
         .unwrap_or(true)
     {
         core.handle_intent(Intent::CursorDown);
+        let presentation = core.render();
+        frontend.present(presentation.entry, presentation.cards);
     }
     core.handle_intent(Intent::Activate); // opens the action Layer
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     move_cursor_to_bid_labelled(&mut core, "Delete");
     activate_delete(&mut core);
     confirm_delete(&mut core); // no further Intent is sent
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
     let labels: Vec<&str> = transcript
@@ -2409,23 +2680,31 @@ fn deleting_two_selected_files_produces_two_requests_and_removes_both() {
     std::fs::write(dir.path.join("a.txt"), b"a").unwrap();
     std::fs::write(dir.path.join("b.txt"), b"b").unwrap();
 
-    let frontend = RecordingFrontend::new();
+    let mut frontend = RecordingFrontend::new();
     let provider = manifold_provider_files::FilesProvider::from_dir(&dir.path)
         .expect("the scratch directory must be readable");
     let mut core = Core::new(
         vec![Box::new(provider)],
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
         vec![Box::new(FilesystemIntegrator)],
-        Box::new(frontend.clone()),
     )
     .expect("the files Provider and both capabilities must construct without conflict");
 
-    core.render(); // [a.txt, b.txt]; cursor on the first
+    let presentation = core.render(); // [a.txt, b.txt]; cursor on the first
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::ToggleSelection); // select the first
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::ToggleSelection); // select the second — Subject is now both
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::ShowActions); // opens the action Layer for the two-item Subject
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Delete");
     activate_delete(&mut core);
     confirm_delete(&mut core); // invokes delete against both
@@ -2485,22 +2764,32 @@ impl Adapter for SubjectRecordingAdapter {
 #[test]
 fn an_action_invoked_on_a_multi_item_subject_receives_every_member() {
     let seen: Rc<RefCell<Option<Vec<Item>>>> = Rc::new(RefCell::new(None));
-    let frontend = RecordingFrontend::new();
+    let mut frontend = RecordingFrontend::new();
     let mut core = Core::new(
         vec![Box::new(FixedProvider { items: items(&["a", "b", "c"]) })],
         vec![Box::new(SubjectRecordingAdapter { seen: seen.clone() })],
         Vec::new(),
-        Box::new(frontend),
     )
     .expect("a single Adapter with no registrations must construct");
 
-    core.render(); // [a, b, c]; cursor -> a
+    let presentation = core.render(); // [a, b, c]; cursor -> a
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::ToggleSelection); // select a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::ToggleSelection); // select b — Subject is now {a, b}
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::ShowActions); // opens the action Layer for {a, b}
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Activate); // invokes the only bid card, "record"
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     let recorded = seen.borrow().clone().expect("invoke must have been reached");
     let mut names: Vec<&str> =
@@ -2550,23 +2839,31 @@ fn the_cursor_after_the_eager_requery_lands_on_the_nearest_survivor_by_prior_pos
         .map(|name| item_with_path_attribute(name, &dir.path.join(format!("{name}.txt"))))
         .collect();
 
-    let frontend = RecordingFrontend::new();
+    let mut frontend = RecordingFrontend::new();
     let mut core = Core::new(
         vec![Box::new(OrderedRealFilesProvider { items })],
         vec![Box::new(FileAdapter)],
         vec![Box::new(FilesystemIntegrator)],
-        Box::new(frontend.clone()),
     )
     .expect("the fixed-order Provider and the file capability must construct without conflict");
 
-    core.render(); // [a, b, c, d, e]; cursor -> a
+    let presentation = core.render(); // [a, b, c, d, e]; cursor -> a
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown); // -> b
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown); // -> c
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::Activate); // opens the action Layer for "c"
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Delete");
     activate_delete(&mut core);
     confirm_delete(&mut core); // deletes c.txt; pops; eager re-query -> [a, b, d, e]
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert!(matches!(core.top_layer().kind(), LayerKind::Scope { .. }));
     let transcript = frontend.transcript();
@@ -2591,7 +2888,7 @@ fn an_action_that_succeeds_without_its_subject_vanishing_still_unwinds_the_actio
         vec![item_with_path_attribute("a", &path)],
         vec![Box::new(GitIntegrator)],
     );
-    core.render();
+    let _ = core.render();
 
     push_and_invoke_the_only_bid_action(&mut core);
 
@@ -2608,10 +2905,12 @@ fn a_failed_invocation_pops_nothing_and_the_listing_is_unchanged() {
     std::fs::create_dir(dir.path.join("sub")).unwrap();
     std::fs::write(dir.path.join("sub").join("ghost.txt"), b"boo").unwrap();
 
-    let (mut core, frontend) = core_for_real_delete(&dir.path);
+    let (mut core, mut frontend) = core_for_real_delete(&dir.path);
     drill_into_sub(&mut core); // cursor already on ghost.txt, sub's only item
 
     core.handle_intent(Intent::Activate); // opens the action Layer
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Delete");
 
     // The file vanishes out from under the action, between offer and
@@ -2649,7 +2948,6 @@ fn delete_is_not_offered_when_its_subject_is_already_gone() {
         })],
         vec![Box::new(FileAdapter)],
         vec![Box::new(FilesystemIntegrator)],
-        Box::new(RecordingFrontend::new()),
     )
     .expect("the file capability and filesystem Integrator must construct");
 
@@ -2665,11 +2963,12 @@ fn core_holds_the_last_outcome_distinguishably_for_success_and_for_failure() {
     std::fs::write(dir.path.join("sub").join("victim.txt"), b"gone soon").unwrap();
 
     let (mut core, _frontend) = core_for_real_delete(&dir.path);
-    core.render();
+    let _ = core.render();
     assert_eq!(core.last_outcome(), None, "nothing has been invoked yet");
 
     drill_into_sub(&mut core); // cursor already on victim.txt, sub's only item
     core.handle_intent(Intent::Activate); // opens the action Layer
+    let _ = core.render();
     move_cursor_to_bid_labelled(&mut core, "Delete");
     activate_delete(&mut core);
     confirm_delete(&mut core); // invokes delete; succeeds and the subject is gone
@@ -2691,7 +2990,7 @@ fn core_holds_the_last_outcome_distinguishably_for_success_and_for_failure() {
         vec![item_with_path_attribute("a", &path)],
         vec![Box::new(WorktreeOnlyIntegrator)],
     );
-    core.render();
+    let _ = core.render();
     push_and_invoke_the_only_bid_action(&mut core);
 
     assert_eq!(
@@ -2719,7 +3018,6 @@ fn core_for_real_copy(dir: &std::path::Path) -> (Core, RecordingFrontend) {
         vec![Box::new(provider)],
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
         vec![Box::new(FilesystemIntegrator)],
-        Box::new(frontend.clone()),
     )
     .expect("the files Provider and both capabilities must construct without conflict");
     (core, frontend)
@@ -2741,10 +3039,12 @@ fn core_for_real_copy(dir: &std::path::Path) -> (Core, RecordingFrontend) {
 /// the same way; searching forward from a known start then finds any
 /// label present exactly once, regardless of the order the filesystem
 /// happened to hand back.
-fn move_cursor_to_item_labelled(core: &mut Core, frontend: &RecordingFrontend, label: &str) {
+fn move_cursor_to_item_labelled(core: &mut Core, frontend: &mut RecordingFrontend, label: &str) {
     let card_count = frontend.transcript().last().map(|cards| cards.len()).unwrap_or(0);
     for _ in 0..card_count {
         core.handle_intent(Intent::CursorUp);
+        let presentation = core.render();
+        frontend.present(presentation.entry, presentation.cards);
     }
 
     while cursor_card(frontend.transcript().last().unwrap())
@@ -2752,6 +3052,8 @@ fn move_cursor_to_item_labelled(core: &mut Core, frontend: &RecordingFrontend, l
         .unwrap_or(true)
     {
         core.handle_intent(Intent::CursorDown);
+        let presentation = core.render();
+        frontend.present(presentation.entry, presentation.cards);
     }
 }
 
@@ -2768,13 +3070,18 @@ fn activating_copy_pushes_a_pending_layer_listing_only_items_with_both_required_
     std::fs::write(dir.path.join("plain.txt"), b"x").unwrap();
     std::fs::create_dir(dir.path.join("destdir")).unwrap();
 
-    let (mut core, frontend) = core_for_real_copy(&dir.path);
-    core.render(); // [a.txt, destdir, plain.txt] in some order
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render(); // [a.txt, destdir, plain.txt] in some order
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "a.txt");
     core.handle_intent(Intent::ShowActions); // opens the action Layer for a.txt
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Copy");
     core.handle_intent(Intent::Activate); // Copy needs a destination — pushes a pending Layer
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert!(
         core.top_layer().pending_argument().is_some(),
@@ -2802,16 +3109,23 @@ fn picking_a_destination_copies_the_subject_there_and_the_original_remains() {
     std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
     std::fs::create_dir(dir.path.join("destdir")).unwrap();
 
-    let (mut core, frontend) = core_for_real_copy(&dir.path);
-    core.render();
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "a.txt");
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Copy");
     core.handle_intent(Intent::Activate); // pushes the destination Layer
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "destdir");
     core.handle_intent(Intent::Activate); // Enter picks destdir, invoking copy
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
     assert!(dir.path.join("a.txt").exists(), "the original must remain");
@@ -2831,16 +3145,23 @@ fn escaping_the_destination_layer_copies_nothing_and_reports_no_failure() {
     std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
     std::fs::create_dir(dir.path.join("destdir")).unwrap();
 
-    let (mut core, frontend) = core_for_real_copy(&dir.path);
-    core.render();
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "a.txt");
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Copy");
     core.handle_intent(Intent::Activate); // pushes the destination Layer
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert!(core.top_layer().pending_argument().is_some());
 
     core.handle_intent(Intent::Back); // Escape: abandons the pending action
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(core.last_outcome(), None, "an abandoned action is never invoked, so nothing is reported");
     assert!(
@@ -2862,17 +3183,24 @@ fn show_actions_on_a_pending_layer_opens_the_action_layer_for_the_candidate_inst
     std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
     std::fs::create_dir(dir.path.join("destdir")).unwrap();
 
-    let (mut core, frontend) = core_for_real_copy(&dir.path);
-    core.render();
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "a.txt");
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Copy");
     core.handle_intent(Intent::Activate); // pushes the destination Layer
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert!(core.top_layer().pending_argument().is_some());
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "destdir");
     core.handle_intent(Intent::ShowActions); // must show actions on destdir, not pick it
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert!(
         matches!(core.top_layer().kind(), LayerKind::Action { .. }),
@@ -2894,16 +3222,23 @@ fn entering_a_container_candidate_on_a_pending_layer_picks_it_rather_than_drilli
     std::fs::create_dir(dir.path.join("destdir")).unwrap();
     std::fs::create_dir(dir.path.join("destdir").join("nested")).unwrap();
 
-    let (mut core, frontend) = core_for_real_copy(&dir.path);
-    core.render();
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "a.txt");
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Copy");
     core.handle_intent(Intent::Activate); // pushes the destination Layer: [destdir]
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "destdir");
     core.handle_intent(Intent::Activate); // picks destdir — must not drill in
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
     assert!(dir.path.join("destdir").join("a.txt").exists(), "copy must land directly in the picked destdir");
@@ -2924,20 +3259,31 @@ fn copying_two_selected_files_into_one_directory_places_both() {
     std::fs::write(dir.path.join("b.txt"), b"b").unwrap();
     std::fs::create_dir(dir.path.join("destdir")).unwrap();
 
-    let (mut core, frontend) = core_for_real_copy(&dir.path);
-    core.render();
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "a.txt");
     core.handle_intent(Intent::ToggleSelection);
-    move_cursor_to_item_labelled(&mut core, &frontend, "b.txt");
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "b.txt");
     core.handle_intent(Intent::ToggleSelection);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Copy");
     core.handle_intent(Intent::Activate); // pushes the destination Layer
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "destdir");
     core.handle_intent(Intent::Activate); // Enter picks destdir, invoking copy against both
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
     assert!(dir.path.join("destdir").join("a.txt").exists());
@@ -2959,18 +3305,25 @@ fn copying_successfully_returns_to_the_scope_layer_the_action_was_invoked_from()
     std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
     std::fs::create_dir(dir.path.join("destdir")).unwrap();
 
-    let (mut core, frontend) = core_for_real_copy(&dir.path);
-    core.render();
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "a.txt");
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Copy");
     core.handle_intent(Intent::Activate); // pushes the destination Layer
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     let tail_before = core.entry().buffer().to_string();
     let text_cursor_before = core.entry().text_cursor();
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "destdir");
     core.handle_intent(Intent::Activate); // Enter picks destdir, invoking copy
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
     assert!(
@@ -3000,21 +3353,32 @@ fn drilling_two_levels_for_a_destination_still_returns_to_the_original_layer_on_
     std::fs::create_dir(dir.path.join("destdir").join("nested")).unwrap();
     std::fs::create_dir(dir.path.join("destdir").join("nested").join("deeper")).unwrap();
 
-    let (mut core, frontend) = core_for_real_copy(&dir.path);
-    core.render();
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "a.txt");
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Copy");
     core.handle_intent(Intent::Activate); // pushes the destination Layer: [destdir]
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "destdir");
     core.handle_intent(Intent::TextCursorRight); // drill into destdir
-    move_cursor_to_item_labelled(&mut core, &frontend, "nested");
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "nested");
     core.handle_intent(Intent::TextCursorRight); // drill into destdir/nested — two levels deep now
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "deeper");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "deeper");
     core.handle_intent(Intent::Activate); // Enter picks "deeper"
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
     assert!(
@@ -3038,14 +3402,19 @@ fn a_failed_copy_pops_nothing_and_the_destination_layer_stays_on_top() {
     std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
     std::fs::create_dir(dir.path.join("destdir")).unwrap();
 
-    let (mut core, frontend) = core_for_real_copy(&dir.path);
-    core.render();
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "a.txt");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "a.txt");
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Copy");
     core.handle_intent(Intent::Activate); // pushes the destination Layer
-    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "destdir");
 
     // The source vanishes out from under the action, between offer and
     // invocation — the same race `a_failed_invocation_pops_nothing_and_the_listing_is_unchanged`
@@ -3053,6 +3422,8 @@ fn a_failed_copy_pops_nothing_and_the_destination_layer_stays_on_top() {
     std::fs::remove_file(dir.path.join("a.txt")).unwrap();
 
     core.handle_intent(Intent::Activate); // Enter picks destdir; copy has nothing left to read
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(
         core.last_outcome(),
@@ -3085,6 +3456,7 @@ fn deleting_successfully_still_leaves_the_stack_correct_with_both_mechanisms_app
     drill_into_sub(&mut core); // cursor already on victim.txt, sub's only item
 
     core.handle_intent(Intent::Activate); // opens the action Layer: Copy, Delete
+    let _ = core.render();
     move_cursor_to_bid_labelled(&mut core, "Delete");
     activate_delete(&mut core);
     confirm_delete(&mut core);
@@ -3107,21 +3479,30 @@ fn an_action_invoked_from_a_drilled_in_layer_returns_to_that_layer_not_the_root(
     std::fs::write(dir.path.join("sub").join("a.txt"), b"payload").unwrap();
     std::fs::create_dir(dir.path.join("destdir")).unwrap();
 
-    let (mut core, frontend) = core_for_real_copy(&dir.path);
-    core.render(); // root lists [sub, destdir]
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render(); // root lists [sub, destdir]
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "sub");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "sub");
     core.handle_intent(Intent::Activate); // drills into sub
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert!(core.top_layer().container().is_some());
 
     // sub's only item is a.txt, already under the Cursor (§7.1: a freshly
     // populated Layer already has one).
     core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Copy");
     core.handle_intent(Intent::Activate); // pushes the destination Layer: [destdir], read from root
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
-    move_cursor_to_item_labelled(&mut core, &frontend, "destdir");
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "destdir");
     core.handle_intent(Intent::Activate); // Enter picks destdir, invoking copy
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
     assert!(dir.path.join("destdir").join("a.txt").exists());
@@ -3151,10 +3532,11 @@ fn an_action_invoked_from_a_drilled_in_layer_returns_to_that_layer_not_the_root(
 #[test]
 fn a_uniquely_matching_tail_produces_a_pending_candidate_covering_the_unmatched_remainder() {
     let (mut core, _frontend) = core_with_items(&["apple", "banana"]);
-    core.render();
+    let _ = core.render();
 
     for c in "app".chars() {
         core.handle_intent(Intent::Insert(c));
+        let _ = core.render();
     }
 
     let pending = core
@@ -3169,10 +3551,11 @@ fn a_uniquely_matching_tail_produces_a_pending_candidate_covering_the_unmatched_
 #[test]
 fn a_tail_matching_zero_items_produces_no_pending_candidate() {
     let (mut core, _frontend) = core_with_items(&["apple", "banana"]);
-    core.render();
+    let _ = core.render();
 
     for c in "zzz".chars() {
         core.handle_intent(Intent::Insert(c));
+        let _ = core.render();
     }
 
     assert!(core.entry().pending_completion().is_none(), "nothing in the result set matches \"zzz\"");
@@ -3189,10 +3572,11 @@ fn a_tail_matching_zero_items_produces_no_pending_candidate() {
 #[test]
 fn moving_the_cursor_to_a_different_matching_item_changes_the_ghost_text() {
     let (mut core, _frontend) = core_with_items(&["apple", "approve", "banana"]);
-    core.render();
+    let _ = core.render();
 
     for c in "app".chars() {
         core.handle_intent(Intent::Insert(c));
+        let _ = core.render();
     }
 
     let pending = core
@@ -3203,6 +3587,7 @@ fn moving_the_cursor_to_a_different_matching_item_changes_the_ghost_text() {
     assert_eq!(pending.remainder(), "le");
 
     core.handle_intent(Intent::CursorDown);
+    let _ = core.render();
 
     let pending = core
         .entry()
@@ -3221,10 +3606,11 @@ fn moving_the_cursor_to_a_different_matching_item_changes_the_ghost_text() {
 #[test]
 fn an_action_labels_own_match_is_never_a_completion_candidate() {
     let (mut core, _frontend) = core_with_activatable_items(&["mycopy"]);
-    core.render();
+    let _ = core.render();
 
     for c in "cop".chars() {
         core.handle_intent(Intent::Insert(c));
+        let _ = core.render();
     }
 
     assert!(
@@ -3236,13 +3622,15 @@ fn an_action_labels_own_match_is_never_a_completion_candidate() {
 #[test]
 fn tab_with_a_pending_candidate_commits_it_replacing_exactly_the_declared_range() {
     let (mut core, _frontend) = core_with_items(&["apple", "banana"]);
-    core.render();
+    let _ = core.render();
     for c in "app".chars() {
         core.handle_intent(Intent::Insert(c));
+        let _ = core.render();
     }
     assert!(core.entry().pending_completion().is_some());
 
     core.handle_intent(Intent::Complete);
+    let _ = core.render();
 
     assert_eq!(core.entry().buffer(), "apple");
     assert_eq!(core.entry().text_cursor(), 5, "the text cursor lands just past the committed text");
@@ -3252,10 +3640,12 @@ fn tab_with_a_pending_candidate_commits_it_replacing_exactly_the_declared_range(
 #[test]
 fn tab_with_no_pending_candidate_does_nothing() {
     let (mut core, _frontend) = core_with_items(&["apple", "banana"]);
-    core.render();
+    let _ = core.render();
     core.handle_intent(Intent::Insert('z')); // matches neither item
+    let _ = core.render();
 
     core.handle_intent(Intent::Complete);
+    let _ = core.render();
 
     assert_eq!(core.entry().buffer(), "z", "Tab with nothing pending changes nothing");
     assert_eq!(core.entry().text_cursor(), 1);
@@ -3272,16 +3662,19 @@ fn committing_does_not_move_the_layer_stack_or_reflow_committed_tokens() {
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("apple"), tree_file("banana")]);
     let (mut core, _frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
-    core.render();
+    let _ = core.render();
 
     core.handle_intent(Intent::Activate); // enters dir-a (root cursor already on it, §7.1)
+    let _ = core.render();
     assert!(core.top_layer().container().is_some());
     let tokens_before = core.committed_tokens();
 
     for c in "app".chars() {
         core.handle_intent(Intent::Insert(c));
+        let _ = core.render();
     }
     core.handle_intent(Intent::Complete);
+    let _ = core.render();
 
     assert_eq!(core.entry().buffer(), "apple");
     assert!(core.top_layer().container().is_some(), "still inside dir-a, not popped or pushed");
@@ -3294,11 +3687,14 @@ fn committing_does_not_move_the_layer_stack_or_reflow_committed_tokens() {
 /// actually returned.
 #[test]
 fn the_pending_candidate_produces_no_card_and_cannot_be_activated_or_selected() {
-    let (mut core, frontend) = core_with_items(&["apple", "banana"]);
-    core.render();
+    let (mut core, mut frontend) = core_with_items(&["apple", "banana"]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
 
     for c in "app".chars() {
         core.handle_intent(Intent::Insert(c));
+        let presentation = core.render();
+        frontend.present(presentation.entry, presentation.cards);
     }
     assert!(core.entry().pending_completion().is_some());
 
@@ -3310,6 +3706,8 @@ fn the_pending_candidate_produces_no_card_and_cannot_be_activated_or_selected() 
     assert!(core.selection().is_empty());
 
     core.handle_intent(Intent::ToggleSelection);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
     assert!(
         core.selection().contains(&CardKey::Item(ItemId::from_str("apple"))),
         "toggling selects the real item under the Cursor, never the ghost text"

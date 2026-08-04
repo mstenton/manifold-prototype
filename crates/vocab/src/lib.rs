@@ -36,6 +36,33 @@ pub struct CardSpec {
     pub primary: String,
 }
 
+/// One card as Core hands it to a Frontend (§2, §4): the CardSpec itself,
+/// plus whether Core's Cursor is on it and whether Core's Selection
+/// contains it. Core resolves both flags rather than requiring the
+/// Frontend to derive state it does not own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresentedCard {
+    pub spec: CardSpec,
+    /// Core's Cursor is on this card (§2). Exactly one card in a non-empty
+    /// presentation has this set, never more (§4.4).
+    pub cursor: bool,
+    /// This card is a member of Core's Selection (§2), independently of
+    /// `cursor` (§4.4).
+    pub selected: bool,
+}
+
+/// The Entry as Core hands it to a Frontend (§12.3): the parse state, not
+/// a bare string. Core holds these pieces for a single presentation, so a
+/// borrowed view avoids copying them across the role boundary.
+pub struct EntryView<'a> {
+    pub tokens: &'a [CommittedToken],
+    pub tail: &'a str,
+    /// The text cursor's byte offset within `tail` (§1.1, §12.3).
+    pub text_cursor: usize,
+    /// The pending completion slot's ghost text (§12.2), if any.
+    pub ghost: Option<&'a str>,
+}
+
 /// An item's stable id (§3.2), preserved through text for subject binding
 /// (§12.4) and keyed on for deduplication and usage records. A newtype
 /// over raw bytes, not `String`: a Linux path (or any provenance-supplied
@@ -56,6 +83,7 @@ pub struct CardSpec {
 pub struct ItemId(Vec<u8>);
 
 impl ItemId {
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(value: &str) -> Self {
         Self(value.as_bytes().to_vec())
     }
@@ -86,6 +114,7 @@ impl std::fmt::Debug for ItemId {
 pub struct ActionId(Vec<u8>);
 
 impl ActionId {
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(value: &str) -> Self {
         Self(value.as_bytes().to_vec())
     }
@@ -111,6 +140,7 @@ impl std::fmt::Debug for ActionId {
 pub struct ControlId(Vec<u8>);
 
 impl ControlId {
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(value: &str) -> Self {
         Self(value.as_bytes().to_vec())
     }

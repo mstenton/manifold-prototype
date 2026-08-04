@@ -10,7 +10,6 @@ use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_file::FileAdapter;
 use manifold_adapter_repository::RepositoryAdapter;
 use manifold_core::Core;
-use manifold_frontend_raw::RawFrontend;
 use manifold_integrator::Integrator;
 use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
@@ -39,7 +38,7 @@ fn main() {
     let integrators: Vec<Box<dyn Integrator>> =
         vec![Box::new(GitIntegrator), Box::new(FilesystemIntegrator)];
 
-    let core = Core::new(vec![provider], adapters, integrators, Box::new(RawFrontend::new()))
+    let core = Core::new(vec![provider], adapters, integrators)
         .unwrap_or_else(|conflict| {
             eprintln!("registration conflict at startup: {conflict:?}");
             std::process::exit(1);

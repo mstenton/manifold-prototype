@@ -2,19 +2,9 @@
 //! exists.
 
 use manifold_core::Core;
-use manifold_frontend::{EntryView, Frontend, PresentedCard};
-
-/// This skeleton binary constructs nothing concrete; it needs some
-/// Frontend to satisfy Core::new and never calls query(), so a no-op
-/// stands in rather than pulling in a real Frontend crate here.
-struct NullFrontend;
-
-impl Frontend for NullFrontend {
-    fn present(&self, _entry: EntryView<'_>, _cards: &[PresentedCard]) {}
-}
 
 fn main() {
-    match Core::new(Vec::new(), Vec::new(), Vec::new(), Box::new(NullFrontend)) {
+    match Core::new(Vec::new(), Vec::new(), Vec::new()) {
         Ok(_core) => {}
         Err(conflict) => {
             eprintln!("registration conflict at startup: {conflict:?}");
