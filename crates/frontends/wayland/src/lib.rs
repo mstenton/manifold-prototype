@@ -5,16 +5,11 @@
 //! `xkbcommon` feature. Wayland keymaps arrive as xkb keymap file descriptors;
 //! SCTK owns that protocol detail so no xkb type crosses this Frontend boundary.
 
-use std::{
-    collections::VecDeque,
-    error::Error,
-    num::NonZeroU32,
-    path::PathBuf,
-};
+use std::{collections::VecDeque, error::Error, num::NonZeroU32, path::PathBuf};
 
 use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
-use cosmic_text::{fontdb::Source, Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache};
+use cosmic_text::{Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, fontdb::Source};
 use manifold_core::{Core, IntentOutcome, Key, NamedKey};
 use manifold_frontend::{EntryView, Frontend, PresentedCard};
 use smithay_client_toolkit::{
@@ -24,20 +19,23 @@ use smithay_client_toolkit::{
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers as SeatModifiers, RawModifiers},
         Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers as SeatModifiers, RawModifiers},
     },
     shell::{
-        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
         WaylandSurface,
+        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
     },
-    shm::{slot::{Slot, SlotPool}, Shm, ShmHandler},
+    shm::{
+        Shm, ShmHandler,
+        slot::{Slot, SlotPool},
+    },
 };
-use tiny_skia::{Color, Paint, PixmapMut, Rect, Transform};
+use tiny_skia::{Color, Paint, PixmapMut, Rect as SkiaRect, Transform};
 use wayland_client::{
+    Connection, QueueHandle,
     globals::registry_queue_init,
     protocol::{wl_keyboard, wl_output, wl_seat, wl_shm, wl_surface},
-    Connection, QueueHandle,
 };
 
 const WIDTH: u32 = 980;
@@ -65,14 +63,47 @@ struct Frame {
 struct Geometry {
     height: u32,
     margin: i32,
-    entry_y: i32,
-    above: usize,
-    visible: usize,
 }
 
 impl Geometry {
-    fn anchor(self) -> i32 {
-        self.margin + self.entry_y
+    fn anchor(self, entry: Rect) -> i32 {
+        self.margin + entry.y
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rect {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EntryLayout {
+    rect: Rect,
+    text_x: i32,
+    text_y: i32,
+    cursor_y: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CardLayout {
+    rect: Rect,
+    text_x: i32,
+    text_y: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Layout {
+    geometry: Geometry,
+    entry: EntryLayout,
+    cards: Vec<CardLayout>,
+}
+
+impl Layout {
+    fn anchor(&self) -> i32 {
+        self.geometry.anchor(self.entry.rect)
     }
 }
 
@@ -92,7 +123,7 @@ pub struct WaylandFrontend {
     modifiers: SeatModifiers,
     frame: Frame,
     geometry: Option<Geometry>,
-    awaiting: Option<Geometry>,
+    awaiting: Option<Layout>,
     acknowledged: Option<(u32, u32)>,
     next_slot: usize,
     keys: VecDeque<Key>,
@@ -183,9 +214,10 @@ impl WaylandFrontend {
         })
     }
 
-    fn request_geometry(&mut self, geometry: Geometry) {
-        assert_eq!(geometry.anchor(), ENTRY_SCREEN_Y, "margin + entry y must remain invariant");
-        self.awaiting = Some(geometry);
+    fn request_layout(&mut self, layout: Layout) {
+        assert_eq!(layout.anchor(), ENTRY_SCREEN_Y, "margin + entry y must remain invariant");
+        let geometry = layout.geometry;
+        self.awaiting = Some(layout);
         // Layer-shell double-buffers size and margin. Issuing both before one
         // commit keeps §9.3's Entry anchor atomic across a resize.
         self.layer.set_size(WIDTH, geometry.height);
@@ -195,11 +227,12 @@ impl WaylandFrontend {
 
     fn redraw(&mut self) {
         let heights = self.card_heights();
-        let geometry = geometry(&heights);
+        let layout = layout(&heights);
+        let geometry = layout.geometry;
         if self.geometry == Some(geometry) && self.acknowledged == Some((WIDTH, geometry.height)) {
-            self.draw(geometry);
+            self.draw(&layout);
         } else {
-            self.request_geometry(geometry);
+            self.request_layout(layout);
         }
     }
 
@@ -214,40 +247,27 @@ impl WaylandFrontend {
             .collect()
     }
 
-    fn draw(&mut self, geometry: Geometry) {
+    fn draw(&mut self, layout: &Layout) {
         let Some(qh) = self.queue.clone() else {
             return;
         };
+        let geometry = layout.geometry;
         // A buffer is never attached until a configure for this exact
         // geometry has been acknowledged.
         if self.acknowledged != Some((WIDTH, geometry.height)) {
             return;
         }
         let slot = &self.slots[self.next_slot];
-        let Ok(buffer) = self.pool.create_buffer_in(
-            slot,
-            WIDTH as i32,
-            geometry.height as i32,
-            (WIDTH * 4) as i32,
-            wl_shm::Format::Argb8888,
-        ) else {
+        let Ok(buffer) = self.pool.create_buffer_in(slot, WIDTH as i32, geometry.height as i32, (WIDTH * 4) as i32, wl_shm::Format::Argb8888) else {
             return;
         };
         self.next_slot = (self.next_slot + 1) % self.slots.len();
         let Some(canvas) = buffer.canvas(&mut self.pool) else {
             return;
         };
-        paint_surface(
-            canvas,
-            geometry,
-            &self.frame,
-            &mut self.font_system,
-            &mut self.swash_cache,
-        );
+        paint_surface(canvas, layout, &self.frame, &mut self.font_system, &mut self.swash_cache);
         self.layer.wl_surface().damage_buffer(0, 0, WIDTH as i32, geometry.height as i32);
-        self.layer
-            .wl_surface()
-            .frame(&qh, FrameCallbackData(self.layer.wl_surface().clone()));
+        self.layer.wl_surface().frame(&qh, FrameCallbackData(self.layer.wl_surface().clone()));
         if buffer.attach_to(self.layer.wl_surface()).is_ok() {
             self.layer.commit();
         }
@@ -262,11 +282,7 @@ impl WaylandFrontend {
 
 impl Frontend for WaylandFrontend {
     fn present(&mut self, entry: EntryView<'_>, cards: &[PresentedCard]) {
-        self.frame.tokens = entry
-            .tokens
-            .iter()
-            .map(|token| (token.glyph.clone(), token.label.clone()))
-            .collect();
+        self.frame.tokens = entry.tokens.iter().map(|token| (token.glyph.clone(), token.label.clone())).collect();
         self.frame.tail = entry.tail.to_string();
         self.frame.text_cursor = entry.text_cursor;
         self.frame.ghost = entry.ghost.map(str::to_string);
@@ -276,116 +292,89 @@ impl Frontend for WaylandFrontend {
 }
 
 fn explicit_font_system() -> Result<FontSystem, Box<dyn Error>> {
-    let cjk = std::env::var("HOME")
-        .map(PathBuf::from)
-        .map(|home| home.join("scratch/resize-spike/NotoSansCJKsc-Regular.otf"))?;
-    let paths = [
-        PathBuf::from("/usr/share/fonts/noto/NotoSans-Regular.ttf"),
-        PathBuf::from("/usr/share/fonts/noto/NotoColorEmoji.ttf"),
-        cjk,
-    ];
+    let cjk = std::env::var("HOME").map(PathBuf::from).map(|home| home.join("scratch/resize-spike/NotoSansCJKsc-Regular.otf"))?;
+    let paths = [PathBuf::from("/usr/share/fonts/noto/NotoSans-Regular.ttf"), PathBuf::from("/usr/share/fonts/noto/NotoColorEmoji.ttf"), cjk];
     if let Some(absent) = paths.iter().find(|path| !path.is_file()) {
         return Err(format!("required explicit font is absent: {}", absent.display()).into());
     }
     Ok(FontSystem::new_with_fonts(paths.map(Source::File)))
 }
 
-fn geometry(card_heights: &[u32]) -> Geometry {
-    let mut used = TOP_CHROME + ENTRY_HEIGHT + BOTTOM_CHROME;
-    let mut visible: usize = 0;
-    for height in card_heights {
-        let next = used + *height + if visible == 0 { 0 } else { CARD_GAP };
-        if next > MAX_HEIGHT {
-            break;
-        }
-        used = next;
+fn layout(card_heights: &[u32]) -> Layout {
+    let mut visible = 0;
+    while visible < card_heights.len() && layout_height(&card_heights[..=visible]) <= MAX_HEIGHT {
         visible += 1;
     }
-    let above = visible.div_ceil(2);
-    let above_height = card_heights[..above].iter().sum::<u32>()
-        + above.saturating_sub(1) as u32 * CARD_GAP;
-    let below = visible - above;
-    let below_height = card_heights[above..visible].iter().sum::<u32>()
-        + below.saturating_sub(1) as u32 * CARD_GAP;
-    let entry_y = (TOP_CHROME + above_height) as i32;
-    let height = TOP_CHROME + above_height + ENTRY_HEIGHT + BOTTOM_CHROME + below_height;
-    Geometry {
-        height,
-        margin: ENTRY_SCREEN_Y - entry_y,
-        entry_y,
-        above,
-        visible,
+    let card_heights = &card_heights[..visible];
+    let above = card_heights.len().div_ceil(2);
+    let entry_y = TOP_CHROME as i32 + stacked_height(&card_heights[..above]) as i32;
+    let entry =
+        EntryLayout { rect: Rect { x: 0, y: entry_y, width: WIDTH, height: ENTRY_HEIGHT }, text_x: CARD_PADDING_X, text_y: entry_y + 8, cursor_y: entry_y + 5 };
+    let geometry = Geometry { height: layout_height(card_heights), margin: ENTRY_SCREEN_Y - entry.rect.y };
+    let mut cards = Vec::with_capacity(card_heights.len());
+    let mut y = TOP_CHROME as i32;
+    for height in &card_heights[..above] {
+        cards.push(CardLayout { rect: Rect { x: 0, y, width: WIDTH, height: *height }, text_x: CARD_PADDING_X, text_y: y + CARD_PADDING_Y as i32 });
+        y += *height as i32 + CARD_GAP as i32;
     }
+    y = entry.rect.y + entry.rect.height as i32 + BOTTOM_CHROME as i32;
+    for height in &card_heights[above..] {
+        cards.push(CardLayout { rect: Rect { x: 0, y, width: WIDTH, height: *height }, text_x: CARD_PADDING_X, text_y: y + CARD_PADDING_Y as i32 });
+        y += *height as i32 + CARD_GAP as i32;
+    }
+    Layout { geometry, entry, cards }
+}
+
+fn stacked_height(card_heights: &[u32]) -> u32 {
+    card_heights.iter().sum::<u32>() + card_heights.len().saturating_sub(1) as u32 * CARD_GAP
+}
+
+fn layout_height(card_heights: &[u32]) -> u32 {
+    let above = card_heights.len().div_ceil(2);
+    TOP_CHROME + stacked_height(&card_heights[..above]) + ENTRY_HEIGHT + BOTTOM_CHROME + stacked_height(&card_heights[above..])
 }
 
 fn measured_height(font_system: &mut FontSystem, text: &str) -> u32 {
     let mut buffer = text_buffer(font_system, text);
     buffer.shape_until_scroll(font_system, false);
-    let content = buffer
-        .layout_runs()
-        .map(|run| run.line_height.ceil() as u32)
-        .sum::<u32>()
-        .max(LINE_HEIGHT.ceil() as u32);
+    let content = buffer.layout_runs().map(|run| run.line_height.ceil() as u32).sum::<u32>().max(LINE_HEIGHT.ceil() as u32);
     content + CARD_PADDING_Y * 2
 }
 
 fn text_buffer(font_system: &mut FontSystem, text: &str) -> Buffer {
     let mut buffer = Buffer::new(font_system, Metrics::new(TEXT_SIZE, LINE_HEIGHT));
     buffer.set_size(Some((WIDTH - 2 * CARD_PADDING_X as u32) as f32), None);
-    buffer.set_text(
-        text,
-        &Attrs::new().family(Family::Name("Noto Sans")),
-        Shaping::Advanced,
-        None,
-    );
+    buffer.set_text(text, &Attrs::new().family(Family::Name("Noto Sans")), Shaping::Advanced, None);
     buffer
 }
 
-fn paint_surface(
-    canvas: &mut [u8],
-    geometry: Geometry,
-    frame: &Frame,
-    font_system: &mut FontSystem,
-    swash_cache: &mut SwashCache,
-) {
+fn paint_surface(canvas: &mut [u8], layout: &Layout, frame: &Frame, font_system: &mut FontSystem, swash_cache: &mut SwashCache) {
     {
-        let mut pixmap = PixmapMut::from_bytes(canvas, WIDTH, geometry.height).expect("surface dimensions fit canvas");
+        let mut pixmap = PixmapMut::from_bytes(canvas, WIDTH, layout.geometry.height).expect("surface dimensions fit canvas");
         pixmap.fill(Color::from_rgba8(0, 0, 0, 0));
-        let heights: Vec<u32> = frame
-            .cards
-            .iter()
-            .map(|card| measured_height(font_system, &format!("{} {}", card.spec.glyph, card.spec.primary)))
-            .collect();
-        let mut y = TOP_CHROME as f32;
-        for (index, height) in heights[..geometry.above].iter().enumerate() {
-            card_background(&mut pixmap, y, *height, &frame.cards[index]);
-            y += *height as f32 + CARD_GAP as f32;
-        }
-        y = geometry.entry_y as f32 + ENTRY_HEIGHT as f32;
-        for (index, height) in heights[geometry.above..geometry.visible].iter().enumerate() {
-            card_background(&mut pixmap, y, *height, &frame.cards[index + geometry.above]);
-            y += *height as f32 + CARD_GAP as f32;
+        for (card, card_layout) in frame.cards.iter().zip(&layout.cards) {
+            card_background(&mut pixmap, card_layout.rect, card);
         }
         let mut paint = Paint::default();
         paint.set_color(Color::from_rgba8(34, 34, 34, 245));
-        fill_rect(&mut pixmap, 0.0, geometry.entry_y as f32, WIDTH as f32, ENTRY_HEIGHT as f32, &paint);
+        fill_rect(&mut pixmap, layout.entry.rect, &paint);
     }
 
-    let mut y = TOP_CHROME as i32;
-    for (index, card) in frame.cards[..geometry.above].iter().enumerate() {
-        draw_text(canvas, CARD_PADDING_X, y + CARD_PADDING_Y as i32, &format!("{} {}", card.spec.glyph, card.spec.primary), TextColor::rgb(238, 238, 238), font_system, swash_cache);
-        y += measured_height(font_system, &format!("{} {}", card.spec.glyph, card.spec.primary)) as i32 + CARD_GAP as i32;
-        let _ = index;
+    for (card, card_layout) in frame.cards.iter().zip(&layout.cards) {
+        draw_text(
+            canvas,
+            card_layout.text_x,
+            card_layout.text_y,
+            &format!("{} {}", card.spec.glyph, card.spec.primary),
+            TextColor::rgb(238, 238, 238),
+            font_system,
+            swash_cache,
+        );
     }
-    draw_entry(canvas, geometry.entry_y + 8, frame, font_system, swash_cache);
-    y = geometry.entry_y + ENTRY_HEIGHT as i32;
-    for card in &frame.cards[geometry.above..geometry.visible] {
-        draw_text(canvas, CARD_PADDING_X, y + CARD_PADDING_Y as i32, &format!("{} {}", card.spec.glyph, card.spec.primary), TextColor::rgb(238, 238, 238), font_system, swash_cache);
-        y += measured_height(font_system, &format!("{} {}", card.spec.glyph, card.spec.primary)) as i32 + CARD_GAP as i32;
-    }
+    draw_entry(canvas, layout.entry, frame, font_system, swash_cache);
 }
 
-fn card_background(pixmap: &mut PixmapMut<'_>, y: f32, height: u32, card: &PresentedCard) {
+fn card_background(pixmap: &mut PixmapMut<'_>, rect: Rect, card: &PresentedCard) {
     let mut paint = Paint::default();
     let color = if card.cursor {
         Color::from_rgba8(73, 92, 116, 245)
@@ -395,50 +384,36 @@ fn card_background(pixmap: &mut PixmapMut<'_>, y: f32, height: u32, card: &Prese
         Color::from_rgba8(24, 24, 24, 235)
     };
     paint.set_color(color);
-    fill_rect(pixmap, 0.0, y, WIDTH as f32, height as f32, &paint);
+    fill_rect(pixmap, rect, &paint);
 }
 
-fn draw_entry(canvas: &mut [u8], y: i32, frame: &Frame, font_system: &mut FontSystem, swash_cache: &mut SwashCache) {
-    let mut x = CARD_PADDING_X;
+fn draw_entry(canvas: &mut [u8], layout: EntryLayout, frame: &Frame, font_system: &mut FontSystem, swash_cache: &mut SwashCache) {
+    let mut x = layout.text_x;
     for (glyph, label) in &frame.tokens {
         let token = format!("[{glyph} {label}] ");
-        x += draw_text(canvas, x, y, &token, TextColor::rgb(203, 214, 230), font_system, swash_cache);
+        x += draw_text(canvas, x, layout.text_y, &token, TextColor::rgb(203, 214, 230), font_system, swash_cache);
     }
     let cursor_bytes = frame.text_cursor.min(frame.tail.len());
     let prefix = &frame.tail[..cursor_bytes];
     let cursor_x = x + text_width(font_system, prefix);
-    x += draw_text(canvas, x, y, &frame.tail, TextColor::rgb(248, 248, 248), font_system, swash_cache);
+    x += draw_text(canvas, x, layout.text_y, &frame.tail, TextColor::rgb(248, 248, 248), font_system, swash_cache);
     if let Some(ghost) = &frame.ghost {
-        draw_text(canvas, x, y, ghost, TextColor::rgba(150, 150, 150, 150), font_system, swash_cache);
+        draw_text(canvas, x, layout.text_y, ghost, TextColor::rgba(150, 150, 150, 150), font_system, swash_cache);
     }
-    let mut pixmap = PixmapMut::from_bytes(canvas, WIDTH, (canvas.len() / 4 / WIDTH as usize) as u32)
-        .expect("surface dimensions fit canvas");
+    let mut pixmap = PixmapMut::from_bytes(canvas, WIDTH, (canvas.len() / 4 / WIDTH as usize) as u32).expect("surface dimensions fit canvas");
     let mut paint = Paint::default();
     paint.set_color(Color::from_rgba8(248, 248, 248, 255));
-    fill_rect(&mut pixmap, cursor_x as f32, (y - 3) as f32, 1.0, LINE_HEIGHT, &paint);
+    fill_rect(&mut pixmap, Rect { x: cursor_x, y: layout.cursor_y, width: 1, height: LINE_HEIGHT as u32 }, &paint);
     let _ = x;
 }
 
 fn text_width(font_system: &mut FontSystem, text: &str) -> i32 {
     let mut buffer = text_buffer(font_system, text);
     buffer.shape_until_scroll(font_system, false);
-    buffer
-        .layout_runs()
-        .flat_map(|run| run.glyphs.iter())
-        .map(|glyph| glyph.x + glyph.w)
-        .fold(0.0, f32::max)
-        .round() as i32
+    buffer.layout_runs().flat_map(|run| run.glyphs.iter()).map(|glyph| glyph.x + glyph.w).fold(0.0, f32::max).round() as i32
 }
 
-fn draw_text(
-    canvas: &mut [u8],
-    x: i32,
-    y: i32,
-    text: &str,
-    color: TextColor,
-    font_system: &mut FontSystem,
-    swash_cache: &mut SwashCache,
-) -> i32 {
+fn draw_text(canvas: &mut [u8], x: i32, y: i32, text: &str, color: TextColor, font_system: &mut FontSystem, swash_cache: &mut SwashCache) -> i32 {
     let width = text_width(font_system, text);
     let mut buffer = text_buffer(font_system, text);
     buffer.shape_until_scroll(font_system, false);
@@ -463,16 +438,11 @@ fn draw_text(
 
 fn premultiplied_bgra([red, green, blue, alpha]: [u8; 4]) -> [u8; 4] {
     let premultiply = |component| component as u16 * alpha as u16 / 255;
-    [
-        premultiply(blue) as u8,
-        premultiply(green) as u8,
-        premultiply(red) as u8,
-        alpha,
-    ]
+    [premultiply(blue) as u8, premultiply(green) as u8, premultiply(red) as u8, alpha]
 }
 
-fn fill_rect(pixmap: &mut PixmapMut<'_>, x: f32, y: f32, width: f32, height: f32, paint: &Paint) {
-    if let Some(rect) = Rect::from_xywh(x, y, width, height) {
+fn fill_rect(pixmap: &mut PixmapMut<'_>, rect: Rect, paint: &Paint) {
+    if let Some(rect) = SkiaRect::from_xywh(rect.x as f32, rect.y as f32, rect.width as f32, rect.height as f32) {
         pixmap.fill_rect(rect, paint, Transform::identity(), None);
     }
 }
@@ -512,30 +482,35 @@ impl LayerShellHandler for WaylandFrontend {
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
-        let Some(geometry) = self.awaiting.take() else {
+        let Some(layout) = self.awaiting.take() else {
             return;
         };
+        let geometry = layout.geometry;
         let width = NonZeroU32::new(configure.new_size.0).map_or(WIDTH, NonZeroU32::get);
         let height = NonZeroU32::new(configure.new_size.1).map_or(geometry.height, NonZeroU32::get);
         self.acknowledged = Some((width, height));
         if (width, height) == (WIDTH, geometry.height) {
             self.geometry = Some(geometry);
-            self.draw(geometry);
+            self.draw(&layout);
         } else {
-            self.request_geometry(geometry);
+            self.request_layout(layout);
         }
     }
 }
 
 impl OutputHandler for WaylandFrontend {
-    fn output_state(&mut self) -> &mut OutputState { &mut self.output_state }
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
 impl SeatHandler for WaylandFrontend {
-    fn seat_state(&mut self) -> &mut SeatState { &mut self.seat_state }
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
@@ -543,7 +518,9 @@ impl SeatHandler for WaylandFrontend {
         }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
-        if capability == Capability::Keyboard && let Some(keyboard) = self.keyboard.take() {
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+        {
             keyboard.release();
         }
     }
@@ -553,18 +530,37 @@ impl SeatHandler for WaylandFrontend {
 impl KeyboardHandler for WaylandFrontend {
     fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
-    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) { self.queue_key(event); }
-    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) { self.queue_key(event); }
+    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
+        self.queue_key(event);
+    }
+    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
+        self.queue_key(event);
+    }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, modifiers: SeatModifiers, _: RawModifiers, _: u32) { self.modifiers = modifiers; }
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: SeatModifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
+        self.modifiers = modifiers;
+    }
 }
 
 impl ShmHandler for WaylandFrontend {
-    fn shm_state(&mut self) -> &mut Shm { &mut self.shm }
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
 }
 
 impl ProvidesRegistryState for WaylandFrontend {
-    fn registry(&mut self) -> &mut RegistryState { &mut self.registry_state }
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
     registry_handlers![OutputState, SeatState];
 }
 
@@ -577,24 +573,35 @@ mod tests {
 
     #[test]
     fn entry_anchor_is_invariant_as_variable_card_heights_change() {
-        let frames = [
-            geometry(&[38]),
-            geometry(&[38, 52, 41]),
-            geometry(&[38, 52, 41, 67, 44]),
-            geometry(&[38, 52]),
-        ];
-        assert!(frames.iter().all(|frame| frame.anchor() == ENTRY_SCREEN_Y));
+        let frames = [layout(&[38]), layout(&[38, 52, 41]), layout(&[38, 52, 41, 67, 44]), layout(&[38, 52])];
+        let frame = Frame::default();
+        let mut font_system = FontSystem::new();
+        let mut swash_cache = SwashCache::new();
+
+        for layout in &frames {
+            let mut canvas = vec![0; (WIDTH * layout.geometry.height * 4) as usize];
+            paint_surface(&mut canvas, layout, &frame, &mut font_system, &mut swash_cache);
+            let painted_y = entry_painted_y(&canvas, layout.geometry.height).expect("Entry background must be painted into the surface");
+            assert_eq!(layout.geometry.margin + painted_y, ENTRY_SCREEN_Y);
+        }
     }
 
     #[test]
     fn cap_stops_before_the_next_card_exceeds_surface_height() {
-        let frame = geometry(&[100, 100, 100, 100, 100, 100, 100, 100, 100]);
-        assert!(frame.height <= MAX_HEIGHT);
-        assert!(frame.visible < 9);
+        let frame = layout(&[100, 100, 100, 100, 100, 100, 100, 100, 100]);
+        assert!(frame.geometry.height <= MAX_HEIGHT);
+        assert!(frame.cards.len() < 9);
     }
 
     #[test]
     fn transparent_glyph_pixels_do_not_leave_unpremultiplied_colour() {
         assert_eq!(premultiplied_bgra([255, 255, 255, 0]), [0, 0, 0, 0]);
+    }
+
+    fn entry_painted_y(canvas: &[u8], height: u32) -> Option<i32> {
+        (0..height).find_map(|y| {
+            let alpha = canvas[(y as usize * WIDTH as usize) * 4 + 3];
+            (alpha == 245).then_some(y as i32)
+        })
     }
 }
