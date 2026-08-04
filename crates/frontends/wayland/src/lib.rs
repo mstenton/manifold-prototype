@@ -4,6 +4,11 @@
 //! SCTK's keyboard support deliberately brings libxkbcommon through its
 //! `xkbcommon` feature. Wayland keymaps arrive as xkb keymap file descriptors;
 //! SCTK owns that protocol detail so no xkb type crosses this Frontend boundary.
+//!
+//! This Frontend's interim ten-card viewport is an honest degradation (§15),
+//! not a result limit: Core owns ordering (§10.6), and result limits belong to
+//! composition (§9.3). Until Core owns that limit, this Frontend paints fewer
+//! cards than it receives while retaining the Cursor's card in its viewport.
 
 use std::{collections::VecDeque, error::Error, num::NonZeroU32, path::PathBuf};
 
@@ -46,6 +51,7 @@ const SURFACE_MARGIN: i32 = ENTRY_SCREEN_Y - TOP_CHROME as i32;
 const ENTRY_HEIGHT: u32 = 40;
 const BOTTOM_CHROME: u32 = 20;
 const CARD_GAP: u32 = 6;
+const MAX_VISIBLE_CARDS: usize = 10;
 const CARD_PADDING_Y: u32 = 8;
 const CARD_PADDING_X: i32 = 24;
 const TEXT_SIZE: f32 = 16.0;
@@ -92,6 +98,7 @@ struct CardLayout {
 struct Layout {
     geometry: Geometry,
     entry: EntryLayout,
+    first_card: usize,
     cards: Vec<CardLayout>,
 }
 
@@ -116,6 +123,7 @@ pub struct WaylandFrontend {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     modifiers: SeatModifiers,
     frame: Frame,
+    viewport_start: usize,
     geometry: Option<Geometry>,
     awaiting: Option<Layout>,
     acknowledged: Option<(u32, u32)>,
@@ -197,6 +205,7 @@ impl WaylandFrontend {
             keyboard: None,
             modifiers: SeatModifiers::default(),
             frame: Frame::default(),
+            viewport_start: 0,
             geometry: None,
             awaiting: None,
             acknowledged: None,
@@ -219,7 +228,9 @@ impl WaylandFrontend {
 
     fn redraw(&mut self) {
         let heights = self.card_heights();
-        let layout = layout(&heights);
+        let cursor = self.frame.cards.iter().position(|card| card.cursor).unwrap_or(0);
+        self.viewport_start = viewport_start(self.viewport_start, heights.len(), cursor);
+        let layout = layout(&heights, self.viewport_start);
         let geometry = layout.geometry;
         if self.geometry == Some(geometry) && self.acknowledged == Some((WIDTH, geometry.height)) {
             self.draw(&layout);
@@ -292,12 +303,9 @@ fn explicit_font_system() -> Result<FontSystem, Box<dyn Error>> {
     Ok(FontSystem::new_with_fonts(paths.map(Source::File)))
 }
 
-fn layout(card_heights: &[u32]) -> Layout {
-    let mut visible = 0;
-    while visible < card_heights.len() && layout_height(&card_heights[..=visible]) <= MAX_HEIGHT {
-        visible += 1;
-    }
-    let card_heights = &card_heights[..visible];
+fn layout(card_heights: &[u32], first_card: usize) -> Layout {
+    let first_card = first_card.min(card_heights.len());
+    let card_heights = &card_heights[first_card..card_heights.len().min(first_card + MAX_VISIBLE_CARDS)];
     let entry_y = TOP_CHROME as i32;
     let entry =
         EntryLayout { rect: Rect { x: 0, y: entry_y, width: WIDTH, height: ENTRY_HEIGHT }, text_x: CARD_PADDING_X, text_y: entry_y + 8, cursor_y: entry_y + 5 };
@@ -308,7 +316,18 @@ fn layout(card_heights: &[u32]) -> Layout {
         cards.push(CardLayout { rect: Rect { x: 0, y, width: WIDTH, height: *height }, text_x: CARD_PADDING_X, text_y: y + CARD_PADDING_Y as i32 });
         y += *height as i32 + CARD_GAP as i32;
     }
-    Layout { geometry, entry, cards }
+    Layout { geometry, entry, first_card, cards }
+}
+
+fn viewport_start(current: usize, card_count: usize, cursor: usize) -> usize {
+    let current = current.min(card_count.saturating_sub(MAX_VISIBLE_CARDS));
+    if cursor < current {
+        cursor
+    } else if cursor >= current + MAX_VISIBLE_CARDS {
+        cursor + 1 - MAX_VISIBLE_CARDS
+    } else {
+        current
+    }
 }
 
 fn stacked_height(card_heights: &[u32]) -> u32 {
@@ -337,7 +356,7 @@ fn paint_surface(canvas: &mut [u8], layout: &Layout, frame: &Frame, font_system:
     {
         let mut pixmap = PixmapMut::from_bytes(canvas, WIDTH, layout.geometry.height).expect("surface dimensions fit canvas");
         pixmap.fill(Color::from_rgba8(0, 0, 0, 0));
-        for (card, card_layout) in frame.cards.iter().zip(&layout.cards) {
+        for (card, card_layout) in frame.cards.iter().skip(layout.first_card).zip(&layout.cards) {
             card_background(&mut pixmap, card_layout.rect, card);
         }
         let mut paint = Paint::default();
@@ -345,7 +364,7 @@ fn paint_surface(canvas: &mut [u8], layout: &Layout, frame: &Frame, font_system:
         fill_rect(&mut pixmap, layout.entry.rect, &paint);
     }
 
-    for (card, card_layout) in frame.cards.iter().zip(&layout.cards) {
+    for (card, card_layout) in frame.cards.iter().skip(layout.first_card).zip(&layout.cards) {
         draw_text(
             canvas,
             card_layout.text_x,
@@ -558,7 +577,7 @@ mod tests {
 
     #[test]
     fn entry_anchor_is_invariant_as_variable_card_heights_change() {
-        let frames = [layout(&[38]), layout(&[38, 52, 41]), layout(&[38, 52, 41, 67, 44]), layout(&[38, 52])];
+        let frames = [layout(&[38], 0), layout(&[38, 52, 41], 0), layout(&[38, 52, 41, 67, 44], 0), layout(&[38; 20], 10), layout(&[38, 52], 0)];
         let frame = Frame::default();
         let mut font_system = FontSystem::new();
         let mut swash_cache = SwashCache::new();
@@ -573,10 +592,18 @@ mod tests {
     }
 
     #[test]
-    fn cap_stops_before_the_next_card_exceeds_surface_height() {
-        let frame = layout(&[100, 100, 100, 100, 100, 100, 100, 100, 100]);
-        assert!(frame.geometry.height <= MAX_HEIGHT);
-        assert!(frame.cards.len() < 9);
+    fn cap_paints_exactly_ten_cards() {
+        let frame = layout(&[38; 12], 0);
+        assert_eq!(frame.cards.len(), MAX_VISIBLE_CARDS);
+    }
+
+    #[test]
+    fn viewport_scrolls_only_when_cursor_crosses_an_edge() {
+        let down_past_tenth = viewport_start(0, 20, 10);
+        assert_eq!(down_past_tenth, 1);
+        assert_eq!(viewport_start(down_past_tenth, 20, 9), 1);
+        assert_eq!(viewport_start(down_past_tenth, 20, 1), 1);
+        assert_eq!(viewport_start(down_past_tenth, 20, 0), 0);
     }
 
     #[test]
