@@ -14,7 +14,7 @@ use std::{
 
 use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
-use cosmic_text::{fontdb::Source, Attrs, Buffer, Color as TextColor, FontSystem, Metrics, Shaping, SwashCache};
+use cosmic_text::{fontdb::Source, Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache};
 use manifold_core::{Core, IntentOutcome, Key, NamedKey};
 use manifold_frontend::{EntryView, Frontend, PresentedCard};
 use smithay_client_toolkit::{
@@ -332,7 +332,12 @@ fn measured_height(font_system: &mut FontSystem, text: &str) -> u32 {
 fn text_buffer(font_system: &mut FontSystem, text: &str) -> Buffer {
     let mut buffer = Buffer::new(font_system, Metrics::new(TEXT_SIZE, LINE_HEIGHT));
     buffer.set_size(Some((WIDTH - 2 * CARD_PADDING_X as u32) as f32), None);
-    buffer.set_text(text, &Attrs::new(), Shaping::Advanced, None);
+    buffer.set_text(
+        text,
+        &Attrs::new().family(Family::Name("Noto Sans")),
+        Shaping::Advanced,
+        None,
+    );
     buffer
 }
 
@@ -445,11 +450,25 @@ fn draw_text(
         }
         let offset = (pixel_y as usize * WIDTH as usize + pixel_x as usize) * 4;
         if offset + 3 < canvas.len() {
-            let [red, green, blue, alpha] = glyph_color.as_rgba();
-            canvas[offset..offset + 4].copy_from_slice(&[blue, green, red, alpha]);
+            let pixels = premultiplied_bgra(glyph_color.as_rgba());
+            // wl_shm's ARGB8888 bytes are premultiplied. cosmic-text gives
+            // mask coverage as alpha with the requested foreground colour;
+            // copying unmultiplied white into transparent pixels turns every
+            // glyph's bounding box white in the compositor.
+            canvas[offset..offset + 4].copy_from_slice(&pixels);
         }
     });
     width
+}
+
+fn premultiplied_bgra([red, green, blue, alpha]: [u8; 4]) -> [u8; 4] {
+    let premultiply = |component| component as u16 * alpha as u16 / 255;
+    [
+        premultiply(blue) as u8,
+        premultiply(green) as u8,
+        premultiply(red) as u8,
+        alpha,
+    ]
 }
 
 fn fill_rect(pixmap: &mut PixmapMut<'_>, x: f32, y: f32, width: f32, height: f32, paint: &Paint) {
@@ -572,5 +591,10 @@ mod tests {
         let frame = geometry(&[100, 100, 100, 100, 100, 100, 100, 100, 100]);
         assert!(frame.height <= MAX_HEIGHT);
         assert!(frame.visible < 9);
+    }
+
+    #[test]
+    fn transparent_glyph_pixels_do_not_leave_unpremultiplied_colour() {
+        assert_eq!(premultiplied_bgra([255, 255, 255, 0]), [0, 0, 0, 0]);
     }
 }
