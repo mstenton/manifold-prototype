@@ -1,93 +1,93 @@
-# Renderer measurement: discarded spike
+# Renderer measurement
 
-This note records an attempted §1.2 renderer measurement on 2026-08-04.
-It is deliberately **not a renderer decision input**. The partial numbers are
-retained so the failed comparison is visible, but its scene and repaint paths
-were not equivalent. Reporting a conclusion from it would be worse than having
-no figures.
+This note retains the sound process-level cold-start figures from the renderer
+spike, and replaces the discarded frame-level comparison with a CPU-only
+headroom measurement. It does not recommend a renderer.
 
 ## Environment
 
+- Date: 2026-08-04
 - CPU: AMD Ryzen 5 7600X (6 cores, 12 logical CPUs, SMT enabled)
 - RAM: 30 GiB
 - GPU: AMD Radeon RX 9060 XT (Navi 44), `amdgpu`
 - Kernel: `Linux 7.1.5-zen1-2-zen x86_64`
 - Compositor: Hyprland 0.56.1
-- Primary display: Samsung Odyssey G50SF, 2560x1440 at 179.952 Hz, scale 1
+- Primary display: Samsung Odyssey G50SF, 2560x1440 at 179.952Hz, scale 1
 - Toolchain: Rust/Cargo 1.97.1
 - Build profile: Cargo `release`
-- Text faces, all explicit through `FontSystem::new_with_fonts`: Noto Sans
-  Regular, Noto Color Emoji, and the CJK face recorded in
-  `text-stack-measurement.md`.
+- Text faces: explicit Noto Sans Regular, Noto Color Emoji, and the CJK face
+  recorded in `text-stack-measurement.md`, loaded with
+  `FontSystem::new_with_fonts`.
 
-The scratch projects lived in `~/scratch/render-spike/`, outside this
-repository. The CPU binary used SCTK, Calloop, `wl_shm`, tiny-skia,
-cosmic-text, and swash. The GPU binary used SCTK, Calloop, wgpu, glyphon, and
-cosmic-text. Both used an alpha-capable layer-shell surface.
+The scratch binaries live outside the repository in `~/scratch/render-spike/`.
 
-## Partial cold-start figures
+## Cold Start
 
-These process medians were calculated from Hyperfine JSON samples. Each command
-used `hyperfine --warmup 10 --min-runs 50 -N --export-json ...` and each binary
-drew once, waited for `wl_surface.frame`, then exited.
+These unchanged process medians came from Hyperfine JSON samples. Each command
+used `hyperfine --warmup 10 --min-runs 50 -N --export-json ...`; the binary drew
+once, waited for `wl_surface.frame`, and exited.
 
 | Variant | Surface | Warm shader cache median |
 |---|---:|---:|
-| CPU | 900x600 | 22.25 ms |
-| CPU | 2560x1440 | 30.15 ms |
-| GPU | 900x600 | 61.93 ms |
-| GPU | 2560x1440 | 61.71 ms |
+| CPU | 900x600 | 22.25ms |
+| CPU | 2560x1440 | 30.15ms |
+| GPU | 900x600 | 61.93ms |
+| GPU | 2560x1440 | 61.71ms |
 
-No cold shader-cache result is recorded. `vulkaninfo` was unavailable in this
-environment, and the expected Mesa cache directories were not present to clear
-and verify. Clearing an unverified location would not establish the requested
-condition. The hybrid variant was not implemented after the fairness defects
-below were found, so it has no figures.
+No cold shader-cache figure was established. It remains absent rather than
+being inferred from the warm-cache run. The hybrid variant has no figure.
 
-## Partial in-process frame figures
+## CPU Repaint Headroom
 
-Each run requested 601 compositor-paced frames and timed only the rendering
-work inside the process, excluding the wait for the next frame callback.
+The display interval is 5.56ms at 179.952Hz. The CPU binary ran its animated
+scene for 2,001 indexed frames (index 0 through 2,000) at 2560x1440. It records
+every `(frame index, render time)` pair internally and wrote the complete
+records to `full-1440p.csv` and `damage-1440p.csv` in the scratch directory.
+The timer starts before scene composition and ends after the shared-memory
+buffer is attached and committed; it excludes the wait for the next compositor
+frame callback.
 
-| Variant | Surface | Mode | Median | p99 | Maximum |
-|---|---:|---|---:|---:|---:|
-| CPU | 900x600 | full backing-buffer repaint | 736 us | 1.081 ms | 10.381 ms |
-| CPU | 900x600 | damage notification only | 726 us | 1.088 ms | 10.388 ms |
-| CPU | 2560x1440 | full backing-buffer repaint | 1.895 ms | 2.764 ms | 17.143 ms |
-| CPU | 2560x1440 | damage notification only | 1.889 ms | 2.383 ms | 15.521 ms |
-| GPU | 900x600 | glyphon text and clear pass | 910 us | 1.345 ms | 6.314 ms |
-| GPU | 2560x1440 | glyphon text and clear pass | 933 us | 1.490 ms | 7.119 ms |
+The scene has 20 one-line floor rows using cosmic-text shaping and swash
+rasterization, a selection transition every 12 frames, a fixed 360x96 sparkline
+whose samples change every frame, and a 96x72 visual-slot thumbnail decoded
+from PNM through the `image` crate and composited into the persistent base
+image. The thumbnail is decoded once before timing, as a decoded static visual
+slot would be in the frontend.
 
-The CPU rows labelled "damage notification only" are **not damage-scoped
-repaint measurements**: they still regenerated the whole shared-memory backing
-buffer and then supplied a restricted Wayland damage rectangle. They are
-included to expose the implementation error, not to answer the requested
-full-versus-damage question.
+| Mode | Median | p99 | Maximum | Frames over 5.56ms |
+|---|---:|---:|---:|---|
+| Full repaint | 1.255ms | 1.827ms | 7.393ms | frame 0: 7.393ms |
+| Damage-scoped repaint | 676us | 994us | 6.078ms | frame 0: 6.078ms |
 
-## Why this spike is discarded
+Full repaint rebuilds the complete working scene from the retained base image,
+then redraws the selection and sparkline. Damage-scoped repaint retains both
+the base and working images, restores only the previous and current selection
+rectangles plus the fixed graph rectangle, then redraws those regions and sends
+the corresponding Wayland damage rectangles. Both modes still copy the full
+retained working image into the `wl_shm` buffer before attachment; therefore
+the damage result is a conservative measure of scoped composition and raster
+work, not an avoided full-surface shared-memory copy.
 
-- The CPU animated scene did redraw a fixed-size sparkline and a thumbnail
-  placeholder, and moved the selected row. Its text drawing used cosmic-text
-  shaping and swash rasterization. It did not retain a backing buffer for a
-  true scoped repaint, so it cannot answer the most decision-relevant CPU
-  comparison.
-- The GPU path successfully presented on the same live layer-shell
-  `wl_surface`. Its required ordering was to request `wl_surface.frame` before
-  wgpu's present operation commits the buffer; requesting it after present left
-  the static process waiting forever. The GPU scene rendered the explicit-font
-  glyphon text floor but only a clear pass behind it. It did not implement the
-  equivalent moving selection, decoded thumbnail, or fixed-size sparkline.
-- Since glyphon text and the CPU text were not presented over equivalent
-  animated content, their frame figures are not comparable.
-- Variant C was not built. Consequently, no claim is made about whether Hyprland
-  accepts a `wl_shm` first buffer followed by wgpu buffers on a live layer-shell
-  surface. The successful GPU-only layer-shell presentation does not test that
-  switch.
+## Outliers
 
-The only sound observation is operational: wgpu can present an alpha layer-shell
-surface under this Hyprland version when the frame callback is requested before
-present. It says nothing about the untested source switch or about a renderer
-choice. A repeat must implement three independent but scene-equivalent binaries,
-preserve CPU backing storage for real damage-scoped rendering, include a decoded
-image, and establish a verifiable driver-cache clearing procedure before its
-numbers are used.
+Every per-frame time was retained. The complete records have one sample over
+5.56ms in each mode, and both are frame 0. No frame from index 1 through 2,000
+crossed the display budget.
+
+That clustering is consistent with first-touch or allocation work on the first
+`wl_shm` buffer and its pages. The static base image, font shaping, glyph
+rasterization, and thumbnail decode are all complete before frame 0 is timed,
+so they are not candidates for this timed outlier. The binary does not have
+per-stage allocation or page-fault instrumentation, so it cannot distinguish
+the first shared-memory buffer allocation from its first page touch precisely.
+The measurement supports "startup-only, not recurring"; it does not support a
+more specific causal claim.
+
+## Discarded Data
+
+The previous CPU frame figures were discarded because their purported
+damage-scoped mode regenerated the full backing buffer and merely sent smaller
+Wayland damage rectangles. The previous GPU frame figures were also discarded
+as a frame-level comparison because its animated scene did strictly less work
+than the CPU scene. The cold-start figures remain above because they answer a
+separate process-level question and are unchanged by this CPU-only follow-up.
