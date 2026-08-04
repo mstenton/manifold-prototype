@@ -42,6 +42,7 @@ const WIDTH: u32 = 980;
 const MAX_HEIGHT: u32 = 880;
 const ENTRY_SCREEN_Y: i32 = 264;
 const TOP_CHROME: u32 = 20;
+const SURFACE_MARGIN: i32 = ENTRY_SCREEN_Y - TOP_CHROME as i32;
 const ENTRY_HEIGHT: u32 = 40;
 const BOTTOM_CHROME: u32 = 20;
 const CARD_GAP: u32 = 6;
@@ -62,13 +63,6 @@ struct Frame {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Geometry {
     height: u32,
-    margin: i32,
-}
-
-impl Geometry {
-    fn anchor(self, entry: Rect) -> i32 {
-        self.margin + entry.y
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +97,7 @@ struct Layout {
 
 impl Layout {
     fn anchor(&self) -> i32 {
-        self.geometry.anchor(self.entry.rect)
+        SURFACE_MARGIN + self.entry.rect.y
     }
 }
 
@@ -145,6 +139,7 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
     let surface = compositor.create_surface(&qh);
     let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("manifold"), None);
     layer.set_anchor(Anchor::TOP);
+    layer.set_margin(SURFACE_MARGIN, 0, 0, 0);
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
 
@@ -215,13 +210,10 @@ impl WaylandFrontend {
     }
 
     fn request_layout(&mut self, layout: Layout) {
-        assert_eq!(layout.anchor(), ENTRY_SCREEN_Y, "margin + entry y must remain invariant");
+        assert_eq!(layout.anchor(), ENTRY_SCREEN_Y, "Entry screen anchor must remain invariant");
         let geometry = layout.geometry;
         self.awaiting = Some(layout);
-        // Layer-shell double-buffers size and margin. Issuing both before one
-        // commit keeps §9.3's Entry anchor atomic across a resize.
         self.layer.set_size(WIDTH, geometry.height);
-        self.layer.set_margin(geometry.margin, 0, 0, 0);
         self.layer.commit();
     }
 
@@ -306,19 +298,13 @@ fn layout(card_heights: &[u32]) -> Layout {
         visible += 1;
     }
     let card_heights = &card_heights[..visible];
-    let above = card_heights.len().div_ceil(2);
-    let entry_y = TOP_CHROME as i32 + stacked_height(&card_heights[..above]) as i32;
+    let entry_y = TOP_CHROME as i32;
     let entry =
         EntryLayout { rect: Rect { x: 0, y: entry_y, width: WIDTH, height: ENTRY_HEIGHT }, text_x: CARD_PADDING_X, text_y: entry_y + 8, cursor_y: entry_y + 5 };
-    let geometry = Geometry { height: layout_height(card_heights), margin: ENTRY_SCREEN_Y - entry.rect.y };
+    let geometry = Geometry { height: layout_height(card_heights) };
     let mut cards = Vec::with_capacity(card_heights.len());
-    let mut y = TOP_CHROME as i32;
-    for height in &card_heights[..above] {
-        cards.push(CardLayout { rect: Rect { x: 0, y, width: WIDTH, height: *height }, text_x: CARD_PADDING_X, text_y: y + CARD_PADDING_Y as i32 });
-        y += *height as i32 + CARD_GAP as i32;
-    }
-    y = entry.rect.y + entry.rect.height as i32 + BOTTOM_CHROME as i32;
-    for height in &card_heights[above..] {
+    let mut y = entry.rect.y + entry.rect.height as i32 + BOTTOM_CHROME as i32;
+    for height in card_heights {
         cards.push(CardLayout { rect: Rect { x: 0, y, width: WIDTH, height: *height }, text_x: CARD_PADDING_X, text_y: y + CARD_PADDING_Y as i32 });
         y += *height as i32 + CARD_GAP as i32;
     }
@@ -330,8 +316,7 @@ fn stacked_height(card_heights: &[u32]) -> u32 {
 }
 
 fn layout_height(card_heights: &[u32]) -> u32 {
-    let above = card_heights.len().div_ceil(2);
-    TOP_CHROME + stacked_height(&card_heights[..above]) + ENTRY_HEIGHT + BOTTOM_CHROME + stacked_height(&card_heights[above..])
+    TOP_CHROME + ENTRY_HEIGHT + BOTTOM_CHROME + stacked_height(card_heights)
 }
 
 fn measured_height(font_system: &mut FontSystem, text: &str) -> u32 {
@@ -582,7 +567,8 @@ mod tests {
             let mut canvas = vec![0; (WIDTH * layout.geometry.height * 4) as usize];
             paint_surface(&mut canvas, layout, &frame, &mut font_system, &mut swash_cache);
             let painted_y = entry_painted_y(&canvas, layout.geometry.height).expect("Entry background must be painted into the surface");
-            assert_eq!(layout.geometry.margin + painted_y, ENTRY_SCREEN_Y);
+            assert_eq!(painted_y, TOP_CHROME as i32);
+            assert_eq!(SURFACE_MARGIN + painted_y, ENTRY_SCREEN_Y);
         }
     }
 
