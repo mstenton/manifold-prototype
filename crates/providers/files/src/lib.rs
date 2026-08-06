@@ -2,7 +2,7 @@
 //! only, no navigation, no drill-in — a directory becomes an Item marked
 //! `container`, and nothing acts on that yet (§8.2 is not this).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
@@ -26,6 +26,7 @@ const PATH_FACET: &str = "path";
 const CONTAINER_FACET: &str = "container";
 const SEARCH_WAIT_BUDGET: Duration = Duration::from_millis(50);
 const SEARCH_RESULT_LIMIT: usize = 1_000;
+const WALK_MERGE_BATCH_SIZE: usize = 4_096;
 
 /// Lists one directory, fresh, on every `search` — the same "a Provider
 /// is stateless about results; the Layer holds them" shape §7 requires,
@@ -41,7 +42,7 @@ pub struct FilesProvider {
 }
 
 struct WalkState {
-    entries: BTreeMap<std::path::PathBuf, bool>,
+    entries: Vec<(std::path::PathBuf, bool)>,
     complete: bool,
 }
 
@@ -63,7 +64,7 @@ impl FilesProvider {
         list_dir(&dir)?; // validate now, at construction, not silently deferred to the first search
         let walk = Arc::new((
             Mutex::new(WalkState {
-                entries: BTreeMap::new(),
+                entries: Vec::new(),
                 complete: false,
             }),
             Condvar::new(),
@@ -91,6 +92,7 @@ fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -
     std::thread::Builder::new()
         .name("manifold-files-walk".to_string())
         .spawn(move || {
+            let mut entries = Vec::with_capacity(WALK_MERGE_BATCH_SIZE);
             for entry in jwalk::WalkDir::new(dir).follow_links(false) {
                 let Ok(entry) = entry else {
                     continue;
@@ -100,11 +102,13 @@ fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -
                     continue;
                 }
 
-                let (state, ready) = &*walk;
-                let mut state = state.lock().expect("files walk state mutex poisoned");
-                state.entries.insert(path, entry.file_type().is_dir());
-                ready.notify_all();
+                entries.push((path, entry.file_type().is_dir()));
+                if entries.len() == WALK_MERGE_BATCH_SIZE {
+                    merge_walk_entries(&walk, &mut entries);
+                }
             }
+
+            merge_walk_entries(&walk, &mut entries);
 
             let (state, ready) = &*walk;
             state
@@ -115,6 +119,26 @@ fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -
         })
         .map(|_| ())
         .map_err(io::Error::other)
+}
+
+/// The walker keeps its hot path local. A vector is sufficient because only a
+/// query needs ordering; inserting every discovered path into a BTreeMap made
+/// the parallel walk serialize on comparison-heavy shared mutations.
+fn merge_walk_entries(
+    walk: &Arc<(Mutex<WalkState>, Condvar)>,
+    entries: &mut Vec<(std::path::PathBuf, bool)>,
+) {
+    if entries.is_empty() {
+        return;
+    }
+
+    let (state, ready) = &**walk;
+    state
+        .lock()
+        .expect("files walk state mutex poisoned")
+        .entries
+        .append(entries);
+    ready.notify_one();
 }
 
 /// The listing logic shared by construction (`from_dir`, over `$HOME` or
@@ -228,16 +252,21 @@ impl Provider for FilesProvider {
             .expect("files walk state mutex poisoned")
             .0;
         let lower_query = query.to_lowercase();
-        let items = state
+        let mut matches: Vec<_> = state
             .entries
             .iter()
             .filter(|(path, _)| {
                 path.file_name()
                     .is_some_and(|name| matches_query(&name.to_string_lossy(), &lower_query))
             })
-            // The BTreeMap is sorted by path, so this cap keeps result order
-            // stable without introducing Provider-side ranking (§10.6).
-            .take(SEARCH_RESULT_LIMIT)
+            .collect();
+        if matches.len() > SEARCH_RESULT_LIMIT {
+            matches.select_nth_unstable_by(SEARCH_RESULT_LIMIT, |left, right| left.0.cmp(&right.0));
+            matches.truncate(SEARCH_RESULT_LIMIT);
+        }
+        matches.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        let items = matches
+            .into_iter()
             .map(|(path, is_directory)| item_from_path(path.clone(), *is_directory))
             .collect();
 
@@ -591,7 +620,7 @@ mod tests {
             // made some progress but has not completed the large walk.
             walk: Arc::new((
                 Mutex::new(WalkState {
-                    entries: BTreeMap::from([(path, false)]),
+                    entries: vec![(path, false)],
                     complete: false,
                 }),
                 Condvar::new(),
