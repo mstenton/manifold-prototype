@@ -1,3 +1,5 @@
+# Shipped defaults cover near-universal, non-derivable Linux desktop noise.
+# Cache and trash are derived in code; machine-specific paths belong in ~/.ignore.
 .npm/
 .ollama/
 .wine/
@@ -7,7 +9,6 @@
 .rustup/
 .gradle/
 node_modules/
-steamapps/
-compatdata/
+# Covered by .local/share/Steam/ above; do not re-add its subtrees separately.
 target/
 __pycache__/
