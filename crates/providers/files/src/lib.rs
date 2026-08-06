@@ -27,6 +27,19 @@ const CONTAINER_FACET: &str = "container";
 const SEARCH_WAIT_BUDGET: Duration = Duration::from_millis(50);
 const SEARCH_RESULT_LIMIT: usize = 1_000;
 const WALK_MERGE_BATCH_SIZE: usize = 4_096;
+// Caches, package trees, and game data are large low-signal launcher input.
+// Trash is excluded for correctness: a deleted file must not be searchable.
+const EXCLUDED_WALK_DIRECTORIES: &[&str] = &[
+    ".git",
+    ".cache",
+    ".npm",
+    ".ollama",
+    ".wine",
+    "node_modules",
+    "steamapps",
+    "compatdata",
+    "Trash",
+];
 
 /// Lists one directory, fresh, on every `search` — the same "a Provider
 /// is stateless about results; the Layer holds them" shape §7 requires,
@@ -93,7 +106,21 @@ fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -
         .name("manifold-files-walk".to_string())
         .spawn(move || {
             let mut entries = Vec::with_capacity(WALK_MERGE_BATCH_SIZE);
-            for entry in jwalk::WalkDir::new(dir).follow_links(false) {
+            for entry in jwalk::WalkDir::new(dir)
+                .follow_links(false)
+                .skip_hidden(false)
+                .process_read_dir(|_, _, _, entries| {
+                    entries.retain(|entry| {
+                        let Ok(entry) = entry else {
+                            return true;
+                        };
+                        !entry.file_type().is_dir()
+                            || !EXCLUDED_WALK_DIRECTORIES
+                                .iter()
+                                .any(|name| entry.file_name() == *name)
+                    });
+                })
+            {
                 let Ok(entry) = entry else {
                     continue;
                 };
@@ -601,6 +628,27 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["DOCKERFILE", "Documentation.md"]);
+    }
+
+    #[test]
+    fn walk_includes_config_but_skips_excluded_directories() {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(dir.path.join(".config").join("app")).unwrap();
+        std::fs::write(dir.path.join(".config").join("app").join("kept.txt"), b"").unwrap();
+        std::fs::create_dir_all(dir.path.join("project").join("node_modules")).unwrap();
+        std::fs::write(
+            dir.path
+                .join("project")
+                .join("node_modules")
+                .join("skipped.txt"),
+            b"",
+        )
+        .unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+
+        assert_eq!(search_until_complete(&provider, "kept").items.len(), 1);
+        assert!(search_until_complete(&provider, "skipped").items.is_empty());
     }
 
     #[test]
