@@ -2,9 +2,10 @@
 //! only, no navigation, no drill-in — a directory becomes an Item marked
 //! `container`, and nothing acts on that yet (§8.2 is not this).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
 
 use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::{
@@ -30,6 +31,15 @@ const CONTAINER_FACET: &str = "container";
 /// `search` can descend into.
 pub struct FilesProvider {
     dir: std::path::PathBuf,
+    // `search` has only `&self`, while this worker must keep adding paths
+    // independently. Arc shares the state with that worker; Mutex and Condvar
+    // make each snapshot coherent and let a later search wait for progress.
+    walk: Arc<(Mutex<WalkState>, Condvar)>,
+}
+
+struct WalkState {
+    entries: BTreeMap<std::path::PathBuf, bool>,
+    complete: bool,
 }
 
 impl FilesProvider {
@@ -48,7 +58,15 @@ impl FilesProvider {
     pub fn from_dir(dir: impl AsRef<Path>) -> io::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
         list_dir(&dir)?; // validate now, at construction, not silently deferred to the first search
-        Ok(Self { dir })
+        let walk = Arc::new((
+            Mutex::new(WalkState {
+                entries: BTreeMap::new(),
+                complete: false,
+            }),
+            Condvar::new(),
+        ));
+        start_walk(dir.clone(), Arc::clone(&walk))?;
+        Ok(Self { dir, walk })
     }
 
     /// Lists the user's home directory. Fixed, not configurable, and not
@@ -61,6 +79,39 @@ impl FilesProvider {
         })?;
         Self::from_dir(home)
     }
+}
+
+fn start_walk(
+    dir: std::path::PathBuf,
+    walk: Arc<(Mutex<WalkState>, Condvar)>,
+) -> io::Result<()> {
+    std::thread::Builder::new()
+        .name("manifold-files-walk".to_string())
+        .spawn(move || {
+            for entry in jwalk::WalkDir::new(dir).follow_links(false) {
+                let Ok(entry) = entry else {
+                    continue;
+                };
+                let path = entry.path();
+                if entry.depth() == 0 {
+                    continue;
+                }
+
+                let (state, ready) = &*walk;
+                let mut state = state.lock().expect("files walk state mutex poisoned");
+                state.entries.insert(path, entry.file_type().is_dir());
+                ready.notify_all();
+            }
+
+            let (state, ready) = &*walk;
+            state
+                .lock()
+                .expect("files walk state mutex poisoned")
+                .complete = true;
+            ready.notify_all();
+        })
+        .map(|_| ())
+        .map_err(io::Error::other)
 }
 
 /// The listing logic shared by construction (`from_dir`, over `$HOME` or
@@ -266,6 +317,7 @@ impl Provider for FilesProvider {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -320,6 +372,30 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.txt", "b.txt", "sub"]);
+    }
+
+    /// §1.2: setup may validate the root, but must not wait for recursive
+    /// discovery before the first frame can ask for its direct listing.
+    #[test]
+    fn construction_over_a_large_tree_returns_promptly() {
+        let dir = TempDir::new();
+        for directory in 0..64 {
+            let path = dir.path.join(format!("directory-{directory}"));
+            std::fs::create_dir(&path).unwrap();
+            for file in 0..64 {
+                std::fs::write(path.join(format!("file-{file}")), b"").unwrap();
+            }
+        }
+
+        let started = Instant::now();
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "construction waited for the recursive walk: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(provider.search("").items.len(), 64);
     }
 
     /// §7: the root listing must be as fresh as a container query already
