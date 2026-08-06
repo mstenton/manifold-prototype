@@ -247,10 +247,18 @@ impl Provider for FilesProvider {
 
         let (state, ready) = &*self.walk;
         let state = state.lock().expect("files walk state mutex poisoned");
-        let state = ready
-            .wait_timeout_while(state, SEARCH_WAIT_BUDGET, |state| !state.complete)
-            .expect("files walk state mutex poisoned")
-            .0;
+        // Once a batch exists, answer from it immediately. Waiting again on
+        // every keystroke only delays a useful partial answer.
+        let state = if state.entries.is_empty() && !state.complete {
+            ready
+                .wait_timeout_while(state, SEARCH_WAIT_BUDGET, |state| {
+                    state.entries.is_empty() && !state.complete
+                })
+                .expect("files walk state mutex poisoned")
+                .0
+        } else {
+            state
+        };
         let lower_query = query.to_lowercase();
         let mut matches: Vec<_> = state
             .entries
@@ -627,9 +635,14 @@ mod tests {
             )),
         };
 
+        let started = Instant::now();
         let result = provider.search("match");
 
         assert_eq!(result.reason, Some(Unavailable::TimedOut));
+        assert!(
+            started.elapsed() < Duration::from_millis(25),
+            "an accumulated partial result must not consume the 50ms wait budget"
+        );
         assert_eq!(result.items.len(), 1);
         assert_eq!(
             result.items[0].presentation_hints.primary,
