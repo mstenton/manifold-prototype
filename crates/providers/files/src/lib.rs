@@ -298,7 +298,25 @@ fn list_dir(dir: &Path) -> io::Result<Vec<Item>> {
         items.push(item_from_path(entry.path(), file_type.is_dir()));
     }
 
+    items.sort_unstable_by(compare_listings);
     Ok(items)
+}
+
+/// Listings have no relevance signal: directories lead for navigation, then
+/// case-insensitive basename order keeps each group predictable.
+fn compare_listings(left: &Item, right: &Item) -> std::cmp::Ordering {
+    let left_is_directory = left.facets.contains(&Facet(CONTAINER_FACET.to_string()));
+    let right_is_directory = right.facets.contains(&Facet(CONTAINER_FACET.to_string()));
+
+    right_is_directory
+        .cmp(&left_is_directory)
+        .then_with(|| {
+            left.presentation_hints
+                .primary
+                .to_lowercase()
+                .cmp(&right.presentation_hints.primary.to_lowercase())
+        })
+        .then_with(|| left.identity.cmp(&right.identity))
 }
 
 fn item_from_path(path: std::path::PathBuf, is_directory: bool) -> Item {
@@ -653,20 +671,19 @@ mod tests {
     fn a_directory_of_known_entries_produces_one_item_per_entry() {
         let dir = TempDir::new();
         std::fs::write(dir.path.join("a.txt"), b"").unwrap();
-        std::fs::write(dir.path.join("b.txt"), b"").unwrap();
-        std::fs::create_dir(dir.path.join("sub")).unwrap();
+        std::fs::write(dir.path.join("B.txt"), b"").unwrap();
+        std::fs::create_dir(dir.path.join("zebra")).unwrap();
+        std::fs::create_dir(dir.path.join("Alpha")).unwrap();
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
         let result = provider.search("");
 
-        assert_eq!(result.items.len(), 3);
-        let mut names: Vec<_> = result
+        let names: Vec<_> = result
             .items
             .iter()
             .map(|item| item.presentation_hints.primary.clone())
             .collect();
-        names.sort();
-        assert_eq!(names, ["a.txt", "b.txt", "sub"]);
+        assert_eq!(names, ["Alpha", "zebra", "a.txt", "B.txt"]);
     }
 
     /// §1.2: setup may validate the root, but must not wait for recursive
