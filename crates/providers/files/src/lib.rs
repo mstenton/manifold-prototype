@@ -1,6 +1,6 @@
-//! The files Provider (§17: Files is stage one). First slice: listing
-//! only, no navigation, no drill-in — a directory becomes an Item marked
-//! `container`, and nothing acts on that yet (§8.2 is not this).
+//! The files Provider (§17: Files is stage one): fresh one-level listings
+//! for its root and containers (§8.2), plus recursive search from a
+//! background walk.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -280,8 +280,8 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool) -> Item {
 
 /// Case-insensitive basename matching supplies Provider-side match quality:
 /// prefix matches first, then shorter basenames, then alphabetical order.
-/// `children` keeps only the shared membership rule because it has no result
-/// cap to protect; recursive `search` applies this ordering before its cap.
+/// `children` keeps only the membership rule because it has no result cap to
+/// protect; recursive `search` applies `compare_matches` before its cap.
 fn matches_query(name: &str, lower_query: &str) -> bool {
     lower_query.is_empty() || name.to_lowercase().contains(lower_query)
 }
@@ -849,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn recursive_search_is_capped_in_path_order() {
+    fn recursive_search_cap_keeps_the_best_ordered_matches() {
         let dir = TempDir::new();
         let nested = dir.path.join("nested");
         std::fs::create_dir(&nested).unwrap();
