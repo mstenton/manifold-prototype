@@ -535,8 +535,7 @@ impl Provider for FilesProvider {
                         .into_iter()
                         .filter_map(|(path, is_directory)| {
                             let name = lower_basename(&path);
-                            matches_query(&name, &lower_query)
-                                .then_some((path, is_directory, name))
+                            matches_query(&name, &lower_query).then_some((path, is_directory, name))
                         })
                         .collect();
                     // Directories lead only in an unfiltered listing; with a query,
