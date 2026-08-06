@@ -25,7 +25,11 @@ const FILE_GLYPH: &str = "f";
 const PATH_ATTRIBUTE: &str = "path";
 const PATH_FACET: &str = "path";
 const CONTAINER_FACET: &str = "container";
+// Deliberate stand-in until the answer defines how a search reruns when a walk
+// finishes after the `TimedOut` result returned from this budget.
 const SEARCH_WAIT_BUDGET: Duration = Duration::from_millis(50);
+// Deliberate stand-in until Core requests a limit rather than the Provider
+// choosing one.
 const SEARCH_RESULT_LIMIT: usize = 1_000;
 const WALK_MERGE_BATCH_SIZE: usize = 4_096;
 
@@ -286,6 +290,8 @@ fn matches_query(name: &str, lower_query: &str) -> bool {
     lower_query.is_empty() || name.to_lowercase().contains(lower_query)
 }
 
+/// Deliberate first-pass ordering only. Real weight may need Integrator and
+/// reference input, so it cannot remain a comparator baked into this Provider.
 fn compare_matches(
     left: &(&std::path::PathBuf, bool, String),
     right: &(&std::path::PathBuf, bool, String),
@@ -358,6 +364,8 @@ impl Provider for FilesProvider {
 
         SearchResult {
             items,
+            // Deliberate stand-in until the answer defines how this query
+            // reruns once the background walk finishes.
             reason: (!state.complete).then_some(Unavailable::TimedOut),
         }
     }
