@@ -3,8 +3,9 @@
 //! `container`, and nothing acts on that yet (§8.2 is not this).
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -27,19 +28,6 @@ const CONTAINER_FACET: &str = "container";
 const SEARCH_WAIT_BUDGET: Duration = Duration::from_millis(50);
 const SEARCH_RESULT_LIMIT: usize = 1_000;
 const WALK_MERGE_BATCH_SIZE: usize = 4_096;
-// Caches, package trees, and game data are large low-signal launcher input.
-// Trash is excluded for correctness: a deleted file must not be searchable.
-const EXCLUDED_WALK_DIRECTORIES: &[&str] = &[
-    ".git",
-    ".cache",
-    ".npm",
-    ".ollama",
-    ".wine",
-    "node_modules",
-    "steamapps",
-    "compatdata",
-    "Trash",
-];
 
 /// Lists one directory, fresh, on every `search` — the same "a Provider
 /// is stateless about results; the Layer holds them" shape §7 requires,
@@ -106,30 +94,38 @@ fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -
         .name("manifold-files-walk".to_string())
         .spawn(move || {
             let mut entries = Vec::with_capacity(WALK_MERGE_BATCH_SIZE);
-            for entry in jwalk::WalkDir::new(dir)
+            let default_ignore = write_default_ignore();
+            let cache_home = cache_home();
+            let mut builder = ignore::WalkBuilder::new(dir);
+            builder
                 .follow_links(false)
-                .skip_hidden(false)
-                .process_read_dir(|_, _, _, entries| {
-                    entries.retain(|entry| {
-                        let Ok(entry) = entry else {
-                            return true;
-                        };
-                        !entry.file_type().is_dir()
-                            || !EXCLUDED_WALK_DIRECTORIES
-                                .iter()
-                                .any(|name| entry.file_name() == *name)
-                    });
-                })
-            {
+                // `ignore` hides dotfiles by default; that previously omitted
+                // `.config` and indexed 33,853 paths instead of 251,809.
+                .hidden(false)
+                .git_ignore(true)
+                .ignore(true);
+            if let Some(path) = default_ignore {
+                builder.add_ignore(path);
+            }
+            builder.filter_entry(move |entry| {
+                cache_home
+                    .as_ref()
+                    .is_none_or(|cache_home| entry.path() != cache_home)
+            });
+
+            for entry in builder.build() {
                 let Ok(entry) = entry else {
                     continue;
                 };
-                let path = entry.path();
+                let path = entry.path().to_path_buf();
                 if entry.depth() == 0 {
                     continue;
                 }
 
-                entries.push((path, entry.file_type().is_dir()));
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                entries.push((path, metadata.is_dir()));
                 if entries.len() == WALK_MERGE_BATCH_SIZE {
                     merge_walk_entries(&walk, &mut entries);
                 }
@@ -146,6 +142,46 @@ fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -
         })
         .map(|_| ())
         .map_err(io::Error::other)
+}
+
+fn config_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+}
+
+fn cache_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+}
+
+fn write_default_ignore() -> Option<PathBuf> {
+    let path = config_dir()?.join("manifold").join(".ignore");
+    if path.exists() {
+        return Some(path);
+    }
+    if fs::create_dir_all(path.parent()?).is_err() {
+        return None;
+    }
+    // This shipped baseline is editable data in the user's config directory,
+    // rather than a directory list compiled into the walker.
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut file) => {
+            use std::io::Write;
+            if file.write_all(include_bytes!("../default.ignore")).is_ok() {
+                Some(path)
+            } else {
+                None
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Some(path),
+        Err(_) => None,
+    }
 }
 
 /// The walker keeps its hot path local. A vector is sufficient because only a
@@ -430,10 +466,37 @@ impl Provider for FilesProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct CacheHome {
+        previous: Option<OsString>,
+    }
+
+    impl CacheHome {
+        unsafe fn set(path: &Path) -> Self {
+            let previous = std::env::var_os("XDG_CACHE_HOME");
+            // Tests exercise the specified process-wide XDG input directly.
+            unsafe { std::env::set_var("XDG_CACHE_HOME", path) };
+            Self { previous }
+        }
+    }
+
+    impl Drop for CacheHome {
+        fn drop(&mut self) {
+            // Restore the caller's environment after testing the XDG override.
+            unsafe {
+                if let Some(value) = &self.previous {
+                    std::env::set_var("XDG_CACHE_HOME", value);
+                } else {
+                    std::env::remove_var("XDG_CACHE_HOME");
+                }
+            }
+        }
+    }
 
     /// A uniquely-named directory under the OS temp dir, built and torn
     /// down by the test itself. A test that lists a real machine's home
@@ -679,15 +742,42 @@ mod tests {
     }
 
     #[test]
-    fn walk_includes_config_but_skips_excluded_directories() {
+    fn walk_includes_hidden_directories() {
         let dir = TempDir::new();
         std::fs::create_dir_all(dir.path.join(".config").join("app")).unwrap();
         std::fs::write(dir.path.join(".config").join("app").join("kept.txt"), b"").unwrap();
-        std::fs::create_dir_all(dir.path.join("project").join("node_modules")).unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+
+        assert_eq!(search_until_complete(&provider, "kept").items.len(), 1);
+    }
+
+    #[test]
+    fn walk_skips_paths_excluded_by_dot_ignore() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join(".ignore"), "excluded/\n").unwrap();
+        std::fs::create_dir_all(dir.path.join("excluded").join("hidden")).unwrap();
+        std::fs::write(
+            dir.path.join("excluded").join("hidden").join("skipped.txt"),
+            b"",
+        )
+        .unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+
+        assert!(search_until_complete(&provider, "skipped").items.is_empty());
+    }
+
+    #[test]
+    fn walk_skips_paths_excluded_by_gitignore() {
+        let dir = TempDir::new();
+        std::fs::create_dir(dir.path.join(".git")).unwrap();
+        std::fs::write(dir.path.join(".gitignore"), "generated/\n").unwrap();
+        std::fs::create_dir_all(dir.path.join("generated").join("hidden")).unwrap();
         std::fs::write(
             dir.path
-                .join("project")
-                .join("node_modules")
+                .join("generated")
+                .join("hidden")
                 .join("skipped.txt"),
             b"",
         )
@@ -695,7 +785,19 @@ mod tests {
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
 
-        assert_eq!(search_until_complete(&provider, "kept").items.len(), 1);
+        assert!(search_until_complete(&provider, "skipped").items.is_empty());
+    }
+
+    #[test]
+    fn walk_skips_the_xdg_cache_home_root() {
+        let dir = TempDir::new();
+        let cache_home = dir.path.join("cache");
+        std::fs::create_dir_all(cache_home.join("nested")).unwrap();
+        std::fs::write(cache_home.join("nested").join("skipped.txt"), b"").unwrap();
+        let _cache_home = unsafe { CacheHome::set(&cache_home) };
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+
         assert!(search_until_complete(&provider, "skipped").items.is_empty());
     }
 
