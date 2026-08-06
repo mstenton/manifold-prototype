@@ -1,6 +1,7 @@
 .npm/
 .ollama/
 .wine/
+.steam/
 .local/share/Steam/
 .var/
 .rustup/

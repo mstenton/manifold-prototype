@@ -92,6 +92,29 @@ Honouring ignore rules omitted 30,647 files (3.63% of the no-ignore result) and
 cost 22.787ms against `ignore` without them. This is measurement, not a decision
 about what a launcher should search.
 
+### Files Provider walker correction
+
+Follow-up measurement, 2026-08-06. The earlier ad-hoc comparison of `jwalk` at
+42.6ms and `ignore` at 74.2ms must not be cited: `ignore` interpreted its explicit
+default ignore file relative to the process CWD rather than the walk root, so its
+slashed rules did not match.
+
+The replacement harness ran from `/tmp/opencode/home-walk-measurement`, not the
+repository, with a temporary `$XDG_CONFIG_HOME` containing the exact shipped default
+ignore file. Both walkers were release builds, warm, parallel, did not follow links,
+and were run three times over the live `$HOME`. Counts are all entries with successful
+metadata, rather than the regular-file counts in the table above.
+
+| Walker | Exclusions | Indexed entries | Mean wall-clock |
+|---|---|---:|---:|
+| `jwalk 0.8.1` | Old compiled directory list | 252,708 | 40.633ms |
+| `ignore 0.4.33` | `.gitignore`, `.ignore`, shipped default, XDG cache and derived trash roots | 151,706 | 53.834ms |
+
+With the explicit file rooted correctly, `ignore` is 1.33x the old `jwalk` baseline,
+not the previously reported 1.7x. The two walkers intentionally use different
+exclusion mechanisms, so this is the cost of the editable-source tradeoff, not an
+apples-to-apples traversal benchmark.
+
 ## Tier distribution and costs
 
 For this table, “glob alone” means glob answered and magic did not expose an
