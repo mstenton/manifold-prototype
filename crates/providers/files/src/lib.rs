@@ -25,6 +25,7 @@ const PATH_ATTRIBUTE: &str = "path";
 const PATH_FACET: &str = "path";
 const CONTAINER_FACET: &str = "container";
 const SEARCH_WAIT_BUDGET: Duration = Duration::from_millis(50);
+const SEARCH_RESULT_LIMIT: usize = 1_000;
 
 /// Lists one directory, fresh, on every `search` — the same "a Provider
 /// is stateless about results; the Layer holds them" shape §7 requires,
@@ -234,6 +235,9 @@ impl Provider for FilesProvider {
                 path.file_name()
                     .is_some_and(|name| matches_query(&name.to_string_lossy(), &lower_query))
             })
+            // The BTreeMap is sorted by path, so this cap keeps result order
+            // stable without introducing Provider-side ranking (§10.6).
+            .take(SEARCH_RESULT_LIMIT)
             .map(|(path, is_directory)| item_from_path(path.clone(), *is_directory))
             .collect();
 
@@ -575,6 +579,56 @@ mod tests {
         assert_eq!(result.reason, None);
         assert_eq!(result.items.len(), 1);
         assert_eq!(result.items[0].presentation_hints.primary, "needle.txt");
+    }
+
+    #[test]
+    fn incomplete_walk_returns_its_matches_with_a_timeout_reason() {
+        let dir = TempDir::new();
+        let path = dir.path.join("partial-match.txt");
+        let provider = FilesProvider {
+            dir: dir.path.clone(),
+            // This is the deterministic state immediately after a worker has
+            // made some progress but has not completed the large walk.
+            walk: Arc::new((
+                Mutex::new(WalkState {
+                    entries: BTreeMap::from([(path, false)]),
+                    complete: false,
+                }),
+                Condvar::new(),
+            )),
+        };
+
+        let result = provider.search("match");
+
+        assert_eq!(result.reason, Some(Unavailable::TimedOut));
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(
+            result.items[0].presentation_hints.primary,
+            "partial-match.txt"
+        );
+    }
+
+    #[test]
+    fn recursive_search_is_capped_in_path_order() {
+        let dir = TempDir::new();
+        let nested = dir.path.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        for index in 0..SEARCH_RESULT_LIMIT + 1 {
+            std::fs::write(nested.join(format!("match-{index:04}.txt")), b"").unwrap();
+        }
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let result = search_until_complete(&provider, "match");
+        let names: Vec<_> = result
+            .items
+            .iter()
+            .map(|item| item.presentation_hints.primary.as_str())
+            .collect();
+
+        assert_eq!(result.reason, None);
+        assert_eq!(names.len(), SEARCH_RESULT_LIMIT);
+        assert_eq!(names[0], "match-0000.txt");
+        assert_eq!(names.last(), Some(&"match-0999.txt"));
     }
 
     #[test]
