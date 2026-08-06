@@ -1,7 +1,6 @@
 .npm/
 .ollama/
 .wine/
-.local/share/Trash/
 .local/share/Steam/
 .var/
 .rustup/
@@ -9,6 +8,5 @@
 node_modules/
 steamapps/
 compatdata/
-Trash/
 target/
 __pycache__/

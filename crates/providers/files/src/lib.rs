@@ -49,6 +49,7 @@ pub struct FilesProvider {
 struct WalkState {
     entries: Vec<(std::path::PathBuf, bool)>,
     complete: bool,
+    failed: bool,
 }
 
 struct WalkBatch {
@@ -98,6 +99,7 @@ impl FilesProvider {
             Mutex::new(WalkState {
                 entries: Vec::new(),
                 complete: false,
+                failed: false,
             }),
             Condvar::new(),
         ));
@@ -124,23 +126,46 @@ fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -
     std::thread::Builder::new()
         .name("manifold-files-walk".to_string())
         .spawn(move || {
-            let default_ignore = write_default_ignore();
+            let default_ignore = match write_default_ignore() {
+                Ok(path) => path,
+                Err(error) => {
+                    eprintln!("files walk could not prepare the default ignore file: {error}");
+                    finish_walk(&walk, true);
+                    return;
+                }
+            };
             let cache_home = cache_home();
-            let mut builder = ignore::WalkBuilder::new(dir);
+            let trash_home = trash_home();
+            let per_volume_trash = per_volume_trash();
+            let mut builder = ignore::WalkBuilder::new(&dir);
             builder
                 .follow_links(false)
                 // `ignore` hides dotfiles by default; that previously omitted
                 // `.config` and indexed 33,853 paths instead of 251,809.
                 .hidden(false)
                 .git_ignore(true)
-                .ignore(true);
+                .ignore(true)
+                // Explicit ignore files are otherwise relative to the process
+                // CWD. The shipped file describes paths beneath this walk root.
+                .current_dir(&dir);
             if let Some(path) = default_ignore {
-                builder.add_ignore(path);
+                if let Some(error) = builder.add_ignore(path) {
+                    eprintln!("files walk could not register the default ignore file: {error}");
+                    finish_walk(&walk, true);
+                    return;
+                }
             }
             builder.filter_entry(move |entry| {
-                cache_home
-                    .as_ref()
-                    .is_none_or(|cache_home| entry.path() != cache_home)
+                [cache_home.as_ref(), trash_home.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .all(|root| entry.path() != root)
+                    && !(entry
+                        .file_type()
+                        .is_some_and(|file_type| file_type.is_dir())
+                        && per_volume_trash
+                            .as_ref()
+                            .is_some_and(|name| entry.file_name() == name))
             });
 
             builder.build_parallel().run(|| {
@@ -164,12 +189,7 @@ fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -
                 })
             });
 
-            let (state, ready) = &*walk;
-            state
-                .lock()
-                .expect("files walk state mutex poisoned")
-                .complete = true;
-            ready.notify_all();
+            finish_walk(&walk, false);
         })
         .map(|_| ())
         .map_err(io::Error::other)
@@ -187,14 +207,32 @@ fn cache_home() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
 }
 
-fn write_default_ignore() -> Option<PathBuf> {
-    let path = config_dir()?.join("manifold").join(".ignore");
+fn trash_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        // Trash is a correctness exclusion: deleted files must not be searchable,
+        // so it is derived rather than left in editable ignore-file data.
+        .map(|data_home| data_home.join("Trash"))
+}
+
+fn per_volume_trash() -> Option<std::ffi::OsString> {
+    use std::os::unix::fs::MetadataExt;
+
+    let home = std::env::var_os("HOME")?;
+    let uid = fs::metadata(home).ok()?.uid();
+    Some(format!(".Trash-{uid}").into())
+}
+
+fn write_default_ignore() -> io::Result<Option<PathBuf>> {
+    let Some(config_dir) = config_dir() else {
+        return Ok(None);
+    };
+    let path = config_dir.join("manifold").join(".ignore");
     if path.exists() {
-        return Some(path);
+        return Ok(Some(path));
     }
-    if fs::create_dir_all(path.parent()?).is_err() {
-        return None;
-    }
+    fs::create_dir_all(path.parent().expect("ignore file has a parent"))?;
     // This shipped baseline is editable data in the user's config directory,
     // rather than a directory list compiled into the walker.
     match fs::OpenOptions::new()
@@ -204,15 +242,21 @@ fn write_default_ignore() -> Option<PathBuf> {
     {
         Ok(mut file) => {
             use std::io::Write;
-            if file.write_all(include_bytes!("../default.ignore")).is_ok() {
-                Some(path)
-            } else {
-                None
-            }
+            file.write_all(include_bytes!("../default.ignore"))?;
+            Ok(Some(path))
         }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Some(path),
-        Err(_) => None,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(Some(path)),
+        Err(error) => Err(error),
     }
+}
+
+fn finish_walk(walk: &Arc<(Mutex<WalkState>, Condvar)>, failed: bool) {
+    let (state, ready) = &**walk;
+    let mut state = state.lock().expect("files walk state mutex poisoned");
+    state.complete = true;
+    state.failed = failed;
+    drop(state);
+    ready.notify_all();
 }
 
 /// The walker keeps its hot path local. A vector is sufficient because only a
@@ -393,7 +437,11 @@ impl Provider for FilesProvider {
             items,
             // Deliberate stand-in until the answer defines how this query
             // reruns once the background walk finishes.
-            reason: (!state.complete).then_some(Unavailable::TimedOut),
+            reason: if state.failed {
+                Some(Unavailable::Failed)
+            } else {
+                (!state.complete).then_some(Unavailable::TimedOut)
+            },
         }
     }
 
@@ -528,6 +576,31 @@ mod tests {
                     std::env::set_var("XDG_CACHE_HOME", value);
                 } else {
                     std::env::remove_var("XDG_CACHE_HOME");
+                }
+            }
+        }
+    }
+
+    struct EnvironmentVariable {
+        name: &'static str,
+        previous: Option<OsString>,
+    }
+
+    impl EnvironmentVariable {
+        unsafe fn set(name: &'static str, value: &Path) -> Self {
+            let previous = std::env::var_os(name);
+            unsafe { std::env::set_var(name, value) };
+            Self { name, previous }
+        }
+    }
+
+    impl Drop for EnvironmentVariable {
+        fn drop(&mut self) {
+            unsafe {
+                if let Some(value) = &self.previous {
+                    std::env::set_var(self.name, value);
+                } else {
+                    std::env::remove_var(self.name);
                 }
             }
         }
@@ -837,6 +910,50 @@ mod tests {
     }
 
     #[test]
+    fn shipped_default_ignores_slashed_paths_relative_to_the_walk_root() {
+        let dir = TempDir::new();
+        let config = TempDir::new();
+        let _config_home = unsafe { EnvironmentVariable::set("XDG_CONFIG_HOME", &config.path) };
+        let steam = dir.path.join(".local").join("share").join("Steam");
+        std::fs::create_dir_all(&steam).unwrap();
+        std::fs::write(steam.join("leaked.txt"), b"").unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+
+        assert!(search_until_complete(&provider, "leaked").items.is_empty());
+    }
+
+    #[test]
+    fn walk_skips_the_derived_xdg_trash_home_without_an_ignore_rule() {
+        let dir = TempDir::new();
+        let config = TempDir::new();
+        let _config_home = unsafe { EnvironmentVariable::set("XDG_CONFIG_HOME", &config.path) };
+        let data_home = dir.path.join("data");
+        let _data_home = unsafe { EnvironmentVariable::set("XDG_DATA_HOME", &data_home) };
+        let trash = data_home.join("Trash");
+        std::fs::create_dir_all(&trash).unwrap();
+        std::fs::write(trash.join("deleted.txt"), b"").unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+
+        assert!(search_until_complete(&provider, "deleted").items.is_empty());
+    }
+
+    #[test]
+    fn walk_skips_the_derived_per_volume_trash_directory() {
+        let dir = TempDir::new();
+        let volume_trash = dir
+            .path
+            .join(per_volume_trash().expect("HOME has an owner"));
+        std::fs::create_dir_all(&volume_trash).unwrap();
+        std::fs::write(volume_trash.join("deleted.txt"), b"").unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+
+        assert!(search_until_complete(&provider, "deleted").items.is_empty());
+    }
+
+    #[test]
     fn nonempty_query_finds_an_entry_beneath_the_root() {
         let dir = TempDir::new();
         let nested = dir.path.join("one").join("two");
@@ -863,6 +980,7 @@ mod tests {
                 Mutex::new(WalkState {
                     entries: vec![(path, false)],
                     complete: false,
+                    failed: false,
                 }),
                 Condvar::new(),
             )),
