@@ -284,8 +284,8 @@ fn merge_walk_entries(
 /// through a container Item's `path` attribute, §8.2) — the same walk,
 /// the same per-entry rules, the only difference is where `dir` comes
 /// from.
-fn list_dir(dir: &Path) -> io::Result<Vec<Item>> {
-    let mut items = Vec::new();
+fn list_dir(dir: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
+    let mut entries = Vec::new();
 
     for entry in std::fs::read_dir(dir)? {
         let Ok(entry) = entry else {
@@ -295,32 +295,35 @@ fn list_dir(dir: &Path) -> io::Result<Vec<Item>> {
             continue;
         };
 
-        items.push(item_from_path(entry.path(), file_type.is_dir()));
+        entries.push((entry.path(), file_type.is_dir()));
     }
 
-    items.sort_unstable_by(compare_listings);
-    Ok(items)
+    entries.sort_unstable_by(compare_listings);
+    Ok(entries)
 }
 
 /// Listings have no relevance signal: directories lead for navigation, then
 /// case-insensitive basename order keeps each group predictable.
-fn compare_listings(left: &Item, right: &Item) -> std::cmp::Ordering {
-    let left_is_directory = left.facets.contains(&Facet(CONTAINER_FACET.to_string()));
-    let right_is_directory = right.facets.contains(&Facet(CONTAINER_FACET.to_string()));
+fn compare_listings(left: &(PathBuf, bool), right: &(PathBuf, bool)) -> std::cmp::Ordering {
+    let (left_path, left_is_directory) = left;
+    let (right_path, right_is_directory) = right;
 
     right_is_directory
-        .cmp(&left_is_directory)
-        .then_with(|| {
-            left.presentation_hints
-                .primary
-                .to_lowercase()
-                .cmp(&right.presentation_hints.primary.to_lowercase())
-        })
-        .then_with(|| left.identity.cmp(&right.identity))
+        .cmp(left_is_directory)
+        .then_with(|| lower_basename(left_path).cmp(&lower_basename(right_path)))
+        .then_with(|| left_path.cmp(right_path))
 }
 
-fn is_hidden(item: &Item) -> bool {
-    item.presentation_hints.primary.starts_with('.')
+fn lower_basename(path: &Path) -> String {
+    path.file_name()
+        .expect("directory entries have a basename")
+        .to_string_lossy()
+        .to_lowercase()
+}
+
+fn is_hidden(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
 }
 
 fn item_from_path(path: std::path::PathBuf, is_directory: bool) -> Item {
@@ -377,8 +380,6 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool) -> Item {
 
 /// Case-insensitive basename matching supplies Provider-side match quality:
 /// prefix matches first, then shorter basenames, then alphabetical order.
-/// `children` keeps only the membership rule because it has no result cap to
-/// protect; recursive `search` applies `compare_matches` before its cap.
 fn matches_query(name: &str, lower_query: &str) -> bool {
     lower_query.is_empty() || name.to_lowercase().contains(lower_query)
 }
@@ -386,17 +387,18 @@ fn matches_query(name: &str, lower_query: &str) -> bool {
 /// Deliberate first-pass ordering only. Real weight may need Integrator and
 /// reference input, so it cannot remain a comparator baked into this Provider.
 fn compare_matches(
-    left: &(&std::path::PathBuf, bool, String),
-    right: &(&std::path::PathBuf, bool, String),
+    left_name: &str,
+    left_path: &Path,
+    right_name: &str,
+    right_path: &Path,
     lower_query: &str,
 ) -> std::cmp::Ordering {
-    right
-        .2
+    right_name
         .starts_with(lower_query)
-        .cmp(&left.2.starts_with(lower_query))
-        .then_with(|| left.2.len().cmp(&right.2.len()))
-        .then_with(|| left.2.cmp(&right.2))
-        .then_with(|| left.0.cmp(right.0))
+        .cmp(&left_name.starts_with(lower_query))
+        .then_with(|| left_name.len().cmp(&right_name.len()))
+        .then_with(|| left_name.cmp(right_name))
+        .then_with(|| left_path.cmp(right_path))
 }
 
 impl Provider for FilesProvider {
@@ -409,7 +411,11 @@ impl Provider for FilesProvider {
         if query.is_empty() {
             return match list_dir(&self.dir) {
                 Ok(items) => SearchResult {
-                    items: items.into_iter().filter(|item| !is_hidden(item)).collect(),
+                    items: items
+                        .into_iter()
+                        .filter(|(path, _)| !is_hidden(path))
+                        .map(|(path, is_directory)| item_from_path(path, is_directory))
+                        .collect(),
                     reason: None,
                 },
                 Err(_) => SearchResult {
@@ -445,11 +451,13 @@ impl Provider for FilesProvider {
             .collect();
         if matches.len() > SEARCH_RESULT_LIMIT {
             matches.select_nth_unstable_by(SEARCH_RESULT_LIMIT, |left, right| {
-                compare_matches(left, right, &lower_query)
+                compare_matches(&left.2, left.0, &right.2, right.0, &lower_query)
             });
             matches.truncate(SEARCH_RESULT_LIMIT);
         }
-        matches.sort_unstable_by(|left, right| compare_matches(left, right, &lower_query));
+        matches.sort_unstable_by(|left, right| {
+            compare_matches(&left.2, left.0, &right.2, right.0, &lower_query)
+        });
         let items = matches
             .into_iter()
             .map(|(path, is_directory, _)| item_from_path(path.clone(), is_directory))
@@ -512,16 +520,31 @@ impl Provider for FilesProvider {
         };
 
         Some(match list_dir(path) {
-            Ok(items) => SearchResult {
+            Ok(entries) => SearchResult {
                 items: if query.is_empty() {
-                    items.into_iter().filter(|item| !is_hidden(item)).collect()
+                    entries
+                        .into_iter()
+                        .filter(|(path, _)| !is_hidden(path))
+                        .map(|(path, is_directory)| item_from_path(path, is_directory))
+                        .collect()
                 } else {
                     let lower_query = query.to_lowercase();
-                    items
+                    let mut matches: Vec<_> = entries
                         .into_iter()
-                        .filter(|item| {
-                            matches_query(&item.presentation_hints.primary, &lower_query)
+                        .filter_map(|(path, is_directory)| {
+                            let name = lower_basename(&path);
+                            matches_query(&name, &lower_query)
+                                .then_some((path, is_directory, name))
                         })
+                        .collect();
+                    // Directories lead only in an unfiltered listing; with a query,
+                    // match quality must outrank navigability.
+                    matches.sort_unstable_by(|left, right| {
+                        compare_matches(&left.2, &left.0, &right.2, &right.0, &lower_query)
+                    });
+                    matches
+                        .into_iter()
+                        .map(|(path, is_directory, _)| item_from_path(path, is_directory))
                         .collect()
                 },
                 reason: None,
@@ -1098,6 +1121,30 @@ mod tests {
 
         assert!(children.items.is_empty());
         assert_eq!(children.reason, None);
+    }
+
+    #[test]
+    fn a_queried_directory_includes_dotfiles_and_ranks_prefix_matches_first() {
+        let dir = TempDir::new();
+        let child_dir = dir.path.join("child");
+        std::fs::create_dir(&child_dir).unwrap();
+        std::fs::write(child_dir.join(".hyprland.conf"), b"").unwrap();
+        std::fs::write(child_dir.join("my-hypr-notes.txt"), b"").unwrap();
+        std::fs::write(child_dir.join("hyprland.lua"), b"").unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let root = provider.search("");
+        let child = item_named(&root.items, "child");
+        let children = provider.children(child, "hypr").unwrap();
+
+        assert_eq!(
+            children
+                .items
+                .iter()
+                .map(|item| item.presentation_hints.primary.as_str())
+                .collect::<Vec<_>>(),
+            ["hyprland.lua", ".hyprland.conf", "my-hypr-notes.txt"]
+        );
     }
 
     #[test]
