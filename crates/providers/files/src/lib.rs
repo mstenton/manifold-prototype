@@ -51,6 +51,33 @@ struct WalkState {
     complete: bool,
 }
 
+struct WalkBatch {
+    walk: Arc<(Mutex<WalkState>, Condvar)>,
+    entries: Vec<(std::path::PathBuf, bool)>,
+}
+
+impl WalkBatch {
+    fn new(walk: Arc<(Mutex<WalkState>, Condvar)>) -> Self {
+        Self {
+            walk,
+            entries: Vec::with_capacity(WALK_MERGE_BATCH_SIZE),
+        }
+    }
+
+    fn push(&mut self, entry: (std::path::PathBuf, bool)) {
+        self.entries.push(entry);
+        if self.entries.len() == WALK_MERGE_BATCH_SIZE {
+            merge_walk_entries(&self.walk, &mut self.entries);
+        }
+    }
+}
+
+impl Drop for WalkBatch {
+    fn drop(&mut self) {
+        merge_walk_entries(&self.walk, &mut self.entries);
+    }
+}
+
 impl FilesProvider {
     /// Holds `dir` for `search` to list on every call. A failure to open
     /// `dir` itself (missing, permission denied) is returned to the
@@ -97,7 +124,6 @@ fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -
     std::thread::Builder::new()
         .name("manifold-files-walk".to_string())
         .spawn(move || {
-            let mut entries = Vec::with_capacity(WALK_MERGE_BATCH_SIZE);
             let default_ignore = write_default_ignore();
             let cache_home = cache_home();
             let mut builder = ignore::WalkBuilder::new(dir);
@@ -117,25 +143,26 @@ fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -
                     .is_none_or(|cache_home| entry.path() != cache_home)
             });
 
-            for entry in builder.build() {
-                let Ok(entry) = entry else {
-                    continue;
-                };
-                let path = entry.path().to_path_buf();
-                if entry.depth() == 0 {
-                    continue;
-                }
+            builder.build_parallel().run(|| {
+                let mut batch = WalkBatch::new(Arc::clone(&walk));
+                Box::new(move |entry| {
+                    let Ok(entry) = entry else {
+                        return ignore::WalkState::Continue;
+                    };
+                    if entry.depth() == 0 {
+                        return ignore::WalkState::Continue;
+                    }
 
-                let Ok(metadata) = entry.metadata() else {
-                    continue;
-                };
-                entries.push((path, metadata.is_dir()));
-                if entries.len() == WALK_MERGE_BATCH_SIZE {
-                    merge_walk_entries(&walk, &mut entries);
-                }
-            }
-
-            merge_walk_entries(&walk, &mut entries);
+                    // On Linux `ignore` implements this with a fresh
+                    // `symlink_metadata` call per entry. The swap is for
+                    // editable exclusion sources, not metadata reuse.
+                    let Ok(metadata) = entry.metadata() else {
+                        return ignore::WalkState::Continue;
+                    };
+                    batch.push((entry.into_path(), metadata.is_dir()));
+                    ignore::WalkState::Continue
+                })
+            });
 
             let (state, ready) = &*walk;
             state
