@@ -242,14 +242,26 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool) -> Item {
     }
 }
 
-/// Case-insensitive substring match against an entry basename (§10.6: "A
-/// Provider supplies weight. Match quality is its own business"). A
-/// trivial stand-in for real weight-based matching, same as
-/// `manifold-provider-stdin` — there is no weight yet, only membership.
-/// Shared between the recursive `search` path set and `children`' fresh
-/// listing (§8.2) — the matching rule does not change with its source.
+/// Case-insensitive basename matching supplies Provider-side match quality:
+/// prefix matches first, then shorter basenames, then alphabetical order.
+/// `children` keeps only the shared membership rule because it has no result
+/// cap to protect; recursive `search` applies this ordering before its cap.
 fn matches_query(name: &str, lower_query: &str) -> bool {
     lower_query.is_empty() || name.to_lowercase().contains(lower_query)
+}
+
+fn compare_matches(
+    left: &(&std::path::PathBuf, bool, String),
+    right: &(&std::path::PathBuf, bool, String),
+    lower_query: &str,
+) -> std::cmp::Ordering {
+    right
+        .2
+        .starts_with(lower_query)
+        .cmp(&left.2.starts_with(lower_query))
+        .then_with(|| left.2.len().cmp(&right.2.len()))
+        .then_with(|| left.2.cmp(&right.2))
+        .then_with(|| left.0.cmp(right.0))
 }
 
 impl Provider for FilesProvider {
@@ -290,19 +302,22 @@ impl Provider for FilesProvider {
         let mut matches: Vec<_> = state
             .entries
             .iter()
-            .filter(|(path, _)| {
-                path.file_name()
-                    .is_some_and(|name| matches_query(&name.to_string_lossy(), &lower_query))
+            .filter_map(|(path, is_directory)| {
+                let name = path.file_name()?.to_string_lossy().to_lowercase();
+                name.contains(&lower_query)
+                    .then_some((path, *is_directory, name))
             })
             .collect();
         if matches.len() > SEARCH_RESULT_LIMIT {
-            matches.select_nth_unstable_by(SEARCH_RESULT_LIMIT, |left, right| left.0.cmp(&right.0));
+            matches.select_nth_unstable_by(SEARCH_RESULT_LIMIT, |left, right| {
+                compare_matches(left, right, &lower_query)
+            });
             matches.truncate(SEARCH_RESULT_LIMIT);
         }
-        matches.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        matches.sort_unstable_by(|left, right| compare_matches(left, right, &lower_query));
         let items = matches
             .into_iter()
-            .map(|(path, is_directory)| item_from_path(path.clone(), *is_directory))
+            .map(|(path, is_directory, _)| item_from_path(path.clone(), is_directory))
             .collect();
 
         SearchResult {
@@ -628,6 +643,39 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["DOCKERFILE", "Documentation.md"]);
+    }
+
+    #[test]
+    fn prefix_basename_match_precedes_a_mid_string_match() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("my-hypr-notes.txt"), b"").unwrap();
+        std::fs::write(dir.path.join("hyprland.lua"), b"").unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let result = search_until_complete(&provider, "HYPR");
+
+        assert_eq!(result.items[0].presentation_hints.primary, "hyprland.lua");
+    }
+
+    #[test]
+    fn a_deep_prefix_match_survives_the_cap_over_earlier_mid_string_matches() {
+        let dir = TempDir::new();
+        let config = dir.path.join(".config").join("hypr");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("hyprland.lua"), b"").unwrap();
+        for index in 0..SEARCH_RESULT_LIMIT {
+            std::fs::write(dir.path.join(format!("aaa-mid-hypr-{index:04}.txt")), b"").unwrap();
+        }
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let result = search_until_complete(&provider, "hypr");
+
+        assert!(
+            result
+                .items
+                .iter()
+                .any(|item| item.presentation_hints.primary == "hyprland.lua")
+        );
     }
 
     #[test]
