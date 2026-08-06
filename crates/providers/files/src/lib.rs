@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
-    FacetContract, ItemId, Item, PresentationHints, Registrations, Unavailable,
+    FacetContract, Item, ItemId, PresentationHints, Registrations, Unavailable,
 };
 
 const PARENT_GLYPH: &str = "..";
@@ -23,6 +24,7 @@ const FILE_GLYPH: &str = "f";
 const PATH_ATTRIBUTE: &str = "path";
 const PATH_FACET: &str = "path";
 const CONTAINER_FACET: &str = "container";
+const SEARCH_WAIT_BUDGET: Duration = Duration::from_millis(50);
 
 /// Lists one directory, fresh, on every `search` — the same "a Provider
 /// is stateless about results; the Layer holds them" shape §7 requires,
@@ -75,16 +77,16 @@ impl FilesProvider {
     /// (no external crate for a well-behaved lookup is in scope here).
     pub fn from_home() -> io::Result<Self> {
         let home = std::env::var("HOME").map_err(|_| {
-            io::Error::new(io::ErrorKind::NotFound, "HOME is not set in the environment")
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "HOME is not set in the environment",
+            )
         })?;
         Self::from_dir(home)
     }
 }
 
-fn start_walk(
-    dir: std::path::PathBuf,
-    walk: Arc<(Mutex<WalkState>, Condvar)>,
-) -> io::Result<()> {
+fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -> io::Result<()> {
     std::thread::Builder::new()
         .name("manifold-files-walk".to_string())
         .spawn(move || {
@@ -130,88 +132,114 @@ fn list_dir(dir: &Path) -> io::Result<Vec<Item>> {
             continue;
         };
 
-        let path = entry.path();
-        // ItemId is built from the exact bytes of the path, not a
-        // lossy conversion — two entries differing only in a byte a
-        // lossy conversion would map identically must not collide
-        // (§3.2, §12.4). Presentation stays lossy (§10.4): a user
-        // seeing a replacement character in a filename is being told
-        // the truth, since something odd genuinely is there.
-        let identity = ItemId::from_os_str(path.as_os_str());
-        let name = entry.file_name().to_string_lossy().into_owned();
-
-        // §3.2's test: can the Provider know this from work it was
-        // already doing? Reading the directory already told us
-        // whether each entry is a directory; anything further (does
-        // a symlink point at one) is a per-entry stat this stage
-        // does not pay for. A symlink is therefore classed as a
-        // file here, matching what `file_type()` reports without
-        // following it.
-        let is_directory = file_type.is_dir();
-
-        let mut facets = BTreeSet::new();
-        facets.insert(Facet(PATH_FACET.to_string()));
-        if is_directory {
-            facets.insert(Facet(CONTAINER_FACET.to_string()));
-        }
-
-        let mut attributes = std::collections::BTreeMap::new();
-        attributes.insert(AttributeName::new(PATH_ATTRIBUTE), Attribute::Path(path));
-
-        items.push(Item {
-            identity,
-            // Placeholder: kind's only mechanical job is supplying a
-            // default action (§3.2), and no actions exist yet. "File"
-            // / "Directory" is simply the cheapest true label
-            // available from `file_type()` — not a considered taxonomy.
-            kind: if is_directory { "Directory" } else { "File" }.to_string(),
-            facets,
-            attributes,
-            provenance: PROVENANCE.to_string(),
-            presentation_hints: PresentationHints {
-                glyph: if is_directory { DIRECTORY_GLYPH } else { FILE_GLYPH }.to_string(),
-                primary: name,
-            },
-        });
+        items.push(item_from_path(entry.path(), file_type.is_dir()));
     }
 
     Ok(items)
 }
 
-/// Case-insensitive substring match against an entry name (§10.6: "A
+fn item_from_path(path: std::path::PathBuf, is_directory: bool) -> Item {
+    // ItemId is built from the exact bytes of the path, not a
+    // lossy conversion — two entries differing only in a byte a
+    // lossy conversion would map identically must not collide
+    // (§3.2, §12.4). Presentation stays lossy (§10.4): a user
+    // seeing a replacement character in a filename is being told
+    // the truth, since something odd genuinely is there.
+    let identity = ItemId::from_os_str(path.as_os_str());
+    let name = path
+        .file_name()
+        .expect("walk entries beneath the root have a basename")
+        .to_string_lossy()
+        .into_owned();
+
+    // §3.2's test: can the Provider know this from work it was
+    // already doing? Reading the directory already told us
+    // whether each entry is a directory; anything further (does
+    // a symlink point at one) is a per-entry stat this stage
+    // does not pay for. A symlink is therefore classed as a
+    // file here, matching what `file_type()` reports without
+    // following it.
+    let mut facets = BTreeSet::new();
+    facets.insert(Facet(PATH_FACET.to_string()));
+    if is_directory {
+        facets.insert(Facet(CONTAINER_FACET.to_string()));
+    }
+
+    let mut attributes = std::collections::BTreeMap::new();
+    attributes.insert(AttributeName::new(PATH_ATTRIBUTE), Attribute::Path(path));
+
+    Item {
+        identity,
+        // Placeholder: kind's only mechanical job is supplying a
+        // default action (§3.2), and no actions exist yet. "File"
+        // / "Directory" is simply the cheapest true label
+        // available from `file_type()` — not a considered taxonomy.
+        kind: if is_directory { "Directory" } else { "File" }.to_string(),
+        facets,
+        attributes,
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            glyph: if is_directory {
+                DIRECTORY_GLYPH
+            } else {
+                FILE_GLYPH
+            }
+            .to_string(),
+            primary: name,
+        },
+    }
+}
+
+/// Case-insensitive substring match against an entry basename (§10.6: "A
 /// Provider supplies weight. Match quality is its own business"). A
 /// trivial stand-in for real weight-based matching, same as
 /// `manifold-provider-stdin` — there is no weight yet, only membership.
-/// Shared between `search` (over the listing held at construction) and
-/// `children` (over a listing read fresh for one container, §8.2) — the
-/// matching rule does not change just because the source of items did.
-fn matches_query(name: &str, query: &str) -> bool {
-    query.is_empty() || name.to_lowercase().contains(&query.to_lowercase())
+/// Shared between the recursive `search` path set and `children`' fresh
+/// listing (§8.2) — the matching rule does not change with its source.
+fn matches_query(name: &str, lower_query: &str) -> bool {
+    lower_query.is_empty() || name.to_lowercase().contains(lower_query)
 }
 
 impl Provider for FilesProvider {
-    /// Re-reads `self.dir` on every call — the same freshness `children`
-    /// already gives a bound container query (§7: "a Provider is
-    /// stateless about results; the Layer holds them"). A read failure is
-    /// reported as unavailability rather than an empty listing, the same
-    /// choice `children` already makes (§11.5: "empty is not
-    /// unavailability") — `from_dir` already proved `self.dir` was
-    /// readable once, so a failure here means something changed
-    /// underneath this Provider between calls, not a construction-time
-    /// problem recurring.
+    /// An empty query re-reads `self.dir` on every call: it is the fresh
+    /// one-level listing for the first frame. A non-empty query takes the
+    /// background walk's current path-set snapshot, waiting only briefly
+    /// for completion; an unfinished answer carries §11.5's `TimedOut`
+    /// rather than pretending a partial set is a successful empty one.
     fn search(&self, query: &str) -> SearchResult {
-        match list_dir(&self.dir) {
-            Ok(items) => SearchResult {
-                items: items
-                    .into_iter()
-                    .filter(|item| matches_query(&item.presentation_hints.primary, query))
-                    .collect(),
-                reason: None,
-            },
-            Err(_) => SearchResult {
-                items: Vec::new(),
-                reason: Some(Unavailable::Failed),
-            },
+        if query.is_empty() {
+            return match list_dir(&self.dir) {
+                Ok(items) => SearchResult {
+                    items,
+                    reason: None,
+                },
+                Err(_) => SearchResult {
+                    items: Vec::new(),
+                    reason: Some(Unavailable::Failed),
+                },
+            };
+        }
+
+        let (state, ready) = &*self.walk;
+        let state = state.lock().expect("files walk state mutex poisoned");
+        let state = ready
+            .wait_timeout_while(state, SEARCH_WAIT_BUDGET, |state| !state.complete)
+            .expect("files walk state mutex poisoned")
+            .0;
+        let lower_query = query.to_lowercase();
+        let items = state
+            .entries
+            .iter()
+            .filter(|(path, _)| {
+                path.file_name()
+                    .is_some_and(|name| matches_query(&name.to_string_lossy(), &lower_query))
+            })
+            .map(|(path, is_directory)| item_from_path(path.clone(), *is_directory))
+            .collect();
+
+        SearchResult {
+            items,
+            reason: (!state.complete).then_some(Unavailable::TimedOut),
         }
     }
 
@@ -252,16 +280,19 @@ impl Provider for FilesProvider {
         if container.provenance != PROVENANCE {
             return None;
         }
-        let Some(Attribute::Path(path)) = container.attributes.get(&AttributeName::new(PATH_ATTRIBUTE))
+        let Some(Attribute::Path(path)) = container
+            .attributes
+            .get(&AttributeName::new(PATH_ATTRIBUTE))
         else {
             return None;
         };
 
+        let lower_query = query.to_lowercase();
         Some(match list_dir(path) {
             Ok(items) => SearchResult {
                 items: items
                     .into_iter()
-                    .filter(|item| matches_query(&item.presentation_hints.primary, query))
+                    .filter(|item| matches_query(&item.presentation_hints.primary, &lower_query))
                     .collect(),
                 reason: None,
             },
@@ -354,6 +385,16 @@ mod tests {
             .unwrap_or_else(|| panic!("no item named {name}"))
     }
 
+    fn search_until_complete(provider: &FilesProvider, query: &str) -> SearchResult {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let result = provider.search(query);
+            if result.reason.is_none() || Instant::now() >= deadline {
+                return result;
+            }
+        }
+    }
+
     #[test]
     fn a_directory_of_known_entries_produces_one_item_per_entry() {
         let dir = TempDir::new();
@@ -408,7 +449,11 @@ mod tests {
         std::fs::write(dir.path.join("a.txt"), b"").unwrap();
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        assert_eq!(provider.search("").items.len(), 1, "only \"a.txt\" exists yet");
+        assert_eq!(
+            provider.search("").items.len(),
+            1,
+            "only \"a.txt\" exists yet"
+        );
 
         std::fs::write(dir.path.join("b.txt"), b"").unwrap();
 
@@ -460,11 +505,19 @@ mod tests {
 
         let file_item = item_named(&result.items, "a.txt");
         assert!(file_item.facets.contains(&Facet(PATH_FACET.to_string())));
-        assert!(!file_item.facets.contains(&Facet(CONTAINER_FACET.to_string())));
+        assert!(
+            !file_item
+                .facets
+                .contains(&Facet(CONTAINER_FACET.to_string()))
+        );
 
         let dir_item = item_named(&result.items, "sub");
         assert!(dir_item.facets.contains(&Facet(PATH_FACET.to_string())));
-        assert!(dir_item.facets.contains(&Facet(CONTAINER_FACET.to_string())));
+        assert!(
+            dir_item
+                .facets
+                .contains(&Facet(CONTAINER_FACET.to_string()))
+        );
     }
 
     #[test]
@@ -498,7 +551,7 @@ mod tests {
         std::fs::write(dir.path.join("DOCKERFILE"), b"").unwrap();
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        let result = provider.search("doc");
+        let result = search_until_complete(&provider, "doc");
 
         let mut names: Vec<_> = result
             .items
@@ -507,6 +560,40 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["DOCKERFILE", "Documentation.md"]);
+    }
+
+    #[test]
+    fn nonempty_query_finds_an_entry_beneath_the_root() {
+        let dir = TempDir::new();
+        let nested = dir.path.join("one").join("two");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("needle.txt"), b"").unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let result = search_until_complete(&provider, "NEEDLE");
+
+        assert_eq!(result.reason, None);
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].presentation_hints.primary, "needle.txt");
+    }
+
+    #[test]
+    fn children_re_reads_a_directory_after_a_recursive_search() {
+        let dir = TempDir::new();
+        let child_dir = dir.path.join("child");
+        std::fs::create_dir(&child_dir).unwrap();
+        std::fs::write(child_dir.join("gone.txt"), b"").unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let root = provider.search("");
+        let child = item_named(&root.items, "child");
+        let _ = search_until_complete(&provider, "gone");
+
+        std::fs::remove_file(child_dir.join("gone.txt")).unwrap();
+        let children = provider.children(child, "").unwrap();
+
+        assert!(children.items.is_empty());
+        assert_eq!(children.reason, None);
     }
 
     #[test]
@@ -543,7 +630,9 @@ mod tests {
         let result = provider.search("");
         let dir_item = item_named(&result.items, "sub");
 
-        let token = provider.commit(dir_item).expect("this provider emitted dir_item");
+        let token = provider
+            .commit(dir_item)
+            .expect("this provider emitted dir_item");
         assert_eq!(token.key, CardKey::Item(dir_item.identity.clone()));
         assert_eq!(token.label, "sub");
         assert_eq!(token.glyph, DIRECTORY_GLYPH);
