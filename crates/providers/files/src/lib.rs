@@ -319,6 +319,10 @@ fn compare_listings(left: &Item, right: &Item) -> std::cmp::Ordering {
         .then_with(|| left.identity.cmp(&right.identity))
 }
 
+fn is_hidden(item: &Item) -> bool {
+    item.presentation_hints.primary.starts_with('.')
+}
+
 fn item_from_path(path: std::path::PathBuf, is_directory: bool) -> Item {
     // ItemId is built from the exact bytes of the path, not a
     // lossy conversion — two entries differing only in a byte a
@@ -405,7 +409,7 @@ impl Provider for FilesProvider {
         if query.is_empty() {
             return match list_dir(&self.dir) {
                 Ok(items) => SearchResult {
-                    items,
+                    items: items.into_iter().filter(|item| !is_hidden(item)).collect(),
                     reason: None,
                 },
                 Err(_) => SearchResult {
@@ -507,13 +511,19 @@ impl Provider for FilesProvider {
             return None;
         };
 
-        let lower_query = query.to_lowercase();
         Some(match list_dir(path) {
             Ok(items) => SearchResult {
-                items: items
-                    .into_iter()
-                    .filter(|item| matches_query(&item.presentation_hints.primary, &lower_query))
-                    .collect(),
+                items: if query.is_empty() {
+                    items.into_iter().filter(|item| !is_hidden(item)).collect()
+                } else {
+                    let lower_query = query.to_lowercase();
+                    items
+                        .into_iter()
+                        .filter(|item| {
+                            matches_query(&item.presentation_hints.primary, &lower_query)
+                        })
+                        .collect()
+                },
                 reason: None,
             },
             Err(_) => SearchResult {
@@ -684,6 +694,36 @@ mod tests {
             .map(|item| item.presentation_hints.primary.clone())
             .collect();
         assert_eq!(names, ["Alpha", "zebra", "a.txt", "B.txt"]);
+    }
+
+    #[test]
+    fn empty_listings_hide_dotfiles_but_a_hidden_directory_lists_normally() {
+        let dir = TempDir::new();
+        let hidden = dir.path.join(".config");
+        std::fs::create_dir(&hidden).unwrap();
+        std::fs::write(hidden.join("settings.toml"), b"").unwrap();
+        std::fs::write(dir.path.join("visible.txt"), b"").unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let root = provider.search("");
+        assert_eq!(
+            root.items
+                .iter()
+                .map(|item| item.presentation_hints.primary.as_str())
+                .collect::<Vec<_>>(),
+            ["visible.txt"]
+        );
+
+        let hidden_container = item_from_path(hidden, true);
+        let children = provider.children(&hidden_container, "").unwrap();
+        assert_eq!(
+            children
+                .items
+                .iter()
+                .map(|item| item.presentation_hints.primary.as_str())
+                .collect::<Vec<_>>(),
+            ["settings.toml"]
+        );
     }
 
     /// §1.2: setup may validate the root, but must not wait for recursive
