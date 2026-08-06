@@ -235,7 +235,9 @@ pub struct Selection {
 
 impl Selection {
     pub fn new() -> Self {
-        Self { members: BTreeSet::new() }
+        Self {
+            members: BTreeSet::new(),
+        }
     }
 }
 
@@ -456,7 +458,8 @@ impl Entry {
         let Some(pending) = self.pending_completion.take() else {
             return false;
         };
-        self.buffer.replace_range(pending.range.clone(), &pending.candidate);
+        self.buffer
+            .replace_range(pending.range.clone(), &pending.candidate);
         self.text_cursor = pending.range.start + pending.candidate.len();
         true
     }
@@ -544,7 +547,10 @@ mod tests {
     use manifold_vocab::ItemId;
 
     fn ids(values: &[&str]) -> Vec<CardKey> {
-        values.iter().map(|v| CardKey::Item(ItemId::from_str(v))).collect()
+        values
+            .iter()
+            .map(|v| CardKey::Item(ItemId::from_str(v)))
+            .collect()
     }
 
     #[test]
@@ -606,7 +612,10 @@ mod tests {
         let next = ids(&["a", "b", "e"]);
         cursor.reanchor(&previous, &next);
 
-        assert_eq!(cursor.current(), Some(&CardKey::Item(ItemId::from_str("b"))));
+        assert_eq!(
+            cursor.current(),
+            Some(&CardKey::Item(ItemId::from_str("b")))
+        );
     }
 
     #[test]
@@ -723,8 +732,15 @@ mod tests {
 
         assert!(committed);
         assert_eq!(entry.buffer(), "apple");
-        assert_eq!(entry.text_cursor(), 5, "cursor lands just past what was inserted");
-        assert!(entry.pending_completion().is_none(), "committing consumes the pending slot");
+        assert_eq!(
+            entry.text_cursor(),
+            5,
+            "cursor lands just past what was inserted"
+        );
+        assert!(
+            entry.pending_completion().is_none(),
+            "committing consumes the pending slot"
+        );
     }
 
     #[test]
@@ -736,7 +752,11 @@ mod tests {
         let committed = entry.commit_pending_completion();
 
         assert!(!committed);
-        assert_eq!(entry.buffer(), "hi", "an honest no-op, the same as backspace on an empty tail");
+        assert_eq!(
+            entry.buffer(),
+            "hi",
+            "an honest no-op, the same as backspace on an empty tail"
+        );
         assert_eq!(entry.text_cursor(), 2);
     }
 

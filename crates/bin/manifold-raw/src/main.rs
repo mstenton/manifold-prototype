@@ -20,29 +20,31 @@ use manifold_provider_stdin::StdinProvider;
 fn main() {
     // Crude provider selection, not a configuration system — the same
     // one `manifold-cli` uses. Core never sees this choice.
-    let provider: Box<dyn Provider> = if std::env::var("MANIFOLD_PROVIDER").as_deref() == Ok("files")
-    {
-        Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
-            eprintln!("failed to read home directory: {err}");
-            std::process::exit(1);
-        }))
-    } else {
-        Box::new(StdinProvider::from_stdin().unwrap_or_else(|err| {
-            eprintln!("failed to read standard input: {err}");
-            std::process::exit(1);
-        }))
-    };
+    let provider: Box<dyn Provider> =
+        if std::env::var("MANIFOLD_PROVIDER").as_deref() == Ok("files") {
+            Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
+                eprintln!("failed to read home directory: {err}");
+                std::process::exit(1);
+            }))
+        } else {
+            Box::new(StdinProvider::from_stdin().unwrap_or_else(|err| {
+                eprintln!("failed to read standard input: {err}");
+                std::process::exit(1);
+            }))
+        };
 
-    let adapters: Vec<Box<dyn Adapter>> =
-        vec![Box::new(FileAdapter), Box::new(ContainerAdapter), Box::new(RepositoryAdapter)];
+    let adapters: Vec<Box<dyn Adapter>> = vec![
+        Box::new(FileAdapter),
+        Box::new(ContainerAdapter),
+        Box::new(RepositoryAdapter),
+    ];
     let integrators: Vec<Box<dyn Integrator>> =
         vec![Box::new(GitIntegrator), Box::new(FilesystemIntegrator)];
 
-    let core = Core::new(vec![provider], adapters, integrators)
-        .unwrap_or_else(|conflict| {
-            eprintln!("registration conflict at startup: {conflict:?}");
-            std::process::exit(1);
-        });
+    let core = Core::new(vec![provider], adapters, integrators).unwrap_or_else(|conflict| {
+        eprintln!("registration conflict at startup: {conflict:?}");
+        std::process::exit(1);
+    });
 
     if let Err(err) = manifold_frontend_raw::run(core) {
         eprintln!("raw frontend exited with an error: {err}");

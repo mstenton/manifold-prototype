@@ -22,26 +22,25 @@ fn main() {
     // Crude provider selection, not a configuration system: MANIFOLD_PROVIDER=files
     // lists $HOME instead of reading stdin. Core never sees this choice —
     // it only ever holds a Box<dyn Provider>.
-    let provider: Box<dyn Provider> = if std::env::var("MANIFOLD_PROVIDER").as_deref() == Ok("files")
-    {
-        Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
-            eprintln!("failed to read home directory: {err}");
-            std::process::exit(1);
-        }))
-    } else {
-        Box::new(StdinProvider::from_stdin().unwrap_or_else(|err| {
-            eprintln!("failed to read standard input: {err}");
-            std::process::exit(1);
-        }))
-    };
+    let provider: Box<dyn Provider> =
+        if std::env::var("MANIFOLD_PROVIDER").as_deref() == Ok("files") {
+            Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
+                eprintln!("failed to read home directory: {err}");
+                std::process::exit(1);
+            }))
+        } else {
+            Box::new(StdinProvider::from_stdin().unwrap_or_else(|err| {
+                eprintln!("failed to read standard input: {err}");
+                std::process::exit(1);
+            }))
+        };
 
     let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(FileAdapter), Box::new(ContainerAdapter)];
 
-    let mut core = Core::new(vec![provider], adapters, Vec::new())
-        .unwrap_or_else(|conflict| {
-            eprintln!("registration conflict at startup: {conflict:?}");
-            std::process::exit(1);
-        });
+    let mut core = Core::new(vec![provider], adapters, Vec::new()).unwrap_or_else(|conflict| {
+        eprintln!("registration conflict at startup: {conflict:?}");
+        std::process::exit(1);
+    });
     let core_constructed = core.constructed_at();
 
     let mut args = std::env::args().skip(1);
@@ -100,9 +99,7 @@ fn report_timing(
     let frontend_render_us = frontend_finished
         .duration_since(frontend_render_started)
         .as_micros();
-    let total_us = frontend_finished
-        .duration_since(process_start)
-        .as_micros();
+    let total_us = frontend_finished.duration_since(process_start).as_micros();
 
     eprintln!(
         "manifold_timing core_construct_us={core_construct_us} provider_search_us={provider_search_us} cardspec_build_us={cardspec_build_us} frontend_render_us={frontend_render_us} total_us={total_us}"

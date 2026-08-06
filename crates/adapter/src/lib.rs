@@ -42,7 +42,12 @@ pub trait Adapter {
     /// invented. An Adapter whose actions never declare `argument`
     /// ignores this parameter, which is why it is not itself part of
     /// `subject` — most Adapters have nothing to do with it.
-    fn invoke(&self, action_id: &ActionId, subject: &[Item], argument: Option<&Item>) -> Vec<InvocationRequest> {
+    fn invoke(
+        &self,
+        action_id: &ActionId,
+        subject: &[Item],
+        argument: Option<&Item>,
+    ) -> Vec<InvocationRequest> {
         let _ = (action_id, subject, argument);
         Vec::new()
     }

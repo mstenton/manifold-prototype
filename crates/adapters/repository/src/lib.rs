@@ -27,7 +27,8 @@ use std::path::{Path, PathBuf};
 
 use manifold_adapter::Adapter;
 use manifold_vocab::{
-    Action, ActionId, Attribute, AttributeName, Facet, InvocationRequest, Item, Performer, PremiseRequest,
+    Action, ActionId, Attribute, AttributeName, Facet, InvocationRequest, Item, Performer,
+    PremiseRequest,
 };
 
 const PATH_FACET: &str = "path";
@@ -58,7 +59,8 @@ impl Adapter for RepositoryAdapter {
     /// §17 names).
     fn actions(&self, subject: &[Item]) -> Vec<Action> {
         let path_facet = Facet(PATH_FACET.to_string());
-        let matches = !subject.is_empty() && subject.iter().all(|item| item.facets.contains(&path_facet));
+        let matches =
+            !subject.is_empty() && subject.iter().all(|item| item.facets.contains(&path_facet));
         if !matches {
             return Vec::new();
         }
@@ -98,7 +100,12 @@ impl Adapter for RepositoryAdapter {
     /// the same reason), so there is exactly one request to produce or
     /// none, never several — or if that one item lacks the `path`
     /// attribute `actions` already required to bid.
-    fn invoke(&self, action_id: &ActionId, subject: &[Item], _argument: Option<&Item>) -> Vec<InvocationRequest> {
+    fn invoke(
+        &self,
+        action_id: &ActionId,
+        subject: &[Item],
+        _argument: Option<&Item>,
+    ) -> Vec<InvocationRequest> {
         if action_id != &ActionId::from_str(REPOSITORY_STATE_ACTION) {
             return Vec::new();
         }
@@ -109,7 +116,9 @@ impl Adapter for RepositoryAdapter {
 
         let path_attribute = AttributeName::new(PATH_ATTRIBUTE);
         match item.attributes.get(&path_attribute) {
-            Some(Attribute::Path(path)) => vec![InvocationRequest::RepositoryState { path: path.clone() }],
+            Some(Attribute::Path(path)) => {
+                vec![InvocationRequest::RepositoryState { path: path.clone() }]
+            }
             _ => Vec::new(),
         }
     }
@@ -148,7 +157,9 @@ fn worktree_premise(item: &Item) -> Option<PremiseRequest> {
 }
 
 fn parent_or_self(path: &Path) -> PathBuf {
-    path.parent().map(Path::to_path_buf).unwrap_or_else(|| path.to_path_buf())
+    path.parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 #[cfg(test)]
@@ -159,7 +170,10 @@ mod tests {
 
     fn item_with_path(path: &str) -> Item {
         let mut attributes = BTreeMap::new();
-        attributes.insert(AttributeName::new(PATH_ATTRIBUTE), Attribute::Path(PathBuf::from(path)));
+        attributes.insert(
+            AttributeName::new(PATH_ATTRIBUTE),
+            Attribute::Path(PathBuf::from(path)),
+        );
         Item {
             identity: manifold_vocab::ItemId::from_str(path),
             kind: "File".to_string(),
@@ -198,10 +212,13 @@ mod tests {
     #[test]
     fn produces_a_request_naming_the_subjects_path() {
         let item = item_with_path("/home/marcus/notes.md");
-        let requests = RepositoryAdapter.invoke(&ActionId::from_str(REPOSITORY_STATE_ACTION), &[item], None);
+        let requests =
+            RepositoryAdapter.invoke(&ActionId::from_str(REPOSITORY_STATE_ACTION), &[item], None);
         assert_eq!(
             requests,
-            vec![InvocationRequest::RepositoryState { path: PathBuf::from("/home/marcus/notes.md") }]
+            vec![InvocationRequest::RepositoryState {
+                path: PathBuf::from("/home/marcus/notes.md")
+            }]
         );
     }
 
@@ -229,7 +246,10 @@ mod tests {
         assert!(!actions.is_empty());
         for action in &actions {
             let text = format!("{:?} {} {}", action.id, action.label, action.glyph).to_lowercase();
-            assert!(!text.contains("git"), "an offered action must not name git: {text}");
+            assert!(
+                !text.contains("git"),
+                "an offered action must not name git: {text}"
+            );
         }
     }
 
@@ -256,7 +276,9 @@ mod tests {
         let actions = RepositoryAdapter.actions(&[item]);
         assert_eq!(
             actions[0].premise,
-            Some(PremiseRequest::Worktree { path: PathBuf::from("/home/marcus") }),
+            Some(PremiseRequest::Worktree {
+                path: PathBuf::from("/home/marcus")
+            }),
             "a plain file's premise is about the directory that would hold its worktree's `.git`"
         );
     }
@@ -264,11 +286,17 @@ mod tests {
     #[test]
     fn a_directory_items_premise_is_about_its_own_path_not_its_parent() {
         let mut attributes = BTreeMap::new();
-        attributes.insert(AttributeName::new(PATH_ATTRIBUTE), Attribute::Path(PathBuf::from("/home/marcus/project")));
+        attributes.insert(
+            AttributeName::new(PATH_ATTRIBUTE),
+            Attribute::Path(PathBuf::from("/home/marcus/project")),
+        );
         let item = Item {
             identity: manifold_vocab::ItemId::from_str("/home/marcus/project"),
             kind: "Directory".to_string(),
-            facets: BTreeSet::from([Facet(PATH_FACET.to_string()), Facet(CONTAINER_FACET.to_string())]),
+            facets: BTreeSet::from([
+                Facet(PATH_FACET.to_string()),
+                Facet(CONTAINER_FACET.to_string()),
+            ]),
             attributes,
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints::default(),
@@ -276,7 +304,9 @@ mod tests {
         let actions = RepositoryAdapter.actions(&[item]);
         assert_eq!(
             actions[0].premise,
-            Some(PremiseRequest::Worktree { path: PathBuf::from("/home/marcus/project") }),
+            Some(PremiseRequest::Worktree {
+                path: PathBuf::from("/home/marcus/project")
+            }),
             "a directory that is itself a worktree's root must not have its own path discarded for its parent's"
         );
     }

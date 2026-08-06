@@ -18,15 +18,15 @@ use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_file::FileAdapter;
 use manifold_adapter_repository::RepositoryAdapter;
 use manifold_core::{Core, Intent, IntentOutcome, LayerKind};
-use manifold_vocab::PresentedCard;
 use manifold_frontend::Frontend;
 use manifold_frontend_recording::RecordingFrontend;
 use manifold_integrator_git::GitIntegrator;
 use manifold_provider::{Provider, SearchResult};
+use manifold_vocab::PresentedCard;
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, CardKey, CommittedToken, CommittedTokenKind,
-    ControlId, CoreEffect, Facet, ItemId, Item, Outcome, PresentationHints, Performer, RegistryError,
-    Unavailable,
+    ControlId, CoreEffect, Facet, Item, ItemId, Outcome, Performer, PresentationHints,
+    RegistryError, Unavailable,
 };
 
 /// A Provider whose match quality (§10.6: "a Provider's own business") is
@@ -197,7 +197,9 @@ impl Adapter for ClaimsDefault {
 fn core_with_items(names: &[&str]) -> (Core, RecordingFrontend) {
     let frontend = RecordingFrontend::new();
     let core = Core::new(
-        vec![Box::new(FixedProvider { items: items(names) })],
+        vec![Box::new(FixedProvider {
+            items: items(names),
+        })],
         Vec::new(),
         Vec::new(),
     )
@@ -242,10 +244,24 @@ fn down_down_up_leaves_the_cursor_on_the_expected_item_and_the_transcript_shows_
     frontend.present(presentation.entry, presentation.cards);
 
     let transcript = frontend.transcript();
-    assert_eq!(transcript.len(), 4, "the initial frame plus one render per intent");
+    assert_eq!(
+        transcript.len(),
+        4,
+        "the initial frame plus one render per intent"
+    );
 
-    let primary_at = |index: usize| cursor_card(&transcript[index]).unwrap().spec.primary.clone();
-    assert_eq!(primary_at(0), "a", "a populated Layer establishes its Cursor before any Intent is sent");
+    let primary_at = |index: usize| {
+        cursor_card(&transcript[index])
+            .unwrap()
+            .spec
+            .primary
+            .clone()
+    };
+    assert_eq!(
+        primary_at(0),
+        "a",
+        "a populated Layer establishes its Cursor before any Intent is sent"
+    );
     assert_eq!(primary_at(1), "b");
     // Up from "c" returns to "b" — visible as a fourth, distinct render.
     assert_eq!(primary_at(2), "c");
@@ -266,7 +282,10 @@ fn the_cursor_stops_at_the_ends_rather_than_wrapping() {
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
-    assert_eq!(last.spec.primary, "c", "extra CursorDown past the end must not wrap");
+    assert_eq!(
+        last.spec.primary, "c",
+        "extra CursorDown past the end must not wrap"
+    );
 
     for _ in 0..5 {
         core.handle_intent(Intent::CursorUp);
@@ -276,7 +295,10 @@ fn the_cursor_stops_at_the_ends_rather_than_wrapping() {
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
-    assert_eq!(last.spec.primary, "a", "extra CursorUp past the start must not wrap");
+    assert_eq!(
+        last.spec.primary, "a",
+        "extra CursorUp past the start must not wrap"
+    );
 }
 
 #[test]
@@ -325,8 +347,14 @@ fn the_cursor_remains_distinct_from_the_selection_once_something_is_selected() {
     let a = last.iter().find(|card| card.spec.primary == "a").unwrap();
     let b = last.iter().find(|card| card.spec.primary == "b").unwrap();
 
-    assert!(a.selected && !a.cursor, "a must be selected but not the cursor");
-    assert!(b.cursor && !b.selected, "b must be the cursor but not selected");
+    assert!(
+        a.selected && !a.cursor,
+        "a must be selected but not the cursor"
+    );
+    assert!(
+        b.cursor && !b.selected,
+        "b must be the cursor but not selected"
+    );
 }
 
 #[test]
@@ -345,7 +373,9 @@ fn typing_a_character_is_visible_in_what_the_frontend_is_told_to_render() {
 
     assert_eq!(first.len(), 3, "the unfiltered query renders every item");
     assert_eq!(
-        last.iter().map(|card| card.spec.primary.as_str()).collect::<Vec<_>>(),
+        last.iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
         vec!["banana"],
         "typing 'b' narrows the render to the one item Core's typed buffer now selects"
     );
@@ -368,7 +398,11 @@ fn activating_an_item_pushes_an_action_layer_whose_cards_are_its_bid_actions() {
     let last = transcript.last().unwrap();
     let mut labels: Vec<&str> = last.iter().map(|card| card.spec.primary.as_str()).collect();
     labels.sort();
-    assert_eq!(labels, ["Copy", "Delete"], "the action Layer's cards must be the item's bid actions");
+    assert_eq!(
+        labels,
+        ["Copy", "Delete"],
+        "the action Layer's cards must be the item's bid actions"
+    );
 }
 
 #[test]
@@ -387,11 +421,18 @@ fn back_pops_and_the_scope_layers_cursor_is_where_it_was_before_activating() {
     let outcome = core.handle_intent(Intent::Back);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
-    assert_eq!(outcome, IntentOutcome::Continue, "popping a non-root Layer must not signal exit");
+    assert_eq!(
+        outcome,
+        IntentOutcome::Continue,
+        "popping a non-root Layer must not signal exit"
+    );
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
-    assert_eq!(last.spec.primary, "b", "the scope Layer's cursor must be exactly where it was left");
+    assert_eq!(
+        last.spec.primary, "b",
+        "the scope Layer's cursor must be exactly where it was left"
+    );
 }
 
 #[test]
@@ -493,12 +534,20 @@ fn an_action_layers_bid_cards_do_not_change_when_its_own_cursor_moves() {
     fn labels(cards: &[PresentedCard]) -> Vec<&str> {
         cards.iter().map(|c| c.spec.primary.as_str()).collect()
     }
-    assert_eq!(labels(&before), labels(&after), "the bid cards themselves must not change");
+    assert_eq!(
+        labels(&before),
+        labels(&after),
+        "the bid cards themselves must not change"
+    );
 
     let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
         panic!("expected an action Layer");
     };
-    assert_eq!(subject, &vec![ItemId::from_str("a")], "the fixed subject must not change either");
+    assert_eq!(
+        subject,
+        &vec![ItemId::from_str("a")],
+        "the fixed subject must not change either"
+    );
 }
 
 /// §7.1: typing re-specifies the query, so its replacement starts at the
@@ -532,7 +581,10 @@ fn typing_resets_the_cursor_to_the_top_match() {
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
-    assert_eq!(last.spec.primary, "a", "typing must reset the cursor to the top match");
+    assert_eq!(
+        last.spec.primary, "a",
+        "typing must reset the cursor to the top match"
+    );
 }
 
 /// §7.1: even when the prior item disappears, typing resets to the top
@@ -570,7 +622,10 @@ fn typing_that_drops_the_cursors_item_resets_to_the_top_match() {
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
-    assert_eq!(last.spec.primary, "a", "typing must reset the cursor to the top match");
+    assert_eq!(
+        last.spec.primary, "a",
+        "typing must reset the cursor to the top match"
+    );
 }
 
 /// §7.1: "A Selection shrinks silently as members disappear."
@@ -627,7 +682,9 @@ fn popping_an_action_layer_exposes_the_scope_layers_previous_set_without_re_sear
     let mut frontend = RecordingFrontend::new();
     let mut core = Core::new(
         vec![Box::new(ScriptedProvider {
-            responses: [(String::new(), items_with_path(&["a", "b"]))].into_iter().collect(),
+            responses: [(String::new(), items_with_path(&["a", "b"]))]
+                .into_iter()
+                .collect(),
             calls: calls.clone(),
         })],
         vec![Box::new(FileAdapter)],
@@ -659,7 +716,11 @@ fn popping_an_action_layer_exposes_the_scope_layers_previous_set_without_re_sear
     let last = transcript.last().unwrap();
     let mut labels: Vec<&str> = last.iter().map(|c| c.spec.primary.as_str()).collect();
     labels.sort();
-    assert_eq!(labels, ["a", "b"], "the scope Layer's own set must still be exactly what it was searched for");
+    assert_eq!(
+        labels,
+        ["a", "b"],
+        "the scope Layer's own set must still be exactly what it was searched for"
+    );
 }
 
 /// §4.3, §4.4: an item whose kind resolves to a default action does not
@@ -691,7 +752,11 @@ fn resolving_a_default_action_core_cannot_perform_reports_unavailability() {
         core_with_both_default_capabilities(vec![directory_item("a"), directory_item("b")]);
     let _ = core.render(); // scope cursor already on "a" (§2, §7.1)
 
-    assert_eq!(core.last_outcome(), None, "nothing has resolved a default yet");
+    assert_eq!(
+        core.last_outcome(),
+        None,
+        "nothing has resolved a default yet"
+    );
 
     core.handle_intent(Intent::ToggleSelection); // select a
     let _ = core.render();
@@ -704,7 +769,8 @@ fn resolving_a_default_action_core_cannot_perform_reports_unavailability() {
 
     assert_eq!(core.last_outcome(), Some(&Err(Unavailable::NotApplicable)));
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_none(),
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. })
+            && core.top_layer().container().is_none(),
         "an unavailable default must not drill into either directory"
     );
 }
@@ -746,7 +812,11 @@ fn activating_a_file_with_no_default_still_opens_the_action_layer() {
         matches!(core.top_layer().kind(), LayerKind::Action { .. }),
         "a kind with no default must still open the action Layer"
     );
-    assert_eq!(core.last_outcome(), None, "nothing was resolved, so nothing is unavailable");
+    assert_eq!(
+        core.last_outcome(),
+        None,
+        "nothing was resolved, so nothing is unavailable"
+    );
 
     let transcript = frontend.transcript();
     let last = transcript.last().unwrap();
@@ -776,13 +846,21 @@ fn show_actions_on_a_card_with_a_default_opens_the_action_layer_instead_of_runni
         matches!(core.top_layer().kind(), LayerKind::Action { .. }),
         "ShowActions must open the action Layer even though \"a\" has a default"
     );
-    assert_eq!(core.last_outcome(), None, "the default must not have run at all");
+    assert_eq!(
+        core.last_outcome(),
+        None,
+        "the default must not have run at all"
+    );
 
     let transcript = frontend.transcript();
     let last = transcript.last().unwrap();
     let mut labels: Vec<&str> = last.iter().map(|card| card.spec.primary.as_str()).collect();
     labels.sort();
-    assert_eq!(labels, ["Copy", "Delete", "Open"], "every action bid on \"a\" must be offered, default included");
+    assert_eq!(
+        labels,
+        ["Copy", "Delete", "Open"],
+        "every action bid on \"a\" must be offered, default included"
+    );
 }
 
 /// §4.4: on a card with no default, `ShowActions` reaches the same place
@@ -807,7 +885,11 @@ fn show_actions_on_a_card_without_a_default_opens_the_same_layer_the_fallback_wo
     let last = transcript.last().unwrap();
     let mut labels: Vec<&str> = last.iter().map(|card| card.spec.primary.as_str()).collect();
     labels.sort();
-    assert_eq!(labels, ["Copy", "Delete"], "the same bid cards `Activate`'s fallback would have produced");
+    assert_eq!(
+        labels,
+        ["Copy", "Delete"],
+        "the same bid cards `Activate`'s fallback would have produced"
+    );
 }
 
 /// §4.4: the Subject is items, and a Control has none — `ShowActions`
@@ -826,9 +908,15 @@ fn show_actions_with_the_cursor_on_a_control_changes_nothing() {
     core.handle_intent(Intent::Activate); // enter dir-a; it has no children, cursor lands on Back
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
-    assert_eq!(core.cursor().current(), Some(&CardKey::Control(ControlId::from_str("back"))));
+    assert_eq!(
+        core.cursor().current(),
+        Some(&CardKey::Control(ControlId::from_str("back")))
+    );
 
-    let container_before = core.top_layer().container().map(|item| item.identity.clone());
+    let container_before = core
+        .top_layer()
+        .container()
+        .map(|item| item.identity.clone());
     let cursor_before = core.cursor().current().cloned();
 
     core.handle_intent(Intent::ShowActions);
@@ -840,13 +928,23 @@ fn show_actions_with_the_cursor_on_a_control_changes_nothing() {
         "ShowActions on a Control must not push an action Layer"
     );
     assert_eq!(
-        core.top_layer().container().map(|item| item.identity.clone()),
+        core.top_layer()
+            .container()
+            .map(|item| item.identity.clone()),
         container_before,
         "ShowActions on a Control must not change the Layer at all"
     );
-    assert_eq!(core.cursor().current().cloned(), cursor_before, "the Cursor must not move");
+    assert_eq!(
+        core.cursor().current().cloned(),
+        cursor_before,
+        "the Cursor must not move"
+    );
     let transcript = frontend.transcript();
-    assert_eq!(transcript.last().unwrap().len(), 1, "Back must still be the only card");
+    assert_eq!(
+        transcript.last().unwrap().len(),
+        1,
+        "Back must still be the only card"
+    );
 }
 
 /// §4.4: an action Layer's own cards are `CardKey::Action`, not items —
@@ -890,7 +988,10 @@ fn show_actions_with_the_cursor_on_an_action_inside_an_action_layer_changes_noth
         .iter()
         .map(|card| card.spec.primary.clone())
         .collect();
-    assert_eq!(labels_before, labels_after, "the action Layer's own cards must be unchanged");
+    assert_eq!(
+        labels_before, labels_after,
+        "the action Layer's own cards must be unchanged"
+    );
 }
 
 /// §4.4, §5.13: whichever path opens the action Layer — `Activate`'s
@@ -912,10 +1013,18 @@ fn the_action_layers_subject_is_the_same_whichever_path_opened_it() {
     core_via_show_actions.handle_intent(Intent::ShowActions);
     let _ = core_via_show_actions.render();
 
-    let LayerKind::Action { subject: fallback_subject, .. } = core_via_fallback.top_layer().kind() else {
+    let LayerKind::Action {
+        subject: fallback_subject,
+        ..
+    } = core_via_fallback.top_layer().kind()
+    else {
         panic!("expected an action Layer");
     };
-    let LayerKind::Action { subject: show_actions_subject, .. } = core_via_show_actions.top_layer().kind() else {
+    let LayerKind::Action {
+        subject: show_actions_subject,
+        ..
+    } = core_via_show_actions.top_layer().kind()
+    else {
         panic!("expected an action Layer");
     };
     assert_eq!(fallback_subject, show_actions_subject);
@@ -935,7 +1044,8 @@ fn activate_still_runs_the_default_where_one_exists() {
     let _ = core.render();
 
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_some(),
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. })
+            && core.top_layer().container().is_some(),
         "Activate must still drill into the directory via its default"
     );
 }
@@ -949,14 +1059,24 @@ fn two_adapters_claiming_the_default_for_one_kind_fails_at_load() {
     let result = Core::new(
         Vec::new(),
         vec![
-            Box::new(ClaimsDefault { kind: "Directory", action: "open" }),
-            Box::new(ClaimsDefault { kind: "Directory", action: "enter" }),
+            Box::new(ClaimsDefault {
+                kind: "Directory",
+                action: "open",
+            }),
+            Box::new(ClaimsDefault {
+                kind: "Directory",
+                action: "enter",
+            }),
         ],
         Vec::new(),
     );
 
     match result {
-        Err(RegistryError::ConflictingDefaultAction { kind, existing, attempted }) => {
+        Err(RegistryError::ConflictingDefaultAction {
+            kind,
+            existing,
+            attempted,
+        }) => {
             assert_eq!(kind, "Directory");
             assert_eq!(existing, ActionId::from_str("open"));
             assert_eq!(attempted, ActionId::from_str("enter"));
@@ -1101,7 +1221,12 @@ impl Provider for TreeProvider {
 fn core_with_tree(
     top: Vec<Item>,
     containers: BTreeMap<ItemId, Vec<Item>>,
-) -> (Core, RecordingFrontend, Rc<RefCell<usize>>, Rc<RefCell<usize>>) {
+) -> (
+    Core,
+    RecordingFrontend,
+    Rc<RefCell<usize>>,
+    Rc<RefCell<usize>>,
+) {
     let frontend = RecordingFrontend::new();
     let search_calls = Rc::new(RefCell::new(0));
     let children_calls = Rc::new(RefCell::new(0));
@@ -1138,7 +1263,11 @@ fn activating_a_directory_pushes_a_scope_layer_listing_its_children() {
     frontend.present(presentation.entry, presentation.cards);
 
     assert!(matches!(core.top_layer().kind(), LayerKind::Scope { .. }));
-    assert_eq!(*children_calls.borrow(), 1, "entering must query dir-a's children exactly once");
+    assert_eq!(
+        *children_calls.borrow(),
+        1,
+        "entering must query dir-a's children exactly once"
+    );
 
     let transcript = frontend.transcript();
     let labels: Vec<&str> = transcript
@@ -1177,13 +1306,27 @@ fn escape_pops_back_to_the_parent_unchanged_without_re_consulting_the_provider()
     frontend.present(presentation.entry, presentation.cards);
     assert_eq!(outcome, IntentOutcome::Continue);
 
-    assert_eq!(*search_calls.borrow(), 1, "the root must not be re-searched on pop");
-    assert_eq!(*children_calls.borrow(), 1, "no further container query happens on pop");
+    assert_eq!(
+        *search_calls.borrow(),
+        1,
+        "the root must not be re-searched on pop"
+    );
+    assert_eq!(
+        *children_calls.borrow(),
+        1,
+        "no further container query happens on pop"
+    );
 
-    assert!(core.top_layer().container().is_none(), "back at the root, there is no container binding");
+    assert!(
+        core.top_layer().container().is_none(),
+        "back at the root, there is no container binding"
+    );
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
-    assert_eq!(last.spec.primary, "dir-a", "the root's cursor must be exactly where it was left");
+    assert_eq!(
+        last.spec.primary, "dir-a",
+        "the root's cursor must be exactly where it was left"
+    );
 }
 
 /// Drilling two levels and escaping twice returns through each level
@@ -1206,7 +1349,9 @@ fn drilling_two_levels_and_escaping_twice_returns_through_each_level() {
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
     assert_eq!(
-        core.top_layer().container().map(|item| item.identity.clone()),
+        core.top_layer()
+            .container()
+            .map(|item| item.identity.clone()),
         Some(ItemId::from_str("dir-a"))
     );
 
@@ -1217,7 +1362,9 @@ fn drilling_two_levels_and_escaping_twice_returns_through_each_level() {
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
     assert_eq!(
-        core.top_layer().container().map(|item| item.identity.clone()),
+        core.top_layer()
+            .container()
+            .map(|item| item.identity.clone()),
         Some(ItemId::from_str("dir-b"))
     );
     let transcript = frontend.transcript();
@@ -1233,21 +1380,32 @@ fn drilling_two_levels_and_escaping_twice_returns_through_each_level() {
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
     assert_eq!(
-        core.top_layer().container().map(|item| item.identity.clone()),
+        core.top_layer()
+            .container()
+            .map(|item| item.identity.clone()),
         Some(ItemId::from_str("dir-a")),
         "one Escape must land back inside dir-a, not at the root"
     );
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
-    assert_eq!(last.spec.primary, "dir-b", "dir-a's cursor must still be on dir-b");
+    assert_eq!(
+        last.spec.primary, "dir-b",
+        "dir-a's cursor must still be on dir-b"
+    );
 
     core.handle_intent(Intent::Back); // pop back to the root
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
-    assert!(core.top_layer().container().is_none(), "a second Escape must reach the unbound root");
+    assert!(
+        core.top_layer().container().is_none(),
+        "a second Escape must reach the unbound root"
+    );
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
-    assert_eq!(last.spec.primary, "dir-a", "the root's cursor must still be on dir-a");
+    assert_eq!(
+        last.spec.primary, "dir-a",
+        "the root's cursor must still be on dir-a"
+    );
 }
 
 /// A container-bound Layer re-queries within its container when the
@@ -1278,8 +1436,16 @@ fn typing_inside_a_drilled_in_layer_re_queries_the_container_not_the_root() {
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
 
-    assert_eq!(*search_calls.borrow(), 1, "typing inside dir-a must never search the root again");
-    assert_eq!(*children_calls.borrow(), 2, "typing inside dir-a must re-query its own children");
+    assert_eq!(
+        *search_calls.borrow(),
+        1,
+        "typing inside dir-a must never search the root again"
+    );
+    assert_eq!(
+        *children_calls.borrow(),
+        2,
+        "typing inside dir-a must re-query its own children"
+    );
 
     let transcript = frontend.transcript();
     let labels: Vec<&str> = transcript
@@ -1345,7 +1511,10 @@ fn drilling_into_a_container_commits_a_token_and_the_childs_tail_is_empty() {
         core_with_tree(vec![tree_dir("dir-a")], containers);
     let _ = core.render();
 
-    assert!(core.committed_tokens().is_empty(), "the root carries no committed token");
+    assert!(
+        core.committed_tokens().is_empty(),
+        "the root carries no committed token"
+    );
 
     core.handle_intent(Intent::CursorDown); // root cursor -> dir-a
     let _ = core.render();
@@ -1355,7 +1524,11 @@ fn drilling_into_a_container_commits_a_token_and_the_childs_tail_is_empty() {
     let tokens = core.committed_tokens();
     assert_eq!(tokens.len(), 1);
     assert_eq!(tokens[0].label, "dir-a");
-    assert_eq!(core.entry().buffer(), "", "a fresh child Layer starts with an empty tail");
+    assert_eq!(
+        core.entry().buffer(),
+        "",
+        "a fresh child Layer starts with an empty tail"
+    );
 }
 
 /// §12.4: identity, not just text, is what a commit preserves. Two items
@@ -1397,12 +1570,23 @@ fn popping_removes_the_token_and_restores_the_parents_tail_exactly() {
     core.handle_intent(Intent::Activate); // enter dir-a
     let _ = core.render();
     assert_eq!(core.committed_tokens().len(), 1);
-    assert_eq!(core.entry().buffer(), "", "the child starts with its own empty tail");
+    assert_eq!(
+        core.entry().buffer(),
+        "",
+        "the child starts with its own empty tail"
+    );
 
     core.handle_intent(Intent::Back);
     let _ = core.render();
-    assert!(core.committed_tokens().is_empty(), "the token must be removed on pop");
-    assert_eq!(core.entry().buffer(), "d", "the root's own tail must be restored exactly");
+    assert!(
+        core.committed_tokens().is_empty(),
+        "the token must be removed on pop"
+    );
+    assert_eq!(
+        core.entry().buffer(),
+        "d",
+        "the root's own tail must be restored exactly"
+    );
 }
 
 /// Two levels of drill-in produce two tokens in stack order; escaping
@@ -1431,7 +1615,11 @@ fn two_levels_of_drill_in_produce_two_tokens_in_order_and_escaping_twice_removes
 
     core.handle_intent(Intent::Back); // pop dir-b
     let _ = core.render();
-    let token_labels: Vec<String> = core.committed_tokens().iter().map(|t| t.label.clone()).collect();
+    let token_labels: Vec<String> = core
+        .committed_tokens()
+        .iter()
+        .map(|t| t.label.clone())
+        .collect();
     assert_eq!(token_labels, vec!["dir-a".to_string()]);
 
     core.handle_intent(Intent::Back); // pop dir-a
@@ -1489,15 +1677,28 @@ fn backspace_with_an_empty_tail_changes_neither_the_tokens_nor_the_layer_stack()
     assert_eq!(core.entry().buffer(), "");
 
     let tokens_before = core.committed_tokens();
-    let container_before = core.top_layer().container().map(|item| item.identity.clone());
+    let container_before = core
+        .top_layer()
+        .container()
+        .map(|item| item.identity.clone());
 
     core.handle_intent(Intent::DeleteBackward);
     let _ = core.render();
 
-    assert_eq!(core.entry().buffer(), "", "backspace against an empty tail must remain a no-op");
-    assert_eq!(core.committed_tokens(), tokens_before, "backspace must not touch the committed tokens");
     assert_eq!(
-        core.top_layer().container().map(|item| item.identity.clone()),
+        core.entry().buffer(),
+        "",
+        "backspace against an empty tail must remain a no-op"
+    );
+    assert_eq!(
+        core.committed_tokens(),
+        tokens_before,
+        "backspace must not touch the committed tokens"
+    );
+    assert_eq!(
+        core.top_layer()
+            .container()
+            .map(|item| item.identity.clone()),
         container_before,
         "backspace must not pop the Layer"
     );
@@ -1549,10 +1750,24 @@ fn right_with_text_to_the_right_moves_the_text_cursor_and_pushes_nothing() {
     core.handle_intent(Intent::TextCursorRight);
     let _ = core.render();
 
-    assert_eq!(core.entry().text_cursor(), 2, "the text cursor must move right within existing text");
-    assert_eq!(core.entry().buffer(), "app", "the buffer itself must be untouched");
-    assert!(core.top_layer().container().is_none(), "moving within text must not push a Layer");
-    assert!(core.committed_tokens().is_empty(), "moving within text must not commit anything");
+    assert_eq!(
+        core.entry().text_cursor(),
+        2,
+        "the text cursor must move right within existing text"
+    );
+    assert_eq!(
+        core.entry().buffer(),
+        "app",
+        "the buffer itself must be untouched"
+    );
+    assert!(
+        core.top_layer().container().is_none(),
+        "moving within text must not push a Layer"
+    );
+    assert!(
+        core.committed_tokens().is_empty(),
+        "moving within text must not commit anything"
+    );
 }
 
 /// Right at the end of the tail on a container commits its token and
@@ -1572,12 +1787,23 @@ fn right_at_the_end_of_the_tail_on_a_container_pushes_its_layer_and_commits_a_to
     core.handle_intent(Intent::TextCursorRight);
     let _ = core.render();
 
-    assert_eq!(*children_calls.borrow(), 1, "drilling via Right must query dir-a's children exactly once");
-    assert!(core.top_layer().container().is_some(), "Right must have pushed a Layer bound to dir-a");
+    assert_eq!(
+        *children_calls.borrow(),
+        1,
+        "drilling via Right must query dir-a's children exactly once"
+    );
+    assert!(
+        core.top_layer().container().is_some(),
+        "Right must have pushed a Layer bound to dir-a"
+    );
     let tokens = core.committed_tokens();
     assert_eq!(tokens.len(), 1);
     assert_eq!(tokens[0].label, "dir-a");
-    assert_eq!(core.entry().buffer(), "", "the freshly pushed child Layer starts with an empty tail");
+    assert_eq!(
+        core.entry().buffer(),
+        "",
+        "the freshly pushed child Layer starts with an empty tail"
+    );
 }
 
 /// Right at the end of the tail on a leaf — no default action at all, the
@@ -1600,8 +1826,14 @@ fn right_at_the_end_of_the_tail_on_a_leaf_commits_without_pushing_a_layer() {
     let _ = core.render();
 
     assert_eq!(core.entry().buffer(), "apple", "the tail must be unchanged");
-    assert!(core.top_layer().container().is_none(), "a leaf commit must not push a Layer");
-    assert!(core.committed_tokens().is_empty(), "a leaf commit produces no token to show in the Entry");
+    assert!(
+        core.top_layer().container().is_none(),
+        "a leaf commit must not push a Layer"
+    );
+    assert!(
+        core.committed_tokens().is_empty(),
+        "a leaf commit produces no token to show in the Entry"
+    );
 }
 
 /// Left with text still to its left is unchanged: the text cursor moves,
@@ -1626,9 +1858,21 @@ fn left_with_text_to_the_left_moves_the_text_cursor_and_pops_nothing() {
     core.handle_intent(Intent::TextCursorLeft);
     let _ = core.render();
 
-    assert_eq!(core.entry().text_cursor(), 1, "the text cursor must move left within existing text");
-    assert_eq!(core.entry().buffer(), "ap", "the buffer itself must be untouched");
-    assert_eq!(core.committed_tokens().len(), 1, "moving within text must not pop the Layer or its token");
+    assert_eq!(
+        core.entry().text_cursor(),
+        1,
+        "the text cursor must move left within existing text"
+    );
+    assert_eq!(
+        core.entry().buffer(),
+        "ap",
+        "the buffer itself must be untouched"
+    );
+    assert_eq!(
+        core.committed_tokens().len(),
+        1,
+        "moving within text must not pop the Layer or its token"
+    );
 }
 
 /// Left at the start of the tail retreats: the last committed token is
@@ -1654,9 +1898,19 @@ fn left_at_the_start_of_the_tail_pops_the_layer_and_removes_the_token_in_one_pre
     core.handle_intent(Intent::TextCursorLeft); // retreat: pop dir-a, remove its token
     let _ = core.render();
 
-    assert!(core.committed_tokens().is_empty(), "the token must be removed");
-    assert!(core.top_layer().container().is_none(), "the Layer must be popped back to the root");
-    assert_eq!(core.entry().buffer(), "d", "the root's own tail must be restored exactly");
+    assert!(
+        core.committed_tokens().is_empty(),
+        "the token must be removed"
+    );
+    assert!(
+        core.top_layer().container().is_none(),
+        "the Layer must be popped back to the root"
+    );
+    assert_eq!(
+        core.entry().buffer(),
+        "d",
+        "the root's own tail must be restored exactly"
+    );
 }
 
 /// A Layer with nothing committed onto it — here, the root — has no token
@@ -1672,7 +1926,11 @@ fn left_at_the_start_of_the_tail_on_the_root_layer_with_no_committed_token_does_
     let outcome = core.handle_intent(Intent::TextCursorLeft);
     let _ = core.render();
 
-    assert_eq!(outcome, IntentOutcome::Continue, "Left at the root must not signal exit");
+    assert_eq!(
+        outcome,
+        IntentOutcome::Continue,
+        "Left at the root must not signal exit"
+    );
     assert_eq!(core.entry().buffer(), "");
     assert!(core.committed_tokens().is_empty());
 }
@@ -1709,10 +1967,17 @@ fn right_then_left_returns_to_the_previous_state_exactly() {
     frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(core.entry().buffer(), tail_before, "same tail");
-    assert_eq!(core.entry().text_cursor(), text_cursor_before, "same text cursor");
+    assert_eq!(
+        core.entry().text_cursor(),
+        text_cursor_before,
+        "same text cursor"
+    );
     let after = frontend.transcript().last().unwrap().clone();
     let labels = |cards: &[PresentedCard]| -> Vec<(String, bool)> {
-        cards.iter().map(|c| (c.spec.primary.clone(), c.cursor)).collect()
+        cards
+            .iter()
+            .map(|c| (c.spec.primary.clone(), c.cursor))
+            .collect()
     };
     assert_eq!(labels(&after), labels(&before), "same listing, same cursor");
 }
@@ -1749,8 +2014,15 @@ fn on_a_pending_layer_right_drills_and_enter_picks() {
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
 
-    assert_eq!(core.last_outcome(), None, "drilling must not have invoked copy");
-    assert!(!dir.path.join("destdir").join("a.txt").exists(), "drilling must not have picked destdir either");
+    assert_eq!(
+        core.last_outcome(),
+        None,
+        "drilling must not have invoked copy"
+    );
+    assert!(
+        !dir.path.join("destdir").join("a.txt").exists(),
+        "drilling must not have picked destdir either"
+    );
     assert!(
         core.top_layer().pending_argument().is_some(),
         "the pushed Layer must still be resolving the same pending argument"
@@ -1763,7 +2035,11 @@ fn on_a_pending_layer_right_drills_and_enter_picks() {
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
     assert!(
-        dir.path.join("destdir").join("nested").join("a.txt").exists(),
+        dir.path
+            .join("destdir")
+            .join("nested")
+            .join("a.txt")
+            .exists(),
         "picking \"nested\" after drilling into destdir must land the copy there"
     );
 }
@@ -1785,7 +2061,10 @@ fn the_root_layer_has_no_back_control() {
         .iter()
         .map(|card| card.spec.primary.as_str())
         .collect();
-    assert!(!labels.contains(&"Back"), "the root Layer must not carry a Back Control");
+    assert!(
+        !labels.contains(&"Back"),
+        "the root Layer must not carry a Back Control"
+    );
 }
 
 /// §9.1: an action Layer is a flow Layer, not a spatial one — there is a
@@ -1810,7 +2089,10 @@ fn an_action_layer_has_no_back_control() {
         .iter()
         .map(|card| card.spec.primary.as_str())
         .collect();
-    assert!(!labels.contains(&"Back"), "an action Layer must not carry a Back Control");
+    assert!(
+        !labels.contains(&"Back"),
+        "an action Layer must not carry a Back Control"
+    );
 }
 
 /// §2, §7.1: a freshly populated Layer already has a Cursor, with no
@@ -1872,7 +2154,11 @@ fn back_survives_a_query_that_matches_nothing_else() {
         .iter()
         .map(|card| card.spec.primary.as_str())
         .collect();
-    assert_eq!(labels, ["Back"], "Back must remain even though nothing else matches");
+    assert_eq!(
+        labels,
+        ["Back"],
+        "Back must remain even though nothing else matches"
+    );
 }
 
 /// §3.3, §4.2: activating Back is a different gesture from Escape but
@@ -1897,8 +2183,15 @@ fn activating_back_pops_the_layer_and_restores_the_parent_exactly() {
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
 
-    assert_eq!(outcome, IntentOutcome::Continue, "popping a non-root Layer must not signal exit");
-    assert!(core.top_layer().container().is_none(), "activating Back must land back at the root");
+    assert_eq!(
+        outcome,
+        IntentOutcome::Continue,
+        "popping a non-root Layer must not signal exit"
+    );
+    assert!(
+        core.top_layer().container().is_none(),
+        "activating Back must land back at the root"
+    );
 
     let transcript = frontend.transcript();
     let last = cursor_card(transcript.last().unwrap()).unwrap();
@@ -1917,7 +2210,11 @@ fn escape_still_pops_a_layer_with_no_back_control() {
 
     let outcome = core.handle_intent(Intent::Back);
     let _ = core.render();
-    assert_eq!(outcome, IntentOutcome::Exited, "Escape must still pop — here, exit — with no Back Control shown");
+    assert_eq!(
+        outcome,
+        IntentOutcome::Exited,
+        "Escape must still pop — here, exit — with no Back Control shown"
+    );
 }
 
 /// §9.1: Back's presentation is asked of whoever owns the destination
@@ -1959,7 +2256,10 @@ fn backs_presentation_comes_from_the_destination_layers_owner_when_it_has_one() 
         .iter()
         .find(|card| card.spec.primary == "..")
         .expect("the files Provider's own idiom, \"..\", must be Back's label");
-    assert_eq!(back.spec.glyph, "..", "the files Provider's idiom applies to the glyph too");
+    assert_eq!(
+        back.spec.glyph, "..",
+        "the files Provider's idiom applies to the glyph too"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2018,7 +2318,10 @@ fn a_layer_whose_cards_are_all_controls_still_has_a_cursor() {
     let transcript = frontend.transcript();
     let last = transcript.last().unwrap();
     assert_eq!(last.len(), 1, "Back must be the only card");
-    assert!(last[0].cursor, "the Frontend must see Back itself marked as the Cursor");
+    assert!(
+        last[0].cursor,
+        "the Frontend must see Back itself marked as the Cursor"
+    );
 }
 
 /// §7.1: typing a query is a result-set replacement like any other —
@@ -2064,7 +2367,10 @@ fn typing_that_narrows_the_result_set_to_nothing_still_leaves_a_cursor_set() {
 /// build a request, so its own tests need one that carries both.
 fn item_with_path_attribute(name: &str, path: &std::path::Path) -> Item {
     let mut attributes = BTreeMap::new();
-    attributes.insert(AttributeName::new("path"), Attribute::Path(path.to_path_buf()));
+    attributes.insert(
+        AttributeName::new("path"),
+        Attribute::Path(path.to_path_buf()),
+    );
     Item {
         facets: [Facet("path".to_string())].into_iter().collect(),
         attributes,
@@ -2156,7 +2462,10 @@ fn a_file_inside_a_worktree_is_offered_the_repository_action() {
     core.handle_intent(Intent::Activate);
     let _ = core.render();
 
-    assert_eq!(bid_action_ids(&core), vec![ActionId::from_str("repository-state")]);
+    assert_eq!(
+        bid_action_ids(&core),
+        vec![ActionId::from_str("repository-state")]
+    );
 }
 
 /// §6.1's first checkpoint, §17's own conformance target: a file outside
@@ -2171,8 +2480,10 @@ fn a_file_outside_any_worktree_is_not_offered_the_repository_action() {
     ));
     std::fs::create_dir_all(&dir).unwrap();
 
-    let (mut core, _frontend) =
-        core_with_repository_capability(vec![item_with_path_attribute("a", &dir)], vec![Box::new(GitIntegrator)]);
+    let (mut core, _frontend) = core_with_repository_capability(
+        vec![item_with_path_attribute("a", &dir)],
+        vec![Box::new(GitIntegrator)],
+    );
     let _ = core.render();
 
     core.handle_intent(Intent::Activate);
@@ -2219,8 +2530,10 @@ impl manifold_integrator::Integrator for WorktreeOnlyIntegrator {
 #[test]
 fn a_request_no_bound_integrator_serves_reports_unavailability() {
     let path = this_crates_repository_path();
-    let (mut core, _frontend) =
-        core_with_repository_capability(vec![item_with_path_attribute("a", &path)], vec![Box::new(WorktreeOnlyIntegrator)]);
+    let (mut core, _frontend) = core_with_repository_capability(
+        vec![item_with_path_attribute("a", &path)],
+        vec![Box::new(WorktreeOnlyIntegrator)],
+    );
     let _ = core.render();
 
     push_and_invoke_the_only_bid_action(&mut core);
@@ -2272,7 +2585,9 @@ fn a_premise_that_held_at_the_first_checkpoint_and_fails_at_the_second_reports_t
     let path = this_crates_repository_path();
     let (mut core, _frontend) = core_with_repository_capability(
         vec![item_with_path_attribute("a", &path)],
-        vec![Box::new(FlakyWorktreeIntegrator { still_a_worktree: still_a_worktree.clone() })],
+        vec![Box::new(FlakyWorktreeIntegrator {
+            still_a_worktree: still_a_worktree.clone(),
+        })],
     );
     let _ = core.render();
 
@@ -2343,12 +2658,19 @@ fn nothing_probes_before_something_asks() {
     let path = this_crates_repository_path();
     let (mut core, _frontend) = core_with_repository_capability(
         vec![item_with_path_attribute("a", &path)],
-        vec![Box::new(CountingWorktreeIntegrator { calls: calls.clone(), freshness: std::time::Duration::from_secs(60) })],
+        vec![Box::new(CountingWorktreeIntegrator {
+            calls: calls.clone(),
+            freshness: std::time::Duration::from_secs(60),
+        })],
     );
 
     let _ = core.render();
 
-    assert_eq!(*calls.borrow(), 0, "the first frame must not probe anything the Cursor has not yet asked about");
+    assert_eq!(
+        *calls.borrow(),
+        0,
+        "the first frame must not probe anything the Cursor has not yet asked about"
+    );
 }
 
 /// §6, §6.2: several cards in one directory resolve the repository
@@ -2369,7 +2691,10 @@ fn several_cards_in_one_directory_resolve_the_premise_without_one_probe_per_card
 
     let (mut core, _frontend) = core_with_repository_capability(
         siblings.clone(),
-        vec![Box::new(CountingWorktreeIntegrator { calls: calls.clone(), freshness: std::time::Duration::from_secs(60) })],
+        vec![Box::new(CountingWorktreeIntegrator {
+            calls: calls.clone(),
+            freshness: std::time::Duration::from_secs(60),
+        })],
     );
     let _ = core.render();
 
@@ -2401,14 +2726,21 @@ fn a_probe_answer_is_not_reused_past_its_declared_freshness() {
     let item = item_with_path_attribute("a", &path);
     let (mut core, _frontend) = core_with_repository_capability(
         vec![item.clone()],
-        vec![Box::new(CountingWorktreeIntegrator { calls: calls.clone(), freshness: std::time::Duration::ZERO })],
+        vec![Box::new(CountingWorktreeIntegrator {
+            calls: calls.clone(),
+            freshness: std::time::Duration::ZERO,
+        })],
     );
     let _ = core.render();
 
     core.actions_for(std::slice::from_ref(&item));
     core.actions_for(std::slice::from_ref(&item));
 
-    assert_eq!(*calls.borrow(), 2, "a probe declared with zero freshness must be asked again every time");
+    assert_eq!(
+        *calls.borrow(),
+        2,
+        "a probe declared with zero freshness must be asked again every time"
+    );
 }
 
 // --- Outcomes (§11's last paragraph, §5.13) ------------------------------
@@ -2503,7 +2835,10 @@ fn drill_into_sub(core: &mut Core) {
 /// Delete), and a test needs the second.
 fn move_cursor_to_bid_labelled(core: &mut Core, label: &str) {
     loop {
-        let LayerKind::Action { actions, cursor, .. } = core.top_layer().kind() else {
+        let LayerKind::Action {
+            actions, cursor, ..
+        } = core.top_layer().kind()
+        else {
             panic!("expected an Action layer");
         };
         let on_target = cursor
@@ -2524,7 +2859,10 @@ fn move_cursor_to_bid_labelled(core: &mut Core, label: &str) {
 fn activate_delete(core: &mut Core) {
     core.handle_intent(Intent::Activate);
     let _ = core.render();
-    assert!(matches!(core.top_layer().kind(), LayerKind::Confirmation { .. }));
+    assert!(matches!(
+        core.top_layer().kind(),
+        LayerKind::Confirmation { .. }
+    ));
     assert_eq!(
         core.cursor().current(),
         Some(&CardKey::Control(ControlId::from_str("cancel"))),
@@ -2535,7 +2873,10 @@ fn activate_delete(core: &mut Core) {
 fn confirm_delete(core: &mut Core) {
     core.handle_intent(Intent::CursorDown);
     let _ = core.render();
-    assert_eq!(core.cursor().current(), Some(&CardKey::Control(ControlId::from_str("confirm"))));
+    assert_eq!(
+        core.cursor().current(),
+        Some(&CardKey::Control(ControlId::from_str("confirm")))
+    );
     core.handle_intent(Intent::Activate);
     let _ = core.render();
 }
@@ -2558,7 +2899,8 @@ fn invoking_delete_on_a_file_pops_the_action_layer() {
     confirm_delete(&mut core);
 
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_some(),
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. })
+            && core.top_layer().container().is_some(),
         "a subject reported gone must pop the action Layer that was invoked on it, landing back inside \"sub\""
     );
     assert!(
@@ -2590,20 +2932,32 @@ fn activating_delete_pushes_confirmation_without_deleting() {
         panic!("expected the confirmation Layer to retain its prompt");
     };
     assert_eq!(prompt, "Delete this item? This cannot be undone.");
-    assert!(file.exists(), "a pending confirmation must not invoke Delete");
+    assert!(
+        file.exists(),
+        "a pending confirmation must not invoke Delete"
+    );
     let transcript = frontend.transcript();
     let cards = transcript.last().unwrap();
     assert_eq!(
-        cards.iter().map(|card| card.spec.primary.as_str()).collect::<Vec<_>>(),
+        cards
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
         ["Cancel", "Confirm"],
         "a confirmation Layer contains exactly its two Controls"
     );
-    assert!(cards[0].cursor, "Cancel, not Confirm, is the default cursor target");
+    assert!(
+        cards[0].cursor,
+        "Cancel, not Confirm, is the default cursor target"
+    );
 }
 
 #[test]
 fn cancelling_or_escaping_delete_abandons_the_pending_action() {
-    for (label, intent) in [("delete-cancel", Intent::Activate), ("delete-escape", Intent::Back)] {
+    for (label, intent) in [
+        ("delete-cancel", Intent::Activate),
+        ("delete-escape", Intent::Back),
+    ] {
         let dir = ScratchDir::new(label);
         std::fs::create_dir(dir.path.join("sub")).unwrap();
         let file = dir.path.join("sub").join("victim.txt");
@@ -2620,7 +2974,11 @@ fn cancelling_or_escaping_delete_abandons_the_pending_action() {
 
         assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
         assert!(file.exists());
-        assert_eq!(core.last_outcome(), None, "cancellation must not invoke or fail Delete");
+        assert_eq!(
+            core.last_outcome(),
+            None,
+            "cancellation must not invoke or fail Delete"
+        );
     }
 }
 
@@ -2664,7 +3022,8 @@ fn after_popping_the_parents_listing_no_longer_contains_the_deleted_file_without
         .map(|card| card.spec.primary.as_str())
         .collect();
     assert_eq!(
-        labels, ["..", "keep.txt"],
+        labels,
+        ["..", "keep.txt"],
         "sub's listing must already reflect the deletion, with no CursorDown or Insert sent"
     );
 }
@@ -2714,8 +3073,14 @@ fn deleting_two_selected_files_produces_two_requests_and_removes_both() {
         Some(&Ok(Outcome::SubjectGone)),
         "a batch of requests that all succeed and all report gone folds to one SubjectGone"
     );
-    assert!(!dir.path.join("a.txt").exists(), "the first file must actually be gone");
-    assert!(!dir.path.join("b.txt").exists(), "the second file must actually be gone");
+    assert!(
+        !dir.path.join("a.txt").exists(),
+        "the first file must actually be gone"
+    );
+    assert!(
+        !dir.path.join("b.txt").exists(),
+        "the second file must actually be gone"
+    );
 }
 
 /// An Adapter whose only purpose is recording exactly the `subject` slice
@@ -2766,7 +3131,9 @@ fn an_action_invoked_on_a_multi_item_subject_receives_every_member() {
     let seen: Rc<RefCell<Option<Vec<Item>>>> = Rc::new(RefCell::new(None));
     let mut frontend = RecordingFrontend::new();
     let mut core = Core::new(
-        vec![Box::new(FixedProvider { items: items(&["a", "b", "c"]) })],
+        vec![Box::new(FixedProvider {
+            items: items(&["a", "b", "c"]),
+        })],
         vec![Box::new(SubjectRecordingAdapter { seen: seen.clone() })],
         Vec::new(),
     )
@@ -2791,11 +3158,20 @@ fn an_action_invoked_on_a_multi_item_subject_receives_every_member() {
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
 
-    let recorded = seen.borrow().clone().expect("invoke must have been reached");
-    let mut names: Vec<&str> =
-        recorded.iter().map(|item| item.presentation_hints.primary.as_str()).collect();
+    let recorded = seen
+        .borrow()
+        .clone()
+        .expect("invoke must have been reached");
+    let mut names: Vec<&str> = recorded
+        .iter()
+        .map(|item| item.presentation_hints.primary.as_str())
+        .collect();
     names.sort();
-    assert_eq!(names, vec!["a", "b"], "invoke must receive every Subject member, not just the first");
+    assert_eq!(
+        names,
+        vec!["a", "b"],
+        "invoke must receive every Subject member, not just the first"
+    );
 }
 
 /// A Provider standing in for the files Provider, but over a fixed,
@@ -2817,10 +3193,12 @@ impl Provider for OrderedRealFilesProvider {
             items: self
                 .items
                 .iter()
-                .filter(|item| match item.attributes.get(&AttributeName::new("path")) {
-                    Some(Attribute::Path(path)) => path.exists(),
-                    _ => false,
-                })
+                .filter(
+                    |item| match item.attributes.get(&AttributeName::new("path")) {
+                        Some(Attribute::Path(path)) => path.exists(),
+                        _ => false,
+                    },
+                )
                 .cloned()
                 .collect(),
             reason: None,
@@ -2935,7 +3313,11 @@ fn a_failed_invocation_pops_nothing_and_the_listing_is_unchanged() {
     fn labels(cards: &[PresentedCard]) -> Vec<&str> {
         cards.iter().map(|c| c.spec.primary.as_str()).collect()
     }
-    assert_eq!(labels(&before), labels(&after), "a failed invocation must leave confirmation in place");
+    assert_eq!(
+        labels(&before),
+        labels(&after),
+        "a failed invocation must leave confirmation in place"
+    );
 }
 
 #[test]
@@ -2953,7 +3335,10 @@ fn delete_is_not_offered_when_its_subject_is_already_gone() {
 
     let actions = core.actions_for(&[item_with_path_attribute("missing.txt", &missing)]);
     assert!(!actions.iter().any(|action| action.label == "Delete"));
-    assert!(actions.iter().any(|action| action.label == "Copy"), "Copy has no new existence premise");
+    assert!(
+        actions.iter().any(|action| action.label == "Copy"),
+        "Copy has no new existence premise"
+    );
 }
 
 #[test]
@@ -3040,7 +3425,11 @@ fn core_for_real_copy(dir: &std::path::Path) -> (Core, RecordingFrontend) {
 /// label present exactly once, regardless of the order the filesystem
 /// happened to hand back.
 fn move_cursor_to_item_labelled(core: &mut Core, frontend: &mut RecordingFrontend, label: &str) {
-    let card_count = frontend.transcript().last().map(|cards| cards.len()).unwrap_or(0);
+    let card_count = frontend
+        .transcript()
+        .last()
+        .map(|cards| cards.len())
+        .unwrap_or(0);
     for _ in 0..card_count {
         core.handle_intent(Intent::CursorUp);
         let presentation = core.render();
@@ -3090,7 +3479,10 @@ fn activating_copy_pushes_a_pending_layer_listing_only_items_with_both_required_
     let LayerKind::Scope { items, .. } = core.top_layer().kind() else {
         panic!("expected a Scope layer resolving copy's destination");
     };
-    let labels: Vec<&str> = items.iter().map(|item| item.presentation_hints.primary.as_str()).collect();
+    let labels: Vec<&str> = items
+        .iter()
+        .map(|item| item.presentation_hints.primary.as_str())
+        .collect();
     assert_eq!(
         labels,
         vec!["destdir"],
@@ -3163,7 +3555,11 @@ fn escaping_the_destination_layer_copies_nothing_and_reports_no_failure() {
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
 
-    assert_eq!(core.last_outcome(), None, "an abandoned action is never invoked, so nothing is reported");
+    assert_eq!(
+        core.last_outcome(),
+        None,
+        "an abandoned action is never invoked, so nothing is reported"
+    );
     assert!(
         matches!(core.top_layer().kind(), LayerKind::Action { .. }),
         "escaping the destination Layer must return to the action Layer copy was activated from"
@@ -3178,7 +3574,8 @@ fn escaping_the_destination_layer_copies_nothing_and_reports_no_failure() {
 /// would on any other Scope layer, and does not pick that candidate as
 /// the argument. Picking is Enter's job (the tests above).
 #[test]
-fn show_actions_on_a_pending_layer_opens_the_action_layer_for_the_candidate_instead_of_picking_it() {
+fn show_actions_on_a_pending_layer_opens_the_action_layer_for_the_candidate_instead_of_picking_it()
+{
     let dir = ScratchDir::new("copy-showactions-on-pending");
     std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
     std::fs::create_dir(dir.path.join("destdir")).unwrap();
@@ -3207,7 +3604,10 @@ fn show_actions_on_a_pending_layer_opens_the_action_layer_for_the_candidate_inst
         "ShowActions on a pending Layer must open an action Layer for the candidate under the cursor"
     );
     assert_eq!(core.last_outcome(), None, "nothing must have been invoked");
-    assert!(!dir.path.join("destdir").join("a.txt").exists(), "copy must not have been picked/invoked");
+    assert!(
+        !dir.path.join("destdir").join("a.txt").exists(),
+        "copy must not have been picked/invoked"
+    );
 }
 
 /// Drilling into a container candidate is, for now, without a binding
@@ -3241,9 +3641,16 @@ fn entering_a_container_candidate_on_a_pending_layer_picks_it_rather_than_drilli
     frontend.present(presentation.entry, presentation.cards);
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
-    assert!(dir.path.join("destdir").join("a.txt").exists(), "copy must land directly in the picked destdir");
     assert!(
-        !dir.path.join("destdir").join("nested").join("a.txt").exists(),
+        dir.path.join("destdir").join("a.txt").exists(),
+        "copy must land directly in the picked destdir"
+    );
+    assert!(
+        !dir.path
+            .join("destdir")
+            .join("nested")
+            .join("a.txt")
+            .exists(),
         "picking must not have drilled into nested first"
     );
     assert!(dir.path.join("a.txt").exists());
@@ -3327,7 +3734,8 @@ fn copying_successfully_returns_to_the_scope_layer_the_action_was_invoked_from()
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_none(),
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. })
+            && core.top_layer().container().is_none(),
         "a successful copy must unwind the action Layer and the destination Layer, landing on the root scope Layer it was invoked from"
     );
     let transcript = frontend.transcript();
@@ -3336,7 +3744,11 @@ fn copying_successfully_returns_to_the_scope_layer_the_action_was_invoked_from()
         cursor.spec.primary, "a.txt",
         "the Layer returned to must have the Cursor it had before the action was invoked, not one left over from the destination Layer"
     );
-    assert_eq!(core.entry().buffer(), tail_before, "the tail must be exactly what it was before the action was invoked");
+    assert_eq!(
+        core.entry().buffer(),
+        tail_before,
+        "the tail must be exactly what it was before the action was invoked"
+    );
     assert_eq!(core.entry().text_cursor(), text_cursor_before);
 }
 
@@ -3382,16 +3794,25 @@ fn drilling_two_levels_for_a_destination_still_returns_to_the_original_layer_on_
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
     assert!(
-        dir.path.join("destdir").join("nested").join("deeper").join("a.txt").exists(),
+        dir.path
+            .join("destdir")
+            .join("nested")
+            .join("deeper")
+            .join("a.txt")
+            .exists(),
         "the copy must land in the picked, two-levels-deep destination"
     );
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_none(),
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. })
+            && core.top_layer().container().is_none(),
         "browsing two directories deep for a destination must still unwind all of it, landing back on the root Layer copy was invoked from"
     );
     let transcript = frontend.transcript();
     let cursor = cursor_card(transcript.last().unwrap()).unwrap();
-    assert_eq!(cursor.spec.primary, "a.txt", "the original Layer's Cursor must be exactly where it was left");
+    assert_eq!(
+        cursor.spec.primary, "a.txt",
+        "the original Layer's Cursor must be exactly where it was left"
+    );
 }
 
 /// Success only: a failed copy pops nothing, so the destination Layer —
@@ -3436,7 +3857,10 @@ fn a_failed_copy_pops_nothing_and_the_destination_layer_stays_on_top() {
     );
     let transcript = frontend.transcript();
     let cursor = cursor_card(transcript.last().unwrap()).unwrap();
-    assert_eq!(cursor.spec.primary, "destdir", "the destination Layer, where the failure happened, must stay on top");
+    assert_eq!(
+        cursor.spec.primary, "destdir",
+        "the destination Layer, where the failure happened, must stay on top"
+    );
     assert!(!dir.path.join("destdir").join("a.txt").exists());
 }
 
@@ -3463,7 +3887,8 @@ fn deleting_successfully_still_leaves_the_stack_correct_with_both_mechanisms_app
 
     assert_eq!(core.last_outcome(), Some(&Ok(Outcome::SubjectGone)));
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Scope { .. }) && core.top_layer().container().is_some(),
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. })
+            && core.top_layer().container().is_some(),
         "the action Layer must be gone, landing back inside \"sub\" — whichever mechanism actually popped it"
     );
     assert!(!dir.path.join("sub").join("victim.txt").exists());
@@ -3510,7 +3935,9 @@ fn an_action_invoked_from_a_drilled_in_layer_returns_to_that_layer_not_the_root(
         panic!("expected a Scope layer");
     };
     assert_eq!(
-        container.as_ref().map(|item| item.presentation_hints.primary.as_str()),
+        container
+            .as_ref()
+            .map(|item| item.presentation_hints.primary.as_str()),
         Some("sub"),
         "the invocation was built from \"sub\", so unwind must land back inside \"sub\", not the root"
     );
@@ -3545,7 +3972,11 @@ fn a_uniquely_matching_tail_produces_a_pending_candidate_covering_the_unmatched_
         .expect("\"app\" matches only \"apple\", which starts with it");
     assert_eq!(pending.candidate, "apple");
     assert_eq!(pending.range, 0..3);
-    assert_eq!(pending.remainder(), "le", "only the unmatched remainder, not the whole candidate");
+    assert_eq!(
+        pending.remainder(),
+        "le",
+        "only the unmatched remainder, not the whole candidate"
+    );
 }
 
 #[test]
@@ -3558,7 +3989,10 @@ fn a_tail_matching_zero_items_produces_no_pending_candidate() {
         let _ = core.render();
     }
 
-    assert!(core.entry().pending_completion().is_none(), "nothing in the result set matches \"zzz\"");
+    assert!(
+        core.entry().pending_completion().is_none(),
+        "nothing in the result set matches \"zzz\""
+    );
 }
 
 /// §12.2: ghost text is a read of the real Cursor's own item, not a
@@ -3633,8 +4067,15 @@ fn tab_with_a_pending_candidate_commits_it_replacing_exactly_the_declared_range(
     let _ = core.render();
 
     assert_eq!(core.entry().buffer(), "apple");
-    assert_eq!(core.entry().text_cursor(), 5, "the text cursor lands just past the committed text");
-    assert!(core.entry().pending_completion().is_none(), "committing consumes the pending slot");
+    assert_eq!(
+        core.entry().text_cursor(),
+        5,
+        "the text cursor lands just past the committed text"
+    );
+    assert!(
+        core.entry().pending_completion().is_none(),
+        "committing consumes the pending slot"
+    );
 }
 
 #[test]
@@ -3647,7 +4088,11 @@ fn tab_with_no_pending_candidate_does_nothing() {
     core.handle_intent(Intent::Complete);
     let _ = core.render();
 
-    assert_eq!(core.entry().buffer(), "z", "Tab with nothing pending changes nothing");
+    assert_eq!(
+        core.entry().buffer(),
+        "z",
+        "Tab with nothing pending changes nothing"
+    );
     assert_eq!(core.entry().text_cursor(), 1);
 }
 
@@ -3659,7 +4104,10 @@ fn tab_with_no_pending_candidate_does_nothing() {
 #[test]
 fn committing_does_not_move_the_layer_stack_or_reflow_committed_tokens() {
     let mut containers = BTreeMap::new();
-    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("apple"), tree_file("banana")]);
+    containers.insert(
+        ItemId::from_str("dir-a"),
+        vec![tree_file("apple"), tree_file("banana")],
+    );
     let (mut core, _frontend, _search_calls, _children_calls) =
         core_with_tree(vec![tree_dir("dir-a")], containers);
     let _ = core.render();
@@ -3677,8 +4125,15 @@ fn committing_does_not_move_the_layer_stack_or_reflow_committed_tokens() {
     let _ = core.render();
 
     assert_eq!(core.entry().buffer(), "apple");
-    assert!(core.top_layer().container().is_some(), "still inside dir-a, not popped or pushed");
-    assert_eq!(core.committed_tokens(), tokens_before, "the dir-a token must be untouched");
+    assert!(
+        core.top_layer().container().is_some(),
+        "still inside dir-a, not popped or pushed"
+    );
+    assert_eq!(
+        core.committed_tokens(),
+        tokens_before,
+        "the dir-a token must be untouched"
+    );
 }
 
 /// Ghost text is an affordance, not a selectable thing (§12.2: "it does
@@ -3700,16 +4155,27 @@ fn the_pending_candidate_produces_no_card_and_cannot_be_activated_or_selected() 
 
     let transcript = frontend.transcript();
     let cards = transcript.last().unwrap();
-    let labels: Vec<&str> = cards.iter().map(|card| card.spec.primary.as_str()).collect();
-    assert_eq!(labels, ["apple"], "no phantom card for the ghost text — only the real search result");
-    assert_eq!(core.cursor().current(), Some(&CardKey::Item(ItemId::from_str("apple"))));
+    let labels: Vec<&str> = cards
+        .iter()
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        ["apple"],
+        "no phantom card for the ghost text — only the real search result"
+    );
+    assert_eq!(
+        core.cursor().current(),
+        Some(&CardKey::Item(ItemId::from_str("apple")))
+    );
     assert!(core.selection().is_empty());
 
     core.handle_intent(Intent::ToggleSelection);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
     assert!(
-        core.selection().contains(&CardKey::Item(ItemId::from_str("apple"))),
+        core.selection()
+            .contains(&CardKey::Item(ItemId::from_str("apple"))),
         "toggling selects the real item under the Cursor, never the ghost text"
     );
 }

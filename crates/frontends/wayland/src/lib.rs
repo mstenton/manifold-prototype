@@ -14,7 +14,10 @@ use std::{collections::VecDeque, error::Error, num::NonZeroU32, path::PathBuf};
 
 use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
-use cosmic_text::{Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, fontdb::Source};
+use cosmic_text::{
+    Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache,
+    fontdb::Source,
+};
 use manifold_core::{Core, IntentOutcome, Key, NamedKey};
 use manifold_frontend::{EntryView, Frontend, PresentedCard};
 use smithay_client_toolkit::{
@@ -29,7 +32,10 @@ use smithay_client_toolkit::{
     },
     shell::{
         WaylandSurface,
-        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
     },
     shm::{
         Shm, ShmHandler,
@@ -145,7 +151,8 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
     let layer_shell = LayerShell::bind(&globals, &qh)?;
     let shm = Shm::bind(&globals, &qh)?;
     let surface = compositor.create_surface(&qh);
-    let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("manifold"), None);
+    let layer =
+        layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("manifold"), None);
     layer.set_anchor(Anchor::TOP);
     layer.set_margin(SURFACE_MARGIN, 0, 0, 0);
     layer.set_exclusive_zone(-1);
@@ -165,7 +172,9 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
     frontend.present(presentation.entry, presentation.cards);
 
     let mut event_loop: EventLoop<WaylandFrontend> = EventLoop::try_new()?;
-    WaylandSource::new(conn, event_queue).insert(event_loop.handle()).map_err(|_| "insert Wayland source")?;
+    WaylandSource::new(conn, event_queue)
+        .insert(event_loop.handle())
+        .map_err(|_| "insert Wayland source")?;
 
     while !frontend.closed {
         event_loop.dispatch(None, &mut frontend)?;
@@ -219,7 +228,11 @@ impl WaylandFrontend {
     }
 
     fn request_layout(&mut self, layout: Layout) {
-        assert_eq!(layout.anchor(), ENTRY_SCREEN_Y, "Entry screen anchor must remain invariant");
+        assert_eq!(
+            layout.anchor(),
+            ENTRY_SCREEN_Y,
+            "Entry screen anchor must remain invariant"
+        );
         let geometry = layout.geometry;
         self.awaiting = Some(layout);
         self.layer.set_size(WIDTH, geometry.height);
@@ -228,7 +241,12 @@ impl WaylandFrontend {
 
     fn redraw(&mut self) {
         let heights = self.card_heights();
-        let cursor = self.frame.cards.iter().position(|card| card.cursor).unwrap_or(0);
+        let cursor = self
+            .frame
+            .cards
+            .iter()
+            .position(|card| card.cursor)
+            .unwrap_or(0);
         self.viewport_start = viewport_start(self.viewport_start, heights.len(), cursor);
         let layout = layout(&heights, self.viewport_start);
         let geometry = layout.geometry;
@@ -261,16 +279,32 @@ impl WaylandFrontend {
             return;
         }
         let slot = &self.slots[self.next_slot];
-        let Ok(buffer) = self.pool.create_buffer_in(slot, WIDTH as i32, geometry.height as i32, (WIDTH * 4) as i32, wl_shm::Format::Argb8888) else {
+        let Ok(buffer) = self.pool.create_buffer_in(
+            slot,
+            WIDTH as i32,
+            geometry.height as i32,
+            (WIDTH * 4) as i32,
+            wl_shm::Format::Argb8888,
+        ) else {
             return;
         };
         self.next_slot = (self.next_slot + 1) % self.slots.len();
         let Some(canvas) = buffer.canvas(&mut self.pool) else {
             return;
         };
-        paint_surface(canvas, layout, &self.frame, &mut self.font_system, &mut self.swash_cache);
-        self.layer.wl_surface().damage_buffer(0, 0, WIDTH as i32, geometry.height as i32);
-        self.layer.wl_surface().frame(&qh, FrameCallbackData(self.layer.wl_surface().clone()));
+        paint_surface(
+            canvas,
+            layout,
+            &self.frame,
+            &mut self.font_system,
+            &mut self.swash_cache,
+        );
+        self.layer
+            .wl_surface()
+            .damage_buffer(0, 0, WIDTH as i32, geometry.height as i32);
+        self.layer
+            .wl_surface()
+            .frame(&qh, FrameCallbackData(self.layer.wl_surface().clone()));
         if buffer.attach_to(self.layer.wl_surface()).is_ok() {
             self.layer.commit();
         }
@@ -285,7 +319,11 @@ impl WaylandFrontend {
 
 impl Frontend for WaylandFrontend {
     fn present(&mut self, entry: EntryView<'_>, cards: &[PresentedCard]) {
-        self.frame.tokens = entry.tokens.iter().map(|token| (token.glyph.clone(), token.label.clone())).collect();
+        self.frame.tokens = entry
+            .tokens
+            .iter()
+            .map(|token| (token.glyph.clone(), token.label.clone()))
+            .collect();
         self.frame.tail = entry.tail.to_string();
         self.frame.text_cursor = entry.text_cursor;
         self.frame.ghost = entry.ghost.map(str::to_string);
@@ -295,8 +333,14 @@ impl Frontend for WaylandFrontend {
 }
 
 fn explicit_font_system() -> Result<FontSystem, Box<dyn Error>> {
-    let cjk = std::env::var("HOME").map(PathBuf::from).map(|home| home.join("scratch/resize-spike/NotoSansCJKsc-Regular.otf"))?;
-    let paths = [PathBuf::from("/usr/share/fonts/noto/NotoSans-Regular.ttf"), PathBuf::from("/usr/share/fonts/noto/NotoColorEmoji.ttf"), cjk];
+    let cjk = std::env::var("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join("scratch/resize-spike/NotoSansCJKsc-Regular.otf"))?;
+    let paths = [
+        PathBuf::from("/usr/share/fonts/noto/NotoSans-Regular.ttf"),
+        PathBuf::from("/usr/share/fonts/noto/NotoColorEmoji.ttf"),
+        cjk,
+    ];
     if let Some(absent) = paths.iter().find(|path| !path.is_file()) {
         return Err(format!("required explicit font is absent: {}", absent.display()).into());
     }
@@ -305,18 +349,44 @@ fn explicit_font_system() -> Result<FontSystem, Box<dyn Error>> {
 
 fn layout(card_heights: &[u32], first_card: usize) -> Layout {
     let first_card = first_card.min(card_heights.len());
-    let card_heights = &card_heights[first_card..card_heights.len().min(first_card + MAX_VISIBLE_CARDS)];
+    let card_heights =
+        &card_heights[first_card..card_heights.len().min(first_card + MAX_VISIBLE_CARDS)];
     let entry_y = TOP_CHROME as i32;
-    let entry =
-        EntryLayout { rect: Rect { x: 0, y: entry_y, width: WIDTH, height: ENTRY_HEIGHT }, text_x: CARD_PADDING_X, text_y: entry_y + 8, cursor_y: entry_y + 5 };
-    let geometry = Geometry { height: layout_height(card_heights) };
+    let entry = EntryLayout {
+        rect: Rect {
+            x: 0,
+            y: entry_y,
+            width: WIDTH,
+            height: ENTRY_HEIGHT,
+        },
+        text_x: CARD_PADDING_X,
+        text_y: entry_y + 8,
+        cursor_y: entry_y + 5,
+    };
+    let geometry = Geometry {
+        height: layout_height(card_heights),
+    };
     let mut cards = Vec::with_capacity(card_heights.len());
     let mut y = entry.rect.y + entry.rect.height as i32 + BOTTOM_CHROME as i32;
     for height in card_heights {
-        cards.push(CardLayout { rect: Rect { x: 0, y, width: WIDTH, height: *height }, text_x: CARD_PADDING_X, text_y: y + CARD_PADDING_Y as i32 });
+        cards.push(CardLayout {
+            rect: Rect {
+                x: 0,
+                y,
+                width: WIDTH,
+                height: *height,
+            },
+            text_x: CARD_PADDING_X,
+            text_y: y + CARD_PADDING_Y as i32,
+        });
         y += *height as i32 + CARD_GAP as i32;
     }
-    Layout { geometry, entry, first_card, cards }
+    Layout {
+        geometry,
+        entry,
+        first_card,
+        cards,
+    }
 }
 
 fn viewport_start(current: usize, card_count: usize, cursor: usize) -> usize {
@@ -341,22 +411,43 @@ fn layout_height(card_heights: &[u32]) -> u32 {
 fn measured_height(font_system: &mut FontSystem, text: &str) -> u32 {
     let mut buffer = text_buffer(font_system, text);
     buffer.shape_until_scroll(font_system, false);
-    let content = buffer.layout_runs().map(|run| run.line_height.ceil() as u32).sum::<u32>().max(LINE_HEIGHT.ceil() as u32);
+    let content = buffer
+        .layout_runs()
+        .map(|run| run.line_height.ceil() as u32)
+        .sum::<u32>()
+        .max(LINE_HEIGHT.ceil() as u32);
     content + CARD_PADDING_Y * 2
 }
 
 fn text_buffer(font_system: &mut FontSystem, text: &str) -> Buffer {
     let mut buffer = Buffer::new(font_system, Metrics::new(TEXT_SIZE, LINE_HEIGHT));
     buffer.set_size(Some((WIDTH - 2 * CARD_PADDING_X as u32) as f32), None);
-    buffer.set_text(text, &Attrs::new().family(Family::Name("Noto Sans")), Shaping::Advanced, None);
+    buffer.set_text(
+        text,
+        &Attrs::new().family(Family::Name("Noto Sans")),
+        Shaping::Advanced,
+        None,
+    );
     buffer
 }
 
-fn paint_surface(canvas: &mut [u8], layout: &Layout, frame: &Frame, font_system: &mut FontSystem, swash_cache: &mut SwashCache) {
+fn paint_surface(
+    canvas: &mut [u8],
+    layout: &Layout,
+    frame: &Frame,
+    font_system: &mut FontSystem,
+    swash_cache: &mut SwashCache,
+) {
     {
-        let mut pixmap = PixmapMut::from_bytes(canvas, WIDTH, layout.geometry.height).expect("surface dimensions fit canvas");
+        let mut pixmap = PixmapMut::from_bytes(canvas, WIDTH, layout.geometry.height)
+            .expect("surface dimensions fit canvas");
         pixmap.fill(Color::from_rgba8(0, 0, 0, 0));
-        for (card, card_layout) in frame.cards.iter().skip(layout.first_card).zip(&layout.cards) {
+        for (card, card_layout) in frame
+            .cards
+            .iter()
+            .skip(layout.first_card)
+            .zip(&layout.cards)
+        {
             card_background(&mut pixmap, card_layout.rect, card);
         }
         let mut paint = Paint::default();
@@ -364,7 +455,12 @@ fn paint_surface(canvas: &mut [u8], layout: &Layout, frame: &Frame, font_system:
         fill_rect(&mut pixmap, layout.entry.rect, &paint);
     }
 
-    for (card, card_layout) in frame.cards.iter().skip(layout.first_card).zip(&layout.cards) {
+    for (card, card_layout) in frame
+        .cards
+        .iter()
+        .skip(layout.first_card)
+        .zip(&layout.cards)
+    {
         draw_text(
             canvas,
             card_layout.text_x,
@@ -391,62 +487,131 @@ fn card_background(pixmap: &mut PixmapMut<'_>, rect: Rect, card: &PresentedCard)
     fill_rect(pixmap, rect, &paint);
 }
 
-fn draw_entry(canvas: &mut [u8], layout: EntryLayout, frame: &Frame, font_system: &mut FontSystem, swash_cache: &mut SwashCache) {
+fn draw_entry(
+    canvas: &mut [u8],
+    layout: EntryLayout,
+    frame: &Frame,
+    font_system: &mut FontSystem,
+    swash_cache: &mut SwashCache,
+) {
     let mut x = layout.text_x;
     for (glyph, label) in &frame.tokens {
         let token = format!("[{glyph} {label}] ");
-        x += draw_text(canvas, x, layout.text_y, &token, TextColor::rgb(203, 214, 230), font_system, swash_cache);
+        x += draw_text(
+            canvas,
+            x,
+            layout.text_y,
+            &token,
+            TextColor::rgb(203, 214, 230),
+            font_system,
+            swash_cache,
+        );
     }
     let cursor_bytes = frame.text_cursor.min(frame.tail.len());
     let prefix = &frame.tail[..cursor_bytes];
     let cursor_x = x + text_width(font_system, prefix);
-    x += draw_text(canvas, x, layout.text_y, &frame.tail, TextColor::rgb(248, 248, 248), font_system, swash_cache);
+    x += draw_text(
+        canvas,
+        x,
+        layout.text_y,
+        &frame.tail,
+        TextColor::rgb(248, 248, 248),
+        font_system,
+        swash_cache,
+    );
     if let Some(ghost) = &frame.ghost {
-        draw_text(canvas, x, layout.text_y, ghost, TextColor::rgba(150, 150, 150, 150), font_system, swash_cache);
+        draw_text(
+            canvas,
+            x,
+            layout.text_y,
+            ghost,
+            TextColor::rgba(150, 150, 150, 150),
+            font_system,
+            swash_cache,
+        );
     }
-    let mut pixmap = PixmapMut::from_bytes(canvas, WIDTH, (canvas.len() / 4 / WIDTH as usize) as u32).expect("surface dimensions fit canvas");
+    let mut pixmap =
+        PixmapMut::from_bytes(canvas, WIDTH, (canvas.len() / 4 / WIDTH as usize) as u32)
+            .expect("surface dimensions fit canvas");
     let mut paint = Paint::default();
     paint.set_color(Color::from_rgba8(248, 248, 248, 255));
-    fill_rect(&mut pixmap, Rect { x: cursor_x, y: layout.cursor_y, width: 1, height: LINE_HEIGHT as u32 }, &paint);
+    fill_rect(
+        &mut pixmap,
+        Rect {
+            x: cursor_x,
+            y: layout.cursor_y,
+            width: 1,
+            height: LINE_HEIGHT as u32,
+        },
+        &paint,
+    );
     let _ = x;
 }
 
 fn text_width(font_system: &mut FontSystem, text: &str) -> i32 {
     let mut buffer = text_buffer(font_system, text);
     buffer.shape_until_scroll(font_system, false);
-    buffer.layout_runs().flat_map(|run| run.glyphs.iter()).map(|glyph| glyph.x + glyph.w).fold(0.0, f32::max).round() as i32
+    buffer
+        .layout_runs()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| glyph.x + glyph.w)
+        .fold(0.0, f32::max)
+        .round() as i32
 }
 
-fn draw_text(canvas: &mut [u8], x: i32, y: i32, text: &str, color: TextColor, font_system: &mut FontSystem, swash_cache: &mut SwashCache) -> i32 {
+fn draw_text(
+    canvas: &mut [u8],
+    x: i32,
+    y: i32,
+    text: &str,
+    color: TextColor,
+    font_system: &mut FontSystem,
+    swash_cache: &mut SwashCache,
+) -> i32 {
     let width = text_width(font_system, text);
     let mut buffer = text_buffer(font_system, text);
     buffer.shape_until_scroll(font_system, false);
-    buffer.draw(font_system, swash_cache, color, |glyph_x, glyph_y, _, _, glyph_color| {
-        let pixel_x = x + glyph_x;
-        let pixel_y = y + glyph_y;
-        if pixel_x < 0 || pixel_y < 0 || pixel_x >= WIDTH as i32 {
-            return;
-        }
-        let offset = (pixel_y as usize * WIDTH as usize + pixel_x as usize) * 4;
-        if offset + 3 < canvas.len() {
-            let pixels = premultiplied_bgra(glyph_color.as_rgba());
-            // wl_shm's ARGB8888 bytes are premultiplied. cosmic-text gives
-            // mask coverage as alpha with the requested foreground colour;
-            // copying unmultiplied white into transparent pixels turns every
-            // glyph's bounding box white in the compositor.
-            canvas[offset..offset + 4].copy_from_slice(&pixels);
-        }
-    });
+    buffer.draw(
+        font_system,
+        swash_cache,
+        color,
+        |glyph_x, glyph_y, _, _, glyph_color| {
+            let pixel_x = x + glyph_x;
+            let pixel_y = y + glyph_y;
+            if pixel_x < 0 || pixel_y < 0 || pixel_x >= WIDTH as i32 {
+                return;
+            }
+            let offset = (pixel_y as usize * WIDTH as usize + pixel_x as usize) * 4;
+            if offset + 3 < canvas.len() {
+                let pixels = premultiplied_bgra(glyph_color.as_rgba());
+                // wl_shm's ARGB8888 bytes are premultiplied. cosmic-text gives
+                // mask coverage as alpha with the requested foreground colour;
+                // copying unmultiplied white into transparent pixels turns every
+                // glyph's bounding box white in the compositor.
+                canvas[offset..offset + 4].copy_from_slice(&pixels);
+            }
+        },
+    );
     width
 }
 
 fn premultiplied_bgra([red, green, blue, alpha]: [u8; 4]) -> [u8; 4] {
     let premultiply = |component| component as u16 * alpha as u16 / 255;
-    [premultiply(blue) as u8, premultiply(green) as u8, premultiply(red) as u8, alpha]
+    [
+        premultiply(blue) as u8,
+        premultiply(green) as u8,
+        premultiply(red) as u8,
+        alpha,
+    ]
 }
 
 fn fill_rect(pixmap: &mut PixmapMut<'_>, rect: Rect, paint: &Paint) {
-    if let Some(rect) = SkiaRect::from_xywh(rect.x as f32, rect.y as f32, rect.width as f32, rect.height as f32) {
+    if let Some(rect) = SkiaRect::from_xywh(
+        rect.x as f32,
+        rect.y as f32,
+        rect.width as f32,
+        rect.height as f32,
+    ) {
         pixmap.fill_rect(rect, paint, Transform::identity(), None);
     }
 }
@@ -463,12 +628,30 @@ fn neutral_key(event: KeyEvent, modifiers: SeatModifiers) -> Option<Key> {
         Keysym::BackSpace => Key::named(NamedKey::Backspace),
         _ => Key::char(event.utf8?.chars().next()?),
     };
-    Some(if modifiers.ctrl { key.with_control() } else { key })
+    Some(if modifiers.ctrl {
+        key.with_control()
+    } else {
+        key
+    })
 }
 
 impl CompositorHandler for WaylandFrontend {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
-    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: i32,
+    ) {
+    }
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
         // The measurement harness exits only after the compositor has
         // acknowledged a presented frame, not merely after an attach.
@@ -476,8 +659,22 @@ impl CompositorHandler for WaylandFrontend {
             self.closed = true;
         }
     }
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
 }
 
 impl LayerShellHandler for WaylandFrontend {
@@ -485,7 +682,14 @@ impl LayerShellHandler for WaylandFrontend {
         self.closed = true;
     }
 
-    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
         let Some(layout) = self.awaiting.take() else {
             return;
         };
@@ -516,12 +720,24 @@ impl SeatHandler for WaylandFrontend {
         &mut self.seat_state
     }
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
         }
     }
-    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
         if capability == Capability::Keyboard
             && let Some(keyboard) = self.keyboard.take()
         {
@@ -532,15 +748,55 @@ impl SeatHandler for WaylandFrontend {
 }
 
 impl KeyboardHandler for WaylandFrontend {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
-    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+    }
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+    }
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
         self.queue_key(event);
     }
-    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
         self.queue_key(event);
     }
-    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
     fn update_modifiers(
         &mut self,
         _: &Connection,
@@ -577,15 +833,28 @@ mod tests {
 
     #[test]
     fn entry_anchor_is_invariant_as_variable_card_heights_change() {
-        let frames = [layout(&[38], 0), layout(&[38, 52, 41], 0), layout(&[38, 52, 41, 67, 44], 0), layout(&[38; 20], 10), layout(&[38, 52], 0)];
+        let frames = [
+            layout(&[38], 0),
+            layout(&[38, 52, 41], 0),
+            layout(&[38, 52, 41, 67, 44], 0),
+            layout(&[38; 20], 10),
+            layout(&[38, 52], 0),
+        ];
         let frame = Frame::default();
         let mut font_system = FontSystem::new();
         let mut swash_cache = SwashCache::new();
 
         for layout in &frames {
             let mut canvas = vec![0; (WIDTH * layout.geometry.height * 4) as usize];
-            paint_surface(&mut canvas, layout, &frame, &mut font_system, &mut swash_cache);
-            let painted_y = entry_painted_y(&canvas, layout.geometry.height).expect("Entry background must be painted into the surface");
+            paint_surface(
+                &mut canvas,
+                layout,
+                &frame,
+                &mut font_system,
+                &mut swash_cache,
+            );
+            let painted_y = entry_painted_y(&canvas, layout.geometry.height)
+                .expect("Entry background must be painted into the surface");
             assert_eq!(painted_y, TOP_CHROME as i32);
             assert_eq!(SURFACE_MARGIN + painted_y, ENTRY_SCREEN_Y);
         }

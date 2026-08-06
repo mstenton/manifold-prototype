@@ -231,7 +231,10 @@ mod tests {
                 shape: AttributeShape::Text,
             },
         );
-        assert!(matches!(result, Err(RegistryError::ConflictingFacet { .. })));
+        assert!(matches!(
+            result,
+            Err(RegistryError::ConflictingFacet { .. })
+        ));
     }
 
     #[test]

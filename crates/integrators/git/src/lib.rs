@@ -30,7 +30,8 @@ use std::time::Duration;
 
 use manifold_integrator::Integrator;
 use manifold_vocab::{
-    InvocationRequest, InvocationRequestKind, Outcome, PremiseRequest, PremiseRequestKind, Unavailable,
+    InvocationRequest, InvocationRequestKind, Outcome, PremiseRequest, PremiseRequestKind,
+    Unavailable,
 };
 
 pub struct GitIntegrator;
@@ -71,7 +72,9 @@ impl Integrator for GitIntegrator {
 
     fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
         match request {
-            PremiseRequest::Worktree { path } => repository_state(path).map(|state| state.is_some()),
+            PremiseRequest::Worktree { path } => {
+                repository_state(path).map(|state| state.is_some())
+            }
             PremiseRequest::PathsExist { .. } => Err(Unavailable::NotApplicable),
         }
     }
@@ -166,9 +169,13 @@ mod tests {
         let dir = temp_dir("real-repo");
         gix::init(&dir).expect("gix::init must succeed in a fresh directory");
 
-        let state = repository_state(&dir).expect("a freshly initialised repository must not error");
+        let state =
+            repository_state(&dir).expect("a freshly initialised repository must not error");
 
-        assert!(state.is_some(), "a real repository must report Some state, not empty");
+        assert!(
+            state.is_some(),
+            "a real repository must report Some state, not empty"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -181,7 +188,11 @@ mod tests {
 
         let state = repository_state(&dir);
 
-        assert_eq!(state, Ok(None), "a path outside a repository must report Ok(None), not Err");
+        assert_eq!(
+            state,
+            Ok(None),
+            "a path outside a repository must report Ok(None), not Err"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -197,7 +208,8 @@ mod tests {
         let dir = temp_dir("via-trait");
         gix::init(&dir).expect("gix::init must succeed in a fresh directory");
 
-        let result = GitIntegrator.invoke(&InvocationRequest::RepositoryState { path: dir.clone() });
+        let result =
+            GitIntegrator.invoke(&InvocationRequest::RepositoryState { path: dir.clone() });
 
         assert_eq!(result, Ok(Outcome::Succeeded));
 

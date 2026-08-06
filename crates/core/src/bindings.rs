@@ -198,7 +198,10 @@ mod tests {
             bindings.resolve(Key::char(' ').with_control()),
             Some(Intent::ToggleSelection)
         );
-        assert_eq!(bindings.resolve(Key::char('a').with_control()), Some(Intent::ShowActions));
+        assert_eq!(
+            bindings.resolve(Key::char('a').with_control()),
+            Some(Intent::ShowActions)
+        );
     }
 
     #[test]

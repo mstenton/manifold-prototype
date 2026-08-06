@@ -7,7 +7,8 @@
 use std::time::Duration;
 
 use manifold_vocab::{
-    InvocationRequest, InvocationRequestKind, Outcome, PremiseRequest, PremiseRequestKind, Unavailable,
+    InvocationRequest, InvocationRequestKind, Outcome, PremiseRequest, PremiseRequestKind,
+    Unavailable,
 };
 
 /// Carries out an invocation request Core has already resolved to this

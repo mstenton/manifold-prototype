@@ -37,7 +37,11 @@ impl Frontend for RawFrontend {
         let mut stdout = io::stdout();
         // Redraw the whole view on every intent (task instructions) rather
         // than tracking a diff — correct and cheap at this size.
-        let _ = execute!(stdout, terminal::Clear(terminal::ClearType::All), cursor::MoveTo(0, 0));
+        let _ = execute!(
+            stdout,
+            terminal::Clear(terminal::ClearType::All),
+            cursor::MoveTo(0, 0)
+        );
 
         // Each committed token renders as a bracketed `[glyph label]`
         // segment, ahead of the editable tail (§12.3, §12.4) — plain

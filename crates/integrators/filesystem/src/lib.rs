@@ -19,14 +19,18 @@ use std::time::Duration;
 
 use manifold_integrator::Integrator;
 use manifold_vocab::{
-    InvocationRequest, InvocationRequestKind, Outcome, PremiseRequest, PremiseRequestKind, Unavailable,
+    InvocationRequest, InvocationRequestKind, Outcome, PremiseRequest, PremiseRequestKind,
+    Unavailable,
 };
 
 pub struct FilesystemIntegrator;
 
 impl Integrator for FilesystemIntegrator {
     fn serves(&self) -> Vec<InvocationRequestKind> {
-        vec![InvocationRequestKind::DeleteFile, InvocationRequestKind::CopyFile]
+        vec![
+            InvocationRequestKind::DeleteFile,
+            InvocationRequestKind::CopyFile,
+        ]
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
@@ -47,7 +51,9 @@ impl Integrator for FilesystemIntegrator {
 
     fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
         match request {
-            PremiseRequest::PathsExist { paths } => Ok(paths.iter().all(|path| std::fs::symlink_metadata(path).is_ok())),
+            PremiseRequest::PathsExist { paths } => Ok(paths
+                .iter()
+                .all(|path| std::fs::symlink_metadata(path).is_ok())),
             _ => Err(Unavailable::NotApplicable),
         }
     }
@@ -206,15 +212,20 @@ mod tests {
         let dir = temp_dir("delete-no-permission");
         let file = dir.join("unreachable.txt");
         fs::write(&file, b"protected").unwrap();
-        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o555))
+            .unwrap();
 
         let result = delete_file(&file);
 
         assert_eq!(result, Err(Unavailable::Failed));
-        assert!(file.exists(), "a permission failure must leave the file in place");
+        assert!(
+            file.exists(),
+            "a permission failure must leave the file in place"
+        );
 
         // Restore permissions so the temp directory can be cleaned up.
-        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -235,7 +246,13 @@ mod tests {
     #[test]
     fn the_integrator_declares_it_serves_delete_file_and_copy_file() {
         let served = FilesystemIntegrator.serves();
-        assert_eq!(served, vec![InvocationRequestKind::DeleteFile, InvocationRequestKind::CopyFile]);
+        assert_eq!(
+            served,
+            vec![
+                InvocationRequestKind::DeleteFile,
+                InvocationRequestKind::CopyFile
+            ]
+        );
     }
 
     #[test]
@@ -254,7 +271,10 @@ mod tests {
 
         assert_eq!(present_answer, Ok(true));
         assert_eq!(missing_answer, Ok(false));
-        assert!(present.exists(), "a premise probe only observes the filesystem");
+        assert!(
+            present.exists(),
+            "a premise probe only observes the filesystem"
+        );
         assert_eq!(
             FilesystemIntegrator.probe_freshness(PremiseRequestKind::PathsExist),
             Duration::ZERO,
@@ -317,8 +337,10 @@ mod tests {
         let to = dir.join("destination.txt");
         fs::write(&from, b"payload").unwrap();
 
-        let result =
-            FilesystemIntegrator.invoke(&InvocationRequest::CopyFile { from: from.clone(), to: to.clone() });
+        let result = FilesystemIntegrator.invoke(&InvocationRequest::CopyFile {
+            from: from.clone(),
+            to: to.clone(),
+        });
 
         assert_eq!(result, Ok(Outcome::Succeeded));
         assert!(from.exists());
@@ -333,7 +355,8 @@ mod tests {
         let file = dir.join("victim.txt");
         fs::write(&file, b"gone soon").unwrap();
 
-        let result = FilesystemIntegrator.invoke(&InvocationRequest::DeleteFile { path: file.clone() });
+        let result =
+            FilesystemIntegrator.invoke(&InvocationRequest::DeleteFile { path: file.clone() });
 
         assert_eq!(result, Ok(Outcome::SubjectGone));
         assert!(!file.exists());

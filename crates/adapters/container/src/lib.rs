@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 
 use manifold_adapter::Adapter;
 use manifold_vocab::{
-    Action, ActionId, ArgumentRequirement, CoreEffect, Facet, FacetContract, Item, Performer, Registrations,
+    Action, ActionId, ArgumentRequirement, CoreEffect, Facet, FacetContract, Item, Performer,
+    Registrations,
 };
 
 const PATH_FACET: &str = "path";
@@ -25,9 +26,12 @@ const DIRECTORY_KIND: &str = "Directory";
 /// registration order.
 fn copy_destination_requirement() -> ArgumentRequirement {
     ArgumentRequirement::Selection {
-        facets: [Facet(PATH_FACET.to_string()), Facet(CONTAINER_FACET.to_string())]
-            .into_iter()
-            .collect::<BTreeSet<_>>(),
+        facets: [
+            Facet(PATH_FACET.to_string()),
+            Facet(CONTAINER_FACET.to_string()),
+        ]
+        .into_iter()
+        .collect::<BTreeSet<_>>(),
     }
 }
 
@@ -44,8 +48,10 @@ impl Adapter for ContainerAdapter {
     /// subject Core actually passes).
     fn actions(&self, subject: &[Item]) -> Vec<Action> {
         let container_facet = Facet(CONTAINER_FACET.to_string());
-        let matches =
-            !subject.is_empty() && subject.iter().all(|item| item.facets.contains(&container_facet));
+        let matches = !subject.is_empty()
+            && subject
+                .iter()
+                .all(|item| item.facets.contains(&container_facet));
 
         if matches {
             vec![
@@ -114,7 +120,10 @@ mod tests {
         Item {
             identity: manifold_vocab::ItemId::from_str("test"),
             kind: "Directory".to_string(),
-            facets: facets.iter().map(|f| Facet(f.to_string())).collect::<BTreeSet<_>>(),
+            facets: facets
+                .iter()
+                .map(|f| Facet(f.to_string()))
+                .collect::<BTreeSet<_>>(),
             attributes: Default::default(),
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints::default(),

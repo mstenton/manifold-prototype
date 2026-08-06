@@ -55,7 +55,12 @@ mod tests {
             selected: false,
         };
 
-        let entry = || EntryView { tokens: &[], tail: "", text_cursor: 0, ghost: None };
+        let entry = || EntryView {
+            tokens: &[],
+            tail: "",
+            text_cursor: 0,
+            ghost: None,
+        };
         frontend.present(entry(), &[card("a", true)]);
         frontend.present(entry(), &[card("a", false), card("b", true)]);
 

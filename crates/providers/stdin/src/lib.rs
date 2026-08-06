@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read};
 
 use manifold_provider::{Provider, SearchResult};
-use manifold_vocab::{ItemId, Item, PresentationHints};
+use manifold_vocab::{Item, ItemId, PresentationHints};
 
 const PROVENANCE: &str = "stdin";
 const GLYPH: &str = ">";
@@ -63,7 +63,12 @@ impl Provider for StdinProvider {
             .items
             .iter()
             .filter(|item| {
-                query.is_empty() || item.presentation_hints.primary.to_lowercase().contains(&query)
+                query.is_empty()
+                    || item
+                        .presentation_hints
+                        .primary
+                        .to_lowercase()
+                        .contains(&query)
             })
             .cloned()
             .collect();

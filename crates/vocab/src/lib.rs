@@ -197,7 +197,6 @@ pub struct Item {
     pub presentation_hints: PresentationHints,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AttributeName(String);
 
@@ -229,7 +228,6 @@ pub enum Attribute {
     Integer { value: i64, unit: Unit },
     Path(PathBuf),
 }
-
 
 /// The closed reason set for a thing that failed to be there (§11.5).
 /// Genuinely closed — an action's premise not holding, a preview that
@@ -654,10 +652,7 @@ mod tests {
     #[test]
     fn debug_output_is_readable_for_an_ordinary_path() {
         let identity = ItemId::from_str("/home/marcus/notes.md");
-        assert_eq!(
-            format!("{identity:?}"),
-            "ItemId(\"/home/marcus/notes.md\")"
-        );
+        assert_eq!(format!("{identity:?}"), "ItemId(\"/home/marcus/notes.md\")");
     }
 
     #[test]

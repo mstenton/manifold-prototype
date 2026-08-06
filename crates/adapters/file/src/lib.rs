@@ -30,9 +30,12 @@ const DELETE_ACTION: &str = "delete";
 /// invisible as a destination despite being a valid one.
 fn copy_destination_requirement() -> ArgumentRequirement {
     ArgumentRequirement::Selection {
-        facets: [Facet(PATH_FACET.to_string()), Facet(CONTAINER_FACET.to_string())]
-            .into_iter()
-            .collect::<BTreeSet<_>>(),
+        facets: [
+            Facet(PATH_FACET.to_string()),
+            Facet(CONTAINER_FACET.to_string()),
+        ]
+        .into_iter()
+        .collect::<BTreeSet<_>>(),
     }
 }
 
@@ -63,7 +66,8 @@ impl Adapter for FileAdapter {
     /// correct for the one-item subject Core actually passes).
     fn actions(&self, subject: &[Item]) -> Vec<Action> {
         let path_facet = Facet(PATH_FACET.to_string());
-        let matches = !subject.is_empty() && subject.iter().all(|item| item.facets.contains(&path_facet));
+        let matches =
+            !subject.is_empty() && subject.iter().all(|item| item.facets.contains(&path_facet));
 
         if matches {
             let mut actions = vec![
@@ -139,14 +143,21 @@ impl Adapter for FileAdapter {
     /// (see `Core::invoke_action`'s own doc comment on why a batch's
     /// outcome is folded to one report rather than kept per member for
     /// now).
-    fn invoke(&self, action_id: &ActionId, subject: &[Item], argument: Option<&Item>) -> Vec<InvocationRequest> {
+    fn invoke(
+        &self,
+        action_id: &ActionId,
+        subject: &[Item],
+        argument: Option<&Item>,
+    ) -> Vec<InvocationRequest> {
         let path_attribute = AttributeName::new(PATH_ATTRIBUTE);
 
         if action_id == &ActionId::from_str(DELETE_ACTION) {
             return subject
                 .iter()
                 .filter_map(|item| match item.attributes.get(&path_attribute) {
-                    Some(Attribute::Path(path)) => Some(InvocationRequest::DeleteFile { path: path.clone() }),
+                    Some(Attribute::Path(path)) => {
+                        Some(InvocationRequest::DeleteFile { path: path.clone() })
+                    }
                     _ => None,
                 })
                 .collect();
@@ -164,7 +175,10 @@ impl Adapter for FileAdapter {
                 .filter_map(|item| match item.attributes.get(&path_attribute) {
                     Some(Attribute::Path(from)) => {
                         let to = destination.join(from.file_name()?);
-                        Some(InvocationRequest::CopyFile { from: from.clone(), to })
+                        Some(InvocationRequest::CopyFile {
+                            from: from.clone(),
+                            to,
+                        })
                     }
                     _ => None,
                 })
@@ -203,7 +217,10 @@ mod tests {
         Item {
             identity: manifold_vocab::ItemId::from_str("test"),
             kind: "File".to_string(),
-            facets: facets.iter().map(|f| Facet(f.to_string())).collect::<BTreeSet<_>>(),
+            facets: facets
+                .iter()
+                .map(|f| Facet(f.to_string()))
+                .collect::<BTreeSet<_>>(),
             attributes: Default::default(),
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints::default(),
@@ -213,7 +230,10 @@ mod tests {
     fn item_with_path(path: &str) -> Item {
         let mut item = item_with_facets(&["path"]);
         let mut attributes = BTreeMap::new();
-        attributes.insert(AttributeName::new(PATH_ATTRIBUTE), Attribute::Path(PathBuf::from(path)));
+        attributes.insert(
+            AttributeName::new(PATH_ATTRIBUTE),
+            Attribute::Path(PathBuf::from(path)),
+        );
         item.attributes = attributes;
         item
     }
@@ -238,7 +258,9 @@ mod tests {
         let requests = FileAdapter.invoke(&ActionId::from_str(DELETE_ACTION), &[item], None);
         assert_eq!(
             requests,
-            vec![InvocationRequest::DeleteFile { path: PathBuf::from("/tmp/example.txt") }]
+            vec![InvocationRequest::DeleteFile {
+                path: PathBuf::from("/tmp/example.txt")
+            }]
         );
     }
 
@@ -261,7 +283,11 @@ mod tests {
     fn invoking_copy_with_a_resolved_argument_produces_a_request_naming_both_paths() {
         let item = item_with_path("/tmp/example.txt");
         let destination = item_with_path("/tmp/dest");
-        let requests = FileAdapter.invoke(&ActionId::from_str(COPY_ACTION), &[item], Some(&destination));
+        let requests = FileAdapter.invoke(
+            &ActionId::from_str(COPY_ACTION),
+            &[item],
+            Some(&destination),
+        );
         assert_eq!(
             requests,
             vec![InvocationRequest::CopyFile {
@@ -283,8 +309,12 @@ mod tests {
         assert_eq!(
             requests,
             vec![
-                InvocationRequest::DeleteFile { path: PathBuf::from("/tmp/a.txt") },
-                InvocationRequest::DeleteFile { path: PathBuf::from("/tmp/b.txt") },
+                InvocationRequest::DeleteFile {
+                    path: PathBuf::from("/tmp/a.txt")
+                },
+                InvocationRequest::DeleteFile {
+                    path: PathBuf::from("/tmp/b.txt")
+                },
             ]
         );
     }
@@ -298,7 +328,11 @@ mod tests {
         let a = item_with_path("/tmp/a.txt");
         let b = item_with_path("/tmp/b.txt");
         let destination = item_with_path("/tmp/dest");
-        let requests = FileAdapter.invoke(&ActionId::from_str(COPY_ACTION), &[a, b], Some(&destination));
+        let requests = FileAdapter.invoke(
+            &ActionId::from_str(COPY_ACTION),
+            &[a, b],
+            Some(&destination),
+        );
         assert_eq!(
             requests,
             vec![
@@ -324,7 +358,10 @@ mod tests {
         for action in &actions {
             let text = format!("{:?} {} {}", action.id, action.label, action.glyph).to_lowercase();
             for forbidden in ["rm", "cp", "bash", "sh", "git", "integrator"] {
-                assert!(!text.contains(forbidden), "an offered action must not name {forbidden}: {text}");
+                assert!(
+                    !text.contains(forbidden),
+                    "an offered action must not name {forbidden}: {text}"
+                );
             }
         }
     }

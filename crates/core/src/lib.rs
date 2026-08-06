@@ -8,9 +8,9 @@ use manifold_adapter::Adapter;
 use manifold_integrator::Integrator;
 use manifold_provider::Provider;
 use manifold_vocab::{
-    Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, Control, ControlEmphasis,
-    ControlId, CoreEffect, ItemId, Item, Outcome, Performer, PremiseRequest, PresentationHints, Registry,
-    RegistryError, Unavailable, EntryView, PresentedCard,
+    Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, Control,
+    ControlEmphasis, ControlId, CoreEffect, EntryView, Item, ItemId, Outcome, Performer,
+    PremiseRequest, PresentationHints, PresentedCard, Registry, RegistryError, Unavailable,
 };
 
 mod bindings;
@@ -193,9 +193,11 @@ impl Core {
     /// Every other `Intent` is unaffected by any of this, so it still
     /// goes straight through to `Interaction::handle`.
     pub fn handle_intent(&mut self, intent: Intent) -> IntentOutcome {
-        let query_before =
-            matches!(intent, Intent::Insert(_) | Intent::DeleteBackward | Intent::Complete)
-                .then(|| self.interaction.layers.top().tail().buffer().to_string());
+        let query_before = matches!(
+            intent,
+            Intent::Insert(_) | Intent::DeleteBackward | Intent::Complete
+        )
+        .then(|| self.interaction.layers.top().tail().buffer().to_string());
         let outcome = match intent {
             Intent::Activate => self.activate(),
             Intent::ShowActions => self.show_actions(),
@@ -263,7 +265,10 @@ impl Core {
         // rather than on which role produced the card. A Control card
         // takes this branch instead of falling into the Item-subject
         // logic below, which only ever knows how to read `ItemId`s.
-        if matches!(self.interaction.layers.top().cursor().current(), Some(CardKey::Control(_))) {
+        if matches!(
+            self.interaction.layers.top().cursor().current(),
+            Some(CardKey::Control(_))
+        ) {
             return self.activate_control();
         }
 
@@ -355,10 +360,16 @@ impl Core {
             return IntentOutcome::Continue;
         }
 
-        if !matches!(self.interaction.layers.top().kind(), LayerKind::Scope { .. }) {
+        if !matches!(
+            self.interaction.layers.top().kind(),
+            LayerKind::Scope { .. }
+        ) {
             return IntentOutcome::Continue;
         }
-        if matches!(self.interaction.layers.top().cursor().current(), Some(CardKey::Control(_))) {
+        if matches!(
+            self.interaction.layers.top().cursor().current(),
+            Some(CardKey::Control(_))
+        ) {
             return IntentOutcome::Continue;
         }
 
@@ -437,7 +448,11 @@ impl Core {
     /// this slot — the same honesty `Entry::delete_backward` has on an
     /// empty tail.
     fn complete(&mut self) -> IntentOutcome {
-        self.interaction.layers.top_mut().tail_mut().commit_pending_completion();
+        self.interaction
+            .layers
+            .top_mut()
+            .tail_mut()
+            .commit_pending_completion();
         IntentOutcome::Continue
     }
 
@@ -456,7 +471,9 @@ impl Core {
         // own doc comment on `commit`).
         let committed_token = self.commit_token_for(container);
         let pending = self.interaction.layers.top().pending_argument().cloned();
-        self.interaction.layers.push_scope(container.clone(), committed_token, pending);
+        self.interaction
+            .layers
+            .push_scope(container.clone(), committed_token, pending);
     }
 
     /// Shows the actions available on the current Subject (§4.4, §9.1,
@@ -476,10 +493,16 @@ impl Core {
     /// would on any other Scope layer. Picking a candidate as the
     /// argument is Enter's job (`activate_in_scope`), not this one.
     fn show_actions(&mut self) -> IntentOutcome {
-        if !matches!(self.interaction.layers.top().kind(), LayerKind::Scope { .. }) {
+        if !matches!(
+            self.interaction.layers.top().kind(),
+            LayerKind::Scope { .. }
+        ) {
             return IntentOutcome::Continue;
         }
-        if matches!(self.interaction.layers.top().cursor().current(), Some(CardKey::Control(_))) {
+        if matches!(
+            self.interaction.layers.top().cursor().current(),
+            Some(CardKey::Control(_))
+        ) {
             return IntentOutcome::Continue;
         }
 
@@ -502,7 +525,8 @@ impl Core {
     /// `pending.required` by construction (`Core::render_scope`'s
     /// filtering step), so there is nothing left to re-check here.
     fn pick_argument(&mut self, pending: &PendingArgument) -> IntentOutcome {
-        let Some(CardKey::Item(item_id)) = self.interaction.layers.top().cursor().current().cloned()
+        let Some(CardKey::Item(item_id)) =
+            self.interaction.layers.top().cursor().current().cloned()
         else {
             return IntentOutcome::Continue;
         };
@@ -542,7 +566,9 @@ impl Core {
                         self.interaction.layers.push_scope_for_pending(pending);
                     }
                     ArgumentRequirement::Confirmation => {
-                        self.interaction.layers.push_confirmation(pending, confirmation_prompt(action, subject));
+                        self.interaction
+                            .layers
+                            .push_confirmation(pending, confirmation_prompt(action, subject));
                     }
                 }
             }
@@ -600,15 +626,26 @@ impl Core {
     /// no Controls (§9.1), so unlike `activate_in_scope` there is no
     /// Control branch here — every card on this Layer is a bid Action.
     fn activate_bid_action(&mut self) -> IntentOutcome {
-        let LayerKind::Action { subject, actions, cursor, .. } = self.interaction.layers.top().kind()
+        let LayerKind::Action {
+            subject,
+            actions,
+            cursor,
+            ..
+        } = self.interaction.layers.top().kind()
         else {
-            unreachable!("activate_bid_action is only reached when the top Layer is an Action layer");
+            unreachable!(
+                "activate_bid_action is only reached when the top Layer is an Action layer"
+            );
         };
 
         let Some(CardKey::Action(action_id)) = cursor.current() else {
             return IntentOutcome::Continue;
         };
-        let Some(action) = actions.iter().find(|action| &action.id == action_id).cloned() else {
+        let Some(action) = actions
+            .iter()
+            .find(|action| &action.id == action_id)
+            .cloned()
+        else {
             return IntentOutcome::Continue;
         };
         let subject_ids = subject.clone();
@@ -878,8 +915,10 @@ impl Core {
             .iter()
             .map(|request| {
                 let kind = request.kind();
-                let Some(integrator) =
-                    self.integrators.iter().find(|integrator| integrator.serves().contains(&kind))
+                let Some(integrator) = self
+                    .integrators
+                    .iter()
+                    .find(|integrator| integrator.serves().contains(&kind))
                 else {
                     return Err(Unavailable::NotApplicable);
                 };
@@ -923,7 +962,10 @@ impl Core {
     /// that does not exist.
     fn probe(&mut self, request: &PremiseRequest) -> Result<bool, Unavailable> {
         let kind = request.kind();
-        let Some(index) = self.integrators.iter().position(|integrator| integrator.probes().contains(&kind))
+        let Some(index) = self
+            .integrators
+            .iter()
+            .position(|integrator| integrator.probes().contains(&kind))
         else {
             return Err(Unavailable::NotApplicable);
         };
@@ -936,7 +978,8 @@ impl Core {
         }
 
         let answer = self.integrators[index].probe(request)?;
-        self.probe_cache.insert(request.clone(), (answer, Instant::now()));
+        self.probe_cache
+            .insert(request.clone(), (answer, Instant::now()));
         Ok(answer)
     }
 
@@ -959,7 +1002,8 @@ impl Core {
     /// and the Cursor's `CardKey`, rather than assuming which Control it
     /// must be. Dispatch reads the Control's declared effect, never its id.
     fn activate_control(&mut self) -> IntentOutcome {
-        let Some(CardKey::Control(id)) = self.interaction.layers.top().cursor().current().cloned() else {
+        let Some(CardKey::Control(id)) = self.interaction.layers.top().cursor().current().cloned()
+        else {
             return IntentOutcome::Continue;
         };
         let Some(control) = self.controls().into_iter().find(|control| control.id == id) else {
@@ -1003,7 +1047,10 @@ impl Core {
     /// authored (render, or an `Activate` that lands on one) — not
     /// precomputed for a Layer nothing has looked at yet.
     fn controls(&self) -> Vec<Control> {
-        if matches!(self.interaction.layers.top().kind(), LayerKind::Confirmation { .. }) {
+        if matches!(
+            self.interaction.layers.top().kind(),
+            LayerKind::Confirmation { .. }
+        ) {
             return vec![
                 Control {
                     id: cancel_control_id(),
@@ -1028,11 +1075,9 @@ impl Core {
             return Vec::new();
         }
 
-        let destination = self
-            .interaction
-            .layers
-            .beneath_top()
-            .expect("a container-bound Layer is never the root, so a Layer beneath it always exists");
+        let destination = self.interaction.layers.beneath_top().expect(
+            "a container-bound Layer is never the root, so a Layer beneath it always exists",
+        );
         let presentation = self.back_presentation_for(destination);
 
         vec![Control {
@@ -1248,7 +1293,9 @@ impl Core {
                 tokens: &self.presented_tokens,
                 tail: tail_entry.buffer(),
                 text_cursor: tail_entry.text_cursor(),
-                ghost: tail_entry.pending_completion().map(PendingCompletion::remainder),
+                ghost: tail_entry
+                    .pending_completion()
+                    .map(PendingCompletion::remainder),
             },
             cards: &self.presented_cards,
             timings,
@@ -1280,7 +1327,11 @@ impl Core {
     /// complete line is the natural non-interactive shape).
     pub fn set_buffer(&mut self, text: &str) -> Presentation<'_> {
         self.query_changed |= self.interaction.layers.top().tail().buffer() != text;
-        self.interaction.layers.top_mut().tail_mut().set_buffer(text);
+        self.interaction
+            .layers
+            .top_mut()
+            .tail_mut()
+            .set_buffer(text);
         self.render()
     }
 
@@ -1295,10 +1346,11 @@ impl Core {
         // container via `children_of`; an unbound one searches every
         // Provider as before — the branch is the query-routing decision
         // §8.2 exists to keep out of the Provider itself.
-        let searched_items = needs_search.then(|| match self.interaction.layers.top().container() {
-            Some(container) => self.children_of(container, &buffer),
-            None => self.search_all(&buffer),
-        });
+        let searched_items =
+            needs_search.then(|| match self.interaction.layers.top().container() {
+                Some(container) => self.children_of(container, &buffer),
+                None => self.search_all(&buffer),
+            });
         let providers_searched = Instant::now();
 
         if let Some(items) = searched_items {
@@ -1329,9 +1381,15 @@ impl Core {
                 None => items,
             };
             if query_changed {
-                self.interaction.layers.top_mut().replace_items(&buffer, items);
+                self.interaction
+                    .layers
+                    .top_mut()
+                    .replace_items(&buffer, items);
             } else {
-                self.interaction.layers.top_mut().refresh_items(&buffer, items);
+                self.interaction
+                    .layers
+                    .top_mut()
+                    .refresh_items(&buffer, items);
             }
         }
 
@@ -1341,8 +1399,10 @@ impl Core {
         // ghost text always has a settled Cursor to read rather than the
         // gap `replace_items` may just have left.
         let controls = self.controls();
-        let leading_keys: Vec<CardKey> =
-            controls.iter().map(|control| CardKey::Control(control.id.clone())).collect();
+        let leading_keys: Vec<CardKey> = controls
+            .iter()
+            .map(|control| CardKey::Control(control.id.clone()))
+            .collect();
         let ineligible_keys: Vec<CardKey> = controls
             .iter()
             .filter(|control| !control.default_cursor_eligible)
@@ -1350,14 +1410,22 @@ impl Core {
             .collect();
         let mut all_keys = leading_keys;
         all_keys.extend(self.interaction.layers.top().own_keys());
-        self.interaction.layers.top_mut().cursor_mut().establish(&all_keys, &ineligible_keys);
+        self.interaction
+            .layers
+            .top_mut()
+            .cursor_mut()
+            .establish(&all_keys, &ineligible_keys);
 
         // §12.2's ghost text: a read of the Cursor's own item, computed
         // fresh from the settled Cursor above — not a search, not a rank,
         // no candidate set held anywhere (`pending_completion_for`'s own
         // doc comment).
         let pending_completion = self.pending_completion_for(&buffer);
-        self.interaction.layers.top_mut().tail_mut().set_pending_completion(pending_completion);
+        self.interaction
+            .layers
+            .top_mut()
+            .tail_mut()
+            .set_pending_completion(pending_completion);
 
         // Cursor and Selection are computed here, by identity, and handed
         // across as bools rather than requiring the Frontend to do the
@@ -1409,7 +1477,11 @@ impl Core {
         // action Layer never carries a Control, so every card is
         // eligible and this reduces to "the first card of any kind".
         let action_keys = self.interaction.layers.top().own_keys();
-        self.interaction.layers.top_mut().cursor_mut().establish(&action_keys, &[]);
+        self.interaction
+            .layers
+            .top_mut()
+            .cursor_mut()
+            .establish(&action_keys, &[]);
 
         let top = self.interaction.layers.top();
         let LayerKind::Action { actions, .. } = top.kind() else {
@@ -1452,7 +1524,11 @@ impl Core {
             .filter(|control| !control.default_cursor_eligible)
             .map(|control| CardKey::Control(control.id.clone()))
             .collect();
-        self.interaction.layers.top_mut().cursor_mut().establish(&keys, &ineligible);
+        self.interaction
+            .layers
+            .top_mut()
+            .cursor_mut()
+            .establish(&keys, &ineligible);
 
         let top = self.interaction.layers.top();
         let cursor = top.cursor().current();
@@ -1514,7 +1590,9 @@ impl Core {
     /// to commit it; either way the caller proceeds without a token
     /// rather than treating the absence as an error.
     fn commit_token_for(&self, item: &Item) -> Option<CommittedToken> {
-        self.providers.iter().find_map(|provider| provider.commit(item))
+        self.providers
+            .iter()
+            .find_map(|provider| provider.commit(item))
     }
 
     /// Which actions are offered on a Subject (§4.3, §4.4, and §11's
@@ -1684,7 +1762,11 @@ fn control_card_spec(control: &Control) -> CardSpec {
 /// only from the action's declaration, never its id; when §9.4's context
 /// panel exists this string moves there while the two Controls stay put.
 fn confirmation_prompt(action: &Action, subject: &[Item]) -> String {
-    let noun = if subject.len() == 1 { "this item" } else { "these items" };
+    let noun = if subject.len() == 1 {
+        "this item"
+    } else {
+        "these items"
+    };
     format!("{} {noun}? This cannot be undone.", action.label)
 }
 
@@ -1715,7 +1797,9 @@ const DEFAULT_BACK_LABEL: &str = "Back";
 mod tests {
     use super::*;
     use manifold_provider::SearchResult;
-    use manifold_vocab::{Action, ActionId, AttributeName, AttributeShape, Facet, FacetContract, Item};
+    use manifold_vocab::{
+        Action, ActionId, AttributeName, AttributeShape, Facet, FacetContract, Item,
+    };
 
     struct SilentProvider;
     impl Provider for SilentProvider {
@@ -1785,7 +1869,10 @@ mod tests {
             Vec::new()
         }
 
-        fn invoke(&self, _request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
+        fn invoke(
+            &self,
+            _request: &manifold_vocab::InvocationRequest,
+        ) -> Result<Outcome, Unavailable> {
             Err(Unavailable::NotApplicable)
         }
 
@@ -1806,7 +1893,11 @@ mod tests {
             Vec::new(),
         )
         .expect("construction with no registrations must succeed");
-        assert!(core.registry.lookup_facet(&Facet("container".into())).is_err());
+        assert!(
+            core.registry
+                .lookup_facet(&Facet("container".into()))
+                .is_err()
+        );
     }
 
     #[test]
@@ -1909,7 +2000,10 @@ mod tests {
         let actions = core.actions_for(std::slice::from_ref(&file_item));
         let ids: Vec<_> = actions.iter().map(|action| action.id.clone()).collect();
 
-        assert_eq!(ids, [ActionId::from_str("copy"), ActionId::from_str("delete")]);
+        assert_eq!(
+            ids,
+            [ActionId::from_str("copy"), ActionId::from_str("delete")]
+        );
     }
 
     #[test]
@@ -1925,7 +2019,11 @@ mod tests {
         // offered by the container capability, and must appear once.
         assert_eq!(
             ids,
-            [ActionId::from_str("copy"), ActionId::from_str("delete"), ActionId::from_str("open")]
+            [
+                ActionId::from_str("copy"),
+                ActionId::from_str("delete"),
+                ActionId::from_str("open")
+            ]
         );
     }
 
@@ -1935,9 +2033,16 @@ mod tests {
         let dir_item = item_with_facets(&["path", "container"]);
 
         let actions = core.actions_for(std::slice::from_ref(&dir_item));
-        let copy_bids: Vec<_> = actions.iter().filter(|action| action.id == ActionId::from_str("copy")).collect();
+        let copy_bids: Vec<_> = actions
+            .iter()
+            .filter(|action| action.id == ActionId::from_str("copy"))
+            .collect();
 
-        assert_eq!(copy_bids.len(), 1, "expected exactly one copy action, got {copy_bids:?}");
+        assert_eq!(
+            copy_bids.len(),
+            1,
+            "expected exactly one copy action, got {copy_bids:?}"
+        );
     }
 
     #[test]
@@ -1962,7 +2067,10 @@ mod tests {
         let mut ids: Vec<_> = actions.iter().map(|action| action.id.clone()).collect();
         ids.sort();
 
-        assert_eq!(ids, [ActionId::from_str("copy"), ActionId::from_str("delete")]);
+        assert_eq!(
+            ids,
+            [ActionId::from_str("copy"), ActionId::from_str("delete")]
+        );
     }
 
     #[test]
@@ -1974,13 +2082,19 @@ mod tests {
         // which only need `path`, still do (§4.4: "a file and a directory
         // together lose `container` from the intersection, so entering is
         // not offered").
-        let subject = vec![item_with_facets(&["path"]), item_with_facets(&["path", "container"])];
+        let subject = vec![
+            item_with_facets(&["path"]),
+            item_with_facets(&["path", "container"]),
+        ];
 
         let actions = core.actions_for(&subject);
         let mut ids: Vec<_> = actions.iter().map(|action| action.id.clone()).collect();
         ids.sort();
 
-        assert_eq!(ids, [ActionId::from_str("copy"), ActionId::from_str("delete")]);
+        assert_eq!(
+            ids,
+            [ActionId::from_str("copy"), ActionId::from_str("delete")]
+        );
         assert!(
             !ids.contains(&ActionId::from_str("open")),
             "no single container is common to a file and a directory, so entering must not be offered"
@@ -1999,7 +2113,10 @@ mod tests {
         let actions = core.actions_for(&vec![file_item]);
         let ids: Vec<_> = actions.iter().map(|action| action.id.clone()).collect();
 
-        assert_eq!(ids, [ActionId::from_str("copy"), ActionId::from_str("delete")]);
+        assert_eq!(
+            ids,
+            [ActionId::from_str("copy"), ActionId::from_str("delete")]
+        );
     }
 
     #[test]
@@ -2008,7 +2125,10 @@ mod tests {
         // One item carries `path`, the other only `container` — no facet
         // is common to both, so the intersection is empty and neither
         // capability may bid (§4.4, §4.5).
-        let subject = vec![item_with_facets(&["path"]), item_with_facets(&["container"])];
+        let subject = vec![
+            item_with_facets(&["path"]),
+            item_with_facets(&["container"]),
+        ];
 
         let actions = core.actions_for(&subject);
 

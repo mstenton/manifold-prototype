@@ -127,7 +127,11 @@ pub enum LayerKind {
     },
     /// Not constructed in this slice: §13.1's inspection does not exist
     /// yet.
-    Inspection { cursor: Cursor, selection: Selection, tail: Entry },
+    Inspection {
+        cursor: Cursor,
+        selection: Selection,
+        tail: Entry,
+    },
 }
 
 /// One entry in the stack (§9.1, §2): a source, plus its own Cursor,
@@ -167,7 +171,11 @@ impl Layer {
     /// (§11.3) — `Some` when this push is itself a drill-in that happened
     /// while browsing for a destination, `None` for ordinary navigation
     /// (`LayerStack::push_scope`'s own doc comment).
-    fn scope_bound_to(container: Item, committed_token: Option<CommittedToken>, pending: Option<PendingArgument>) -> Self {
+    fn scope_bound_to(
+        container: Item,
+        committed_token: Option<CommittedToken>,
+        pending: Option<PendingArgument>,
+    ) -> Self {
         Self {
             kind: LayerKind::Scope {
                 items: Vec::new(),
@@ -311,7 +319,9 @@ impl Layer {
     /// about it.
     pub fn committed_token(&self) -> Option<&CommittedToken> {
         match &self.kind {
-            LayerKind::Scope { committed_token, .. } => committed_token.as_ref(),
+            LayerKind::Scope {
+                committed_token, ..
+            } => committed_token.as_ref(),
             _ => None,
         }
     }
@@ -335,7 +345,9 @@ impl Layer {
     /// panel once that surface exists (§11.4).
     pub fn confirmation(&self) -> Option<(&PendingArgument, &str)> {
         match &self.kind {
-            LayerKind::Confirmation { pending, prompt, .. } => Some((pending, prompt)),
+            LayerKind::Confirmation {
+                pending, prompt, ..
+            } => Some((pending, prompt)),
             _ => None,
         }
     }
@@ -437,12 +449,14 @@ impl Layer {
     /// Cursor (§2, §7.1) over the same combined list.
     pub(crate) fn own_keys(&self) -> Vec<CardKey> {
         match &self.kind {
-            LayerKind::Scope { items, .. } => {
-                items.iter().map(|item| CardKey::Item(item.identity.clone())).collect()
-            }
-            LayerKind::Action { actions, .. } => {
-                actions.iter().map(|action| CardKey::Action(action.id.clone())).collect()
-            }
+            LayerKind::Scope { items, .. } => items
+                .iter()
+                .map(|item| CardKey::Item(item.identity.clone()))
+                .collect(),
+            LayerKind::Action { actions, .. } => actions
+                .iter()
+                .map(|action| CardKey::Action(action.id.clone()))
+                .collect(),
             LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => Vec::new(),
         }
     }
@@ -498,10 +512,18 @@ impl Layer {
     /// that failed.
     fn toggle_selection(&mut self) {
         match &mut self.kind {
-            LayerKind::Scope { cursor, selection, .. }
-            | LayerKind::Action { cursor, selection, .. }
-            | LayerKind::Confirmation { cursor, selection, .. }
-            | LayerKind::Inspection { cursor, selection, .. } => {
+            LayerKind::Scope {
+                cursor, selection, ..
+            }
+            | LayerKind::Action {
+                cursor, selection, ..
+            }
+            | LayerKind::Confirmation {
+                cursor, selection, ..
+            }
+            | LayerKind::Inspection {
+                cursor, selection, ..
+            } => {
                 if let Some(key @ CardKey::Item(_)) = cursor.current().cloned() {
                     selection.toggle(key);
                 }
@@ -532,7 +554,9 @@ pub struct LayerStack {
 
 impl LayerStack {
     pub fn new() -> Self {
-        Self { stack: vec![Layer::scope()] }
+        Self {
+            stack: vec![Layer::scope()],
+        }
     }
 
     pub fn depth(&self) -> usize {
@@ -579,8 +603,14 @@ impl LayerStack {
     /// picking a destination keeps the same fixed subject and the same
     /// facet filter at every depth. `None` for ordinary navigation, which
     /// is most of it.
-    pub fn push_scope(&mut self, container: Item, committed_token: Option<CommittedToken>, pending: Option<PendingArgument>) {
-        self.stack.push(Layer::scope_bound_to(container, committed_token, pending));
+    pub fn push_scope(
+        &mut self,
+        container: Item,
+        committed_token: Option<CommittedToken>,
+        pending: Option<PendingArgument>,
+    ) {
+        self.stack
+            .push(Layer::scope_bound_to(container, committed_token, pending));
     }
 
     /// Pushes a scope Layer to resolve `pending`'s own requirement
@@ -837,24 +867,36 @@ mod tests {
         stack.move_down(); // moves the action Layer's own cursor over its bid cards
         stack.toggle_selection();
 
-        let LayerKind::Action { subject, actions: bid, .. } = stack.top().kind() else {
+        let LayerKind::Action {
+            subject,
+            actions: bid,
+            ..
+        } = stack.top().kind()
+        else {
             panic!("expected an Action layer");
         };
-        assert_eq!(subject, &vec![results[0].clone()], "the fixed subject must not change");
+        assert_eq!(
+            subject,
+            &vec![results[0].clone()],
+            "the fixed subject must not change"
+        );
         assert_eq!(bid, &actions, "the fixed bid cards must not change");
     }
 
     #[test]
     fn an_action_id_and_an_item_id_with_the_same_bytes_produce_different_cursor_positions() {
         let mut stack = LayerStack::new();
-        stack.push_action(Vec::new(), vec![Action {
-            id: ActionId::from_str("a"),
-            label: "A".to_string(),
-            glyph: ">".to_string(),
-            performer: manifold_vocab::Performer::Integrator,
-            premise: None,
-            argument: None,
-        }]);
+        stack.push_action(
+            Vec::new(),
+            vec![Action {
+                id: ActionId::from_str("a"),
+                label: "A".to_string(),
+                glyph: ">".to_string(),
+                performer: manifold_vocab::Performer::Integrator,
+                premise: None,
+                argument: None,
+            }],
+        );
         stack.move_down(); // action cursor -> CardKey::Action(ActionId::from_str("a"))
 
         // `CardKey::Action(ActionId::from_str("a"))` and
@@ -875,7 +917,9 @@ mod tests {
     #[test]
     fn toggling_selection_on_a_control_changes_nothing() {
         let mut stack = LayerStack::new();
-        let leading = vec![CardKey::Control(manifold_vocab::ControlId::from_str("back"))];
+        let leading = vec![CardKey::Control(manifold_vocab::ControlId::from_str(
+            "back",
+        ))];
         stack.move_down_with_leading(&leading); // cursor -> Back
         assert_eq!(stack.top().cursor().current(), Some(&leading[0]));
 
@@ -891,19 +935,25 @@ mod tests {
     #[test]
     fn toggling_selection_on_an_action_inside_an_action_layer_changes_nothing() {
         let mut stack = LayerStack::new();
-        stack.push_action(Vec::new(), vec![Action {
-            id: ActionId::from_str("a"),
-            label: "A".to_string(),
-            glyph: ">".to_string(),
-            performer: manifold_vocab::Performer::Integrator,
-            premise: None,
-            argument: None,
-        }]);
+        stack.push_action(
+            Vec::new(),
+            vec![Action {
+                id: ActionId::from_str("a"),
+                label: "A".to_string(),
+                glyph: ">".to_string(),
+                performer: manifold_vocab::Performer::Integrator,
+                premise: None,
+                argument: None,
+            }],
+        );
         stack.move_down(); // action cursor -> CardKey::Action(ActionId::from_str("a"))
 
         stack.toggle_selection();
 
-        assert!(stack.top().selection().is_empty(), "an Action has nothing for a Subject to feed");
+        assert!(
+            stack.top().selection().is_empty(),
+            "an Action has nothing for a Subject to feed"
+        );
     }
 
     #[test]
