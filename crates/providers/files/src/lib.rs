@@ -283,7 +283,9 @@ fn merge_walk_entries(
 /// whatever directory was named) and `children` (over a directory found
 /// through a container Item's `path` attribute, §8.2) — the same walk,
 /// the same per-entry rules, the only difference is where `dir` comes
-/// from.
+/// from. Walk exclusions deliberately stop at recursive search: a directory
+/// the user opens must show its filesystem contents, even if those contents
+/// would otherwise be search noise.
 fn list_dir(dir: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
     let mut entries = Vec::new();
 
@@ -954,6 +956,25 @@ mod tests {
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
 
         assert!(search_until_complete(&provider, "skipped").items.is_empty());
+    }
+
+    #[test]
+    fn listing_shows_a_directory_excluded_from_recursive_search() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join(".ignore"), "node_modules/\n").unwrap();
+        std::fs::create_dir(dir.path.join("node_modules")).unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let listing = provider.search("");
+
+        assert_eq!(
+            listing
+                .items
+                .iter()
+                .map(|item| item.presentation_hints.primary.as_str())
+                .collect::<Vec<_>>(),
+            ["node_modules"]
+        );
     }
 
     #[test]
