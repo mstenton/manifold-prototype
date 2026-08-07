@@ -12,7 +12,8 @@ use std::time::Duration;
 use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
-    FacetContract, Item, ItemId, PresentationHints, Registrations, Unavailable,
+    FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
+    Unavailable,
 };
 
 const PARENT_GLYPH: &str = "..";
@@ -25,6 +26,9 @@ const FILE_GLYPH: &str = "f";
 const PATH_ATTRIBUTE: &str = "path";
 const PATH_FACET: &str = "path";
 const CONTAINER_FACET: &str = "container";
+const HIDDEN_MODIFIER: &str = "files:hidden";
+const DIR_MODIFIER: &str = "files:dir";
+const FILE_MODIFIER: &str = "files:file";
 // Deliberate stand-in until the answer defines how a search reruns when a walk
 // finishes after the `TimedOut` result returned from this budget.
 const SEARCH_WAIT_BUDGET: Duration = Duration::from_millis(50);
@@ -404,13 +408,39 @@ fn compare_matches(
 }
 
 impl Provider for FilesProvider {
+    fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
+        [
+            (HIDDEN_MODIFIER, "#hidden", "."),
+            (DIR_MODIFIER, "#dir", "d"),
+            (FILE_MODIFIER, "#file", "f"),
+        ]
+        .into_iter()
+        .filter(|(_, label, _)| label[1..].starts_with(partial))
+        .map(|(id, label, glyph)| {
+            manifold_provider::SigilCandidate::Modifier(Modifier {
+                id: ModifierId::from_str(id),
+                label: label.to_string(),
+                glyph: glyph.to_string(),
+            })
+        })
+        .collect()
+    }
+
     /// An empty query re-reads `self.dir` on every call: it is the fresh
     /// one-level listing for the first frame. A non-empty query takes the
     /// background walk's current path-set snapshot, waiting only briefly
     /// for completion; an unfinished answer carries §11.5's `TimedOut`
     /// rather than pretending a partial set is a successful empty one.
     fn search(&self, query: &str, modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
-        if !modifiers.is_empty() {
+        let hidden = modifiers.contains(&ModifierId::from_str(HIDDEN_MODIFIER));
+        let dirs = modifiers.contains(&ModifierId::from_str(DIR_MODIFIER));
+        let files = modifiers.contains(&ModifierId::from_str(FILE_MODIFIER));
+        if modifiers.iter().any(|modifier| {
+            ![HIDDEN_MODIFIER, DIR_MODIFIER, FILE_MODIFIER]
+                .iter()
+                .any(|id| modifier == &ModifierId::from_str(id))
+        }) || (dirs && files)
+        {
             return SearchResult::default();
         }
         if query.is_empty() {
@@ -418,7 +448,11 @@ impl Provider for FilesProvider {
                 Ok(items) => SearchResult {
                     items: items
                         .into_iter()
-                        .filter(|(path, _)| !is_hidden(path))
+                        .filter(|(path, is_directory)| {
+                            (hidden || !is_hidden(path))
+                                && (!dirs || *is_directory)
+                                && (!files || !*is_directory)
+                        })
                         .map(|(path, is_directory)| item_from_path(path, is_directory))
                         .collect(),
                     reason: None,
@@ -450,8 +484,11 @@ impl Provider for FilesProvider {
             .iter()
             .filter_map(|(path, is_directory)| {
                 let name = path.file_name()?.to_string_lossy().to_lowercase();
-                name.contains(&lower_query)
-                    .then_some((path, *is_directory, name))
+                ((hidden || !is_hidden(path))
+                    && (!dirs || *is_directory)
+                    && (!files || !*is_directory)
+                    && name.contains(&lower_query))
+                .then_some((path, *is_directory, name))
             })
             .collect();
         if matches.len() > SEARCH_RESULT_LIMIT {
@@ -1171,6 +1208,49 @@ mod tests {
                 .map(|item| item.presentation_hints.primary.as_str())
                 .collect::<Vec<_>>(),
             ["hyprland.lua", ".hyprland.conf", "my-hypr-notes.txt"]
+        );
+    }
+
+    #[test]
+    fn modifiers_filter_files_and_compose() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("visible.txt"), b"").unwrap();
+        std::fs::write(dir.path.join(".hidden.txt"), b"").unwrap();
+        std::fs::create_dir(dir.path.join("folder")).unwrap();
+        std::fs::create_dir(dir.path.join(".hidden-folder")).unwrap();
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+
+        let names = |modifiers: &[ModifierId]| {
+            provider
+                .search("", modifiers)
+                .items
+                .into_iter()
+                .map(|item| item.presentation_hints.primary)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&[]), ["folder", "visible.txt"]);
+        assert_eq!(
+            names(&[ModifierId::from_str(HIDDEN_MODIFIER)]),
+            [".hidden-folder", "folder", ".hidden.txt", "visible.txt"]
+        );
+        assert_eq!(names(&[ModifierId::from_str(DIR_MODIFIER)]), ["folder"]);
+        assert_eq!(
+            names(&[ModifierId::from_str(FILE_MODIFIER)]),
+            ["visible.txt"]
+        );
+        assert_eq!(
+            names(&[
+                ModifierId::from_str(HIDDEN_MODIFIER),
+                ModifierId::from_str(DIR_MODIFIER)
+            ]),
+            [".hidden-folder", "folder"]
+        );
+        assert!(
+            names(&[
+                ModifierId::from_str(DIR_MODIFIER),
+                ModifierId::from_str(FILE_MODIFIER)
+            ])
+            .is_empty()
         );
     }
 
