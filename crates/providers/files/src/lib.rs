@@ -66,6 +66,7 @@ struct MimeIndex {
     known_extensions: Arc<HashSet<String>>,
     parents: HashMap<String, Vec<String>>,
     names: HashMap<String, MimeName>,
+    unprompted: BTreeSet<String>,
     ids: BTreeMap<ModifierId, String>,
     resolved: Mutex<BTreeMap<ModifierId, Arc<ResolvedType>>>,
 }
@@ -264,20 +265,29 @@ impl MimeIndex {
                 MimeName::Override(vec![(*mime).to_string()]),
             );
         }
-        for family in ["image", "video", "audio", "text", "font"] {
-            index.names.insert(
-                family.to_string(),
-                MimeName::Family(vec![format!("{family}/")]),
-            );
+        let families: BTreeSet<_> = types
+            .iter()
+            .filter_map(|mime| mime.split_once('/').map(|(family, _)| family.to_string()))
+            .collect();
+        for family in &families {
+            index
+                .names
+                .insert(family.clone(), MimeName::Family(vec![format!("{family}/")]));
         }
-        index.names.insert(
-            "media".to_string(),
-            MimeName::Family(vec![
-                "image/".to_string(),
-                "video/".to_string(),
-                "audio/".to_string(),
-            ]),
-        );
+        let media_families: Vec<_> = ["image", "video", "audio"]
+            .into_iter()
+            .filter(|family| families.contains(*family))
+            .map(|family| format!("{family}/"))
+            .collect();
+        if !media_families.is_empty() {
+            index
+                .names
+                .insert("media".to_string(), MimeName::Family(media_families));
+        }
+        index.unprompted = families;
+        if index.names.contains_key("media") {
+            index.unprompted.insert("media".to_string());
+        }
         index.ids = index
             .names
             .keys()
@@ -842,15 +852,24 @@ impl Provider for FilesProvider {
         })
         .collect();
         if let Some(mime) = &self.mime {
-            // A blank token has hundreds of type names; completion stays useful
-            // by exposing its first lexical page rather than enumerating all.
+            // Structural names are filesystem facts and therefore literals;
+            // unprompted families instead come from this installed database.
             let mut names: Vec<_> = mime
-                .names
-                .keys()
-                .filter(|name| name.starts_with(partial))
+                .unprompted
+                .iter()
+                .filter(|name| partial.is_empty() || name.starts_with(partial))
                 .collect();
             names.sort_unstable();
-            names.truncate(TYPE_CANDIDATE_LIMIT);
+            if !partial.is_empty() {
+                let mut matches: Vec<_> = mime
+                    .names
+                    .keys()
+                    .filter(|name| name.starts_with(partial))
+                    .collect();
+                matches.sort_unstable();
+                matches.truncate(TYPE_CANDIDATE_LIMIT);
+                names = matches;
+            }
             candidates.extend(names.into_iter().map(|name| {
                 manifold_provider::SigilCandidate::Modifier(Modifier {
                     id: ModifierId::from_str(&format!("{TYPE_MODIFIER_PREFIX}{name}")),
@@ -1737,6 +1756,65 @@ mod tests {
             )
         }));
         assert!(provider.modifier_candidates("").len() <= TYPE_CANDIDATE_LIMIT + 3);
+    }
+
+    #[test]
+    fn empty_modifier_token_offers_only_structural_names_and_derived_families() {
+        let dir = TempDir::new();
+        let provider = provider_with_fixture(&dir);
+        let mut labels: Vec<_> = provider
+            .modifier_candidates("")
+            .into_iter()
+            .map(|candidate| match candidate {
+                manifold_provider::SigilCandidate::Modifier(modifier) => modifier.label,
+                manifold_provider::SigilCandidate::Control(_) => {
+                    unreachable!("files offers no controls")
+                }
+            })
+            .collect();
+        labels.sort();
+
+        assert_eq!(
+            labels,
+            [
+                "#application",
+                "#audio",
+                "#dir",
+                "#file",
+                "#hidden",
+                "#image",
+                "#media",
+                "#text",
+                "#video",
+            ]
+        );
+        assert!(provider.modifier_candidates("mkv").iter().any(|candidate| {
+            matches!(
+                candidate,
+                manifold_provider::SigilCandidate::Modifier(Modifier { label, .. }) if label == "#mkv"
+            )
+        }));
+    }
+
+    #[test]
+    fn families_and_media_are_derived_from_the_fixture_database() {
+        let database = TempDir::new();
+        std::fs::write(
+            database.path.join("globs2"),
+            "50:image/png:*.png\n50:text/plain:*.txt\n",
+        )
+        .unwrap();
+        std::fs::write(database.path.join("subclasses"), "").unwrap();
+        let index = MimeIndex::load(&database.path, &[]).unwrap().unwrap();
+
+        assert!(index.unprompted.contains("image"));
+        assert!(index.unprompted.contains("text"));
+        assert!(!index.unprompted.contains("audio"));
+        assert!(index.unprompted.contains("media"));
+
+        std::fs::write(database.path.join("globs2"), "50:text/plain:*.txt\n").unwrap();
+        let index = MimeIndex::load(&database.path, &[]).unwrap().unwrap();
+        assert!(!index.unprompted.contains("media"));
     }
 
     #[test]
