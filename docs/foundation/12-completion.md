@@ -6,7 +6,22 @@
 
 Tab completes. It never changes focus.
 
-Completion draws on registries that already exist — scopes, qualifiers, actions, containers, items — so a new Provider's scope and qualifiers complete automatically without separate registration. Core selects applicable sources from the active Layer, Scope, parsed token, committed context and subject.
+The Entry grammar has four sigils, each addressing a different vocabulary:
+
+| Sigil | Vocabulary | Result |
+|---|---|---|
+| `@` | A scope | Resolves to a scope Layer. |
+| `#` | The request | Resolves to a Modifier. |
+| `:` | Manifold | Resolves to a Control. |
+| `!` | User vocabulary | Expands into canonical Entry syntax. |
+
+A sigil is token-initial, not query-initial. It addresses a vocabulary and does not gate one: a Control may surface without a sigil, including Back in every spatial Layer. A space immediately following a sigil disables sigil parsing for that token, so literal text beginning with a sigil is searchable. Modifiers stack. A Modifier argument is enclosed in parentheses, as in `#before(2026-08-01)` or `#artist(linkin park)`.
+
+A user shortcut contributes no semantic state; its expansion does. It expands into canonical Entry syntax rather than remaining an opaque token.
+
+An expression is candidate when incomplete or ambiguous, resolved when it denotes one card, and closed when the cursor has moved beyond it. A resolved expression affects the request whether completed with Tab or typed in full.
+
+Completion draws on names roles propose and registries that already exist — scopes, qualifiers, actions, containers, items — so a new Provider's scope and qualifiers complete automatically without separate registration. Core selects applicable sources from the active Layer, Scope, parsed token, interaction state, and subject.
 
 Candidates replace a **known text range** rather than appending, which is required for quoted tokens, path segments, qualifiers and action names.
 
@@ -20,7 +35,7 @@ Heterogeneous candidates need a stated order, because it determines what Tab doe
 
 ### 12.2 Surfacing
 
-**Ghost text when there is one clear continuation.** Rendered after the cursor, dim, accepted by Tab. It is an affordance, not a selectable thing, so it does not compete with §3.3. It must never reflow the Entry or move the cursor.
+**Ghost text when the cursor points at a card with one clear continuation.** It is a computed read of that card's primary, rendered after the cursor, dim, and accepted by Tab. It is an affordance, not a selectable thing, so it does not compete with §3.3. It must never reflow the Entry or move the cursor.
 
 **Cards when the user is choosing.** Qualifiers are the clearest case: the user does not know what exists, so listing them is the point. These appear as Apply Completion Controls.
 
@@ -30,15 +45,15 @@ This gives the Entry one addition: a **pending completion** slot carrying the ca
 
 ### 12.3 The Entry is a parse state
 
-**The Entry and the Layer stack are two renderings of one state.** Typing `$files main.rs copy ~/backup/` and navigating scope, then item, then action, then picker reach the same place, because they are the same place.
+**The Entry and the Layer stack are two renderings of one state.** Typing `@files main.rs copy ~/backup/` and navigating scope, then item, then action, then picker reach the same place, because they are the same place.
 
-The buffer parses as an optional scope, an optional subject, an optional action, then argument text. Each committed token corresponds to one level of the stack.
+The buffer parses scope, request, manifold, user-vocabulary, subject, action, and argument expressions. Each closed expression corresponds to interaction state.
 
-This is not a mode. After an action is committed, further typing means *argument* rather than *filter* — but committed tokens are visibly distinct in the buffer, so the state is readable rather than hidden, the way a shell prompt is. §1.1 holds: nothing about the meaning of a key changed, only what the visible structure says the text is for.
+This is not a mode. After an action resolves, further typing means *argument* rather than *filter* — but the visible structure makes the state readable rather than hidden, the way a shell prompt is. §1.1 holds: nothing about the meaning of a key changed, only what the visible structure says the text is for.
 
-**The grammar is Core-owned and fixed.** Providers do not define syntax. If `$music` and `$files` parsed differently, predictability would be gone.
+**The grammar is Core-owned and fixed.** Providers do not define syntax. If `@music` and `@files` parsed differently, predictability would be gone.
 
-**Commitment is explicit, never inferred.** Tab commits; typing text that happens to match an item does not. Two items may share a name, so a commit must be an act rather than a coincidence.
+**Resolution denotes one card.** Tab assists completion and is not required for a fully typed expression to resolve. Two cards may share a name, so ambiguous text remains a candidate.
 
 A command needs no special handling under this: a commands Provider emits command items, the default action on a command item runs it, and typed text becomes the argument. `shutdown now` is subject, default action, argument — the same shape as everything else.
 
