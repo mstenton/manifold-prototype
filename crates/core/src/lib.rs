@@ -1882,15 +1882,18 @@ impl Core {
     /// mechanism for previewing a different card.
     fn refresh_pending_completion(&mut self) {
         let tail = self.interaction.layers.top().tail().buffer().to_string();
+        let cursor = self.interaction.layers.top().tail().text_cursor();
+        let range = completion_token_range(&tail, cursor);
+        let token = &tail[range.clone()];
         let pending_completion = self
             .presented_cards
             .iter()
             .find(|card| card.cursor)
             .map(|card| &card.spec.primary)
-            .filter(|primary| completion_candidate_matches(primary, &tail))
+            .filter(|primary| completion_candidate_matches(primary, token))
             .map(|primary| PendingCompletion {
                 candidate: primary.clone(),
-                range: 0..tail.len(),
+                range,
             });
         self.interaction
             .layers
@@ -1951,6 +1954,19 @@ fn aggregate_outcome(outcomes: Vec<Result<Outcome, Unavailable>>) -> Result<Outc
 /// ghost text least of all (§12.2's own "one clear continuation").
 fn completion_candidate_matches(text: &str, tail: &str) -> bool {
     text.len() > tail.len() && text.to_lowercase().starts_with(&tail.to_lowercase())
+}
+
+fn completion_token_range(tail: &str, cursor: usize) -> std::ops::Range<usize> {
+    let start = tail[..cursor]
+        .char_indices()
+        .rev()
+        .find(|(_, character)| character.is_whitespace())
+        .map_or(0, |(index, character)| index + character.len_utf8());
+    let end = tail[cursor..]
+        .char_indices()
+        .find(|(_, character)| character.is_whitespace())
+        .map_or(tail.len(), |(index, _)| cursor + index);
+    start..end
 }
 
 /// Core's Item → CardSpec conversion (§10.2), built only from an Item's
@@ -2230,6 +2246,12 @@ mod tests {
         core.handle_intent(Intent::Back);
         assert_eq!(core.entry().buffer(), "#hidden");
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn completion_replaces_only_the_token_under_the_cursor() {
+        assert_eq!(completion_token_range("#hidden doc", 11), 8..11);
+        assert_eq!(completion_token_range("#hidden #dir doc", 16), 13..16);
     }
 
     #[test]
