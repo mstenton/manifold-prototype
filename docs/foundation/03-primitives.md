@@ -10,6 +10,8 @@
 
 **Control** — Core or session behaviour presented as a selectable card: Back, Confirm, Cancel, Retry, Apply Completion, Load More.
 
+**Modifier** — see §10.1.
+
 **Reference** — a typed pointer to a related thing, materialised on demand. See §13.3.
 
 **Context** — what is true right now. Four kinds; see §6.
@@ -90,23 +92,24 @@ This does not breach §5.2. Provider and Adapter both reference the facet, not e
 
 This is what keeps the files Provider from needing to know that git exists.
 
-### 3.3 The three selectable things
+### 3.3 The four selectable things
 
-Exactly three things are selectable, each presented as a Card. There is no Button role.
+Exactly four things are selectable, each presented as a Card. There is no Button role.
 
 | Selectable | Meaning | Declared by |
 |---|---|---|
 | **Item** | A thing found by a Provider or supplied by input | Provider |
 | **Action** | An operation targeting a known subject | Adapter, assembled by Core |
 | **Control** | Core or session navigation and lifecycle behaviour | Core, from facts a Provider declares about itself |
+| **Modifier** | See §10.1 | Role that implements the transformation |
 
 Action is a real role. It must never be represented as an Item with a special kind; that equivalence is false and produces a double vocabulary.
 
-Each selectable role has its own id type. Item, Action and Control are distinct roles (above), and an Action must never be represented as an Item with a special kind. Sharing one id type across them would be the same collapse in smaller form: an item's id is unique within its provenance (§3.2), and an Action has no provenance. ItemId and ActionId are separate types over the same representation, and are not interchangeable.
+Item, Action, Control, and Modifier are distinct roles (above), and an Action must never be represented as an Item with a special kind. Sharing one id type across Item and Action would be the same collapse in smaller form: an item's id is unique within its provenance (§3.2), and an Action has no provenance. ItemId and ActionId are separate types over the same representation, and are not interchangeable.
 
 The Cursor points at a card, not at an item. A Layer's kind determines its source (§9.1), not its contents: a scope Layer contains items, the Controls Core authors (§4.2), and promoted actions (§11.2), so a cursor restricted to items could not point at everything in view. The Subject remains items only (§4.4), derived by filtering what is selected.
 
-Anything that stands for a selectable thing is keyed by CardKey, not by ItemId. §3.3 names three selectable roles — Item, Action, Control — and a mechanism designed against whichever role happened to be in hand will silently exclude the other two. This governs the Cursor and the Selection, and it governs any later mechanism that refers to something a person selected or committed. Routing follows from the key: an Item routes to the Provider that emitted it by provenance (§4.2), an Action to the Adapter that declared it. Core asks whoever owns the thing and does not interpret the answer.
+Anything that stands for a selectable thing is keyed by CardKey, not by ItemId. §3.3 names four selectable roles — Item, Action, Control, Modifier — and a mechanism designed against whichever role happened to be in hand will silently exclude the other three. This governs the Cursor and the Selection, and it governs any later mechanism that refers to something a person selected or committed. Routing follows from the key: an Item routes to the Provider that emitted it by provenance (§4.2), an Action to the Adapter that declared it. Core asks whoever owns the thing and does not interpret the answer.
 
 ### 3.4 Non-selectable structure
 

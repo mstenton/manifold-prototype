@@ -28,7 +28,7 @@ Load what you are touching. Do not load the whole foundation.
 |---|---|---|
 | 1 | [01-identity.md](01-identity.md) | What Manifold is, the two differentiators, interaction rules, the latency budget |
 | 2 | [02-vocabulary.md](02-vocabulary.md) | Terms and their owners. Read first if any term is unclear |
-| 3 | [03-primitives.md](03-primitives.md) | Item, Action, Control, Reference, Context. Facets vs attributes. The registry |
+| 3 | [03-primitives.md](03-primitives.md) | Item, Action, Control, Modifier, Reference, Context. Facets vs attributes. The registry |
 | 4 | [04-roles.md](04-roles.md) | Provider, Integrator, Adapter, Core, Frontend. Invocation path, bidding, the subject set |
 | 5 | [05-invariants.md](05-invariants.md) | The fourteen checkable invariants |
 | 6 | [06-context.md](06-context.md) | The four context kinds, two checkpoints, probes, subscriptions, leases |
