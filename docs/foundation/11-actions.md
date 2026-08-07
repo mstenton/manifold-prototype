@@ -28,9 +28,9 @@ An action declares whether it belongs only in the action Layer or may be **promo
 
 Music's Previous, Pause and Next are promoted actions in a playback section — the correct model for transport controls.
 
-### 11.3 Argument resolution
+### 11.3 Requirement resolution
 
-An action declares what it needs; Core resolves it. The Adapter never names the source.
+A card may declare what it needs; Core resolves it. The role that declares the card never names the source.
 
 | Requirement              | Resolution                                         |
 | ------------------------ | -------------------------------------------------- |
@@ -39,13 +39,11 @@ An action declares what it needs; Core resolves it. The Adapter never names the 
 | Typed text               | The entry buffer becomes the argument              |
 | A selection of some type | Core routes to whichever Provider serves that type |
 
-**The candidates behind a selection requirement are Items**, supplied by whichever Provider serves that type — not a fourth kind of selectable thing alongside §3.3's three. A fixed choice with no Provider behind it is not this row at all; it is confirmation, the row above.
-
-**An argument declares its type.** Free text, a number, a value from a declared range, or one of an enumerated set. A brightness action declares an integer from 0 to 100; a Frontend may then validate, complete, or present the enumeration as Controls. A declared range is a type, not a widget, so §15 is not engaged.
+**The candidates behind a selection requirement are Items**, supplied by whichever Provider serves that type. A fixed choice with no Provider behind it is confirmation, the row above.
 
 One mechanism, not four features. **Confirmation is a requirement; the confirmation Layer is how Core presents that requirement.**
 
-A pending action is not suspended, because it never started: Core holds an incomplete value and fills in the blank. No re-entrancy, no running state.
+A card with a pending argument is not suspended, because it has not started: Core holds an incomplete value and fills in the blank. No re-entrancy, no running state. An Action, Modifier, or Control requiring an argument resolves through this path.
 
 The selection arm is how "download this to a directory" works without the media Adapter learning that a files Provider exists — the decoupling of §4.1 applied to input.
 
