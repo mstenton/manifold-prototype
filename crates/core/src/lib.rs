@@ -1133,33 +1133,12 @@ impl Core {
         Some(
             answerers
                 .into_iter()
-                .flat_map(|answer| answer(self, partial))
+                .flat_map(|answer| answer(partial))
                 .filter_map(|candidate| match candidate {
-                    sigil::SigilCandidate::Control(control) => Some(control),
+                    manifold_provider::SigilCandidate::Control(control) => Some(control),
                 })
                 .collect(),
         )
-    }
-
-    /// The first sigil answerer. Later answerers may be added to the colon
-    /// registration without changing lexing, card authoring, or resolution.
-    fn control_vocabulary(&self, partial: &str) -> Vec<sigil::SigilCandidate> {
-        let control = Control {
-            id: quit_control_id(),
-            label: ":quit".to_string(),
-            glyph: "!".to_string(),
-            performer: Performer::Core(CoreEffect::Dismiss),
-            emphasis: ControlEmphasis::Normal,
-            default_cursor_eligible: true,
-            sigil_addressable: true,
-        };
-        control
-            .sigil_addressable
-            .then_some(control)
-            .filter(|control| control.label[1..].starts_with(partial))
-            .map(sigil::SigilCandidate::Control)
-            .into_iter()
-            .collect()
     }
 
     /// The Cursor-movement keys for the Controls Core authors onto the
@@ -1902,8 +1881,23 @@ fn quit_control_id() -> ControlId {
     ControlId::from_str("quit")
 }
 
-fn core_control_candidates(core: &Core, partial: &str) -> Vec<sigil::SigilCandidate> {
-    core.control_vocabulary(partial)
+fn core_control_candidates(partial: &str) -> Vec<manifold_provider::SigilCandidate> {
+    let control = Control {
+        id: quit_control_id(),
+        label: ":quit".to_string(),
+        glyph: "!".to_string(),
+        performer: Performer::Core(CoreEffect::Dismiss),
+        emphasis: ControlEmphasis::Normal,
+        default_cursor_eligible: true,
+        sigil_addressable: true,
+    };
+    control
+    .sigil_addressable
+    .then_some(control)
+    .filter(|control| control.label[1..].starts_with(partial))
+    .map(manifold_provider::SigilCandidate::Control)
+    .into_iter()
+    .collect()
 }
 
 fn cancel_control_id() -> ControlId {

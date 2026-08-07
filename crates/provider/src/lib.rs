@@ -1,6 +1,15 @@
 //! The Provider role (§4, §7). Finds and describes items.
 
-use manifold_vocab::{CommittedToken, Item, PresentationHints, Registrations, Unavailable};
+use manifold_vocab::{
+    CommittedToken, Control, Item, PresentationHints, Registrations, Unavailable,
+};
+
+/// A selectable answer to a sigil token. The vocabulary remains closed: new
+/// card kinds widen this enum with their corresponding vocabulary type.
+#[derive(Debug, Clone)]
+pub enum SigilCandidate {
+    Control(Control),
+}
 
 /// The answer to one search (§6.2, §7). A search has one answer, not a
 /// stream — but that answer may be partial or empty under a time budget,
@@ -16,6 +25,14 @@ pub struct SearchResult {
 /// is the entire default contract.
 pub trait Provider {
     fn search(&self, query: &str) -> SearchResult;
+
+    /// Answers a request sigil from this Provider's own domain (§4.2). This
+    /// is on demand: a Provider proposes names for the partial token it was
+    /// given rather than registering a static vocabulary ahead of time.
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        let _ = partial;
+        Vec::new()
+    }
 
     /// The facets and attribute names this Provider needs registered
     /// (§3.2). A static declaration, never a query — no I/O, no

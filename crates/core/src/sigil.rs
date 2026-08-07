@@ -1,18 +1,9 @@
 //! Core's shared sigil grammar (§12). A registered sigil selects a set of
-//! answerers; the answerers supply typed candidates and Core authors their cards.
+//! answerers; answerers receive only the partial token they must answer.
 
-use manifold_vocab::Control;
+use manifold_provider::SigilCandidate;
 
-use crate::Core;
-
-pub(crate) type SigilAnswerer = fn(&Core, &str) -> Vec<SigilCandidate>;
-
-/// The result of resolving a sigil expression. More selectable roles join this
-/// closed enum when their corresponding vocabulary is implemented.
-#[derive(Debug, Clone)]
-pub(crate) enum SigilCandidate {
-    Control(Control),
-}
+pub(crate) type SigilAnswerer = fn(&str) -> Vec<SigilCandidate>;
 
 pub(crate) struct Sigil {
     character: char,
@@ -48,11 +39,11 @@ pub(crate) fn lex<'a>(tail: &'a str, sigils: &[Sigil]) -> Option<(&'a str, Vec<S
 mod tests {
     use super::*;
 
-    fn first(_: &Core, _: &str) -> Vec<SigilCandidate> {
+    fn first(_: &str) -> Vec<SigilCandidate> {
         Vec::new()
     }
 
-    fn second(_: &Core, _: &str) -> Vec<SigilCandidate> {
+    fn second(_: &str) -> Vec<SigilCandidate> {
         Vec::new()
     }
 
