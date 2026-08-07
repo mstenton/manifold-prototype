@@ -4031,15 +4031,11 @@ fn moving_the_cursor_to_a_different_matching_item_changes_the_ghost_text() {
     assert_eq!(pending.remainder(), "rove");
 }
 
-/// Ghost text reads only the item under the Cursor — an action bid on
-/// the Subject, or a Control's own label, is never a candidate, even
-/// where one happens to match the tail. "mycopy" is the only item and
-/// does not start with "cop" (it contains it, per the Provider's own
-/// substring search), so nothing is pending despite `FileAdapter`
-/// bidding "Copy" on it.
 #[test]
-fn an_action_labels_own_match_is_never_a_completion_candidate() {
+fn ghost_text_is_computed_for_an_action_card_whose_primary_extends_the_tail() {
     let (mut core, _frontend) = core_with_activatable_items(&["mycopy"]);
+    let _ = core.render();
+    core.handle_intent(Intent::ShowActions);
     let _ = core.render();
 
     for c in "cop".chars() {
@@ -4047,9 +4043,54 @@ fn an_action_labels_own_match_is_never_a_completion_candidate() {
         let _ = core.render();
     }
 
+    let pending = core
+        .entry()
+        .pending_completion()
+        .expect("the Cursor's action card, \"Copy\", extends \"cop\"");
+    assert_eq!(pending.candidate, "Copy");
+    assert_eq!(pending.remainder(), "y");
+}
+
+#[test]
+fn ghost_text_is_computed_for_a_control_card_whose_primary_extends_the_tail() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("child")]);
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], containers);
+    let _ = core.render();
+    core.handle_intent(Intent::Activate);
+    let _ = core.render();
+
+    for c in "Ba".chars() {
+        core.handle_intent(Intent::Insert(c));
+        let _ = core.render();
+    }
+
+    let pending = core
+        .entry()
+        .pending_completion()
+        .expect("the Cursor's Back Control extends \"Ba\"");
+    assert_eq!(pending.candidate, "Back");
+    assert_eq!(pending.remainder(), "ck");
+}
+
+#[test]
+fn ghost_text_is_absent_when_the_cursors_card_primary_does_not_extend_the_tail() {
+    let (mut core, _frontend) = core_with_activatable_items(&["mycopy"]);
+    let _ = core.render();
+    core.handle_intent(Intent::ShowActions);
+    let _ = core.render();
+
+    for c in "cop".chars() {
+        core.handle_intent(Intent::Insert(c));
+        let _ = core.render();
+    }
+    core.handle_intent(Intent::CursorDown);
+    let _ = core.render();
+
     assert!(
         core.entry().pending_completion().is_none(),
-        "\"mycopy\" does not start with \"cop\", and an action's label is not read at all"
+        "the Cursor is on Delete, whose primary does not extend \"cop\""
     );
 }
 

@@ -1282,6 +1282,7 @@ impl Core {
     pub fn render(&mut self) -> Presentation<'_> {
         let timings = self.render_for_query_change(self.query_changed);
         self.query_changed = false;
+        self.refresh_pending_completion();
         self.presentation(timings)
     }
 
@@ -1415,17 +1416,6 @@ impl Core {
             .top_mut()
             .cursor_mut()
             .establish(&all_keys, &ineligible_keys);
-
-        // §12.2's ghost text: a read of the Cursor's own item, computed
-        // fresh from the settled Cursor above — not a search, not a rank,
-        // no candidate set held anywhere (`pending_completion_for`'s own
-        // doc comment).
-        let pending_completion = self.pending_completion_for(&buffer);
-        self.interaction
-            .layers
-            .top_mut()
-            .tail_mut()
-            .set_pending_completion(pending_completion);
 
         // Cursor and Selection are computed here, by identity, and handed
         // across as bools rather than requiring the Frontend to do the
@@ -1637,38 +1627,29 @@ impl Core {
         merged
     }
 
-    /// §12.2's ghost text, for this Scope layer's current `tail`: reads
-    /// the real Cursor's current position in the real, already-rendered
-    /// list, and asks whether that item's primary is a genuine
-    /// continuation of what has been typed
-    /// (`completion_candidate_matches`). Nothing else. Completion holds
-    /// no candidate set of its own — there is no ranking, no precedence
-    /// between tiers, no ambiguity to resolve, because the Cursor is
-    /// already on exactly one card (§7.1's default-cursor-target rule
-    /// decides which, the same as for any other render). Moving the
-    /// Cursor is the entire mechanism for previewing a different match;
-    /// this function only ever reads where it currently is.
-    ///
-    /// Only an Item qualifies (§3.3): the Cursor may also be on a
-    /// Control (Back), which has nothing for Tab to complete `tail` to,
-    /// so that case reads as no candidate rather than offering the
-    /// Control's own label.
-    fn pending_completion_for(&self, tail: &str) -> Option<PendingCompletion> {
-        if tail.is_empty() {
-            return None;
-        }
-
-        let top = self.interaction.layers.top();
-        let CardKey::Item(id) = top.cursor().current()? else {
-            return None;
-        };
-        let item = top.items().iter().find(|item| &item.identity == id)?;
-        let primary = &item.presentation_hints.primary;
-
-        completion_candidate_matches(primary, tail).then(|| PendingCompletion {
-            candidate: primary.clone(),
-            range: 0..tail.len(),
-        })
+    /// Refreshes §12.2's ghost text from the rendered card under the real
+    /// Cursor. The read is deliberately after every Layer kind has built
+    /// its `PresentedCard`s: a card's primary, not its role, determines
+    /// whether it extends the tail. There is still no candidate set,
+    /// ranking, or ambiguity resolution; moving the Cursor is the whole
+    /// mechanism for previewing a different card.
+    fn refresh_pending_completion(&mut self) {
+        let tail = self.interaction.layers.top().tail().buffer().to_string();
+        let pending_completion = self
+            .presented_cards
+            .iter()
+            .find(|card| card.cursor)
+            .map(|card| &card.spec.primary)
+            .filter(|primary| completion_candidate_matches(primary, &tail))
+            .map(|primary| PendingCompletion {
+                candidate: primary.clone(),
+                range: 0..tail.len(),
+            });
+        self.interaction
+            .layers
+            .top_mut()
+            .tail_mut()
+            .set_pending_completion(pending_completion);
     }
 }
 
