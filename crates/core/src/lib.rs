@@ -9,8 +9,9 @@ use manifold_integrator::Integrator;
 use manifold_provider::Provider;
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, Control,
-    ControlEmphasis, ControlId, CoreEffect, EntryView, Item, ItemId, Outcome, Performer,
-    PremiseRequest, PresentationHints, PresentedCard, Registry, RegistryError, Unavailable,
+    ControlEmphasis, ControlId, CoreEffect, EntryView, Item, ItemId, Modifier, ModifierId, Outcome,
+    Performer, PremiseRequest, PresentationHints, PresentedCard, Registry, RegistryError,
+    Unavailable,
 };
 
 mod bindings;
@@ -158,7 +159,13 @@ impl Core {
             last_outcome: None,
             probe_cache: BTreeMap::new(),
             query_changed: false,
-            sigils: vec![sigil::Sigil::new(':', vec![core_control_candidates])],
+            sigils: vec![
+                sigil::Sigil::new(
+                    ':',
+                    vec![sigil::SigilAuthority::Core(core_control_candidates)],
+                ),
+                sigil::Sigil::new('#', vec![sigil::SigilAuthority::Providers]),
+            ],
         })
     }
 
@@ -1129,13 +1136,52 @@ impl Core {
     /// controls, while this vocabulary addresses Manifold (§9.1, §12).
     fn sigil_controls(&self) -> Option<Vec<Control>> {
         let tail = self.interaction.layers.top().tail().buffer();
-        let (partial, answerers) = sigil::lex(tail, &self.sigils)?;
+        if tail.ends_with(' ') && sigil::tokens(tail).count() == 1 {
+            return None;
+        }
+        let token = sigil::tokens(tail).last()?;
+        if token.starts_with('#') {
+            return None;
+        }
+        let (partial, answerers) = sigil::lex(token, &self.sigils)?;
         Some(
             answerers
-                .into_iter()
-                .flat_map(|answer| answer(partial))
+                .iter()
+                .flat_map(|answerer| match answerer {
+                    sigil::SigilAuthority::Core(answer) => answer(partial),
+                    sigil::SigilAuthority::Providers => self
+                        .providers
+                        .iter()
+                        .flat_map(|provider| provider.modifier_candidates(partial))
+                        .collect(),
+                })
                 .filter_map(|candidate| match candidate {
                     manifold_provider::SigilCandidate::Control(control) => Some(control),
+                    manifold_provider::SigilCandidate::Modifier(_) => None,
+                })
+                .collect(),
+        )
+    }
+
+    fn modifier_candidates(&self, token: &str) -> Option<Vec<Modifier>> {
+        let (partial, answerers) = sigil::lex(token, &self.sigils)?;
+        if !token.starts_with('#') {
+            return None;
+        }
+        Some(
+            answerers
+                .iter()
+                .flat_map(|answerer| match answerer {
+                    sigil::SigilAuthority::Core(answer) => answer(partial),
+                    sigil::SigilAuthority::Providers => self
+                        .providers
+                        .iter()
+                        .flat_map(|provider| provider.modifier_candidates(partial))
+                        .collect(),
+                })
+                .filter_map(|candidate| match candidate {
+                    manifold_provider::SigilCandidate::Modifier(modifier) => Some(modifier),
+                    manifold_provider::SigilCandidate::Control(_) => None,
                 })
                 .collect(),
         )
@@ -1441,6 +1487,10 @@ impl Core {
 
     fn render_scope(&mut self, query_changed: bool) -> QueryTimings {
         let buffer = self.interaction.layers.top().tail().buffer().to_string();
+        let (query, modifiers) = self.modifier_request(&buffer);
+        if let Some(candidates) = self.unresolved_modifier_candidates(&buffer) {
+            return self.render_modifier_candidates(candidates, query_changed);
+        }
         let needs_search = self.interaction.layers.top().needs_search(&buffer);
         // The search itself only borrows `self.providers` (through
         // `search_all`/`children_of`) and `self.interaction.layers`
@@ -1453,8 +1503,8 @@ impl Core {
         let sigil_controls = self.sigil_controls();
         let searched_items = (sigil_controls.is_none() && needs_search).then(|| {
             match self.interaction.layers.top().container() {
-                Some(container) => self.children_of(container, &buffer),
-                None => self.search_all(&buffer),
+                Some(container) => self.children_of(container, &query),
+                None => self.search_all(&query, &modifiers),
             }
         });
         let providers_searched = Instant::now();
@@ -1659,11 +1709,70 @@ impl Core {
         }
     }
 
-    fn search_all(&self, query: &str) -> Vec<Item> {
+    fn search_all(&self, query: &str, modifiers: &[ModifierId]) -> Vec<Item> {
         self.providers
             .iter()
-            .flat_map(|provider| provider.search(query, &[]).items)
+            .flat_map(|provider| provider.search(query, modifiers).items)
             .collect()
+    }
+
+    fn modifier_request(&self, tail: &str) -> (String, Vec<ModifierId>) {
+        let mut query = Vec::new();
+        let mut modifiers = Vec::new();
+        for token in sigil::tokens(tail) {
+            if let Some(candidates) = self.modifier_candidates(token) {
+                let resolved: Vec<_> = candidates
+                    .into_iter()
+                    .filter(|candidate| candidate.label == token)
+                    .map(|candidate| candidate.id)
+                    .collect();
+                if !resolved.is_empty() {
+                    modifiers.extend(resolved);
+                    continue;
+                }
+            }
+            query.push(token);
+        }
+        (query.join(" "), modifiers)
+    }
+
+    fn unresolved_modifier_candidates(&self, tail: &str) -> Option<Vec<Modifier>> {
+        let token = sigil::tokens(tail).last()?;
+        let candidates = self.modifier_candidates(token)?;
+        (!candidates.iter().any(|candidate| candidate.label == token)).then_some(candidates)
+    }
+
+    fn render_modifier_candidates(
+        &mut self,
+        modifiers: Vec<Modifier>,
+        query_changed: bool,
+    ) -> QueryTimings {
+        let providers_searched = Instant::now();
+        if query_changed {
+            self.interaction.layers.top_mut().cursor_mut().clear();
+        }
+        let keys: Vec<_> = modifiers
+            .iter()
+            .map(|modifier| CardKey::Modifier(modifier.id.clone()))
+            .collect();
+        self.interaction
+            .layers
+            .top_mut()
+            .cursor_mut()
+            .establish(&keys, &[]);
+        let cursor = self.interaction.layers.top().cursor().current();
+        self.presented_cards = modifiers
+            .iter()
+            .map(|modifier| PresentedCard {
+                spec: modifier_card_spec(modifier),
+                cursor: cursor == Some(&CardKey::Modifier(modifier.id.clone())),
+                selected: false,
+            })
+            .collect();
+        QueryTimings {
+            providers_searched,
+            cardspecs_built: Instant::now(),
+        }
     }
 
     /// Lists `container`'s children (§8.2), routed by asking every
@@ -1853,6 +1962,13 @@ fn control_card_spec(control: &Control) -> CardSpec {
     CardSpec {
         glyph: control.glyph.clone(),
         primary: control.label.clone(),
+    }
+}
+
+fn modifier_card_spec(modifier: &Modifier) -> CardSpec {
+    CardSpec {
+        glyph: modifier.glyph.clone(),
+        primary: modifier.label.clone(),
     }
 }
 
