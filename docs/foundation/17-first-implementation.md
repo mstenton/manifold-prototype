@@ -44,6 +44,7 @@ The concrete rule: no mechanism is justified by *"this is how it worked before."
 - Copy-to-a-directory resolving its argument through the selection arm without the file capability naming a Provider — §11.3.
 - Delete requiring confirmation, revalidated immediately before invocation — §11.4.
 - The same file reached by typing and by navigating, landing identically — §12.3.
+- Manifold's own Controls reachable by typing, with `:quit` dismissing the launcher.
 - Every card rendering completely in the terminal on one line, and identically through stdin — §10.2, §10.4, §7.2.
 - First frame within budget, measured — §1.2.
 
