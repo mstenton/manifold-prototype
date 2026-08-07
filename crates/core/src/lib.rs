@@ -16,6 +16,7 @@ use manifold_vocab::{
 mod bindings;
 mod interaction;
 mod layer;
+mod sigil;
 pub use bindings::{Bindings, Key, KeyCode, Modifiers, NamedKey};
 pub use interaction::{Cursor, Entry, Intent, Interaction, PendingCompletion, Selection, subject};
 pub use layer::{Layer, LayerKind, LayerStack, PendingArgument, PopOutcome};
@@ -75,6 +76,7 @@ pub struct Core {
     /// likely to matter, not where it stops being valid.
     probe_cache: BTreeMap<PremiseRequest, (bool, Instant)>,
     query_changed: bool,
+    sigils: Vec<sigil::Sigil>,
 }
 
 /// What happened in response to an `Intent` that a caller needs to react
@@ -156,6 +158,7 @@ impl Core {
             last_outcome: None,
             probe_cache: BTreeMap::new(),
             query_changed: false,
+            sigils: vec![sigil::Sigil::new(':', vec![core_control_candidates])],
         })
     }
 
@@ -1017,7 +1020,11 @@ impl Core {
         else {
             return IntentOutcome::Continue;
         };
-        let Some(control) = self.controls().into_iter().find(|control| control.id == id) else {
+        let Some(control) = self
+            .visible_controls()
+            .into_iter()
+            .find(|control| control.id == id)
+        else {
             return IntentOutcome::Continue;
         };
 
@@ -1041,6 +1048,7 @@ impl Core {
                 self.invoke_action(&pending.action, &pending.subject, None);
                 IntentOutcome::Continue
             }
+            Performer::Core(CoreEffect::Dismiss) => IntentOutcome::Exited,
             _ => IntentOutcome::Continue,
         }
     }
@@ -1070,6 +1078,7 @@ impl Core {
                     performer: Performer::Core(CoreEffect::PopLayer),
                     emphasis: ControlEmphasis::Normal,
                     default_cursor_eligible: true,
+                    sigil_addressable: false,
                 },
                 Control {
                     id: confirm_control_id(),
@@ -1078,6 +1087,7 @@ impl Core {
                     performer: Performer::Core(CoreEffect::InvokePending),
                     emphasis: ControlEmphasis::Destructive,
                     default_cursor_eligible: false,
+                    sigil_addressable: false,
                 },
             ];
         }
@@ -1103,7 +1113,53 @@ impl Core {
             // reads to keep a first-time landing from being a null
             // gesture.
             default_cursor_eligible: false,
+            sigil_addressable: false,
         }]
+    }
+
+    /// The Controls currently occupying the ordinary result list. A parsed
+    /// sigil replaces the scope query's source; otherwise this is the Layer's
+    /// own authored set.
+    fn visible_controls(&self) -> Vec<Control> {
+        self.sigil_controls().unwrap_or_else(|| self.controls())
+    }
+
+    /// Controls offered by a sigil expression. They are deliberately distinct
+    /// from `controls`: that function authors a current Layer's spatial or flow
+    /// controls, while this vocabulary addresses Manifold (§9.1, §12).
+    fn sigil_controls(&self) -> Option<Vec<Control>> {
+        let tail = self.interaction.layers.top().tail().buffer();
+        let (partial, answerers) = sigil::lex(tail, &self.sigils)?;
+        Some(
+            answerers
+                .into_iter()
+                .flat_map(|answer| answer(self, partial))
+                .filter_map(|candidate| match candidate {
+                    sigil::SigilCandidate::Control(control) => Some(control),
+                })
+                .collect(),
+        )
+    }
+
+    /// The first sigil answerer. Later answerers may be added to the colon
+    /// registration without changing lexing, card authoring, or resolution.
+    fn control_vocabulary(&self, partial: &str) -> Vec<sigil::SigilCandidate> {
+        let control = Control {
+            id: quit_control_id(),
+            label: ":quit".to_string(),
+            glyph: "!".to_string(),
+            performer: Performer::Core(CoreEffect::Dismiss),
+            emphasis: ControlEmphasis::Normal,
+            default_cursor_eligible: true,
+            sigil_addressable: true,
+        };
+        control
+            .sigil_addressable
+            .then_some(control)
+            .filter(|control| control.label[1..].starts_with(partial))
+            .map(sigil::SigilCandidate::Control)
+            .into_iter()
+            .collect()
     }
 
     /// The Cursor-movement keys for the Controls Core authors onto the
@@ -1112,7 +1168,7 @@ impl Core {
     /// the label/glyph question `controls` exists to answer, which pure
     /// movement never needs.
     fn control_keys(&self) -> Vec<CardKey> {
-        self.controls()
+        self.visible_controls()
             .into_iter()
             .map(|control| CardKey::Control(control.id))
             .collect()
@@ -1315,6 +1371,14 @@ impl Core {
     }
 
     fn render_for_query_change(&mut self, query_changed: bool) -> QueryTimings {
+        if self.sigil_controls().is_some()
+            && !matches!(
+                self.interaction.layers.top().kind(),
+                LayerKind::Scope { .. }
+            )
+        {
+            return self.render_sigil_controls(query_changed);
+        }
         match self.interaction.layers.top().kind() {
             LayerKind::Scope { .. } => self.render_scope(query_changed),
             LayerKind::Action { .. } => self.render_action(),
@@ -1329,6 +1393,55 @@ impl Core {
                     cardspecs_built: now,
                 }
             }
+        }
+    }
+
+    /// Renders a registered sigil's candidates on a Layer whose normal source
+    /// is not a provider query. Scope Layers use the same card path in
+    /// `render_scope`; keeping the source switch here makes the lexer apply to
+    /// every Entry tail rather than accidentally making it scope-only.
+    fn render_sigil_controls(&mut self, query_changed: bool) -> QueryTimings {
+        let providers_searched = Instant::now();
+        let controls = self
+            .sigil_controls()
+            .expect("render_sigil_controls is reached only for a registered sigil");
+        if query_changed {
+            self.interaction.layers.top_mut().cursor_mut().clear();
+        }
+        let keys: Vec<CardKey> = controls
+            .iter()
+            .map(|control| CardKey::Control(control.id.clone()))
+            .collect();
+        let ineligible: Vec<CardKey> = controls
+            .iter()
+            .filter(|control| !control.default_cursor_eligible)
+            .map(|control| CardKey::Control(control.id.clone()))
+            .collect();
+        self.interaction
+            .layers
+            .top_mut()
+            .cursor_mut()
+            .establish(&keys, &ineligible);
+
+        let top = self.interaction.layers.top();
+        let cursor = top.cursor().current();
+        let selection = top.selection();
+        self.presented_cards = controls
+            .iter()
+            .map(|control| {
+                let key = CardKey::Control(control.id.clone());
+                PresentedCard {
+                    spec: control_card_spec(control),
+                    cursor: cursor == Some(&key),
+                    selected: selection.contains(&key),
+                }
+            })
+            .collect();
+        let cardspecs_built = Instant::now();
+
+        QueryTimings {
+            providers_searched,
+            cardspecs_built,
         }
     }
 
@@ -1358,11 +1471,13 @@ impl Core {
         // container via `children_of`; an unbound one searches every
         // Provider as before — the branch is the query-routing decision
         // §8.2 exists to keep out of the Provider itself.
-        let searched_items =
-            needs_search.then(|| match self.interaction.layers.top().container() {
+        let sigil_controls = self.sigil_controls();
+        let searched_items = (sigil_controls.is_none() && needs_search).then(|| {
+            match self.interaction.layers.top().container() {
                 Some(container) => self.children_of(container, &buffer),
                 None => self.search_all(&buffer),
-            });
+            }
+        });
         let providers_searched = Instant::now();
 
         if let Some(items) = searched_items {
@@ -1410,7 +1525,11 @@ impl Core {
         // move it — established before completion is read (next), so
         // ghost text always has a settled Cursor to read rather than the
         // gap `replace_items` may just have left.
-        let controls = self.controls();
+        let sigil_active = sigil_controls.is_some();
+        if sigil_active && query_changed {
+            self.interaction.layers.top_mut().cursor_mut().clear();
+        }
+        let controls = sigil_controls.unwrap_or_else(|| self.controls());
         let leading_keys: Vec<CardKey> = controls
             .iter()
             .map(|control| CardKey::Control(control.id.clone()))
@@ -1421,7 +1540,9 @@ impl Core {
             .map(|control| CardKey::Control(control.id.clone()))
             .collect();
         let mut all_keys = leading_keys;
-        all_keys.extend(self.interaction.layers.top().own_keys());
+        if !sigil_active {
+            all_keys.extend(self.interaction.layers.top().own_keys());
+        }
         self.interaction
             .layers
             .top_mut()
@@ -1447,14 +1568,20 @@ impl Core {
                 }
             })
             .collect();
-        self.presented_cards.extend(top.items().iter().map(|item| {
-            let key = CardKey::Item(item.identity.clone());
-            PresentedCard {
-                spec: card_spec(item),
-                cursor: cursor == Some(&key),
-                selected: selection.contains(&key),
-            }
-        }));
+        self.presented_cards.extend(
+            (!sigil_active)
+                .then_some(top.items())
+                .into_iter()
+                .flatten()
+                .map(|item| {
+                    let key = CardKey::Item(item.identity.clone());
+                    PresentedCard {
+                        spec: card_spec(item),
+                        cursor: cursor == Some(&key),
+                        selected: selection.contains(&key),
+                    }
+                }),
+        );
         let cardspecs_built = Instant::now();
 
         QueryTimings {
@@ -1769,6 +1896,14 @@ fn confirmation_prompt(action: &Action, subject: &[Item]) -> String {
 /// Cursor movement over it need to agree on.
 fn back_control_id() -> ControlId {
     ControlId::from_str("back")
+}
+
+fn quit_control_id() -> ControlId {
+    ControlId::from_str("quit")
+}
+
+fn core_control_candidates(core: &Core, partial: &str) -> Vec<sigil::SigilCandidate> {
+    core.control_vocabulary(partial)
 }
 
 fn cancel_control_id() -> ControlId {

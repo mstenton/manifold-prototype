@@ -382,6 +382,87 @@ fn typing_a_character_is_visible_in_what_the_frontend_is_told_to_render() {
 }
 
 #[test]
+fn colon_lists_the_sigil_addressable_control_and_a_partial_token_filters_it() {
+    let (mut core, mut frontend) = core_with_items(&["ordinary"]);
+
+    let presentation = core.set_buffer(":");
+    frontend.present(presentation.entry, presentation.cards);
+    assert_eq!(
+        frontend.transcript().last().unwrap()[0].spec.primary,
+        ":quit",
+        "a lone colon lists the always-available control vocabulary"
+    );
+
+    let presentation = core.set_buffer(":q");
+    frontend.present(presentation.entry, presentation.cards);
+    assert_eq!(frontend.transcript().last().unwrap().len(), 1);
+    assert_eq!(
+        frontend.transcript().last().unwrap()[0].spec.primary,
+        ":quit"
+    );
+
+    let presentation = core.set_buffer(":x");
+    frontend.present(presentation.entry, presentation.cards);
+    assert!(
+        frontend.transcript().last().unwrap().is_empty(),
+        "a non-matching partial must narrow the sigil candidates"
+    );
+}
+
+#[test]
+fn space_after_colon_leaves_the_text_as_a_literal_provider_query() {
+    let (mut core, mut frontend) = core_with_items(&[": literal", "ordinary"]);
+
+    let presentation = core.set_buffer(": ");
+    frontend.present(presentation.entry, presentation.cards);
+
+    assert_eq!(
+        frontend
+            .transcript()
+            .last()
+            .unwrap()
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
+        vec![": literal"],
+        "a space disables sigil parsing so the literal query reaches Providers"
+    );
+}
+
+#[test]
+fn back_is_not_part_of_the_colon_vocabulary() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-a"), Vec::new());
+    let (mut core, mut frontend, _, _) = core_with_tree(vec![tree_dir("dir-a")], containers);
+
+    let _ = core.render();
+    core.handle_intent(Intent::Activate); // enter dir-a; Back is layer-authored
+    let presentation = core.set_buffer(":");
+    frontend.present(presentation.entry, presentation.cards);
+
+    assert_eq!(
+        frontend
+            .transcript()
+            .last()
+            .unwrap()
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
+        vec![":quit"],
+        "spatial Back is not addressable through the Manifold vocabulary"
+    );
+}
+
+#[test]
+fn tab_on_quit_completes_and_dismisses_in_one_press() {
+    let (mut core, _frontend) = core_with_items(&["ordinary"]);
+
+    let _ = core.set_buffer(":q");
+    assert_eq!(core.handle_intent(Intent::Complete), IntentOutcome::Exited);
+    assert_eq!(core.entry().buffer(), ":quit");
+}
+
+#[test]
 fn activating_an_item_pushes_an_action_layer_whose_cards_are_its_bid_actions() {
     let (mut core, mut frontend) = core_with_activatable_items(&["a", "b"]);
     let presentation = core.render();

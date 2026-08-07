@@ -440,6 +440,9 @@ pub enum CoreEffect {
     /// Complete a confirmation requirement by invoking the incomplete
     /// action held by the confirmation Layer (§11.3, §11.4).
     InvokePending,
+    /// End this frontend session. Core signals the disposition; each
+    /// Frontend owns its own teardown (§9.1).
+    Dismiss,
 }
 
 /// What an action needs before it may be invoked, beyond its subject
@@ -538,6 +541,10 @@ pub struct Control {
     /// Frontend's theme (§10.3). It carries no colour or geometry.
     pub emphasis: ControlEmphasis,
     pub default_cursor_eligible: bool,
+    /// Whether this Control is addressable through a sigil vocabulary.
+    /// Layer-authored Controls, such as spatial Back, remain available only
+    /// where their Layer authors them (§9.1, §12).
+    pub sigil_addressable: bool,
 }
 
 /// A Control's semantic emphasis (§10.3). The Frontend decides how, or
