@@ -409,7 +409,10 @@ impl Provider for FilesProvider {
     /// background walk's current path-set snapshot, waiting only briefly
     /// for completion; an unfinished answer carries §11.5's `TimedOut`
     /// rather than pretending a partial set is a successful empty one.
-    fn search(&self, query: &str) -> SearchResult {
+    fn search(&self, query: &str, modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
+        if !modifiers.is_empty() {
+            return SearchResult::default();
+        }
         if query.is_empty() {
             return match list_dir(&self.dir) {
                 Ok(items) => SearchResult {
@@ -694,7 +697,7 @@ mod tests {
     fn search_until_complete(provider: &FilesProvider, query: &str) -> SearchResult {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            let result = provider.search(query);
+            let result = provider.search(query, &[]);
             if result.reason.is_none() || Instant::now() >= deadline {
                 return result;
             }
@@ -710,7 +713,7 @@ mod tests {
         std::fs::create_dir(dir.path.join("Alpha")).unwrap();
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        let result = provider.search("");
+        let result = provider.search("", &[]);
 
         let names: Vec<_> = result
             .items
@@ -729,7 +732,7 @@ mod tests {
         std::fs::write(dir.path.join("visible.txt"), b"").unwrap();
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        let root = provider.search("");
+        let root = provider.search("", &[]);
         assert_eq!(
             root.items
                 .iter()
@@ -771,7 +774,7 @@ mod tests {
             "construction waited for the recursive walk: {:?}",
             started.elapsed()
         );
-        assert_eq!(provider.search("").items.len(), 64);
+        assert_eq!(provider.search("", &[]).items.len(), 64);
     }
 
     /// §7: the root listing must be as fresh as a container query already
@@ -785,7 +788,7 @@ mod tests {
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
         assert_eq!(
-            provider.search("").items.len(),
+            provider.search("", &[]).items.len(),
             1,
             "only \"a.txt\" exists yet"
         );
@@ -793,7 +796,7 @@ mod tests {
         std::fs::write(dir.path.join("b.txt"), b"").unwrap();
 
         let names: Vec<_> = provider
-            .search("")
+            .search("", &[])
             .items
             .iter()
             .map(|item| item.presentation_hints.primary.clone())
@@ -813,12 +816,16 @@ mod tests {
         std::fs::write(dir.path.join("b.txt"), b"").unwrap();
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        assert_eq!(provider.search("").items.len(), 2, "both files exist yet");
+        assert_eq!(
+            provider.search("", &[]).items.len(),
+            2,
+            "both files exist yet"
+        );
 
         std::fs::remove_file(dir.path.join("b.txt")).unwrap();
 
         let names: Vec<_> = provider
-            .search("")
+            .search("", &[])
             .items
             .iter()
             .map(|item| item.presentation_hints.primary.clone())
@@ -836,7 +843,7 @@ mod tests {
         std::fs::create_dir(dir.path.join("sub")).unwrap();
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        let result = provider.search("");
+        let result = provider.search("", &[]);
 
         let file_item = item_named(&result.items, "a.txt");
         assert!(file_item.facets.contains(&Facet(PATH_FACET.to_string())));
@@ -862,7 +869,7 @@ mod tests {
         std::fs::create_dir(dir.path.join("sub")).unwrap();
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        let result = provider.search("");
+        let result = provider.search("", &[]);
 
         for item in &result.items {
             // ItemId has no accessor back to a path or a string
@@ -964,7 +971,7 @@ mod tests {
         std::fs::create_dir(dir.path.join("node_modules")).unwrap();
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        let listing = provider.search("");
+        let listing = provider.search("", &[]);
 
         assert_eq!(
             listing
@@ -1087,7 +1094,7 @@ mod tests {
         };
 
         let started = Instant::now();
-        let result = provider.search("match");
+        let result = provider.search("match", &[]);
 
         assert_eq!(result.reason, Some(Unavailable::TimedOut));
         assert!(
@@ -1132,7 +1139,7 @@ mod tests {
         std::fs::write(child_dir.join("gone.txt"), b"").unwrap();
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        let root = provider.search("");
+        let root = provider.search("", &[]);
         let child = item_named(&root.items, "child");
         let _ = search_until_complete(&provider, "gone");
 
@@ -1153,7 +1160,7 @@ mod tests {
         std::fs::write(child_dir.join("hyprland.lua"), b"").unwrap();
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        let root = provider.search("");
+        let root = provider.search("", &[]);
         let child = item_named(&root.items, "child");
         let children = provider.children(child, "hypr").unwrap();
 
@@ -1198,7 +1205,7 @@ mod tests {
         std::fs::create_dir(dir.path.join("sub")).unwrap();
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        let result = provider.search("");
+        let result = provider.search("", &[]);
         let dir_item = item_named(&result.items, "sub");
 
         let token = provider

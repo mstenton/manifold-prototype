@@ -38,7 +38,7 @@ struct FixedProvider {
 }
 
 impl Provider for FixedProvider {
-    fn search(&self, query: &str) -> SearchResult {
+    fn search(&self, query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
         SearchResult {
             items: self
                 .items
@@ -63,7 +63,7 @@ struct ScriptedProvider {
 }
 
 impl Provider for ScriptedProvider {
-    fn search(&self, query: &str) -> SearchResult {
+    fn search(&self, query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
         *self.calls.borrow_mut() += 1;
         SearchResult {
             items: self.responses.get(query).cloned().unwrap_or_default(),
@@ -1253,7 +1253,7 @@ struct TreeProvider {
 }
 
 impl Provider for TreeProvider {
-    fn search(&self, query: &str) -> SearchResult {
+    fn search(&self, query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
         *self.search_calls.borrow_mut() += 1;
         SearchResult {
             items: self
@@ -3269,7 +3269,7 @@ struct OrderedRealFilesProvider {
 }
 
 impl Provider for OrderedRealFilesProvider {
-    fn search(&self, _query: &str) -> SearchResult {
+    fn search(&self, _query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
         SearchResult {
             items: self
                 .items

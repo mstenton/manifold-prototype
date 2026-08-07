@@ -1662,7 +1662,7 @@ impl Core {
     fn search_all(&self, query: &str) -> Vec<Item> {
         self.providers
             .iter()
-            .flat_map(|provider| provider.search(query).items)
+            .flat_map(|provider| provider.search(query, &[]).items)
             .collect()
     }
 
@@ -1892,12 +1892,12 @@ fn core_control_candidates(partial: &str) -> Vec<manifold_provider::SigilCandida
         sigil_addressable: true,
     };
     control
-    .sigil_addressable
-    .then_some(control)
-    .filter(|control| control.label[1..].starts_with(partial))
-    .map(manifold_provider::SigilCandidate::Control)
-    .into_iter()
-    .collect()
+        .sigil_addressable
+        .then_some(control)
+        .filter(|control| control.label[1..].starts_with(partial))
+        .map(manifold_provider::SigilCandidate::Control)
+        .into_iter()
+        .collect()
 }
 
 fn cancel_control_id() -> ControlId {
@@ -1924,7 +1924,7 @@ mod tests {
 
     struct SilentProvider;
     impl Provider for SilentProvider {
-        fn search(&self, _query: &str) -> SearchResult {
+        fn search(&self, _query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
             SearchResult::default()
         }
     }
@@ -1938,7 +1938,7 @@ mod tests {
 
     struct ContainerProvider;
     impl Provider for ContainerProvider {
-        fn search(&self, _query: &str) -> SearchResult {
+        fn search(&self, _query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
             SearchResult::default()
         }
 
@@ -1952,7 +1952,7 @@ mod tests {
 
     struct PathProvider;
     impl Provider for PathProvider {
-        fn search(&self, _query: &str) -> SearchResult {
+        fn search(&self, _query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
             SearchResult::default()
         }
 

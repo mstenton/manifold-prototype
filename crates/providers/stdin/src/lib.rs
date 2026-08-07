@@ -57,7 +57,10 @@ impl Provider for StdinProvider {
     ///
     /// Registers nothing — no facets, no attribute names — which is
     /// correct for this Provider, not an oversight.
-    fn search(&self, query: &str) -> SearchResult {
+    fn search(&self, query: &str, modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
+        if !modifiers.is_empty() {
+            return SearchResult::default();
+        }
         let query = query.to_lowercase();
         let items = self
             .items
@@ -87,7 +90,7 @@ mod tests {
     fn each_line_becomes_one_item_with_matching_primary() {
         let input = "alpha\nbeta\ngamma\n";
         let provider = StdinProvider::from_reader(input.as_bytes()).unwrap();
-        let result = provider.search("");
+        let result = provider.search("", &[]);
 
         assert_eq!(result.items.len(), 3);
         let primaries: Vec<_> = result
@@ -102,7 +105,7 @@ mod tests {
     fn query_matches_expected_subset_case_insensitively() {
         let input = "Documentation.md\nreadme.txt\nDOCKERFILE\n";
         let provider = StdinProvider::from_reader(input.as_bytes()).unwrap();
-        let result = provider.search("doc");
+        let result = provider.search("doc", &[]);
 
         let primaries: Vec<_> = result
             .items
@@ -116,7 +119,7 @@ mod tests {
     fn empty_query_matches_everything() {
         let input = "alpha\nbeta\n";
         let provider = StdinProvider::from_reader(input.as_bytes()).unwrap();
-        let result = provider.search("");
+        let result = provider.search("", &[]);
         assert_eq!(result.items.len(), 2);
     }
 }

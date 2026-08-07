@@ -154,6 +154,26 @@ impl std::fmt::Debug for ControlId {
     }
 }
 
+/// A Modifier's stable id (§4.2). Core carries this opaque identity between
+/// the Entry grammar and Providers; only the declaring Provider interprets it.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ModifierId(Vec<u8>);
+
+impl ModifierId {
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(value: &str) -> Self {
+        Self(value.as_bytes().to_vec())
+    }
+}
+
+impl std::fmt::Debug for ModifierId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ModifierId")
+            .field(&String::from_utf8_lossy(&self.0).into_owned())
+            .finish()
+    }
+}
+
 /// One of §3.3's selectable roles, keyed for the Cursor and Selection
 /// (§2) to point at without caring which role it is. Closed, the same
 /// way §3.3's set of selectable things is closed: Item, Action and

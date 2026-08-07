@@ -24,7 +24,10 @@ pub struct SearchResult {
 /// A user-facing domain: finds and describes items (§4, §7). One method
 /// is the entire default contract.
 pub trait Provider {
-    fn search(&self, query: &str) -> SearchResult;
+    /// Searches the domain for `query`, under opaque active Modifier
+    /// identities. Core forwards them unchanged; the Provider alone matches
+    /// the identities it authored (§4.2).
+    fn search(&self, query: &str, modifiers: &[manifold_vocab::ModifierId]) -> SearchResult;
 
     /// Answers a request sigil from this Provider's own domain (§4.2). This
     /// is on demand: a Provider proposes names for the partial token it was
