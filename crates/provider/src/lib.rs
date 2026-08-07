@@ -1,7 +1,7 @@
 //! The Provider role (§4, §7). Finds and describes items.
 
 use manifold_vocab::{
-    CommittedToken, Control, Item, PresentationHints, Registrations, Unavailable,
+    CommittedToken, Control, Item, Modifier, PresentationHints, Registrations, Unavailable,
 };
 
 /// A selectable answer to a sigil token. The vocabulary remains closed: new
@@ -9,6 +9,7 @@ use manifold_vocab::{
 #[derive(Debug, Clone)]
 pub enum SigilCandidate {
     Control(Control),
+    Modifier(Modifier),
 }
 
 /// The answer to one search (§6.2, §7). A search has one answer, not a

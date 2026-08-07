@@ -435,7 +435,7 @@ impl Layer {
             .into_iter()
             .filter_map(|key| match key {
                 CardKey::Item(id) => Some(id),
-                CardKey::Action(_) | CardKey::Control(_) => None,
+                CardKey::Action(_) | CardKey::Control(_) | CardKey::Modifier(_) => None,
             })
             .collect()
     }

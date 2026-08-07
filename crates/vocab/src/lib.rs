@@ -192,6 +192,16 @@ pub enum CardKey {
     Item(ItemId),
     Action(ActionId),
     Control(ControlId),
+    Modifier(ModifierId),
+}
+
+/// A declarative request transformation proposed by a role (§4.2, §10.1).
+/// Its identity is opaque to Core; glyph and label satisfy the Card floor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Modifier {
+    pub id: ModifierId,
+    pub label: String,
+    pub glyph: String,
 }
 
 /// An addressable thing (§3, §3.2). Carries no actions and no styling.

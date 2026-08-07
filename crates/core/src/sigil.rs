@@ -5,34 +5,48 @@ use manifold_provider::SigilCandidate;
 
 pub(crate) type SigilAnswerer = fn(&str) -> Vec<SigilCandidate>;
 
+pub(crate) enum SigilAuthority {
+    Core(SigilAnswerer),
+    Providers,
+}
+
 pub(crate) struct Sigil {
     character: char,
-    answerers: Vec<SigilAnswerer>,
+    answerers: Vec<SigilAuthority>,
 }
 
 impl Sigil {
-    pub(crate) fn new(character: char, answerers: Vec<SigilAnswerer>) -> Self {
+    pub(crate) fn new(character: char, answerers: Vec<SigilAuthority>) -> Self {
         Self {
             character,
             answerers,
         }
     }
 
-    fn answers(&self) -> Vec<SigilAnswerer> {
-        self.answerers.clone()
+    fn answers(&self) -> &[SigilAuthority] {
+        &self.answerers
     }
 }
 
 /// A registered sigil at the start of the current, un-tokenised tail. A space
 /// immediately after it deliberately makes the whole tail literal (§12).
-pub(crate) fn lex<'a>(tail: &'a str, sigils: &[Sigil]) -> Option<(&'a str, Vec<SigilAnswerer>)> {
-    let mut characters = tail.chars();
+pub(crate) fn lex<'a>(
+    token: &'a str,
+    sigils: &'a [Sigil],
+) -> Option<(&'a str, &'a [SigilAuthority])> {
+    let mut characters = token.chars();
     let character = characters.next()?;
     if characters.next() == Some(' ') {
         return None;
     }
     let sigil = sigils.iter().find(|sigil| sigil.character == character)?;
-    Some((&tail[character.len_utf8()..], sigil.answers()))
+    Some((&token[character.len_utf8()..], sigil.answers()))
+}
+
+/// Whitespace is the provisional token boundary. Bracketed Modifier arguments
+/// need a bracket-aware lexer before spaces inside them can be supported.
+pub(crate) fn tokens(tail: &str) -> impl Iterator<Item = &str> {
+    tail.split_whitespace()
 }
 
 #[cfg(test)]
@@ -49,7 +63,7 @@ mod tests {
 
     #[test]
     fn registered_sigil_is_lexed_but_an_unregistered_character_is_not() {
-        let sigils = vec![Sigil::new(':', vec![first])];
+        let sigils = vec![Sigil::new(':', vec![SigilAuthority::Core(first)])];
 
         let (partial, _) = lex(":quit", &sigils).expect("colon is registered");
         assert_eq!(partial, "quit");
@@ -58,16 +72,30 @@ mod tests {
 
     #[test]
     fn a_space_after_a_sigil_makes_the_token_literal() {
-        let sigils = vec![Sigil::new(':', vec![first])];
+        let sigils = vec![Sigil::new(':', vec![SigilAuthority::Core(first)])];
 
         assert!(lex(": literal", &sigils).is_none());
     }
 
     #[test]
     fn a_sigil_keeps_all_of_its_answerers() {
-        let sigils = vec![Sigil::new(':', vec![first, second])];
+        let sigils = vec![Sigil::new(
+            ':',
+            vec![SigilAuthority::Core(first), SigilAuthority::Core(second)],
+        )];
 
         let (_, answerers) = lex(":", &sigils).expect("colon is registered");
         assert_eq!(answerers.len(), 2);
+    }
+
+    #[test]
+    fn sigils_are_token_initial_and_escape_space_stays_literal() {
+        let sigils = vec![Sigil::new(':', vec![SigilAuthority::Core(first)])];
+        let tokens: Vec<_> = tokens("#hidden :quit : literal").collect();
+
+        assert_eq!(tokens, ["#hidden", ":quit", ":", "literal"]);
+        assert!(lex(tokens[0], &sigils).is_none());
+        assert!(lex(tokens[1], &sigils).is_some());
+        assert!(lex(": literal", &sigils).is_none());
     }
 }
