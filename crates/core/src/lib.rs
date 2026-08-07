@@ -2277,6 +2277,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(directory);
     }
 
+    fn stub_modifier_candidates(partial: &str) -> Vec<manifold_provider::SigilCandidate> {
+        [("stub:shared", "#hidden"), ("stub:only", "#stub")]
+            .into_iter()
+            .filter(|(_, label)| label[1..].starts_with(partial))
+            .map(|(id, label)| {
+                manifold_provider::SigilCandidate::Modifier(manifold_vocab::Modifier {
+                    id: manifold_vocab::ModifierId::from_str(id),
+                    label: label.to_string(),
+                    glyph: "?".to_string(),
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn modifier_sigil_collects_candidates_from_provider_and_core_authorities() {
+        let directory = std::env::temp_dir().join(format!(
+            "manifold-modifier-authorities-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let provider = manifold_provider_files::FilesProvider::from_dir(&directory).unwrap();
+        let mut core = Core::new(vec![Box::new(provider)], Vec::new(), Vec::new()).unwrap();
+        core.sigils = vec![sigil::Sigil::new(
+            '#',
+            vec![
+                sigil::SigilAuthority::Providers,
+                sigil::SigilAuthority::Core(stub_modifier_candidates),
+            ],
+        )];
+
+        let presentation = core.set_buffer("#");
+        let labels: Vec<_> = presentation
+            .cards
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect();
+
+        assert!(labels.contains(&"#stub"));
+        assert_eq!(
+            labels.iter().filter(|label| **label == "#hidden").count(),
+            2,
+            "same-name proposals remain distinct candidates until co-authorship has a rule"
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
     #[test]
     fn card_spec_carries_the_items_glyph_and_primary() {
         let item = item_with_hints(">", "hello world");
