@@ -8,6 +8,19 @@
 
 There is one presentation form: the Card. Richness is expressed by how many slots a card fills and how prominent they are, not by different card types.
 
+The card kinds are:
+
+| Kind | Meaning |
+|---|---|
+| **Item** | Something that is. |
+| **Action** | Something that can be done to an Item. |
+| **Control** | Something that can be done to Manifold or one of its roles. |
+| **Modifier** | Something that changes the request Manifold is answering. |
+
+A Modifier is a declarative card whose commitment transforms the request represented by the Entry and Layer stack. A Modifier may constrain, expand, relate, order, group, project, or alter the interpretation of subsequent answering. Its effect remains represented for as long as it is active and is removed through ordinary Entry or Layer navigation.
+
+A Modifier changes the semantic answer requested from Manifold, not merely the strategy used to obtain or render that answer. It is subjectless, performs no worldly effect, is represented in interaction state for as long as it is active, is never ambient, and is removable through ordinary editing or navigation. Modifiers compose with other Modifiers where meaningful. Modifier subtypes are open and descriptive, including filter, match, order, group, relation, and projection. When a Modifier is active, a Provider that cannot honour it does not contribute to the result set.
+
 ### 10.2 Slots
 
 | Slot | Required | Contents |
