@@ -613,6 +613,24 @@ impl LayerStack {
             .push(Layer::scope_bound_to(container, committed_token, pending));
     }
 
+    /// Pushes an unbound Scope layer for a committed request Modifier. The
+    /// token is the Layer's identity; the parent retains its editable text so
+    /// the ordinary pop restores it without a second uncommit mechanism.
+    pub fn push_scope_with_token(&mut self, committed_token: CommittedToken) {
+        self.stack.push(Layer {
+            kind: LayerKind::Scope {
+                items: Vec::new(),
+                searched_for: None,
+                cursor: Cursor::new(),
+                selection: Selection::new(),
+                container: None,
+                committed_token: Some(committed_token),
+                pending: None,
+                tail: Entry::new(),
+            },
+        });
+    }
+
     /// Pushes a scope Layer to resolve `pending`'s own requirement
     /// (§11.3) — Core's response to activating an action whose
     /// `Action::argument` is `Some`: instead of invoking, a Layer opens
@@ -743,6 +761,17 @@ impl LayerStack {
         self.stack
             .iter()
             .filter_map(|layer| layer.committed_token().cloned())
+            .collect()
+    }
+
+    pub fn committed_modifiers(&self) -> Vec<manifold_vocab::ModifierId> {
+        self.stack
+            .iter()
+            .filter_map(|layer| layer.committed_token())
+            .filter_map(|token| match &token.key {
+                CardKey::Modifier(id) => Some(id.clone()),
+                CardKey::Item(_) | CardKey::Action(_) | CardKey::Control(_) => None,
+            })
             .collect()
     }
 }

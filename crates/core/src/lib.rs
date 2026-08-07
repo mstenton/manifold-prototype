@@ -8,9 +8,9 @@ use manifold_adapter::Adapter;
 use manifold_integrator::Integrator;
 use manifold_provider::Provider;
 use manifold_vocab::{
-    Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, Control,
-    ControlEmphasis, ControlId, CoreEffect, EntryView, Item, ItemId, Modifier, ModifierId, Outcome,
-    Performer, PremiseRequest, PresentationHints, PresentedCard, Registry, RegistryError,
+    Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, CommittedTokenKind,
+    Control, ControlEmphasis, ControlId, CoreEffect, EntryView, Item, ItemId, Modifier, ModifierId,
+    Outcome, Performer, PremiseRequest, PresentationHints, PresentedCard, Registry, RegistryError,
     Unavailable,
 };
 
@@ -453,6 +453,7 @@ impl Core {
     /// §1.1 gives it text-cursor movement before its tail-boundary
     /// behavior, while Tab's one meaning is completion.
     fn complete(&mut self) -> IntentOutcome {
+        let modifier = self.current_modifier_candidate();
         let tail_before = self.interaction.layers.top().tail().buffer().to_string();
         let depth_before = self.interaction.layers.depth();
         let completed = self
@@ -462,6 +463,17 @@ impl Core {
             .tail_mut()
             .commit_pending_completion();
         if completed {
+            if let Some(modifier) = modifier {
+                self.interaction
+                    .layers
+                    .push_scope_with_token(CommittedToken {
+                        key: CardKey::Modifier(modifier.id),
+                        label: modifier.label,
+                        glyph: modifier.glyph,
+                        kind: CommittedTokenKind::Modifier,
+                    });
+                return IntentOutcome::Continue;
+            }
             let outcome = self.activate();
             if self.interaction.layers.depth() > depth_before {
                 self.interaction
@@ -1487,7 +1499,8 @@ impl Core {
 
     fn render_scope(&mut self, query_changed: bool) -> QueryTimings {
         let buffer = self.interaction.layers.top().tail().buffer().to_string();
-        let (query, modifiers) = self.modifier_request(&buffer);
+        let (query, mut modifiers) = self.modifier_request(&buffer);
+        modifiers.extend(self.interaction.layers.committed_modifiers());
         if let Some(candidates) = self.unresolved_modifier_candidates(&buffer) {
             return self.render_modifier_candidates(candidates, query_changed);
         }
@@ -1734,6 +1747,14 @@ impl Core {
             query.push(token);
         }
         (query.join(" "), modifiers)
+    }
+
+    fn current_modifier_candidate(&self) -> Option<Modifier> {
+        let tail = self.interaction.layers.top().tail().buffer();
+        let token = sigil::tokens(tail).last()?;
+        self.modifier_candidates(token)?
+            .into_iter()
+            .find(|candidate| candidate.label != token)
     }
 
     fn unresolved_modifier_candidates(&self, tail: &str) -> Option<Vec<Modifier>> {
@@ -2189,6 +2210,26 @@ mod tests {
                 primary: primary.to_string(),
             },
         }
+    }
+
+    #[test]
+    fn tab_on_a_modifier_candidate_commits_it_and_pushes_a_fresh_scope() {
+        let directory =
+            std::env::temp_dir().join(format!("manifold-modifier-tab-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let provider = manifold_provider_files::FilesProvider::from_dir(&directory).unwrap();
+        let mut core = Core::new(vec![Box::new(provider)], Vec::new(), Vec::new()).unwrap();
+
+        core.set_buffer("#");
+        core.handle_intent(Intent::Complete);
+
+        assert_eq!(core.top_layer().tail().buffer(), "");
+        assert_eq!(core.committed_tokens().len(), 1);
+        assert_eq!(core.interaction.layers.depth(), 2);
+
+        core.handle_intent(Intent::Back);
+        assert_eq!(core.entry().buffer(), "#hidden");
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

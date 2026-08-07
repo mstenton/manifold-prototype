@@ -629,6 +629,9 @@ pub enum CommittedTokenKind {
     /// does not have to widen later to admit the role §12.3 already
     /// names.
     Action,
+    /// A request Modifier completed with Tab (§12). Its identity remains in
+    /// the token's `CardKey` for Core to forward to Providers on this Layer.
+    Modifier,
 }
 
 #[cfg(test)]
