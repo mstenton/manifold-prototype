@@ -60,8 +60,7 @@ pub struct PendingArgument {
 /// Scope layer additionally carries `committed_token`, set once at push
 /// time (see `Layer::scope_bound_to`) — the token that appears in the
 /// Entry for having entered *this* Layer, `None` for the root and for a
-/// Layer that is not container-bound. Popping this Layer returns that
-/// token's label to the Layer beneath as editable tail text (§12.3).
+/// Layer that is not container-bound.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum LayerKind {
@@ -378,26 +377,6 @@ impl Layer {
         }
     }
 
-    /// Returns a popped token to this Layer's editable tail (§12.3). The
-    /// Scope result set is deliberately retained: it was already the
-    /// parent Layer's rendered state before the child was entered, and the
-    /// token's text must not cause a second search merely by being
-    /// uncommitted. A later edit differs from `searched_for` and follows
-    /// the ordinary query path.
-    fn uncommit_into_tail(&mut self, text: &str) {
-        match &mut self.kind {
-            LayerKind::Scope {
-                searched_for, tail, ..
-            } => {
-                tail.set_buffer(text);
-                *searched_for = Some(text.to_string());
-            }
-            LayerKind::Action { tail, .. }
-            | LayerKind::Confirmation { tail, .. }
-            | LayerKind::Inspection { tail, .. } => tail.set_buffer(text),
-        }
-    }
-
     /// Replaces this Layer's result set with `next`, reanchoring the
     /// Cursor by identity and shrinking the Selection to its survivors
     /// (§7.1) against the set being replaced — never by position, and
@@ -652,22 +631,12 @@ impl LayerStack {
     }
 
     /// Escape pops; popping the root exits (§9.1) — uniform, no special
-    /// case for how the session began. A popped container Layer returns its
-    /// committed token's label to the newly exposed tail, making
-    /// uncommitting the exact inverse of entering (§12.3). The other
-    /// Layer-owned state is restored simply by dropping the top Layer.
+    /// case for how the session began.
     pub fn pop(&mut self) -> PopOutcome {
         if self.stack.len() == 1 {
             return PopOutcome::ExitedAtRoot;
         }
-        let uncommitted_text = self
-            .top()
-            .committed_token()
-            .map(|token| token.label.clone());
         self.stack.pop();
-        if let Some(text) = uncommitted_text {
-            self.top_mut().uncommit_into_tail(&text);
-        }
         PopOutcome::Popped
     }
 
@@ -749,6 +718,17 @@ impl LayerStack {
         self.stack.get(self.stack.len() - 2)
     }
 
+    /// Mutable access to the Layer beneath the top. Only Core uses this
+    /// after completion pushes a Layer, to restore that Layer's
+    /// pre-completion tail.
+    pub(crate) fn beneath_top_mut(&mut self) -> Option<&mut Layer> {
+        if self.stack.len() < 2 {
+            return None;
+        }
+        let index = self.stack.len() - 2;
+        self.stack.get_mut(index)
+    }
+
     pub fn toggle_selection(&mut self) {
         self.top_mut().toggle_selection();
     }
@@ -756,9 +736,9 @@ impl LayerStack {
     /// Every committed token currently visible in the Entry (§12.3,
     /// §12.4), root to top, in the order the stack holds them. Walking
     /// the stack fresh each time is sufficient — and correct — because
-    /// `pop` removes a Layer's token as it returns that token's label to
-    /// the editable tail, so there is no separate list to keep in sync
-    /// with the stack: the stack *is* the list.
+    /// popping a Layer already discards its own `committed_token` with it
+    /// (`pop` simply drops the `Layer`), so there is no separate list to
+    /// keep in sync with the stack: the stack *is* the list.
     pub fn committed_tokens(&self) -> Vec<CommittedToken> {
         self.stack
             .iter()

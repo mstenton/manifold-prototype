@@ -398,9 +398,11 @@ impl Core {
     /// rather than an uncommit-then-delete pair (§1.1: "a half-committed
     /// token is a state §12.3's one-state claim has no room for"). What
     /// makes this the inverse rather than a second, separate pop:
-    /// `LayerStack::pop` removes the popped Layer's token and returns its
-    /// label to the newly exposed editable tail, while restoring the
-    /// Layer beneath's other state unchanged (§12.3).
+    /// `LayerStack::pop` already discards the popped Layer's own tail and
+    /// `committed_token` together with the rest of it, so popping is
+    /// simultaneously "remove the last committed token" and "restore the
+    /// Layer beneath exactly as it was left" — nothing here has to
+    /// reconstruct either half.
     ///
     /// A Layer with nothing committed onto it — the root, an Action
     /// layer, a Layer pushed to resolve a pending argument via
@@ -441,6 +443,8 @@ impl Core {
     /// §1.1 gives it text-cursor movement before its tail-boundary
     /// behavior, while Tab's one meaning is completion.
     fn complete(&mut self) -> IntentOutcome {
+        let tail_before = self.interaction.layers.top().tail().buffer().to_string();
+        let depth_before = self.interaction.layers.depth();
         let completed = self
             .interaction
             .layers
@@ -448,7 +452,16 @@ impl Core {
             .tail_mut()
             .commit_pending_completion();
         if completed {
-            self.activate()
+            let outcome = self.activate();
+            if self.interaction.layers.depth() > depth_before {
+                self.interaction
+                    .layers
+                    .beneath_top_mut()
+                    .expect("a deeper stack always has a Layer beneath the top")
+                    .tail_mut()
+                    .set_buffer(&tail_before);
+            }
+            outcome
         } else {
             IntentOutcome::Continue
         }
