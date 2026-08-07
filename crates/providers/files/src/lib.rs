@@ -2,7 +2,7 @@
 //! for its root and containers (§8.2), plus recursive search from a
 //! background walk.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -29,6 +29,12 @@ const CONTAINER_FACET: &str = "container";
 const HIDDEN_MODIFIER: &str = "files:hidden";
 const DIR_MODIFIER: &str = "files:dir";
 const FILE_MODIFIER: &str = "files:file";
+const TYPE_MODIFIER_PREFIX: &str = "files:type:";
+const MIME_DATABASE_DIR: &str = "/usr/share/mime";
+const TYPE_CANDIDATE_LIMIT: usize = 64;
+// This is intentionally only a disambiguation layer over the installed MIME
+// database: an override may name only a MIME type the database already has.
+const MIME_NAME_OVERRIDES: &[(&str, &str)] = &[];
 // Deliberate stand-in until the answer defines how a search reruns when a walk
 // finishes after the `TimedOut` result returned from this budget.
 const SEARCH_WAIT_BUDGET: Duration = Duration::from_millis(50);
@@ -44,10 +50,34 @@ const WALK_MERGE_BATCH_SIZE: usize = 4_096;
 /// `search` can descend into.
 pub struct FilesProvider {
     dir: std::path::PathBuf,
+    mime: Option<MimeIndex>,
     // `search` has only `&self`, while this worker must keep adding paths
     // independently. Arc shares the state with that worker; Mutex and Condvar
     // make each snapshot coherent and let a later search wait for progress.
     walk: Arc<(Mutex<WalkState>, Condvar)>,
+}
+
+#[derive(Default)]
+struct MimeIndex {
+    extensions: HashMap<String, String>,
+    basenames: HashMap<String, String>,
+    fallback: Vec<GlobPattern>,
+    parents: HashMap<String, Vec<String>>,
+    names: HashMap<String, MimeName>,
+    ids: BTreeMap<ModifierId, String>,
+}
+
+struct GlobPattern {
+    pattern: String,
+    mime: String,
+    weight: u32,
+    case_sensitive: bool,
+}
+
+enum MimeName {
+    Types(Vec<String>),
+    Family(Vec<String>),
+    Override(Vec<String>),
 }
 
 struct WalkState {
@@ -97,8 +127,21 @@ impl FilesProvider {
     /// unavailability type is the eventual home for that signal; wiring
     /// it through is not this task.
     pub fn from_dir(dir: impl AsRef<Path>) -> io::Result<Self> {
+        Self::from_dir_with_mime_dir(dir, Path::new(MIME_DATABASE_DIR))
+    }
+
+    fn from_dir_with_mime_dir(dir: impl AsRef<Path>, mime_dir: &Path) -> io::Result<Self> {
+        Self::from_dir_with_mime_dir_and_overrides(dir, mime_dir, MIME_NAME_OVERRIDES)
+    }
+
+    fn from_dir_with_mime_dir_and_overrides(
+        dir: impl AsRef<Path>,
+        mime_dir: &Path,
+        overrides: &[(&str, &str)],
+    ) -> io::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
         list_dir(&dir)?; // validate now, at construction, not silently deferred to the first search
+        let mime = MimeIndex::load(mime_dir, overrides)?;
         let walk = Arc::new((
             Mutex::new(WalkState {
                 entries: Vec::new(),
@@ -108,7 +151,7 @@ impl FilesProvider {
             Condvar::new(),
         ));
         start_walk(dir.clone(), Arc::clone(&walk))?;
-        Ok(Self { dir, walk })
+        Ok(Self { dir, mime, walk })
     }
 
     /// Lists the user's home directory. Fixed, not configurable, and not
@@ -124,6 +167,362 @@ impl FilesProvider {
         })?;
         Self::from_dir(home)
     }
+}
+
+impl MimeIndex {
+    fn load(dir: &Path, overrides: &[(&str, &str)]) -> io::Result<Option<Self>> {
+        let globs = match fs::read_to_string(dir.join("globs2")) {
+            Ok(globs) => globs,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let subclasses = match fs::read_to_string(dir.join("subclasses")) {
+            Ok(subclasses) => subclasses,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+
+        let mut index = Self::default();
+        let mut types = HashSet::new();
+        for line in globs.lines().filter(|line| !line.starts_with('#')) {
+            let mut fields = line.splitn(4, ':');
+            let (Some(weight), Some(mime), Some(pattern)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            let Ok(weight) = weight.parse() else {
+                continue;
+            };
+            let flags = fields.next().unwrap_or_default();
+            let case_sensitive = flags.split(',').any(|flag| flag == "cs");
+            if pattern == "__NOGLOBS__" {
+                types.insert(mime.to_string());
+                continue;
+            }
+            types.insert(mime.to_string());
+            index.insert_glob(pattern, mime, weight, case_sensitive);
+        }
+        index.finish_weights();
+        for line in subclasses.lines() {
+            let mut types_on_line = line.split_ascii_whitespace();
+            let (Some(child), Some(parent)) = (types_on_line.next(), types_on_line.next()) else {
+                continue;
+            };
+            types.insert(child.to_string());
+            types.insert(parent.to_string());
+            index
+                .parents
+                .entry(child.to_string())
+                .or_default()
+                .push(parent.to_string());
+        }
+        for &(name, mime) in overrides {
+            if !types.contains(mime) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("MIME override {name} names absent type {mime}"),
+                ));
+            }
+        }
+        for mime in &types {
+            if let Some(name) = mime_name(mime) {
+                index.add_type_name(name, mime.clone());
+            }
+        }
+        for (extension, mime) in &index.extensions.clone() {
+            index.add_type_name(extension.clone(), mime.clone());
+        }
+        for (name, mime) in overrides {
+            index.names.insert(
+                (*name).to_string(),
+                MimeName::Override(vec![(*mime).to_string()]),
+            );
+        }
+        for family in ["image", "video", "audio", "text", "font"] {
+            index.names.insert(
+                family.to_string(),
+                MimeName::Family(vec![format!("{family}/")]),
+            );
+        }
+        index.names.insert(
+            "media".to_string(),
+            MimeName::Family(vec![
+                "image/".to_string(),
+                "video/".to_string(),
+                "audio/".to_string(),
+            ]),
+        );
+        index.ids = index
+            .names
+            .keys()
+            .map(|name| {
+                (
+                    ModifierId::from_str(&format!("{TYPE_MODIFIER_PREFIX}{name}")),
+                    name.clone(),
+                )
+            })
+            .collect();
+        Ok(Some(index))
+    }
+
+    fn insert_glob(&mut self, pattern: &str, mime: &str, weight: u32, case_sensitive: bool) {
+        let key = if case_sensitive {
+            pattern.to_string()
+        } else {
+            pattern.to_lowercase()
+        };
+        if let Some(extension) = key.strip_prefix("*.").filter(|extension| {
+            !extension.is_empty() && !extension.contains(['*', '?', '[', ']', '\\'])
+        }) {
+            Self::insert_weighted(&mut self.extensions, extension, mime, weight);
+        } else if !key.contains(['*', '?', '[', ']', '\\']) {
+            Self::insert_weighted(&mut self.basenames, &key, mime, weight);
+        } else {
+            self.fallback.push(GlobPattern {
+                pattern: key,
+                mime: mime.to_string(),
+                weight,
+                case_sensitive,
+            });
+        }
+    }
+
+    fn insert_weighted(map: &mut HashMap<String, String>, key: &str, mime: &str, weight: u32) {
+        // The stored MIME is prefixed with its weight so a HashMap remains the
+        // hot lookup structure while parsing can still retain the best rule.
+        let value = format!("{weight}\0{mime}");
+        if map.get(key).is_none_or(|current| {
+            current
+                .as_bytes()
+                .split(|byte| *byte == 0)
+                .next()
+                .and_then(|weight| std::str::from_utf8(weight).ok())
+                .and_then(|weight| weight.parse::<u32>().ok())
+                .is_none_or(|current_weight| weight > current_weight)
+        }) {
+            map.insert(key.to_string(), value);
+        }
+    }
+
+    fn add_type_name(&mut self, name: String, mime: String) {
+        match self.names.entry(name) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(MimeName::Types(vec![mime]));
+            }
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                if let MimeName::Types(types) = entry.get_mut() {
+                    types.push(mime);
+                }
+            }
+        }
+    }
+
+    fn finish_weights(&mut self) {
+        for map in [&mut self.extensions, &mut self.basenames] {
+            for value in map.values_mut() {
+                *value = value
+                    .split_once('\0')
+                    .expect("weighted MIME has a separator")
+                    .1
+                    .to_string();
+            }
+        }
+    }
+
+    fn mime_for_path(&self, path: &Path) -> Option<&str> {
+        let basename = path.file_name()?.to_string_lossy();
+        let lower = basename.to_lowercase();
+        lower
+            .match_indices('.')
+            .filter_map(|(index, _)| self.extensions.get(&lower[index + 1..]))
+            .next()
+            .or_else(|| self.basenames.get(&lower))
+            .map(String::as_str)
+            .or_else(|| {
+                self.fallback
+                    .iter()
+                    .filter(|glob| {
+                        glob_matches(
+                            &glob.pattern,
+                            if glob.case_sensitive {
+                                basename.as_ref()
+                            } else {
+                                &lower
+                            },
+                        )
+                    })
+                    .max_by_key(|glob| glob.weight)
+                    .map(|glob| glob.mime.as_str())
+            })
+    }
+
+    fn matches_name(&self, name: &str, path: &Path) -> bool {
+        // #lua asserts that a file is Lua, not merely that it has a Lua
+        // extension. Extensions are today's only evidence; later evidence can
+        // strengthen this answer without changing the Modifier's meaning.
+        let Some(actual) = self.mime_for_path(path) else {
+            return false;
+        };
+        match self.names.get(name) {
+            Some(MimeName::Types(types)) => {
+                types.iter().any(|expected| self.is_a(actual, expected))
+            }
+            Some(MimeName::Family(prefixes)) => {
+                prefixes.iter().any(|prefix| actual.starts_with(prefix))
+            }
+            Some(MimeName::Override(types)) => {
+                types.iter().any(|expected| self.is_a(actual, expected))
+                    // An override redirects an existing name only; its current
+                    // extension evidence remains valid until stronger evidence
+                    // can answer the redirected MIME directly.
+                    || self.extensions.contains_key(name) && path_has_extension(path, name)
+            }
+            None => false,
+        }
+    }
+
+    fn is_a(&self, actual: &str, expected: &str) -> bool {
+        let mut pending = vec![actual];
+        let mut visited = HashSet::new();
+        while let Some(current) = pending.pop() {
+            if !visited.insert(current) {
+                continue;
+            }
+            if current == expected {
+                return true;
+            }
+            if let Some(parents) = self.parents.get(current) {
+                pending.extend(parents.iter().map(String::as_str));
+            }
+        }
+        false
+    }
+}
+
+fn path_has_extension(path: &Path, extension: &str) -> bool {
+    path.file_name().is_some_and(|name| {
+        name.to_string_lossy()
+            .to_lowercase()
+            .ends_with(&format!(".{extension}"))
+    })
+}
+
+fn mime_name(mime: &str) -> Option<String> {
+    let (_, subtype) = mime.split_once('/')?;
+    // MIME names are the subtype with conventional x-/vnd. vendor markers
+    // removed: text/x-lua becomes lua and application/pdf remains pdf.
+    Some(
+        subtype
+            .strip_prefix("x-")
+            .or_else(|| subtype.strip_prefix("vnd."))
+            .unwrap_or(subtype)
+            .to_string(),
+    )
+}
+
+fn glob_matches(pattern: &str, value: &str) -> bool {
+    enum Token {
+        AnySequence,
+        AnyByte,
+        Literal(u8),
+        Class {
+            negated: bool,
+            ranges: Vec<(u8, u8)>,
+        },
+    }
+
+    let pattern = pattern.as_bytes();
+    let mut tokens = Vec::new();
+    let mut index = 0;
+    while index < pattern.len() {
+        match pattern[index] {
+            b'*' => tokens.push(Token::AnySequence),
+            b'?' => tokens.push(Token::AnyByte),
+            b'\\' if index + 1 < pattern.len() => {
+                index += 1;
+                tokens.push(Token::Literal(pattern[index]));
+            }
+            b'[' => {
+                let end = pattern[index + 1..]
+                    .iter()
+                    .position(|byte| *byte == b']')
+                    .map(|offset| index + offset + 1);
+                if let Some(end) = end {
+                    let mut contents = &pattern[index + 1..end];
+                    let negated = matches!(contents.first(), Some(b'!' | b'^'));
+                    if negated {
+                        contents = &contents[1..];
+                    }
+                    let mut ranges = Vec::new();
+                    let mut class_index = 0;
+                    while class_index < contents.len() {
+                        let start = contents[class_index];
+                        if class_index + 2 < contents.len() && contents[class_index + 1] == b'-' {
+                            ranges.push((start, contents[class_index + 2]));
+                            class_index += 3;
+                        } else {
+                            ranges.push((start, start));
+                            class_index += 1;
+                        }
+                    }
+                    tokens.push(Token::Class { negated, ranges });
+                    index = end;
+                } else {
+                    tokens.push(Token::Literal(b'['));
+                }
+            }
+            literal => tokens.push(Token::Literal(literal)),
+        }
+        index += 1;
+    }
+
+    let value = value.as_bytes();
+    let mut states = vec![false; value.len() + 1];
+    states[0] = true;
+    for token in tokens {
+        let mut next = vec![false; value.len() + 1];
+        match token {
+            Token::AnySequence => {
+                next[0] = states[0];
+                for index in 1..=value.len() {
+                    next[index] = states[index] || next[index - 1];
+                }
+            }
+            Token::AnyByte => {
+                next[1..].copy_from_slice(&states[..value.len()]);
+            }
+            Token::Literal(token) => {
+                for index in 1..=value.len() {
+                    next[index] = states[index - 1] && token == value[index - 1];
+                }
+            }
+            Token::Class { negated, ranges } => {
+                for index in 1..=value.len() {
+                    let in_class = ranges
+                        .iter()
+                        .any(|(start, end)| *start <= value[index - 1] && value[index - 1] <= *end);
+                    next[index] = states[index - 1] && (in_class != negated);
+                }
+            }
+        }
+        states = next;
+    }
+    states[value.len()]
 }
 
 fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -> io::Result<()> {
@@ -409,7 +808,7 @@ fn compare_matches(
 
 impl Provider for FilesProvider {
     fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
-        [
+        let mut candidates: Vec<_> = [
             (HIDDEN_MODIFIER, "#hidden", "."),
             (DIR_MODIFIER, "#dir", "d"),
             (FILE_MODIFIER, "#file", "f"),
@@ -423,7 +822,26 @@ impl Provider for FilesProvider {
                 glyph: glyph.to_string(),
             })
         })
-        .collect()
+        .collect();
+        if let Some(mime) = &self.mime {
+            // A blank token has hundreds of type names; completion stays useful
+            // by exposing its first lexical page rather than enumerating all.
+            let mut names: Vec<_> = mime
+                .names
+                .keys()
+                .filter(|name| name.starts_with(partial))
+                .collect();
+            names.sort_unstable();
+            names.truncate(TYPE_CANDIDATE_LIMIT);
+            candidates.extend(names.into_iter().map(|name| {
+                manifold_provider::SigilCandidate::Modifier(Modifier {
+                    id: ModifierId::from_str(&format!("{TYPE_MODIFIER_PREFIX}{name}")),
+                    label: format!("#{name}"),
+                    glyph: "t".to_string(),
+                })
+            }));
+        }
+        candidates
     }
 
     /// An empty query re-reads `self.dir` on every call: it is the fresh
@@ -435,10 +853,23 @@ impl Provider for FilesProvider {
         let hidden = modifiers.contains(&ModifierId::from_str(HIDDEN_MODIFIER));
         let dirs = modifiers.contains(&ModifierId::from_str(DIR_MODIFIER));
         let files = modifiers.contains(&ModifierId::from_str(FILE_MODIFIER));
+        let type_names: Vec<_> = modifiers
+            .iter()
+            .filter_map(|modifier| {
+                self.mime
+                    .as_ref()
+                    .and_then(|mime| mime.ids.get(modifier))
+                    .map(String::as_str)
+            })
+            .collect();
         if modifiers.iter().any(|modifier| {
             ![HIDDEN_MODIFIER, DIR_MODIFIER, FILE_MODIFIER]
                 .iter()
                 .any(|id| modifier == &ModifierId::from_str(id))
+                && !self
+                    .mime
+                    .as_ref()
+                    .is_some_and(|mime| mime.ids.contains_key(modifier))
         }) || (dirs && files)
         {
             return SearchResult::default();
@@ -452,6 +883,11 @@ impl Provider for FilesProvider {
                             (hidden || !is_hidden(path))
                                 && (!dirs || *is_directory)
                                 && (!files || !*is_directory)
+                                && type_names.iter().all(|name| {
+                                    self.mime
+                                        .as_ref()
+                                        .is_some_and(|mime| mime.matches_name(name, path))
+                                })
                         })
                         .map(|(path, is_directory)| item_from_path(path, is_directory))
                         .collect(),
@@ -487,6 +923,11 @@ impl Provider for FilesProvider {
                 ((hidden || !is_hidden(path))
                     && (!dirs || *is_directory)
                     && (!files || !*is_directory)
+                    && type_names.iter().all(|type_name| {
+                        self.mime
+                            .as_ref()
+                            .is_some_and(|mime| mime.matches_name(type_name, path))
+                    })
                     && name.contains(&lower_query))
                 .then_some((path, *is_directory, name))
             })
@@ -739,6 +1180,14 @@ mod tests {
                 return result;
             }
         }
+    }
+
+    fn fixture_mime_dir() -> &'static Path {
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/mime"))
+    }
+
+    fn provider_with_fixture(dir: &TempDir) -> FilesProvider {
+        FilesProvider::from_dir_with_mime_dir(&dir.path, fixture_mime_dir()).unwrap()
     }
 
     #[test]
@@ -1118,6 +1567,7 @@ mod tests {
         let path = dir.path.join("partial-match.txt");
         let provider = FilesProvider {
             dir: dir.path.clone(),
+            mime: None,
             // This is the deterministic state immediately after a worker has
             // made some progress but has not completed the large walk.
             walk: Arc::new((
@@ -1251,6 +1701,171 @@ mod tests {
                 ModifierId::from_str(FILE_MODIFIER)
             ])
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn mime_derived_name_resolves_and_narrows_by_path_evidence() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("script.lua"), b"not read").unwrap();
+        std::fs::write(dir.path.join("paper.pdf"), b"not read").unwrap();
+        let provider = provider_with_fixture(&dir);
+
+        let items = provider
+            .search("", &[ModifierId::from_str("files:type:lua")])
+            .items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].presentation_hints.primary, "script.lua");
+    }
+
+    #[test]
+    fn type_names_are_answered_on_demand() {
+        let dir = TempDir::new();
+        let provider = provider_with_fixture(&dir);
+
+        assert!(provider.modifier_candidates("lu").iter().any(|candidate| {
+            matches!(
+                candidate,
+                manifold_provider::SigilCandidate::Modifier(Modifier { label, .. }) if label == "#lua"
+            )
+        }));
+        assert!(provider.modifier_candidates("").len() <= TYPE_CANDIDATE_LIMIT + 3);
+    }
+
+    #[test]
+    fn family_names_include_their_declared_members_and_media_is_the_three_way_union() {
+        let dir = TempDir::new();
+        for name in ["picture.png", "movie.mkv", "song.flac", "script.lua"] {
+            std::fs::write(dir.path.join(name), b"").unwrap();
+        }
+        let provider = provider_with_fixture(&dir);
+        let names = |modifier| {
+            provider
+                .search("", &[ModifierId::from_str(modifier)])
+                .items
+                .into_iter()
+                .map(|item| item.presentation_hints.primary)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(names("files:type:image"), ["picture.png"]);
+        assert_eq!(
+            names("files:type:media"),
+            ["movie.mkv", "picture.png", "song.flac"]
+        );
+    }
+
+    #[test]
+    fn extension_derived_name_resolves() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("clip.mkv"), b"").unwrap();
+        let provider = provider_with_fixture(&dir);
+
+        assert_eq!(
+            provider
+                .search("", &[ModifierId::from_str("files:type:mkv")])
+                .items[0]
+                .presentation_hints
+                .primary,
+            "clip.mkv"
+        );
+    }
+
+    #[test]
+    fn a_resolved_type_name_without_matching_paths_is_an_empty_result() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("script.lua"), b"").unwrap();
+        let provider = provider_with_fixture(&dir);
+
+        let result = provider.search("", &[ModifierId::from_str("files:type:pdf")]);
+        assert!(result.items.is_empty());
+        assert_eq!(result.reason, None);
+    }
+
+    #[test]
+    fn override_redirects_a_colliding_extension_name() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("source.ts"), b"").unwrap();
+        let provider = FilesProvider::from_dir_with_mime_dir_and_overrides(
+            &dir.path,
+            fixture_mime_dir(),
+            &[("ts", "text/typescript")],
+        )
+        .unwrap();
+
+        assert!(
+            provider
+                .search("", &[ModifierId::from_str("files:type:ts")])
+                .items
+                .iter()
+                .any(|item| item.presentation_hints.primary == "source.ts")
+        );
+        assert!(matches!(
+            provider.mime.as_ref().unwrap().names.get("ts"),
+            Some(MimeName::Override(types)) if types == &vec!["text/typescript".to_string()]
+        ));
+    }
+
+    #[test]
+    fn an_override_target_absent_from_the_database_fails_at_startup() {
+        let dir = TempDir::new();
+        let mime = TempDir::new();
+        std::fs::write(mime.path.join("globs2"), "50:text/x-lua:*.lua\n").unwrap();
+        std::fs::write(mime.path.join("subclasses"), "").unwrap();
+
+        let error = FilesProvider::from_dir_with_mime_dir_and_overrides(
+            &dir.path,
+            &mime.path,
+            &[("ts", "text/typescript")],
+        )
+        .err()
+        .expect("the absent override target must fail");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn ancestry_traversal_handles_a_type_with_multiple_parents() {
+        let dir = TempDir::new();
+        let provider = provider_with_fixture(&dir);
+        let mime = provider.mime.as_ref().unwrap();
+
+        assert!(mime.is_a("text/x-lua", "text/plain"));
+        assert!(mime.is_a("text/x-lua", "application/x-executable"));
+    }
+
+    #[test]
+    fn absent_mime_database_degrades_without_type_modifiers() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("script.lua"), b"").unwrap();
+        let missing = dir.path.join("no-mime-database");
+        let provider = FilesProvider::from_dir_with_mime_dir(&dir.path, &missing).unwrap();
+
+        assert!(provider.mime.is_none());
+        assert!(provider.modifier_candidates("lua").is_empty());
+        assert_eq!(provider.search("", &[]).items.len(), 1);
+    }
+
+    #[test]
+    fn type_and_hidden_modifiers_compose() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("visible.lua"), b"").unwrap();
+        std::fs::write(dir.path.join(".hidden.lua"), b"").unwrap();
+        let provider = provider_with_fixture(&dir);
+
+        assert_eq!(
+            provider
+                .search(
+                    "",
+                    &[
+                        ModifierId::from_str("files:type:lua"),
+                        ModifierId::from_str(HIDDEN_MODIFIER),
+                    ],
+                )
+                .items
+                .into_iter()
+                .map(|item| item.presentation_hints.primary)
+                .collect::<Vec<_>>(),
+            [".hidden.lua", "visible.lua"]
         );
     }
 

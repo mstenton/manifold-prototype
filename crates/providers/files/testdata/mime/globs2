@@ -1,0 +1,9 @@
+# fixture database for files Provider tests
+50:text/x-lua:*.lua
+50:application/pdf:*.pdf
+50:image/png:*.png
+50:video/x-matroska:*.mkv
+50:audio/x-flac:*.flac
+50:image/x-nikon-nef:*.nef
+80:text/vnd.trolltech.linguist:*.ts
+50:text/typescript:*.ts
