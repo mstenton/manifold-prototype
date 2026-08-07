@@ -8,7 +8,7 @@ A Scope is a Provider's domain and everything that follows from it: identity and
 
 ### 8.1 Qualifiers
 
-Qualifiers refine a Scope without leaving it — a narrowing within the domain, not a new Layer. They are how the user chooses among Integrators serving the same domain: unqualified means all, `steam:` means one. They surface in the Entry leading region and participate in completion (§11).
+Qualifiers are the filter subtype of Modifier (§10.1). They narrow eligibility without leaving a Scope, whether by source, structure, type, or language. They include choosing among Integrators serving the same domain: unqualified means all and `steam:` means one. All qualifiers are Modifiers; not all Modifiers are qualifiers. They surface in the Entry leading region and participate in completion (§12).
 
 ### 8.2 Containers
 
