@@ -62,6 +62,9 @@ const CARD_PADDING_Y: u32 = 8;
 const CARD_PADDING_X: i32 = 24;
 const TEXT_SIZE: f32 = 16.0;
 const LINE_HEIGHT: f32 = 22.0;
+const PRIMARY_FONT: &str = "/usr/share/fonts/noto/NotoSans-Regular.ttf";
+const EMOJI_FONT: &str = "/usr/share/fonts/noto/NotoColorEmoji.ttf";
+const CJK_FONT: &str = "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc";
 
 #[derive(Default)]
 struct Frame {
@@ -333,18 +336,24 @@ impl Frontend for WaylandFrontend {
 }
 
 fn explicit_font_system() -> Result<FontSystem, Box<dyn Error>> {
-    let cjk = std::env::var("HOME")
-        .map(PathBuf::from)
-        .map(|home| home.join("scratch/resize-spike/NotoSansCJKsc-Regular.otf"))?;
-    let paths = [
-        PathBuf::from("/usr/share/fonts/noto/NotoSans-Regular.ttf"),
-        PathBuf::from("/usr/share/fonts/noto/NotoColorEmoji.ttf"),
-        cjk,
-    ];
-    if let Some(absent) = paths.iter().find(|path| !path.is_file()) {
-        return Err(format!("required explicit font is absent: {}", absent.display()).into());
+    let primary = PathBuf::from(PRIMARY_FONT);
+    if !primary.is_file() {
+        return Err(format!("required primary font is absent: {}", primary.display()).into());
     }
-    Ok(FontSystem::new_with_fonts(paths.map(Source::File)))
+
+    let mut fonts = vec![Source::File(primary)];
+    for (name, path) in [("emoji", EMOJI_FONT), ("CJK", CJK_FONT)] {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            fonts.push(Source::File(path));
+        } else {
+            eprintln!(
+                "Wayland frontend fallback font is absent ({name}): {}; continuing with reduced coverage",
+                path.display()
+            );
+        }
+    }
+    Ok(FontSystem::new_with_fonts(fonts))
 }
 
 fn layout(card_heights: &[u32], first_card: usize) -> Layout {
