@@ -398,11 +398,9 @@ impl Core {
     /// rather than an uncommit-then-delete pair (§1.1: "a half-committed
     /// token is a state §12.3's one-state claim has no room for"). What
     /// makes this the inverse rather than a second, separate pop:
-    /// `LayerStack::pop` already discards the popped Layer's own tail and
-    /// `committed_token` together with the rest of it, so popping is
-    /// simultaneously "remove the last committed token" and "restore the
-    /// Layer beneath exactly as it was left" — nothing here has to
-    /// reconstruct either half.
+    /// `LayerStack::pop` removes the popped Layer's token and returns its
+    /// label to the newly exposed editable tail, while restoring the
+    /// Layer beneath's other state unchanged (§12.3).
     ///
     /// A Layer with nothing committed onto it — the root, an Action
     /// layer, a Layer pushed to resolve a pending argument via

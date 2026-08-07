@@ -1550,11 +1550,10 @@ fn a_committed_token_retains_the_card_key_of_the_item_committed_not_just_its_lab
     assert_eq!(tokens[0].key, CardKey::Item(ItemId::from_str("dir-a")));
 }
 
-/// Lockstep (§12.3): popping the Layer removes its token, and the
-/// parent's own tail — untouched by anything the child did — comes back
-/// exactly as it was left.
+/// Lockstep (§12.3): popping the Layer removes its token and returns the
+/// token text to the parent's editable tail.
 #[test]
-fn popping_removes_the_token_and_restores_the_parents_tail_exactly() {
+fn popping_removes_the_token_and_uncommits_its_text_into_the_parents_tail() {
     let mut containers = BTreeMap::new();
     containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
     let (mut core, _frontend, _search_calls, _children_calls) =
@@ -1584,8 +1583,8 @@ fn popping_removes_the_token_and_restores_the_parents_tail_exactly() {
     );
     assert_eq!(
         core.entry().buffer(),
-        "d",
-        "the root's own tail must be restored exactly"
+        "dir-a",
+        "the popped token must become editable tail text"
     );
 }
 
@@ -1621,10 +1620,20 @@ fn two_levels_of_drill_in_produce_two_tokens_in_order_and_escaping_twice_removes
         .map(|t| t.label.clone())
         .collect();
     assert_eq!(token_labels, vec!["dir-a".to_string()]);
+    assert_eq!(
+        core.entry().buffer(),
+        "dir-b",
+        "the deeper token is returned on its own pop"
+    );
 
     core.handle_intent(Intent::Back); // pop dir-a
     let _ = core.render();
     assert!(core.committed_tokens().is_empty());
+    assert_eq!(
+        core.entry().buffer(),
+        "dir-a",
+        "the next pop returns its own token rather than accumulating both"
+    );
 }
 
 /// The tail belongs to the current Layer alone: typing inside a child
@@ -1654,8 +1663,8 @@ fn a_childs_tail_is_independent_of_the_parents_tail() {
     let _ = core.render();
     assert_eq!(
         core.entry().buffer(),
-        "",
-        "the root's own tail, never typed into, must still be empty"
+        "dir-a",
+        "the popped token replaces the parent tail; the child's typed text remains discarded"
     );
 }
 
@@ -1908,8 +1917,8 @@ fn left_at_the_start_of_the_tail_pops_the_layer_and_removes_the_token_in_one_pre
     );
     assert_eq!(
         core.entry().buffer(),
-        "d",
-        "the root's own tail must be restored exactly"
+        "dir-a",
+        "retreating returns the popped token as editable tail text"
     );
 }
 
@@ -1935,11 +1944,9 @@ fn left_at_the_start_of_the_tail_on_the_root_layer_with_no_committed_token_does_
     assert!(core.committed_tokens().is_empty());
 }
 
-/// Right then Left returns to the previous state exactly: same listing,
-/// same cursor, same tail — the general guarantee `LayerStack::pop`
-/// already provides (it drops the pushed Layer, including its own tail
-/// and token, without having touched the one beneath), exercised here
-/// through the new bindings rather than `Activate`/`Back`.
+/// Right then Left restores the prior listing and cursor while
+/// uncommitting the entered token into the tail, exercised through the
+/// bindings rather than `Activate`/`Back`.
 #[test]
 fn right_then_left_returns_to_the_previous_state_exactly() {
     let mut containers = BTreeMap::new();
@@ -1953,9 +1960,6 @@ fn right_then_left_returns_to_the_previous_state_exactly() {
     frontend.present(presentation.entry, presentation.cards);
 
     let before = frontend.transcript().last().unwrap().clone();
-    let tail_before = core.entry().buffer().to_string();
-    let text_cursor_before = core.entry().text_cursor();
-
     core.handle_intent(Intent::TextCursorRight); // drill into dir-a
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
@@ -1966,11 +1970,11 @@ fn right_then_left_returns_to_the_previous_state_exactly() {
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
 
-    assert_eq!(core.entry().buffer(), tail_before, "same tail");
+    assert_eq!(core.entry().buffer(), "dir-a", "uncommitted token text");
     assert_eq!(
         core.entry().text_cursor(),
-        text_cursor_before,
-        "same text cursor"
+        "dir-a".len(),
+        "the cursor lands after the uncommitted token text"
     );
     let after = frontend.transcript().last().unwrap().clone();
     let labels = |cards: &[PresentedCard]| -> Vec<(String, bool)> {
@@ -4166,6 +4170,14 @@ fn tab_on_a_container_card_completes_and_drills_in_one_press() {
             kind: CommittedTokenKind::Container,
         }],
         "entering through Tab commits the container token"
+    );
+
+    core.handle_intent(Intent::Back);
+    let _ = core.render();
+    assert_eq!(
+        core.entry().buffer(),
+        "dir-a",
+        "popping after Tab returns the completed token, not the typed \"dir\""
     );
 }
 
