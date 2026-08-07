@@ -49,6 +49,18 @@ pub(crate) fn tokens(tail: &str) -> impl Iterator<Item = &str> {
     tail.split_whitespace()
 }
 
+pub(crate) fn token_ranges(tail: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
+    let mut offset = 0;
+    tail.split_whitespace().map(move |token| {
+        let start = offset
+            + tail[offset..]
+                .find(token)
+                .expect("split_whitespace tokens occur in their source tail");
+        offset = start + token.len();
+        (start..offset, token)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +109,14 @@ mod tests {
         assert!(lex(tokens[0], &sigils).is_none());
         assert!(lex(tokens[1], &sigils).is_some());
         assert!(lex(": literal", &sigils).is_none());
+    }
+
+    #[test]
+    fn token_ranges_preserve_each_tokens_byte_range() {
+        let ranges: Vec<_> = token_ranges("#hidden #dir doc").collect();
+        assert_eq!(
+            ranges,
+            [(0..7, "#hidden"), (8..12, "#dir"), (13..16, "doc")]
+        );
     }
 }

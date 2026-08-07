@@ -1501,7 +1501,7 @@ impl Core {
         let buffer = self.interaction.layers.top().tail().buffer().to_string();
         let (query, mut modifiers) = self.modifier_request(&buffer);
         modifiers.extend(self.interaction.layers.committed_modifiers());
-        if let Some(candidates) = self.unresolved_modifier_candidates(&buffer) {
+        if let Some(candidates) = self.open_modifier_candidates(&buffer) {
             return self.render_modifier_candidates(candidates, query_changed);
         }
         let needs_search = self.interaction.layers.top().needs_search(&buffer);
@@ -1730,9 +1730,10 @@ impl Core {
     }
 
     fn modifier_request(&self, tail: &str) -> (String, Vec<ModifierId>) {
+        let cursor = self.interaction.layers.top().tail().text_cursor();
         let mut query = Vec::new();
         let mut modifiers = Vec::new();
-        for token in sigil::tokens(tail) {
+        for (range, token) in sigil::token_ranges(tail) {
             if let Some(candidates) = self.modifier_candidates(token) {
                 let resolved: Vec<_> = candidates
                     .into_iter()
@@ -1740,7 +1741,9 @@ impl Core {
                     .map(|candidate| candidate.id)
                     .collect();
                 if !resolved.is_empty() {
-                    modifiers.extend(resolved);
+                    if range.end < cursor {
+                        modifiers.extend(resolved);
+                    }
                     continue;
                 }
             }
@@ -1757,10 +1760,11 @@ impl Core {
             .find(|candidate| candidate.label != token)
     }
 
-    fn unresolved_modifier_candidates(&self, tail: &str) -> Option<Vec<Modifier>> {
-        let token = sigil::tokens(tail).last()?;
-        let candidates = self.modifier_candidates(token)?;
-        (!candidates.iter().any(|candidate| candidate.label == token)).then_some(candidates)
+    fn open_modifier_candidates(&self, tail: &str) -> Option<Vec<Modifier>> {
+        let cursor = self.interaction.layers.top().tail().text_cursor();
+        let (_, token) = sigil::token_ranges(tail)
+            .find(|(range, _)| range.contains(&cursor) || range.end == cursor)?;
+        self.modifier_candidates(token)
     }
 
     fn render_modifier_candidates(
@@ -2252,6 +2256,25 @@ mod tests {
     fn completion_replaces_only_the_token_under_the_cursor() {
         assert_eq!(completion_token_range("#hidden doc", 11), 8..11);
         assert_eq!(completion_token_range("#hidden #dir doc", 16), 13..16);
+    }
+
+    #[test]
+    fn typed_modifiers_apply_only_after_the_cursor_leaves_their_token() {
+        let directory =
+            std::env::temp_dir().join(format!("manifold-modifier-closure-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let provider = manifold_provider_files::FilesProvider::from_dir(&directory).unwrap();
+        let mut core = Core::new(vec![Box::new(provider)], Vec::new(), Vec::new()).unwrap();
+
+        core.set_buffer("#hidden");
+        assert!(core.modifier_request("#hidden").1.is_empty());
+
+        core.set_buffer("#hidden ");
+        assert_eq!(core.modifier_request("#hidden ").1.len(), 1);
+
+        core.set_buffer("#hidden #dir ");
+        assert_eq!(core.modifier_request("#hidden #dir ").1.len(), 2);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
