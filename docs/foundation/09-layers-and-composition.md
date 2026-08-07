@@ -17,7 +17,7 @@ Sources: a scope Layer (optionally with a container binding), an action Layer, a
 Two launch shapes follow from it:
 
 - **Root at a scope.** The invocation *is* an emoji picker; Escape exits. No Back Control appears, because there is nothing beneath.
-- **Root at global, pushed to a scope.** Reached by typing a prefix; Escape returns to global.
+- **Root at global, pushed to a scope.** Reached by typing the `@` prefix; Escape returns to global.
 
 One flag distinguishes them, and it composes with Composition — a dmenu invocation is root-at-a-scope with no global scope available at all.
 
