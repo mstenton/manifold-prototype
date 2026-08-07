@@ -456,37 +456,32 @@ impl Core {
         let modifier = self.current_modifier_candidate();
         let tail_before = self.interaction.layers.top().tail().buffer().to_string();
         let depth_before = self.interaction.layers.depth();
-        let completed = self
-            .interaction
+        self.interaction
             .layers
             .top_mut()
             .tail_mut()
             .commit_pending_completion();
-        if completed {
-            if let Some(modifier) = modifier {
-                self.interaction
-                    .layers
-                    .push_scope_with_token(CommittedToken {
-                        key: CardKey::Modifier(modifier.id),
-                        label: modifier.label,
-                        glyph: modifier.glyph,
-                        kind: CommittedTokenKind::Modifier,
-                    });
-                return IntentOutcome::Continue;
-            }
-            let outcome = self.activate();
-            if self.interaction.layers.depth() > depth_before {
-                self.interaction
-                    .layers
-                    .beneath_top_mut()
-                    .expect("a deeper stack always has a Layer beneath the top")
-                    .tail_mut()
-                    .set_buffer(&tail_before);
-            }
-            outcome
-        } else {
-            IntentOutcome::Continue
+        if let Some(modifier) = modifier {
+            self.interaction
+                .layers
+                .push_scope_with_token(CommittedToken {
+                    key: CardKey::Modifier(modifier.id),
+                    label: modifier.label,
+                    glyph: modifier.glyph,
+                    kind: CommittedTokenKind::Modifier,
+                });
+            return IntentOutcome::Continue;
         }
+        let outcome = self.activate();
+        if self.interaction.layers.depth() > depth_before {
+            self.interaction
+                .layers
+                .beneath_top_mut()
+                .expect("a deeper stack always has a Layer beneath the top")
+                .tail_mut()
+                .set_buffer(&tail_before);
+        }
+        outcome
     }
 
     /// Enters `container` (§8.2, §9.1's `CoreEffect::EnterContainer`):
@@ -1755,9 +1750,16 @@ impl Core {
     fn current_modifier_candidate(&self) -> Option<Modifier> {
         let tail = self.interaction.layers.top().tail().buffer();
         let token = sigil::tokens(tail).last()?;
-        self.modifier_candidates(token)?
-            .into_iter()
-            .find(|candidate| candidate.label != token)
+        let candidates = self.modifier_candidates(token)?;
+        candidates
+            .iter()
+            .find(|candidate| candidate.label == token)
+            .cloned()
+            .or_else(|| {
+                candidates
+                    .into_iter()
+                    .find(|candidate| candidate.label != token)
+            })
     }
 
     fn open_modifier_candidates(&self, tail: &str) -> Option<Vec<Modifier>> {
@@ -2249,6 +2251,34 @@ mod tests {
 
         core.handle_intent(Intent::Back);
         assert_eq!(core.entry().buffer(), "#hidden");
+
+        core.handle_intent(Intent::Complete);
+        assert_eq!(core.top_layer().tail().buffer(), "");
+        assert_eq!(core.committed_tokens().len(), 1);
+        assert_eq!(core.interaction.layers.depth(), 2);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn tab_on_a_fully_typed_item_commits_the_cursor() {
+        let directory =
+            std::env::temp_dir().join(format!("manifold-item-tab-{}", std::process::id()));
+        let documents = directory.join("Documents");
+        std::fs::create_dir_all(&documents).unwrap();
+        let provider = manifold_provider_files::FilesProvider::from_dir(&directory).unwrap();
+        let mut core = Core::new(
+            vec![Box::new(provider)],
+            vec![Box::new(manifold_adapter_container::ContainerAdapter)],
+            Vec::new(),
+        )
+        .unwrap();
+
+        core.set_buffer("Documents");
+        core.handle_intent(Intent::Complete);
+
+        assert_eq!(core.interaction.layers.depth(), 2);
+        assert_eq!(core.committed_tokens().len(), 1);
+        assert_eq!(core.top_layer().tail().buffer(), "");
         let _ = std::fs::remove_dir_all(directory);
     }
 
