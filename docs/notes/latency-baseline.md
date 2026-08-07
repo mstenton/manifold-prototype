@@ -175,3 +175,23 @@ cosmic-text fonts, the maximum-size pre-touched double `wl_shm` pool, layer
 surface configuration, Core's files result set, and the first rasterized Entry
 and cards. It is a first-frame measurement, not a claim about steady repaint
 or input latency.
+
+## MIME classification
+
+2026-08-07, after the files Provider started loading the system MIME index at
+construction. The isolated classifier measurements are recorded in
+`file-classification-measurement.md`: building the hashed `globs2` and
+`subclasses` index took **1.246ms** median, and its warm per-path lookup cost
+was **0.339us**. This implementation uses that measured extension map,
+basename map, and short fallback rather than revisiting every glob per path.
+
+The end-to-end first-frame protocol above was repeated after the change:
+
+```
+MANIFOLD_PROVIDER=files hyperfine --warmup 10 --min-runs 50 -N './target/release/manifold-cli'
+```
+
+Hyperfine completed 1,400 runs: **2.5ms ± 0.2ms** (range 2.1ms-3.1ms). This
+includes process setup, MIME-index construction, the fresh root listing, and
+CLI output. It remains a floor for a complete first frame, as described above,
+but the measured classifier costs are within §1.2's 100ms constraint.
