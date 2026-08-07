@@ -435,25 +435,25 @@ impl Core {
         IntentOutcome::Continue
     }
 
-    /// Tab (§12): commits the pending completion slot in one press, if
-    /// the top Layer's tail has one. Surfacing already happened as a
-    /// side effect of typing — `render_scope`'s call to
-    /// `pending_completion_for` on the render that follows every
-    /// keystroke — so this is the only thing left for Tab to do (§12.2:
-    /// "Tab completes. It never changes focus"). This commits the same
-    /// item Enter would activate as the subject: the pending slot is a
-    /// read of the real Cursor's current item, never a second, private
-    /// candidate. A no-op when nothing is pending, including on every
-    /// Layer kind but Scope, since only `render_scope` ever populates
-    /// this slot — the same honesty `Entry::delete_backward` has on an
-    /// empty tail.
+    /// Tab (§12): accepts the pending completion and commits the Cursor's
+    /// card in one press. Its activation path is the same one Enter uses,
+    /// so a container drills in while a leaf advances to its action
+    /// position; completion is assisted entry to the same resolved state,
+    /// not a second route to it. Right deliberately remains separate:
+    /// §1.1 gives it text-cursor movement before its tail-boundary
+    /// behavior, while Tab's one meaning is completion.
     fn complete(&mut self) -> IntentOutcome {
-        self.interaction
+        let completed = self
+            .interaction
             .layers
             .top_mut()
             .tail_mut()
             .commit_pending_completion();
-        IntentOutcome::Continue
+        if completed {
+            self.activate()
+        } else {
+            IntentOutcome::Continue
+        }
     }
 
     /// Enters `container` (§8.2, §9.1's `CoreEffect::EnterContainer`):

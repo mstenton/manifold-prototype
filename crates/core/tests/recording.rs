@@ -4095,7 +4095,7 @@ fn ghost_text_is_absent_when_the_cursors_card_primary_does_not_extend_the_tail()
 }
 
 #[test]
-fn tab_with_a_pending_candidate_commits_it_replacing_exactly_the_declared_range() {
+fn tab_on_a_leaf_card_completes_and_commits_in_one_press() {
     let (mut core, _frontend) = core_with_items(&["apple", "banana"]);
     let _ = core.render();
     for c in "app".chars() {
@@ -4107,15 +4107,13 @@ fn tab_with_a_pending_candidate_commits_it_replacing_exactly_the_declared_range(
     core.handle_intent(Intent::Complete);
     let _ = core.render();
 
-    assert_eq!(core.entry().buffer(), "apple");
+    let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
+        panic!("Tab on a leaf must advance to its action position");
+    };
     assert_eq!(
-        core.entry().text_cursor(),
-        5,
-        "the text cursor lands just past the committed text"
-    );
-    assert!(
-        core.entry().pending_completion().is_none(),
-        "committing consumes the pending slot"
+        subject,
+        &vec![ItemId::from_str("apple")],
+        "the completed card is committed as the action Layer's subject"
     );
 }
 
@@ -4137,13 +4135,8 @@ fn tab_with_no_pending_candidate_does_nothing() {
     assert_eq!(core.entry().text_cursor(), 1);
 }
 
-/// Committing inside a drilled-in Layer must not disturb the Layer stack
-/// or the committed token that put the Cursor there — only the tail
-/// changes (§12.2: "It must never reflow the Entry or move the cursor",
-/// read together with §5's invariant 14, "the Entry and the Layer stack
-/// are one state").
 #[test]
-fn committing_does_not_move_the_layer_stack_or_reflow_committed_tokens() {
+fn tab_on_a_container_card_completes_and_drills_in_one_press() {
     let mut containers = BTreeMap::new();
     containers.insert(
         ItemId::from_str("dir-a"),
@@ -4153,27 +4146,26 @@ fn committing_does_not_move_the_layer_stack_or_reflow_committed_tokens() {
         core_with_tree(vec![tree_dir("dir-a")], containers);
     let _ = core.render();
 
-    core.handle_intent(Intent::Activate); // enters dir-a (root cursor already on it, §7.1)
-    let _ = core.render();
-    assert!(core.top_layer().container().is_some());
-    let tokens_before = core.committed_tokens();
-
-    for c in "app".chars() {
+    for c in "dir".chars() {
         core.handle_intent(Intent::Insert(c));
         let _ = core.render();
     }
     core.handle_intent(Intent::Complete);
     let _ = core.render();
 
-    assert_eq!(core.entry().buffer(), "apple");
     assert!(
         core.top_layer().container().is_some(),
-        "still inside dir-a, not popped or pushed"
+        "Tab accepts dir-a and enters it without a second key press"
     );
     assert_eq!(
         core.committed_tokens(),
-        tokens_before,
-        "the dir-a token must be untouched"
+        vec![CommittedToken {
+            key: CardKey::Item(ItemId::from_str("dir-a")),
+            label: "dir-a".to_string(),
+            glyph: "d".to_string(),
+            kind: CommittedTokenKind::Container,
+        }],
+        "entering through Tab commits the container token"
     );
 }
 
