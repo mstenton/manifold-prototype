@@ -9,15 +9,7 @@ use std::process::Command;
 enum Role {
     Provider,
     Adapter,
-}
-
-impl Role {
-    fn opposite(self) -> Self {
-        match self {
-            Self::Provider => Self::Adapter,
-            Self::Adapter => Self::Provider,
-        }
-    }
+    Core,
 }
 
 fn closing_delimiter(input: &str, start: usize, open: u8, close: u8) -> usize {
@@ -99,6 +91,7 @@ fn role(manifest_directory: &Path, workspace_root: &Path) -> Option<Role> {
     match crate_directory.components().next()?.as_os_str().to_str()? {
         "provider" | "providers" => Some(Role::Provider),
         "adapter" | "adapters" => Some(Role::Adapter),
+        "core" => Some(Role::Core),
         _ => None,
     }
 }
@@ -142,15 +135,20 @@ fn providers_and_adapters_do_not_depend_on_each_other() {
         let Some(source_role) = role(source, workspace_root) else {
             continue;
         };
+        let forbidden = match source_role {
+            Role::Provider => vec![Role::Adapter, Role::Core],
+            Role::Adapter => vec![Role::Provider],
+            Role::Core => Vec::new(),
+        };
         let mut seen = HashSet::new();
         let mut pending = dependencies.clone();
         while let Some(dependency) = pending.pop() {
             if !seen.insert(dependency.clone()) {
                 continue;
             }
-            if role(&dependency, workspace_root) == Some(source_role.opposite()) {
+            if role(&dependency, workspace_root).is_some_and(|role| forbidden.contains(&role)) {
                 panic!(
-                    "{} depends on {} across the §5.2 Provider/Adapter boundary",
+                    "{} depends on {} across a role boundary",
                     source.display(),
                     dependency.display()
                 );
