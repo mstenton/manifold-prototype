@@ -61,12 +61,17 @@ pub struct FilesProvider {
 struct MimeIndex {
     extensions: HashMap<String, String>,
     basenames: HashMap<String, String>,
+    #[allow(dead_code)]
     fallback: Vec<GlobPattern>,
+    known_extensions: Arc<HashSet<String>>,
     parents: HashMap<String, Vec<String>>,
     names: HashMap<String, MimeName>,
     ids: BTreeMap<ModifierId, String>,
+    resolved: Mutex<BTreeMap<ModifierId, Arc<ResolvedType>>>,
 }
 
+#[derive(Clone)]
+#[allow(dead_code)]
 struct GlobPattern {
     pattern: String,
     mime: String,
@@ -78,6 +83,11 @@ enum MimeName {
     Types(Vec<String>),
     Family(Vec<String>),
     Override(Vec<String>),
+}
+
+struct ResolvedType {
+    extensions: HashSet<String>,
+    known_extensions: Arc<HashSet<String>>,
 }
 
 struct WalkState {
@@ -218,6 +228,7 @@ impl MimeIndex {
             index.insert_glob(pattern, mime, weight, case_sensitive);
         }
         index.finish_weights();
+        index.known_extensions = Arc::new(index.extensions.keys().cloned().collect());
         for line in subclasses.lines() {
             let mut types_on_line = line.split_ascii_whitespace();
             let (Some(child), Some(parent)) = (types_on_line.next(), types_on_line.next()) else {
@@ -344,40 +355,41 @@ impl MimeIndex {
         }
     }
 
-    fn mime_for_path(&self, path: &Path) -> Option<&str> {
-        let basename = path.file_name()?.to_string_lossy();
-        let lower = basename.to_lowercase();
-        lower
-            .match_indices('.')
-            .filter_map(|(index, _)| self.extensions.get(&lower[index + 1..]))
-            .next()
-            .or_else(|| self.basenames.get(&lower))
-            .map(String::as_str)
-            .or_else(|| {
-                self.fallback
-                    .iter()
-                    .filter(|glob| {
-                        glob_matches(
-                            &glob.pattern,
-                            if glob.case_sensitive {
-                                basename.as_ref()
-                            } else {
-                                &lower
-                            },
-                        )
-                    })
-                    .max_by_key(|glob| glob.weight)
-                    .map(|glob| glob.mime.as_str())
+    fn resolve(&self, id: &ModifierId) -> Option<Arc<ResolvedType>> {
+        if let Some(resolved) = self
+            .resolved
+            .lock()
+            .expect("MIME resolution mutex poisoned")
+            .get(id)
+            .cloned()
+        {
+            return Some(resolved);
+        }
+
+        let name = self.ids.get(id)?;
+        let extensions = self
+            .extensions
+            .iter()
+            .filter_map(|(extension, mime)| {
+                self.name_matches_mime(name, mime)
+                    .then_some(extension.clone())
             })
+            .collect();
+        let resolved = Arc::new(ResolvedType {
+            extensions,
+            known_extensions: Arc::clone(&self.known_extensions),
+        });
+        self.resolved
+            .lock()
+            .expect("MIME resolution mutex poisoned")
+            .insert(id.clone(), Arc::clone(&resolved));
+        Some(resolved)
     }
 
-    fn matches_name(&self, name: &str, path: &Path) -> bool {
+    fn name_matches_mime(&self, name: &str, actual: &str) -> bool {
         // #lua asserts that a file is Lua, not merely that it has a Lua
         // extension. Extensions are today's only evidence; later evidence can
         // strengthen this answer without changing the Modifier's meaning.
-        let Some(actual) = self.mime_for_path(path) else {
-            return false;
-        };
         match self.names.get(name) {
             Some(MimeName::Types(types)) => {
                 types.iter().any(|expected| self.is_a(actual, expected))
@@ -390,7 +402,10 @@ impl MimeIndex {
                     // An override redirects an existing name only; its current
                     // extension evidence remains valid until stronger evidence
                     // can answer the redirected MIME directly.
-                    || self.extensions.contains_key(name) && path_has_extension(path, name)
+                    || self
+                        .extensions
+                        .get(name)
+                        .is_some_and(|mime| actual == mime)
             }
             None => false,
         }
@@ -414,12 +429,14 @@ impl MimeIndex {
     }
 }
 
-fn path_has_extension(path: &Path, extension: &str) -> bool {
-    path.file_name().is_some_and(|name| {
-        name.to_string_lossy()
-            .to_lowercase()
-            .ends_with(&format!(".{extension}"))
-    })
+impl ResolvedType {
+    fn matches(&self, lower_basename: &str) -> bool {
+        lower_basename
+            .match_indices('.')
+            .map(|(index, _)| &lower_basename[index + 1..])
+            .find(|extension| self.known_extensions.contains(*extension))
+            .is_some_and(|extension| self.extensions.contains(extension))
+    }
 }
 
 fn mime_name(mime: &str) -> Option<String> {
@@ -435,6 +452,7 @@ fn mime_name(mime: &str) -> Option<String> {
     )
 }
 
+#[allow(dead_code)]
 fn glob_matches(pattern: &str, value: &str) -> bool {
     enum Token {
         AnySequence,
@@ -853,14 +871,9 @@ impl Provider for FilesProvider {
         let hidden = modifiers.contains(&ModifierId::from_str(HIDDEN_MODIFIER));
         let dirs = modifiers.contains(&ModifierId::from_str(DIR_MODIFIER));
         let files = modifiers.contains(&ModifierId::from_str(FILE_MODIFIER));
-        let type_names: Vec<_> = modifiers
+        let type_filters: Vec<_> = modifiers
             .iter()
-            .filter_map(|modifier| {
-                self.mime
-                    .as_ref()
-                    .and_then(|mime| mime.ids.get(modifier))
-                    .map(String::as_str)
-            })
+            .filter_map(|modifier| self.mime.as_ref().and_then(|mime| mime.resolve(modifier)))
             .collect();
         if modifiers.iter().any(|modifier| {
             ![HIDDEN_MODIFIER, DIR_MODIFIER, FILE_MODIFIER]
@@ -883,11 +896,9 @@ impl Provider for FilesProvider {
                             (hidden || !is_hidden(path))
                                 && (!dirs || *is_directory)
                                 && (!files || !*is_directory)
-                                && type_names.iter().all(|name| {
-                                    self.mime
-                                        .as_ref()
-                                        .is_some_and(|mime| mime.matches_name(name, path))
-                                })
+                                && type_filters
+                                    .iter()
+                                    .all(|filter| filter.matches(&lower_basename(path)))
                         })
                         .map(|(path, is_directory)| item_from_path(path, is_directory))
                         .collect(),
@@ -923,11 +934,7 @@ impl Provider for FilesProvider {
                 ((hidden || !is_hidden(path))
                     && (!dirs || *is_directory)
                     && (!files || !*is_directory)
-                    && type_names.iter().all(|type_name| {
-                        self.mime
-                            .as_ref()
-                            .is_some_and(|mime| mime.matches_name(type_name, path))
-                    })
+                    && type_filters.iter().all(|filter| filter.matches(&name))
                     && name.contains(&lower_query))
                 .then_some((path, *is_directory, name))
             })
@@ -1866,6 +1873,65 @@ mod tests {
                 .map(|item| item.presentation_hints.primary)
                 .collect::<Vec<_>>(),
             [".hidden.lua", "visible.lua"]
+        );
+    }
+
+    #[test]
+    fn compiled_type_filter_matches_the_previous_extension_classification() {
+        let mut index = MimeIndex::load(fixture_mime_dir(), &[]).unwrap().unwrap();
+        let id = ModifierId::from_str("files:type:lua");
+        let resolved = index.resolve(&id).unwrap();
+        let paths = [Path::new("script.lua"), Path::new("paper.pdf")];
+        let before: Vec<_> = paths
+            .iter()
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy().to_lowercase();
+                let actual = name
+                    .match_indices('.')
+                    .map(|(index, _)| &name[index + 1..])
+                    .find_map(|extension| index.extensions.get(extension));
+                actual.is_some_and(|mime| index.name_matches_mime("lua", mime))
+            })
+            .collect();
+        let after: Vec<_> = paths
+            .iter()
+            .filter(|path| {
+                resolved.matches(&path.file_name().unwrap().to_string_lossy().to_lowercase())
+            })
+            .collect();
+
+        assert_eq!(before, after);
+        index.parents.clear();
+        assert!(resolved.matches("script.lua"));
+    }
+
+    #[test]
+    #[ignore = "records the live $HOME type-filter baseline"]
+    fn measure_live_type_filter_baseline() {
+        let provider = FilesProvider::from_home().expect("HOME is readable");
+        loop {
+            if provider.search("a", &[]).reason.is_none() {
+                break;
+            }
+        }
+        let paths: Vec<_> = provider
+            .walk
+            .0
+            .lock()
+            .expect("files walk state mutex poisoned")
+            .entries
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect();
+        let modifier = ModifierId::from_str("files:type:lua");
+        let started = Instant::now();
+        for _ in 0..20 {
+            let _ = provider.search("a", std::slice::from_ref(&modifier));
+        }
+        eprintln!(
+            "live type filter: {} paths, {:.3}ms/search",
+            paths.len(),
+            started.elapsed().as_secs_f64() * 1_000.0 / 20.0,
         );
     }
 

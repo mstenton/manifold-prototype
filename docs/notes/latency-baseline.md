@@ -195,3 +195,21 @@ Hyperfine completed 1,400 runs: **2.5ms ± 0.2ms** (range 2.1ms-3.1ms). This
 includes process setup, MIME-index construction, the fresh root listing, and
 CLI output. It remains a floor for a complete first frame, as described above,
 but the measured classifier costs are within §1.2's 100ms constraint.
+
+### Type Modifier filter correction
+
+2026-08-08 measurement over the completed live `$HOME` walk, using 20 searches
+for `a` with `#lua` active. The index was live and varied slightly while the
+debug runs were taken: 105,686 paths before and 105,793 after. They measured
+**1,601.679ms/search before** and **48.663ms/search after**. The optimized
+test binary subsequently measured **12.149ms/search** over 105,807 paths.
+
+The former number was not the 0.339us indexed lookup measured above. The
+filter classified every path and then traversed the MIME subclass DAG with a
+new visited `HashSet` per path. A first cache-only attempt still spent
+1,511.437ms/search because paths without a known extension entered the
+allocating fallback glob matcher. The final path loop only probes the resolved
+Modifier's extension set; DAG expansion happens once per opaque `ModifierId`
+and is cached for the Provider's process lifetime. The cache is keyed by that
+id and needs no invalidation because the MIME database is loaded once per
+invocation.
