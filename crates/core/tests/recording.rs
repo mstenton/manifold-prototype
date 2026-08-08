@@ -108,7 +108,7 @@ fn item_with_path(name: &str) -> Item {
 struct ExistingPathIntegrator;
 
 impl manifold_integrator::Integrator for ExistingPathIntegrator {
-    fn serves(&self) -> Vec<manifold_vocab::InvocationRequestKind> {
+    fn serves(&self) -> Vec<manifold_vocab::RequestKind> {
         Vec::new()
     }
 
@@ -116,8 +116,8 @@ impl manifold_integrator::Integrator for ExistingPathIntegrator {
         Err(Unavailable::NotApplicable)
     }
 
-    fn probes(&self) -> Vec<manifold_vocab::PremiseRequestKind> {
-        vec![manifold_vocab::PremiseRequestKind::PathsExist]
+    fn probes(&self) -> Vec<manifold_vocab::RequestKind> {
+        vec![manifold_vocab::RequestKind("paths-exist".into())]
     }
 
     fn probe(&self, _request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
@@ -2721,7 +2721,7 @@ fn a_file_outside_any_worktree_is_not_offered_the_repository_action() {
 }
 
 /// A fake Integrator that always answers the worktree premise `true` but
-/// declares no `InvocationRequestKind` it serves — used to exercise
+/// declares no request kind it serves — used to exercise
 /// §4.1's "no Integrator serves this" answer specifically at the
 /// *invocation* step, now that a bound-but-silent-on-invoke Integrator is
 /// the only way to reach that step at all: with none bound whatsoever,
@@ -2730,7 +2730,7 @@ fn a_file_outside_any_worktree_is_not_offered_the_repository_action() {
 struct WorktreeOnlyIntegrator;
 
 impl manifold_integrator::Integrator for WorktreeOnlyIntegrator {
-    fn serves(&self) -> Vec<manifold_vocab::InvocationRequestKind> {
+    fn serves(&self) -> Vec<manifold_vocab::RequestKind> {
         Vec::new()
     }
 
@@ -2738,8 +2738,8 @@ impl manifold_integrator::Integrator for WorktreeOnlyIntegrator {
         Err(Unavailable::NotApplicable)
     }
 
-    fn probes(&self) -> Vec<manifold_vocab::PremiseRequestKind> {
-        vec![manifold_vocab::PremiseRequestKind::Worktree]
+    fn probes(&self) -> Vec<manifold_vocab::RequestKind> {
+        vec![manifold_vocab::RequestKind("worktree".into())]
     }
 
     fn probe(&self, _request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
@@ -2776,8 +2776,8 @@ struct FlakyWorktreeIntegrator {
 }
 
 impl manifold_integrator::Integrator for FlakyWorktreeIntegrator {
-    fn serves(&self) -> Vec<manifold_vocab::InvocationRequestKind> {
-        vec![manifold_vocab::InvocationRequestKind::RepositoryState]
+    fn serves(&self) -> Vec<manifold_vocab::RequestKind> {
+        vec![manifold_vocab::RequestKind("repository-state".into())]
     }
 
     fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
@@ -2788,8 +2788,8 @@ impl manifold_integrator::Integrator for FlakyWorktreeIntegrator {
         }
     }
 
-    fn probes(&self) -> Vec<manifold_vocab::PremiseRequestKind> {
-        vec![manifold_vocab::PremiseRequestKind::Worktree]
+    fn probes(&self) -> Vec<manifold_vocab::RequestKind> {
+        vec![manifold_vocab::RequestKind("worktree".into())]
     }
 
     fn probe(&self, _request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
@@ -2847,8 +2847,8 @@ struct CountingWorktreeIntegrator {
 }
 
 impl manifold_integrator::Integrator for CountingWorktreeIntegrator {
-    fn serves(&self) -> Vec<manifold_vocab::InvocationRequestKind> {
-        vec![manifold_vocab::InvocationRequestKind::RepositoryState]
+    fn serves(&self) -> Vec<manifold_vocab::RequestKind> {
+        vec![manifold_vocab::RequestKind("repository-state".into())]
     }
 
     fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
@@ -2859,8 +2859,8 @@ impl manifold_integrator::Integrator for CountingWorktreeIntegrator {
         }
     }
 
-    fn probes(&self) -> Vec<manifold_vocab::PremiseRequestKind> {
-        vec![manifold_vocab::PremiseRequestKind::Worktree]
+    fn probes(&self) -> Vec<manifold_vocab::RequestKind> {
+        vec![manifold_vocab::RequestKind("worktree".into())]
     }
 
     fn probe(&self, _request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
@@ -2868,7 +2868,7 @@ impl manifold_integrator::Integrator for CountingWorktreeIntegrator {
         Ok(true)
     }
 
-    fn probe_freshness(&self, _kind: manifold_vocab::PremiseRequestKind) -> std::time::Duration {
+    fn probe_freshness(&self, _kind: manifold_vocab::RequestKind) -> std::time::Duration {
         self.freshness
     }
 }

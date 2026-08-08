@@ -12,6 +12,12 @@ pub use registry::{AttributeShape, FacetContract, Registrations, Registry, Regis
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Facet(pub String);
 
+/// A request name (§4.2, §6.1). Integrators register the names they serve
+/// or probe when Core loads, so this stays open to new Integrators without
+/// permitting an undeclared request to be routed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RequestKind(pub String);
+
 /// Presentation hints (§3.2, §9). Still a stub, widened only as far as
 /// §10.2's required floor needs: a glyph and a primary line. Trailing,
 /// visual, supporting, arrangement and prominence are §10 proper and not
@@ -334,24 +340,14 @@ pub enum PremiseRequest {
 
 impl PremiseRequest {
     /// The discriminant an Integrator declares it can answer (§6.1), with
-    /// the payload stripped off — the same split `InvocationRequest::kind`
-    /// makes, for the same reason: a closed tag for matching, kept
-    /// separate from the data a match carries.
-    pub fn kind(&self) -> PremiseRequestKind {
+    /// the payload stripped off. Core routes it only after checking the
+    /// open name was declared by an Integrator at load.
+    pub fn kind(&self) -> RequestKind {
         match self {
-            PremiseRequest::Worktree { .. } => PremiseRequestKind::Worktree,
-            PremiseRequest::PathsExist { .. } => PremiseRequestKind::PathsExist,
+            PremiseRequest::Worktree { .. } => RequestKind("worktree".into()),
+            PremiseRequest::PathsExist { .. } => RequestKind("paths-exist".into()),
         }
     }
-}
-
-/// See `PremiseRequest::kind`. Closed on the same footing as
-/// `InvocationRequestKind`: only a new `PremiseRequest` variant
-/// introduces a new tag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum PremiseRequestKind {
-    Worktree,
-    PathsExist,
 }
 
 /// What an Adapter hands Core in order to invoke one of its own actions
@@ -396,28 +392,15 @@ pub enum InvocationRequest {
 
 impl InvocationRequest {
     /// The discriminant an Integrator declares it serves (§4.2), with the
-    /// payload stripped off — the same split `Performer::Core` makes from
-    /// `CoreEffect`, and `CommittedToken` makes from `CommittedTokenKind`:
-    /// a closed tag for matching, kept separate from the data a match
-    /// carries, so Core can route on it without reading what is inside.
-    pub fn kind(&self) -> InvocationRequestKind {
+    /// payload stripped off. Core routes it only after checking the open
+    /// name was declared by an Integrator at load.
+    pub fn kind(&self) -> RequestKind {
         match self {
-            InvocationRequest::RepositoryState { .. } => InvocationRequestKind::RepositoryState,
-            InvocationRequest::DeleteFile { .. } => InvocationRequestKind::DeleteFile,
-            InvocationRequest::CopyFile { .. } => InvocationRequestKind::CopyFile,
+            InvocationRequest::RepositoryState { .. } => RequestKind("repository-state".into()),
+            InvocationRequest::DeleteFile { .. } => RequestKind("delete-file".into()),
+            InvocationRequest::CopyFile { .. } => RequestKind("copy-file".into()),
         }
     }
-}
-
-/// See `InvocationRequest::kind`. Closed on the same footing as
-/// `CoreEffect` and `CommittedTokenKind`: only a new `InvocationRequest`
-/// variant introduces a new tag, so this vocabulary lives here rather than
-/// open to whatever an Integrator feels like naming itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InvocationRequestKind {
-    RepositoryState,
-    DeleteFile,
-    CopyFile,
 }
 
 /// Where an Action's effect lands (§4, §11): on Core's own state — the

@@ -18,18 +18,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use manifold_integrator::Integrator;
-use manifold_vocab::{
-    InvocationRequest, InvocationRequestKind, Outcome, PremiseRequest, PremiseRequestKind,
-    Unavailable,
-};
+use manifold_vocab::{InvocationRequest, Outcome, PremiseRequest, RequestKind, Unavailable};
 
 pub struct FilesystemIntegrator;
 
 impl Integrator for FilesystemIntegrator {
-    fn serves(&self) -> Vec<InvocationRequestKind> {
+    fn serves(&self) -> Vec<RequestKind> {
         vec![
-            InvocationRequestKind::DeleteFile,
-            InvocationRequestKind::CopyFile,
+            RequestKind("delete-file".into()),
+            RequestKind("copy-file".into()),
         ]
     }
 
@@ -43,8 +40,8 @@ impl Integrator for FilesystemIntegrator {
         }
     }
 
-    fn probes(&self) -> Vec<PremiseRequestKind> {
-        vec![PremiseRequestKind::PathsExist]
+    fn probes(&self) -> Vec<RequestKind> {
+        vec![RequestKind("paths-exist".into())]
     }
 
     fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
@@ -61,11 +58,8 @@ impl Integrator for FilesystemIntegrator {
     /// The state behind an existence premise can change between the action
     /// Layer and confirmation, so a cached answer must never mask §6.1's
     /// second checkpoint.
-    fn probe_freshness(&self, kind: PremiseRequestKind) -> Duration {
-        match kind {
-            PremiseRequestKind::PathsExist => Duration::ZERO,
-            PremiseRequestKind::Worktree => Duration::ZERO,
-        }
+    fn probe_freshness(&self, _kind: RequestKind) -> Duration {
+        Duration::ZERO
     }
 }
 
@@ -249,8 +243,8 @@ mod tests {
         assert_eq!(
             served,
             vec![
-                InvocationRequestKind::DeleteFile,
-                InvocationRequestKind::CopyFile
+                RequestKind("delete-file".into()),
+                RequestKind("copy-file".into())
             ]
         );
     }
@@ -276,7 +270,7 @@ mod tests {
             "a premise probe only observes the filesystem"
         );
         assert_eq!(
-            FilesystemIntegrator.probe_freshness(PremiseRequestKind::PathsExist),
+            FilesystemIntegrator.probe_freshness(RequestKind("paths-exist".into())),
             Duration::ZERO,
             "the second §6.1 checkpoint must not reuse the offering answer"
         );

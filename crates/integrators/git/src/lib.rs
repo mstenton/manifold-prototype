@@ -29,16 +29,13 @@ use std::path::Path;
 use std::time::Duration;
 
 use manifold_integrator::Integrator;
-use manifold_vocab::{
-    InvocationRequest, InvocationRequestKind, Outcome, PremiseRequest, PremiseRequestKind,
-    Unavailable,
-};
+use manifold_vocab::{InvocationRequest, Outcome, PremiseRequest, RequestKind, Unavailable};
 
 pub struct GitIntegrator;
 
 impl Integrator for GitIntegrator {
-    fn serves(&self) -> Vec<InvocationRequestKind> {
-        vec![InvocationRequestKind::RepositoryState]
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![RequestKind("repository-state".into())]
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
@@ -62,8 +59,8 @@ impl Integrator for GitIntegrator {
     /// `invoke` above already performs for `RepositoryState`, reused here
     /// rather than a second lookup, because "does a worktree exist" and
     /// "read its state" ask the filesystem the same question.
-    fn probes(&self) -> Vec<PremiseRequestKind> {
-        vec![PremiseRequestKind::Worktree]
+    fn probes(&self) -> Vec<RequestKind> {
+        vec![RequestKind("worktree".into())]
     }
 
     fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
@@ -84,10 +81,11 @@ impl Integrator for GitIntegrator {
     /// slice has no session-scoped cache to hook a true session boundary
     /// into yet (§6.2's Layer-pop eviction is the coarser mechanism this
     /// slice does build); revisit once one exists.
-    fn probe_freshness(&self, kind: PremiseRequestKind) -> Duration {
-        match kind {
-            PremiseRequestKind::Worktree => Duration::from_secs(30),
-            PremiseRequestKind::PathsExist => Duration::ZERO,
+    fn probe_freshness(&self, kind: RequestKind) -> Duration {
+        if kind == RequestKind("worktree".into()) {
+            Duration::from_secs(30)
+        } else {
+            Duration::ZERO
         }
     }
 }
@@ -198,7 +196,7 @@ mod tests {
     #[test]
     fn the_integrator_declares_it_serves_repository_state() {
         let served = GitIntegrator.serves();
-        assert_eq!(served, vec![InvocationRequestKind::RepositoryState]);
+        assert_eq!(served, vec![RequestKind("repository-state".into())]);
     }
 
     #[test]
@@ -217,7 +215,7 @@ mod tests {
     #[test]
     fn the_integrator_declares_it_probes_worktree_presence() {
         let probed = GitIntegrator.probes();
-        assert_eq!(probed, vec![PremiseRequestKind::Worktree]);
+        assert_eq!(probed, vec![RequestKind("worktree".into())]);
     }
 
     #[test]
@@ -248,6 +246,6 @@ mod tests {
         // §6.1: "a worktree check is stable for a session" — this only
         // checks the declared policy is not the zero-reuse default every
         // other premise kind gets, not any particular value.
-        assert!(GitIntegrator.probe_freshness(PremiseRequestKind::Worktree) > Duration::ZERO);
+        assert!(GitIntegrator.probe_freshness(RequestKind("worktree".into())) > Duration::ZERO);
     }
 }

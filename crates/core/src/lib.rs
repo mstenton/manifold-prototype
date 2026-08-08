@@ -144,6 +144,15 @@ impl Core {
             }
         }
 
+        for integrator in &integrators {
+            for kind in integrator.serves() {
+                registry.register_request_kind(kind)?;
+            }
+            for kind in integrator.probes() {
+                registry.register_request_kind(kind)?;
+            }
+        }
+
         let constructed_at = Instant::now();
 
         Ok(Self {
@@ -945,6 +954,9 @@ impl Core {
             .iter()
             .map(|request| {
                 let kind = request.kind();
+                if self.registry.lookup_request_kind(&kind).is_err() {
+                    return Err(Unavailable::NotApplicable);
+                }
                 let Some(integrator) = self
                     .integrators
                     .iter()
@@ -992,6 +1004,9 @@ impl Core {
     /// that does not exist.
     fn probe(&mut self, request: &PremiseRequest) -> Result<bool, Unavailable> {
         let kind = request.kind();
+        if self.registry.lookup_request_kind(&kind).is_err() {
+            return Err(Unavailable::NotApplicable);
+        }
         let Some(index) = self
             .integrators
             .iter()
@@ -1001,7 +1016,7 @@ impl Core {
         };
 
         let fresh_cached_answer = self.probe_cache.get(request).filter(|(_, checked_at)| {
-            checked_at.elapsed() < self.integrators[index].probe_freshness(kind)
+            checked_at.elapsed() < self.integrators[index].probe_freshness(kind.clone())
         });
         if let Some((answer, _)) = fresh_cached_answer {
             return Ok(*answer);
@@ -2078,7 +2093,7 @@ mod tests {
     use super::*;
     use manifold_provider::SearchResult;
     use manifold_vocab::{
-        Action, ActionId, AttributeName, AttributeShape, Facet, FacetContract, Item,
+        Action, ActionId, AttributeName, AttributeShape, Facet, FacetContract, Item, RequestKind,
     };
 
     struct SilentProvider;
@@ -2145,7 +2160,7 @@ mod tests {
 
     struct ExistingPathIntegrator;
     impl Integrator for ExistingPathIntegrator {
-        fn serves(&self) -> Vec<manifold_vocab::InvocationRequestKind> {
+        fn serves(&self) -> Vec<RequestKind> {
             Vec::new()
         }
 
@@ -2156,8 +2171,8 @@ mod tests {
             Err(Unavailable::NotApplicable)
         }
 
-        fn probes(&self) -> Vec<manifold_vocab::PremiseRequestKind> {
-            vec![manifold_vocab::PremiseRequestKind::PathsExist]
+        fn probes(&self) -> Vec<RequestKind> {
+            vec![RequestKind("paths-exist".into())]
         }
 
         fn probe(&self, _request: &PremiseRequest) -> Result<bool, Unavailable> {
@@ -2177,6 +2192,18 @@ mod tests {
             core.registry
                 .lookup_facet(&Facet("container".into()))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn integrator_request_kinds_are_registered_during_construction() {
+        let core = Core::new(vec![], vec![], vec![Box::new(ExistingPathIntegrator)])
+            .expect("a declared request kind must register during construction");
+
+        assert_eq!(
+            core.registry
+                .lookup_request_kind(&RequestKind("paths-exist".into())),
+            Ok(())
         );
     }
 

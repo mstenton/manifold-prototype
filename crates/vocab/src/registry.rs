@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{ActionId, AttributeName, Facet};
+use crate::{ActionId, AttributeName, Facet, RequestKind};
 
 /// Which `Attribute` variant a name must hold. Mirrors `Attribute`'s
 /// variants without their values: declaring `path` obliges the shape
@@ -58,6 +58,7 @@ pub enum RegistryError {
         existing: AttributeShape,
         attempted: AttributeShape,
     },
+    UnregisteredRequestKind(RequestKind),
     /// Two Adapters claimed the default action (§4.3) for the same kind.
     /// Named the same way a facet conflict is: the kind, and both
     /// claimants — because this is the same shape of disagreement (two
@@ -88,6 +89,7 @@ pub struct Registrations {
 pub struct Registry {
     facets: BTreeMap<Facet, FacetContract>,
     attribute_names: BTreeMap<AttributeName, AttributeShape>,
+    request_kinds: BTreeMap<RequestKind, ()>,
     /// Which action is the default for a kind (§3.2, §4.3). Keyed on the
     /// bare kind string, the same way `Item::kind` carries it — this is
     /// not a vocabulary Core interprets, only one more name it can reject
@@ -156,6 +158,21 @@ impl Registry {
         self.attribute_names
             .get(name)
             .ok_or_else(|| RegistryError::UnregisteredAttributeName(name.clone()))
+    }
+
+    /// Declares a request kind an Integrator serves or probes. Unlike a
+    /// facet, request kinds have no contract beyond the name itself, so a
+    /// repeated declaration is agreement.
+    pub fn register_request_kind(&mut self, kind: RequestKind) -> Result<(), RegistryError> {
+        self.request_kinds.insert(kind, ());
+        Ok(())
+    }
+
+    pub fn lookup_request_kind(&self, kind: &RequestKind) -> Result<(), RegistryError> {
+        self.request_kinds
+            .get(kind)
+            .map(|_| ())
+            .ok_or_else(|| RegistryError::UnregisteredRequestKind(kind.clone()))
     }
 
     /// Claims `action` as the default for `kind` (§4.3). First claim
@@ -283,6 +300,27 @@ mod tests {
         assert!(matches!(
             registry.lookup_attribute_name(&AttributeName("path".into())),
             Err(RegistryError::UnregisteredAttributeName(_))
+        ));
+    }
+
+    #[test]
+    fn request_kind_lookup_succeeds_after_registration() {
+        let mut registry = Registry::new();
+        registry
+            .register_request_kind(RequestKind("worktree".into()))
+            .unwrap();
+        assert_eq!(
+            registry.lookup_request_kind(&RequestKind("worktree".into())),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn request_kind_lookup_of_unregistered_name_fails() {
+        let registry = Registry::new();
+        assert!(matches!(
+            registry.lookup_request_kind(&RequestKind("worktree".into())),
+            Err(RegistryError::UnregisteredRequestKind(_))
         ));
     }
 }

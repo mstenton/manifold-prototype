@@ -6,10 +6,7 @@
 
 use std::time::Duration;
 
-use manifold_vocab::{
-    InvocationRequest, InvocationRequestKind, Outcome, PremiseRequest, PremiseRequestKind,
-    Unavailable,
-};
+use manifold_vocab::{InvocationRequest, Outcome, PremiseRequest, RequestKind, Unavailable};
 
 /// Carries out an invocation request Core has already resolved to this
 /// Integrator (§4.2). An Integrator never sees a request it does not
@@ -33,7 +30,7 @@ pub trait Integrator {
     /// Integrator states a fact about itself, and Core resolves against
     /// that fact — never the reverse, and never a request naming a
     /// concrete Integrator to route to.
-    fn serves(&self) -> Vec<InvocationRequestKind>;
+    fn serves(&self) -> Vec<RequestKind>;
 
     /// Carries out `request` (§11: invoked is "fire and forget" from the
     /// caller's side, in duration — not in what happened, which this
@@ -51,7 +48,7 @@ pub trait Integrator {
     /// pipeline. Default: none. Most Integrators built so far only ever
     /// carry out an invocation; only one so far (`GitIntegrator`) is also
     /// asked to answer a premise ahead of it.
-    fn probes(&self) -> Vec<PremiseRequestKind> {
+    fn probes(&self) -> Vec<RequestKind> {
         Vec::new()
     }
 
@@ -73,7 +70,7 @@ pub trait Integrator {
     /// and a single caller-owned policy would be wrong for one of them.
     /// The default of zero means "never reuse," which is the correct,
     /// conservative answer for an Integrator that declares no premises.
-    fn probe_freshness(&self, kind: PremiseRequestKind) -> Duration {
+    fn probe_freshness(&self, kind: RequestKind) -> Duration {
         let _ = kind;
         Duration::ZERO
     }
