@@ -453,12 +453,38 @@ impl Layer {
                 .iter()
                 .map(|item| CardKey::Item(item.identity.clone()))
                 .collect(),
-            LayerKind::Action { actions, .. } => actions
-                .iter()
+            LayerKind::Action { .. } => self
+                .cards()
+                .into_iter()
                 .map(|action| CardKey::Action(action.id.clone()))
                 .collect(),
             LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => Vec::new(),
         }
+    }
+
+    /// The visible action cards, narrowed by this Action Layer's own tail.
+    /// Core owns these cards, so it performs this small local match rather
+    /// than asking a Provider to re-query them.
+    pub(crate) fn cards(&self) -> Vec<&Action> {
+        let LayerKind::Action { actions, tail, .. } = &self.kind else {
+            return Vec::new();
+        };
+        let query = tail.buffer().to_lowercase();
+        let mut cards: Vec<_> = actions
+            .iter()
+            .filter(|action| action.label.to_lowercase().contains(&query))
+            .collect();
+        cards.sort_unstable_by(|left, right| {
+            let left_primary = left.label.to_lowercase();
+            let right_primary = right.label.to_lowercase();
+            right_primary
+                .starts_with(&query)
+                .cmp(&left_primary.starts_with(&query))
+                .then_with(|| left_primary.len().cmp(&right_primary.len()))
+                .then_with(|| left_primary.cmp(&right_primary))
+                .then_with(|| left.label.cmp(&right.label))
+        });
+        cards
     }
 
     /// Mutable access to this Layer's own Cursor (§2, §9.1) — used by

@@ -1374,10 +1374,6 @@ impl Core {
     /// and right now it just concatenates them in provider order.
     /// Invisible today, because there is exactly one Provider.
     ///
-    /// A third gap, new with the Layer stack: while an action Layer is on
-    /// top, `render` shows that Layer's own bid cards regardless of the
-    /// Entry buffer — there is no completion or filtering over an action
-    /// Layer's cards yet, so every action it holds is always shown.
     pub fn render(&mut self) -> Presentation<'_> {
         let timings = self.render_for_query_change(self.query_changed);
         self.query_changed = false;
@@ -1636,11 +1632,12 @@ impl Core {
     fn render_action(&mut self) -> QueryTimings {
         let providers_searched = Instant::now();
 
-        // §2's Cursor invariant, the same as `render_scope`'s: an action
-        // Layer's bid cards are all fixed at push time (§5.13), so this
-        // is the first render that ever sees them — and, per §9.1, an
-        // action Layer never carries a Control, so every card is
-        // eligible and this reduces to "the first card of any kind".
+        // A changed tail replaces the visible set just as it does in a
+        // Scope Layer (§7.1): clear the old anchor, then establish the
+        // first matching action below.
+        if self.query_changed {
+            self.interaction.layers.top_mut().cursor_mut().clear();
+        }
         let action_keys = self.interaction.layers.top().own_keys();
         self.interaction
             .layers
@@ -1649,12 +1646,13 @@ impl Core {
             .establish(&action_keys, &[]);
 
         let top = self.interaction.layers.top();
-        let LayerKind::Action { actions, .. } = top.kind() else {
+        let LayerKind::Action { .. } = top.kind() else {
             unreachable!("render dispatches here only when the top Layer is an Action layer");
         };
         let cursor = top.cursor().current();
         let selection = top.selection();
-        self.presented_cards = actions
+        self.presented_cards = top
+            .cards()
             .iter()
             .map(|action| {
                 let key = CardKey::Action(action.id.clone());

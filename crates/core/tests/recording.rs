@@ -631,6 +631,61 @@ fn an_action_layers_bid_cards_do_not_change_when_its_own_cursor_moves() {
     );
 }
 
+#[test]
+fn an_action_layers_tail_narrows_its_cards_and_tab_activates_the_match() {
+    let (mut core, mut frontend) = core_with_both_default_capabilities(vec![directory_item("a")]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+
+    let presentation = core.set_buffer("Op");
+    assert_eq!(
+        presentation
+            .cards
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
+        ["Open", "Copy"],
+        "a prefix match must precede a case-insensitive mid-string match"
+    );
+    assert!(presentation.cards[0].cursor, "the Cursor must land on Open");
+    assert_eq!(presentation.entry.ghost, Some("en"));
+    frontend.present(presentation.entry, presentation.cards);
+
+    let presentation = core.set_buffer("e");
+    assert_eq!(
+        presentation
+            .cards
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
+        ["Open", "Delete"],
+        "shorter mid-string matches must precede longer ones"
+    );
+    frontend.present(presentation.entry, presentation.cards);
+
+    let presentation = core.set_buffer("");
+    let mut restored: Vec<_> = presentation
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    restored.sort_unstable();
+    assert_eq!(restored, ["Copy", "Delete", "Open"]);
+    frontend.present(presentation.entry, presentation.cards);
+
+    let _ = core.set_buffer("Op");
+    core.handle_intent(Intent::Complete);
+    let _ = core.render();
+    assert_eq!(
+        core.last_outcome(),
+        Some(&Err(Unavailable::NotApplicable)),
+        "Tab on the narrowed Open card must dispatch it"
+    );
+}
+
 /// §7.1: typing re-specifies the query, so its replacement starts at the
 /// top match instead of carrying the prior query's cursor by identity.
 #[test]
@@ -4162,7 +4217,7 @@ fn ghost_text_is_absent_when_the_cursors_card_primary_does_not_extend_the_tail()
     core.handle_intent(Intent::ShowActions);
     let _ = core.render();
 
-    for c in "cop".chars() {
+    for c in "op".chars() {
         core.handle_intent(Intent::Insert(c));
         let _ = core.render();
     }
@@ -4171,7 +4226,7 @@ fn ghost_text_is_absent_when_the_cursors_card_primary_does_not_extend_the_tail()
 
     assert!(
         core.entry().pending_completion().is_none(),
-        "the Cursor is on Delete, whose primary does not extend \"cop\""
+        "the Cursor is on Copy, whose primary does not extend \"op\""
     );
 }
 
