@@ -2537,7 +2537,7 @@ mod tests {
         let mut core = core_with_both_capabilities();
         let file_item = item_with_facets(&["path"]);
 
-        let actions = core.actions_for(&vec![file_item]);
+        let actions = core.actions_for(&[file_item]);
         let ids: Vec<_> = actions.iter().map(|action| action.id.clone()).collect();
 
         assert_eq!(
