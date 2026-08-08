@@ -579,12 +579,12 @@ fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -
                 // Explicit ignore files are otherwise relative to the process
                 // CWD. The shipped file describes paths beneath this walk root.
                 .current_dir(&dir);
-            if let Some(path) = default_ignore {
-                if let Some(error) = builder.add_ignore(path) {
-                    eprintln!("files walk could not register the default ignore file: {error}");
-                    finish_walk(&walk, true);
-                    return;
-                }
+            if let Some(path) = default_ignore
+                && let Some(error) = builder.add_ignore(path)
+            {
+                eprintln!("files walk could not register the default ignore file: {error}");
+                finish_walk(&walk, true);
+                return;
             }
             builder.filter_entry(move |entry| {
                 [cache_home.as_ref(), trash_home.as_ref()]
