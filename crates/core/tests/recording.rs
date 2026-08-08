@@ -25,8 +25,8 @@ use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::PresentedCard;
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, CardKey, CommittedToken, CommittedTokenKind,
-    ControlId, CoreEffect, Facet, Item, ItemId, Outcome, Performer, PresentationHints,
-    RegistryError, Unavailable,
+    ControlId, CoreEffect, Facet, Item, ItemId, Modifier, ModifierId, Outcome, Performer,
+    PresentationHints, RegistryError, Unavailable,
 };
 
 /// A Provider whose match quality (§10.6: "a Provider's own business") is
@@ -1321,7 +1321,12 @@ impl Provider for TreeProvider {
         }
     }
 
-    fn children(&self, container: &Item, query: &str) -> Option<SearchResult> {
+    fn children(
+        &self,
+        container: &Item,
+        query: &str,
+        _modifiers: &[manifold_vocab::ModifierId],
+    ) -> Option<SearchResult> {
         if container.provenance != TREE_PROVENANCE {
             return None;
         }
@@ -1378,6 +1383,91 @@ fn core_with_tree(
     )
     .expect("the tree Provider and both capabilities must construct without conflict");
     (core, frontend, search_calls, children_calls)
+}
+
+struct ModifierTreeProvider {
+    root: Item,
+    children: Vec<Item>,
+}
+
+impl Provider for ModifierTreeProvider {
+    fn search(&self, _query: &str, _modifiers: &[ModifierId]) -> SearchResult {
+        SearchResult {
+            items: vec![self.root.clone()],
+            reason: None,
+        }
+    }
+
+    fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
+        ("lua".starts_with(partial))
+            .then(|| {
+                manifold_provider::SigilCandidate::Modifier(Modifier {
+                    id: ModifierId::from_str("tree:lua"),
+                    label: "#lua".to_string(),
+                    glyph: "t".to_string(),
+                })
+            })
+            .into_iter()
+            .collect()
+    }
+
+    fn children(
+        &self,
+        container: &Item,
+        _query: &str,
+        modifiers: &[ModifierId],
+    ) -> Option<SearchResult> {
+        (container.provenance == TREE_PROVENANCE).then(|| SearchResult {
+            items: self
+                .children
+                .iter()
+                .filter(|item| {
+                    !modifiers.contains(&ModifierId::from_str("tree:lua"))
+                        || item.presentation_hints.primary.ends_with(".lua")
+                })
+                .cloned()
+                .collect(),
+            reason: None,
+        })
+    }
+
+    fn commit(&self, item: &Item) -> Option<CommittedToken> {
+        (item.provenance == TREE_PROVENANCE).then(|| CommittedToken {
+            key: CardKey::Item(item.identity.clone()),
+            label: item.presentation_hints.primary.clone(),
+            glyph: item.presentation_hints.glyph.clone(),
+            kind: CommittedTokenKind::Container,
+        })
+    }
+}
+
+#[test]
+fn a_committed_lua_modifier_still_filters_children_after_drilling_in() {
+    let mut core = Core::new(
+        vec![Box::new(ModifierTreeProvider {
+            root: tree_dir("src"),
+            children: vec![tree_file("script.lua"), tree_file("notes.txt")],
+        })],
+        vec![Box::new(ContainerAdapter)],
+        Vec::new(),
+    )
+    .unwrap();
+
+    core.set_buffer("#lua");
+    core.handle_intent(Intent::Complete);
+    let _ = core.render();
+    core.handle_intent(Intent::Activate);
+    let _ = core.render();
+
+    assert_eq!(
+        core.top_layer()
+            .items()
+            .iter()
+            .map(|item| item.presentation_hints.primary.as_str())
+            .collect::<Vec<_>>(),
+        ["script.lua"],
+        "the Provider receives the committed Modifier while listing container children"
+    );
 }
 
 /// The task's own first test: activating a directory pushes a scope

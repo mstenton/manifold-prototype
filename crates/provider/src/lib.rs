@@ -47,8 +47,10 @@ pub trait Provider {
         Registrations::default()
     }
 
-    /// Lists `container`'s children, filtered by `query` (§8.2). `Core`
-    /// asks every Provider in turn and takes the first `Some` — cheap,
+    /// Lists `container`'s children, filtered by `query` and opaque active
+    /// Modifier identities. Core forwards the identities unchanged; the
+    /// Provider alone matches the Modifiers it authored (§4.2). `Core` asks
+    /// every Provider in turn and takes the first `Some` — cheap,
     /// because there is one Provider in this slice, and correct for more
     /// than one because `container.provenance` is the routing key (§4.2):
     /// a Provider recognises a container as its own the same way it
@@ -60,8 +62,13 @@ pub trait Provider {
     /// container I did not emit" (an override's own job to detect, by
     /// checking `container.provenance` or an attribute only this
     /// Provider's own Items carry — never by guessing).
-    fn children(&self, container: &Item, query: &str) -> Option<SearchResult> {
-        let _ = (container, query);
+    fn children(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+    ) -> Option<SearchResult> {
+        let _ = (container, query, modifiers);
         None
     }
 

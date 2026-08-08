@@ -1509,7 +1509,7 @@ impl Core {
         let sigil_controls = self.sigil_controls();
         let searched_items = (sigil_controls.is_none() && needs_search).then(|| {
             match self.interaction.layers.top().container() {
-                Some(container) => self.children_of(container, &query),
+                Some(container) => self.children_of(container, &query, &modifiers),
                 None => self.search_all(&query, &modifiers),
             }
         });
@@ -1817,10 +1817,10 @@ impl Core {
     /// than surfacing unavailability — nothing in this slice exercises
     /// that path, and inventing a reason for it would be guessing ahead
     /// of a real case.
-    fn children_of(&self, container: &Item, query: &str) -> Vec<Item> {
+    fn children_of(&self, container: &Item, query: &str, modifiers: &[ModifierId]) -> Vec<Item> {
         self.providers
             .iter()
-            .find_map(|provider| provider.children(container, query))
+            .find_map(|provider| provider.children(container, query, modifiers))
             .map(|result| result.items)
             .unwrap_or_default()
     }

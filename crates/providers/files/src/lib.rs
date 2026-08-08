@@ -1017,7 +1017,12 @@ impl Provider for FilesProvider {
     /// A read failure (permission revoked between listing and drill-in,
     /// say) is reported as unavailability rather than an empty listing
     /// (§11.5: "empty is not unavailability").
-    fn children(&self, container: &Item, query: &str) -> Option<SearchResult> {
+    fn children(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[ModifierId],
+    ) -> Option<SearchResult> {
         if container.provenance != PROVENANCE {
             return None;
         }
@@ -1027,13 +1032,39 @@ impl Provider for FilesProvider {
         else {
             return None;
         };
+        let hidden = modifiers.contains(&ModifierId::from_str(HIDDEN_MODIFIER));
+        let dirs = modifiers.contains(&ModifierId::from_str(DIR_MODIFIER));
+        let files = modifiers.contains(&ModifierId::from_str(FILE_MODIFIER));
+        let type_filters: Vec<_> = modifiers
+            .iter()
+            .filter_map(|modifier| self.mime.as_ref().and_then(|mime| mime.resolve(modifier)))
+            .collect();
+        if modifiers.iter().any(|modifier| {
+            ![HIDDEN_MODIFIER, DIR_MODIFIER, FILE_MODIFIER]
+                .iter()
+                .any(|id| modifier == &ModifierId::from_str(id))
+                && !self
+                    .mime
+                    .as_ref()
+                    .is_some_and(|mime| mime.ids.contains_key(modifier))
+        }) || (dirs && files)
+        {
+            return Some(SearchResult::default());
+        }
 
         Some(match list_dir(path) {
             Ok(entries) => SearchResult {
                 items: if query.is_empty() {
                     entries
                         .into_iter()
-                        .filter(|(path, _)| !is_hidden(path))
+                        .filter(|(path, is_directory)| {
+                            (hidden || !is_hidden(path))
+                                && (!dirs || *is_directory)
+                                && (!files || !*is_directory)
+                                && type_filters
+                                    .iter()
+                                    .all(|filter| filter.matches(&lower_basename(path)))
+                        })
                         .map(|(path, is_directory)| item_from_path(path, is_directory))
                         .collect()
                 } else {
@@ -1042,7 +1073,12 @@ impl Provider for FilesProvider {
                         .into_iter()
                         .filter_map(|(path, is_directory)| {
                             let name = lower_basename(&path);
-                            matches_query(&name, &lower_query).then_some((path, is_directory, name))
+                            ((modifiers.is_empty() || hidden || !is_hidden(&path))
+                                && (!dirs || is_directory)
+                                && (!files || !is_directory)
+                                && type_filters.iter().all(|filter| filter.matches(&name))
+                                && matches_query(&name, &lower_query))
+                            .then_some((path, is_directory, name))
                         })
                         .collect();
                     // Directories lead only in an unfiltered listing; with a query,
@@ -1254,7 +1290,7 @@ mod tests {
         );
 
         let hidden_container = item_from_path(hidden, true);
-        let children = provider.children(&hidden_container, "").unwrap();
+        let children = provider.children(&hidden_container, "", &[]).unwrap();
         assert_eq!(
             children
                 .items
@@ -1657,7 +1693,7 @@ mod tests {
         let _ = search_until_complete(&provider, "gone");
 
         std::fs::remove_file(child_dir.join("gone.txt")).unwrap();
-        let children = provider.children(child, "").unwrap();
+        let children = provider.children(child, "", &[]).unwrap();
 
         assert!(children.items.is_empty());
         assert_eq!(children.reason, None);
@@ -1675,7 +1711,7 @@ mod tests {
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
         let root = provider.search("", &[]);
         let child = item_named(&root.items, "child");
-        let children = provider.children(child, "hypr").unwrap();
+        let children = provider.children(child, "hypr", &[]).unwrap();
 
         assert_eq!(
             children
@@ -1684,6 +1720,35 @@ mod tests {
                 .map(|item| item.presentation_hints.primary.as_str())
                 .collect::<Vec<_>>(),
             ["hyprland.lua", ".hyprland.conf", "my-hypr-notes.txt"]
+        );
+    }
+
+    #[test]
+    fn modifiers_filter_children_without_changing_the_default_hidden_behavior() {
+        let dir = TempDir::new();
+        let child_dir = dir.path.join("child");
+        std::fs::create_dir(&child_dir).unwrap();
+        std::fs::write(child_dir.join("script.lua"), b"").unwrap();
+        std::fs::write(child_dir.join("notes.txt"), b"").unwrap();
+        std::fs::write(child_dir.join(".hidden.lua"), b"").unwrap();
+
+        let provider = provider_with_fixture(&dir);
+        let root = provider.search("", &[]);
+        let child = item_named(&root.items, "child");
+        let names = |modifiers: &[ModifierId]| {
+            provider
+                .children(child, "", modifiers)
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|item| item.presentation_hints.primary)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(names(&[]), ["notes.txt", "script.lua"]);
+        assert_eq!(
+            names(&[ModifierId::from_str("files:type:lua")]),
+            ["script.lua"]
         );
     }
 
