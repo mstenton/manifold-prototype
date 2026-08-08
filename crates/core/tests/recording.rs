@@ -3665,6 +3665,47 @@ fn a_typed_closed_modifier_before_copy_does_not_narrow_the_destination_picker() 
     );
 }
 
+#[test]
+fn a_modifier_committed_inside_the_destination_picker_narrows_it_and_preserves_copy() {
+    let dir = ScratchDir::new("copy-picker-committed-modifier-pending");
+    std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+    std::fs::create_dir(dir.path.join(".hidden-dest")).unwrap();
+
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    start_copy(&mut core, &mut frontend, "a.txt");
+
+    let presentation = core.set_buffer("#hidden");
+    frontend.present(presentation.entry, presentation.cards);
+    core.handle_intent(Intent::Complete);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+
+    assert!(
+        core.top_layer().pending_argument().is_some(),
+        "committing a Modifier in the picker must retain the pending copy argument"
+    );
+    assert_eq!(
+        picker_item_labels(&core),
+        [".hidden-dest", "destdir"],
+        "the committed #hidden Modifier must narrow the destination picker itself"
+    );
+
+    move_cursor_to_item_labelled(&mut core, &mut frontend, ".hidden-dest");
+    core.handle_intent(Intent::Activate);
+    let _ = core.render();
+
+    assert_eq!(core.last_outcome(), Some(&Ok(Outcome::Succeeded)));
+    assert!(dir.path.join(".hidden-dest").join("a.txt").exists());
+    assert!(
+        matches!(core.top_layer().kind(), LayerKind::Scope { .. })
+            && core.top_layer().pending_argument().is_none(),
+        "successful copy must unwind the Modifier and destination layers back to its origin"
+    );
+}
+
 /// §11.3's argument-resolution task: activating an action whose
 /// `Action::argument` is `Some` must not invoke it — it pushes a Scope
 /// layer resolving the requirement instead (§11's pending state), and

@@ -642,7 +642,14 @@ impl LayerStack {
     /// Pushes an unbound Scope layer for a committed request Modifier. The
     /// token is the Layer's identity; the parent retains its editable text so
     /// the ordinary pop restores it without a second uncommit mechanism.
-    pub fn push_scope_with_token(&mut self, committed_token: CommittedToken) {
+    /// `pending` carries an argument resolution forward (§11.3), so a
+    /// Modifier committed while choosing an argument narrows that picker
+    /// rather than abandoning its incomplete invocation.
+    pub fn push_scope_with_token(
+        &mut self,
+        committed_token: CommittedToken,
+        pending: Option<PendingArgument>,
+    ) {
         self.stack.push(Layer {
             kind: LayerKind::Scope {
                 items: Vec::new(),
@@ -651,7 +658,7 @@ impl LayerStack {
                 selection: Selection::new(),
                 container: None,
                 committed_token: Some(committed_token),
-                pending: None,
+                pending,
                 tail: Entry::new(),
             },
         });

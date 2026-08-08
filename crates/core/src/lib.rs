@@ -462,14 +462,16 @@ impl Core {
             .tail_mut()
             .commit_pending_completion();
         if let Some(modifier) = modifier {
-            self.interaction
-                .layers
-                .push_scope_with_token(CommittedToken {
+            let pending = self.interaction.layers.top().pending_argument().cloned();
+            self.interaction.layers.push_scope_with_token(
+                CommittedToken {
                     key: CardKey::Modifier(modifier.id),
                     label: modifier.label,
                     glyph: modifier.glyph,
                     kind: CommittedTokenKind::Modifier,
-                });
+                },
+                pending,
+            );
             return IntentOutcome::Continue;
         }
         let outcome = self.activate();
