@@ -51,13 +51,9 @@ impl Integrator for GitIntegrator {
             InvocationRequest::RepositoryState { path } => {
                 repository_state(path).map(|_state| Outcome::Succeeded)
             }
-            // Core matches `serves()` before ever calling `invoke`
-            // (`manifold-integrator`'s own doc comment) — this
-            // Integrator declares only `RepositoryState`, so no other
-            // variant ever reaches here.
-            InvocationRequest::DeleteFile { .. } | InvocationRequest::CopyFile { .. } => {
-                Err(Unavailable::NotApplicable)
-            }
+            // Core routes by `serves()` before invoking (§4.2); this is
+            // unreachable and exists solely to satisfy enum exhaustiveness.
+            _ => Err(Unavailable::NotApplicable),
         }
     }
 
@@ -75,7 +71,9 @@ impl Integrator for GitIntegrator {
             PremiseRequest::Worktree { path } => {
                 repository_state(path).map(|state| state.is_some())
             }
-            PremiseRequest::PathsExist { .. } => Err(Unavailable::NotApplicable),
+            // Core routes by `probes()` before probing (§4.2); this is
+            // unreachable and exists solely to satisfy enum exhaustiveness.
+            _ => Err(Unavailable::NotApplicable),
         }
     }
 

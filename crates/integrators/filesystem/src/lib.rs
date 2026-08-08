@@ -37,10 +37,8 @@ impl Integrator for FilesystemIntegrator {
         match request {
             InvocationRequest::DeleteFile { path } => delete_file(path),
             InvocationRequest::CopyFile { from, to } => copy_file(from, to),
-            // Core matches `serves()` before ever calling `invoke`
-            // (`manifold-integrator`'s own doc comment) — this
-            // Integrator declares only `DeleteFile` and `CopyFile`, so
-            // no other variant ever reaches here.
+            // Core routes by `serves()` before invoking (§4.2); this is
+            // unreachable and exists solely to satisfy enum exhaustiveness.
             _ => Err(Unavailable::NotApplicable),
         }
     }
@@ -54,6 +52,8 @@ impl Integrator for FilesystemIntegrator {
             PremiseRequest::PathsExist { paths } => Ok(paths
                 .iter()
                 .all(|path| std::fs::symlink_metadata(path).is_ok())),
+            // Core routes by `probes()` before probing (§4.2); this is
+            // unreachable and exists solely to satisfy enum exhaustiveness.
             _ => Err(Unavailable::NotApplicable),
         }
     }
