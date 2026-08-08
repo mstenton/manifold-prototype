@@ -1002,20 +1002,19 @@ impl Core {
     /// nothing that could ever become fresh or stale about an Integrator
     /// that does not exist.
     fn probe(&mut self, request: &PremiseRequest) -> Result<bool, Unavailable> {
-        let kind = request.kind();
-        if self.registry.lookup_request_kind(&kind).is_err() {
+        if self.registry.lookup_request_kind(&request.kind).is_err() {
             return Err(Unavailable::NotApplicable);
         }
         let Some(index) = self
             .integrators
             .iter()
-            .position(|integrator| integrator.probes().contains(&kind))
+            .position(|integrator| integrator.probes().contains(&request.kind))
         else {
             return Err(Unavailable::NotApplicable);
         };
 
         let fresh_cached_answer = self.probe_cache.get(request).filter(|(_, checked_at)| {
-            checked_at.elapsed() < self.integrators[index].probe_freshness(kind.clone())
+            checked_at.elapsed() < self.integrators[index].probe_freshness(request.kind.clone())
         });
         if let Some((answer, _)) = fresh_cached_answer {
             return Ok(*answer);

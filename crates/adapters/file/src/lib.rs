@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use manifold_adapter::Adapter;
-use manifold_protocols::{CopyFileRequest, DeleteFileRequest};
+use manifold_protocols::{CopyFileRequest, DeleteFileRequest, PathsExistRequest};
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, Attribute, AttributeName, AttributeShape, Facet,
     FacetContract, InvocationRequest, Item, Performer, PremiseRequest, Registrations, RequestKind,
@@ -52,7 +52,10 @@ fn delete_premise(subject: &[Item]) -> Option<PremiseRequest> {
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
-    (!paths.is_empty()).then_some(PremiseRequest::PathsExist { paths })
+    (!paths.is_empty()).then_some(PremiseRequest::new(
+        RequestKind("paths-exist".into()),
+        PathsExistRequest { paths },
+    ))
 }
 
 /// What a `path` affords (§4.3). Two placeholder actions, kept few and
@@ -394,9 +397,11 @@ mod tests {
             .expect("a path item with its required attribute affords Delete");
 
         assert_eq!(delete.argument, Some(ArgumentRequirement::Confirmation));
+        let premise = delete.premise.as_ref().expect("delete must have a premise");
+        assert_eq!(premise.kind, RequestKind("paths-exist".into()));
         assert_eq!(
-            delete.premise,
-            Some(manifold_vocab::PremiseRequest::PathsExist {
+            premise.payload.downcast_ref::<PathsExistRequest>(),
+            Some(&PathsExistRequest {
                 paths: vec![PathBuf::from("/tmp/example.txt")],
             })
         );

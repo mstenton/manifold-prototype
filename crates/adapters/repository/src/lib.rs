@@ -26,7 +26,7 @@
 use std::path::{Path, PathBuf};
 
 use manifold_adapter::Adapter;
-use manifold_protocols::RepositoryStateRequest;
+use manifold_protocols::{RepositoryStateRequest, WorktreeRequest};
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, Facet, InvocationRequest, Item, Performer,
     PremiseRequest, RequestKind,
@@ -157,7 +157,10 @@ fn worktree_premise(item: &Item) -> Option<PremiseRequest> {
         parent_or_self(path)
     };
 
-    Some(PremiseRequest::Worktree { path: probed })
+    Some(PremiseRequest::new(
+        RequestKind("worktree".into()),
+        WorktreeRequest { path: probed },
+    ))
 }
 
 fn parent_or_self(path: &Path) -> PathBuf {
@@ -282,9 +285,11 @@ mod tests {
     fn the_bid_carries_a_worktree_premise() {
         let item = item_with_path("/home/marcus/notes.md");
         let actions = RepositoryAdapter.actions(&[item]);
+        let premise = actions[0].premise.as_ref().expect("expected a premise");
+        assert_eq!(premise.kind, RequestKind("worktree".into()));
         assert_eq!(
-            actions[0].premise,
-            Some(PremiseRequest::Worktree {
+            premise.payload.downcast_ref::<WorktreeRequest>(),
+            Some(&WorktreeRequest {
                 path: PathBuf::from("/home/marcus")
             }),
             "a plain file's premise is about the directory that would hold its worktree's `.git`"
@@ -310,9 +315,10 @@ mod tests {
             presentation_hints: manifold_vocab::PresentationHints::default(),
         };
         let actions = RepositoryAdapter.actions(&[item]);
+        let premise = actions[0].premise.as_ref().expect("expected a premise");
         assert_eq!(
-            actions[0].premise,
-            Some(PremiseRequest::Worktree {
+            premise.payload.downcast_ref::<WorktreeRequest>(),
+            Some(&WorktreeRequest {
                 path: PathBuf::from("/home/marcus/project")
             }),
             "a directory that is itself a worktree's root must not have its own path discarded for its parent's"

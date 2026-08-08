@@ -56,8 +56,9 @@ pub trait Integrator {
     /// Answers `request` (§6.1): whether the premise holds, right now.
     /// Core never calls this for a request this Integrator did not
     /// declare in `probes` — the same guarantee `invoke` has via
-    /// `serves`. The default body is unreachable for exactly that reason;
-    /// it exists only so an Integrator that answers no premises need not
+    /// `serves`. An erased payload mismatch means its declaration and body
+    /// disagree and must return `Unavailable::Failed`. The default body
+    /// exists only so an Integrator that answers no premises need not
     /// override it.
     fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
         let _ = request;

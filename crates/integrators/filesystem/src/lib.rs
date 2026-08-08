@@ -17,7 +17,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use manifold_integrator::Integrator;
-use manifold_protocols::{CopyFileRequest, DeleteFileRequest};
+use manifold_protocols::{CopyFileRequest, DeleteFileRequest, PathsExistRequest};
 use manifold_vocab::{InvocationRequest, Outcome, PremiseRequest, RequestKind, Unavailable};
 
 pub struct FilesystemIntegrator;
@@ -45,14 +45,13 @@ impl Integrator for FilesystemIntegrator {
     }
 
     fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
-        match request {
-            PremiseRequest::PathsExist { paths } => Ok(paths
-                .iter()
-                .all(|path| std::fs::symlink_metadata(path).is_ok())),
-            // Core routes by `probes()` before probing (§4.2); this is
-            // unreachable and exists solely to satisfy enum exhaustiveness.
-            _ => Err(Unavailable::NotApplicable),
-        }
+        let Some(request) = request.payload.downcast_ref::<PathsExistRequest>() else {
+            return Err(Unavailable::Failed);
+        };
+        Ok(request
+            .paths
+            .iter()
+            .all(|path| std::fs::symlink_metadata(path).is_ok()))
     }
 
     /// The state behind an existence premise can change between the action
@@ -187,6 +186,14 @@ mod tests {
     }
 
     #[test]
+    fn probing_a_foreign_payload_returns_failed() {
+        let answer =
+            FilesystemIntegrator.probe(&PremiseRequest::new(RequestKind("paths-exist".into()), ()));
+
+        assert_eq!(answer, Err(Unavailable::Failed));
+    }
+
+    #[test]
     fn deleting_a_file_that_is_already_gone_reports_a_reason_rather_than_succeeding() {
         let dir = temp_dir("delete-missing");
         let file = dir.join("never-existed.txt");
@@ -256,12 +263,18 @@ mod tests {
         let missing = dir.join("missing.txt");
         fs::write(&present, b"present").unwrap();
 
-        let present_answer = FilesystemIntegrator.probe(&PremiseRequest::PathsExist {
-            paths: vec![present.clone()],
-        });
-        let missing_answer = FilesystemIntegrator.probe(&PremiseRequest::PathsExist {
-            paths: vec![present.clone(), missing],
-        });
+        let present_answer = FilesystemIntegrator.probe(&PremiseRequest::new(
+            RequestKind("paths-exist".into()),
+            PathsExistRequest {
+                paths: vec![present.clone()],
+            },
+        ));
+        let missing_answer = FilesystemIntegrator.probe(&PremiseRequest::new(
+            RequestKind("paths-exist".into()),
+            PathsExistRequest {
+                paths: vec![present.clone(), missing],
+            },
+        ));
 
         assert_eq!(present_answer, Ok(true));
         assert_eq!(missing_answer, Ok(false));

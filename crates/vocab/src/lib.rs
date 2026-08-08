@@ -315,36 +315,158 @@ pub enum Outcome {
 /// (§6.1) resolve, so a card's premise and the premise checked again
 /// immediately before invoking it are provably the same question.
 ///
-/// `Eq`/`Ord` matter here beyond the usual comparison need: this is also
-/// the cache key a probe answer is stored under (§6.2), so two different
-/// subjects that happen to produce an identical request must compare
-/// equal, or a cached answer could never be found on a second look.
+/// A comparable value supplied with an opaque premise payload. Adapters build
+/// it from their concrete request before erasing that request, so Core can
+/// cache premise answers by request value (§6.2) without inspecting payloads.
+pub struct PremiseCacheKey(Box<dyn PremiseCacheKeyValue>);
+
+trait PremiseCacheKeyValue: Send + Sync {
+    fn as_any(&self) -> &dyn std::any::Any;
+    fn clone_box(&self) -> Box<dyn PremiseCacheKeyValue>;
+    fn clone_payload(&self) -> Box<dyn std::any::Any + Send + Sync>;
+    fn compare(&self, other: &dyn PremiseCacheKeyValue) -> std::cmp::Ordering;
+}
+
+impl<T> PremiseCacheKeyValue for T
+where
+    T: std::any::Any + Clone + Ord + Send + Sync,
+{
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn clone_box(&self) -> Box<dyn PremiseCacheKeyValue> {
+        Box::new(self.clone())
+    }
+
+    fn clone_payload(&self) -> Box<dyn std::any::Any + Send + Sync> {
+        Box::new(self.clone())
+    }
+
+    fn compare(&self, other: &dyn PremiseCacheKeyValue) -> std::cmp::Ordering {
+        other.as_any().downcast_ref::<T>().map_or_else(
+            || self.type_id().cmp(&other.as_any().type_id()),
+            |other| self.cmp(other),
+        )
+    }
+}
+
+impl PremiseCacheKey {
+    /// Creates a value key from the concrete request before it is erased.
+    pub fn new<T>(value: T) -> Self
+    where
+        T: std::any::Any + Clone + Ord + Send + Sync,
+    {
+        Self(Box::new(value))
+    }
+}
+
+impl std::fmt::Debug for PremiseCacheKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PremiseCacheKey(..)")
+    }
+}
+
+impl Clone for PremiseCacheKey {
+    fn clone(&self) -> Self {
+        Self(self.0.clone_box())
+    }
+}
+
+impl PartialEq for PremiseCacheKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for PremiseCacheKey {}
+
+impl PartialOrd for PremiseCacheKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PremiseCacheKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.compare(&*other.0)
+    }
+}
+
+/// What an Adapter declares an action needs verified about the world before
+/// that action may be offered or invoked (§6.1, §11.1): the same
+/// domain-terms-only shape as `InvocationRequest`, one step earlier in the
+/// pipeline — a premise is a question, not a command, so answering it changes
+/// nothing outside the process. Produced once, by the Adapter, at bid time
+/// (`Adapter::actions`), and carried on `Action::premise` rather than
+/// recomputed later: the same request is what both checkpoints (§6.1) resolve.
 ///
-/// This slice has two premises, each added when it was actually built rather
-/// than in anticipation of later Integrators.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum PremiseRequest {
-    /// Whether the worktree containing `path` exists, right now (§17's
-    /// git capability's premise). Not "is `path` a git repository" — the
-    /// request names the shape of the answer wanted; which Integrator
-    /// resolves it is Core's decision (§4.2), made by matching `kind()`
-    /// below, never by this variant naming git.
-    Worktree { path: PathBuf },
-    /// Whether every path in the fixed subject still exists. The file
-    /// capability declares this before Delete is offered; the filesystem
-    /// Integrator answers it again immediately before invocation (§6.1).
-    PathsExist { paths: Vec<PathBuf> },
+/// `Box<dyn Any>` is an internal, erased execution representation for
+/// compile-time-linked Integrators. It is not a plugin ABI. A future
+/// dynamically-loaded plugin boundary is a separate, unspecified design
+/// question and must not be assumed solved by this mechanism.
+pub struct PremiseRequest {
+    /// The declared request name Core uses to select an Integrator.
+    pub kind: RequestKind,
+    /// The comparable request value Core uses for its freshness cache (§6.2).
+    cache_key: PremiseCacheKey,
+    /// The concrete premise request, interpreted only by its Integrator.
+    pub payload: Box<dyn std::any::Any + Send + Sync>,
 }
 
 impl PremiseRequest {
-    /// The discriminant an Integrator declares it can answer (§6.1), with
-    /// the payload stripped off. Core routes it only after checking the
-    /// open name was declared by an Integrator at load.
-    pub fn kind(&self) -> RequestKind {
-        match self {
-            PremiseRequest::Worktree { .. } => RequestKind("worktree".into()),
-            PremiseRequest::PathsExist { .. } => RequestKind("paths-exist".into()),
+    /// Builds a premise and its value cache key from the same concrete value
+    /// before the payload is erased.
+    pub fn new<T>(kind: RequestKind, payload: T) -> Self
+    where
+        T: std::any::Any + Clone + Ord + Send + Sync,
+    {
+        Self {
+            kind,
+            cache_key: PremiseCacheKey::new(payload.clone()),
+            payload: Box::new(payload),
         }
+    }
+}
+
+impl std::fmt::Debug for PremiseRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PremiseRequest")
+            .field("kind", &self.kind)
+            .field("cache_key", &self.cache_key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Clone for PremiseRequest {
+    fn clone(&self) -> Self {
+        Self {
+            kind: self.kind.clone(),
+            cache_key: self.cache_key.clone(),
+            payload: self.cache_key.0.clone_payload(),
+        }
+    }
+}
+
+impl PartialEq for PremiseRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.cache_key == other.cache_key
+    }
+}
+
+impl Eq for PremiseRequest {}
+
+impl PartialOrd for PremiseRequest {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PremiseRequest {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.kind
+            .cmp(&other.kind)
+            .then_with(|| self.cache_key.cmp(&other.cache_key))
     }
 }
 
@@ -646,5 +768,19 @@ mod tests {
         let item_key = CardKey::Item(ItemId::from_str("copy"));
         let action_key = CardKey::Action(ActionId::from_str("copy"));
         assert_ne!(item_key, action_key);
+    }
+
+    #[test]
+    fn premise_requests_compare_by_the_adapter_supplied_value_key() {
+        let first = PremiseRequest::new(RequestKind("test".into()), vec!["one".to_string()]);
+        let identical = first.clone();
+        let different = PremiseRequest::new(RequestKind("test".into()), vec!["two".to_string()]);
+
+        assert_eq!(first, identical);
+        assert_ne!(first, different);
+        assert_eq!(
+            identical.payload.downcast_ref::<Vec<String>>(),
+            Some(&vec!["one".to_string()])
+        );
     }
 }

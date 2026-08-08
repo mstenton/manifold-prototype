@@ -29,7 +29,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use manifold_integrator::Integrator;
-use manifold_protocols::RepositoryStateRequest;
+use manifold_protocols::{RepositoryStateRequest, WorktreeRequest};
 use manifold_vocab::{InvocationRequest, Outcome, PremiseRequest, RequestKind, Unavailable};
 
 pub struct GitIntegrator;
@@ -60,14 +60,10 @@ impl Integrator for GitIntegrator {
     }
 
     fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
-        match request {
-            PremiseRequest::Worktree { path } => {
-                repository_state(path).map(|state| state.is_some())
-            }
-            // Core routes by `probes()` before probing (§4.2); this is
-            // unreachable and exists solely to satisfy enum exhaustiveness.
-            _ => Err(Unavailable::NotApplicable),
-        }
+        let Some(request) = request.payload.downcast_ref::<WorktreeRequest>() else {
+            return Err(Unavailable::Failed);
+        };
+        repository_state(&request.path).map(|state| state.is_some())
     }
 
     /// A worktree's presence is stable for a session (§6.1's own worked
@@ -231,7 +227,10 @@ mod tests {
         let dir = temp_dir("probe-inside");
         gix::init(&dir).expect("gix::init must succeed in a fresh directory");
 
-        let answer = GitIntegrator.probe(&PremiseRequest::Worktree { path: dir.clone() });
+        let answer = GitIntegrator.probe(&PremiseRequest::new(
+            RequestKind("worktree".into()),
+            WorktreeRequest { path: dir.clone() },
+        ));
 
         assert_eq!(answer, Ok(true));
 
@@ -242,11 +241,21 @@ mod tests {
     fn probing_worktree_presence_answers_false_outside_any_repository() {
         let dir = temp_dir("probe-outside");
 
-        let answer = GitIntegrator.probe(&PremiseRequest::Worktree { path: dir.clone() });
+        let answer = GitIntegrator.probe(&PremiseRequest::new(
+            RequestKind("worktree".into()),
+            WorktreeRequest { path: dir.clone() },
+        ));
 
         assert_eq!(answer, Ok(false));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probing_a_foreign_payload_returns_failed() {
+        let answer = GitIntegrator.probe(&PremiseRequest::new(RequestKind("worktree".into()), ()));
+
+        assert_eq!(answer, Err(Unavailable::Failed));
     }
 
     #[test]
