@@ -223,7 +223,7 @@ fn core_with_activatable_items(names: &[&str]) -> (Core, RecordingFrontend) {
     (core, frontend)
 }
 
-fn cursor_card<'a>(cards: &'a [PresentedCard]) -> Option<&'a PresentedCard> {
+fn cursor_card(cards: &[PresentedCard]) -> Option<&PresentedCard> {
     cards.iter().find(|card| card.cursor)
 }
 
