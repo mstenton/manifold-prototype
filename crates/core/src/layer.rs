@@ -791,7 +791,18 @@ impl LayerStack {
     }
 
     pub fn committed_modifiers(&self) -> Vec<manifold_vocab::ModifierId> {
-        self.stack
+        // §11.3: a destination picker answers "where does this go", not
+        // the search that led to the action. Its pending Layer is therefore
+        // the argument-resolution boundary: modifiers below it do not
+        // narrow the picker, while modifiers committed above it remain
+        // active within the resolution. Without a pending Layer, ordinary
+        // Scope Layers retain every committed Modifier below them.
+        let start = self
+            .stack
+            .iter()
+            .position(|layer| layer.pending_argument().is_some())
+            .unwrap_or(0);
+        self.stack[start..]
             .iter()
             .filter_map(|layer| layer.committed_token())
             .filter_map(|token| match &token.key {

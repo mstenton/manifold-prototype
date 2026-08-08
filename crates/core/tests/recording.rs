@@ -3582,6 +3582,89 @@ fn move_cursor_to_item_labelled(core: &mut Core, frontend: &mut RecordingFronten
     }
 }
 
+fn start_copy(core: &mut Core, frontend: &mut RecordingFrontend, source: &str) {
+    move_cursor_to_item_labelled(core, frontend, source);
+    core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    move_cursor_to_bid_labelled(core, "Copy");
+    core.handle_intent(Intent::Activate);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+}
+
+fn picker_item_labels(core: &Core) -> Vec<&str> {
+    core.top_layer()
+        .items()
+        .iter()
+        .map(|item| item.presentation_hints.primary.as_str())
+        .collect()
+}
+
+#[test]
+fn a_committed_modifier_before_copy_does_not_narrow_the_destination_picker() {
+    let dir = ScratchDir::new("copy-picker-committed-modifier-boundary");
+    std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.set_buffer("#file");
+    frontend.present(presentation.entry, presentation.cards);
+    core.handle_intent(Intent::Complete);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+
+    start_copy(&mut core, &mut frontend, "a.txt");
+
+    assert_eq!(
+        picker_item_labels(&core),
+        ["destdir"],
+        "the #file Modifier committed before Copy must not filter its directory picker"
+    );
+}
+
+#[test]
+fn hidden_committed_before_copy_does_not_apply_in_the_destination_picker() {
+    let dir = ScratchDir::new("copy-picker-hidden-boundary");
+    std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+    std::fs::create_dir(dir.path.join(".hidden-dest")).unwrap();
+
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.set_buffer("#hidden");
+    frontend.present(presentation.entry, presentation.cards);
+    core.handle_intent(Intent::Complete);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+
+    start_copy(&mut core, &mut frontend, "a.txt");
+
+    assert_eq!(
+        picker_item_labels(&core),
+        ["destdir"],
+        "the picker retains its ordinary hidden-child behavior instead of inheriting #hidden"
+    );
+}
+
+#[test]
+fn a_typed_closed_modifier_before_copy_does_not_narrow_the_destination_picker() {
+    let dir = ScratchDir::new("copy-picker-typed-modifier-boundary");
+    std::fs::write(dir.path.join("a.txt"), b"payload").unwrap();
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.set_buffer("#file ");
+    frontend.present(presentation.entry, presentation.cards);
+
+    start_copy(&mut core, &mut frontend, "a.txt");
+
+    assert_eq!(
+        picker_item_labels(&core),
+        ["destdir"],
+        "a closed typed Modifier belongs to the search before Copy, not its destination picker"
+    );
+}
+
 /// §11.3's argument-resolution task: activating an action whose
 /// `Action::argument` is `Some` must not invoke it — it pushes a Scope
 /// layer resolving the requirement instead (§11's pending state), and
