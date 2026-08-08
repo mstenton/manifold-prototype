@@ -677,7 +677,7 @@ mod tests {
         selection.toggle(a.clone());
         selection.toggle(b.clone());
 
-        selection.retain_survivors(&[b.clone()]);
+        selection.retain_survivors(std::slice::from_ref(&b));
 
         assert!(!selection.contains(&a));
         assert!(selection.contains(&b));
