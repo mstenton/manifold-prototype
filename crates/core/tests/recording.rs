@@ -21,6 +21,7 @@ use manifold_core::{Core, Intent, IntentOutcome, LayerKind};
 use manifold_frontend::Frontend;
 use manifold_frontend_recording::RecordingFrontend;
 use manifold_integrator_git::GitIntegrator;
+use manifold_protocols::RepositoryStateRequest;
 use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::PresentedCard;
 use manifold_vocab::{
@@ -2781,11 +2782,11 @@ impl manifold_integrator::Integrator for FlakyWorktreeIntegrator {
     }
 
     fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
-        match request {
-            manifold_vocab::InvocationRequest::RepositoryState { .. } => Ok(Outcome::Succeeded),
-            manifold_vocab::InvocationRequest::DeleteFile { .. }
-            | manifold_vocab::InvocationRequest::CopyFile { .. } => Err(Unavailable::NotApplicable),
-        }
+        request
+            .payload
+            .downcast_ref::<RepositoryStateRequest>()
+            .map(|_| Outcome::Succeeded)
+            .ok_or(Unavailable::Failed)
     }
 
     fn probes(&self) -> Vec<manifold_vocab::RequestKind> {
@@ -2852,11 +2853,11 @@ impl manifold_integrator::Integrator for CountingWorktreeIntegrator {
     }
 
     fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
-        match request {
-            manifold_vocab::InvocationRequest::RepositoryState { .. } => Ok(Outcome::Succeeded),
-            manifold_vocab::InvocationRequest::DeleteFile { .. }
-            | manifold_vocab::InvocationRequest::CopyFile { .. } => Err(Unavailable::NotApplicable),
-        }
+        request
+            .payload
+            .downcast_ref::<RepositoryStateRequest>()
+            .map(|_| Outcome::Succeeded)
+            .ok_or(Unavailable::Failed)
     }
 
     fn probes(&self) -> Vec<manifold_vocab::RequestKind> {

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/vocab",
+    "crates/protocols",
     "crates/provider",
     "crates/adapter",
     "crates/adapters/file",

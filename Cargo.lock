@@ -1363,6 +1363,7 @@ name = "manifold-adapter-file"
 version = "0.1.0"
 dependencies = [
  "manifold-adapter",
+ "manifold-protocols",
  "manifold-vocab",
 ]
 
@@ -1371,6 +1372,7 @@ name = "manifold-adapter-repository"
 version = "0.1.0"
 dependencies = [
  "manifold-adapter",
+ "manifold-protocols",
  "manifold-vocab",
 ]
 
@@ -1403,6 +1405,7 @@ dependencies = [
  "manifold-integrator",
  "manifold-integrator-filesystem",
  "manifold-integrator-git",
+ "manifold-protocols",
  "manifold-provider",
  "manifold-provider-files",
  "manifold-vocab",
@@ -1468,6 +1471,7 @@ name = "manifold-integrator-filesystem"
 version = "0.1.0"
 dependencies = [
  "manifold-integrator",
+ "manifold-protocols",
  "manifold-vocab",
 ]
 
@@ -1477,8 +1481,13 @@ version = "0.1.0"
 dependencies = [
  "gix",
  "manifold-integrator",
+ "manifold-protocols",
  "manifold-vocab",
 ]
+
+[[package]]
+name = "manifold-protocols"
+version = "0.1.0"
 
 [[package]]
 name = "manifold-provider"

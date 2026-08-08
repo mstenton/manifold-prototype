@@ -26,9 +26,10 @@
 use std::path::{Path, PathBuf};
 
 use manifold_adapter::Adapter;
+use manifold_protocols::RepositoryStateRequest;
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, Facet, InvocationRequest, Item, Performer,
-    PremiseRequest,
+    PremiseRequest, RequestKind,
 };
 
 const PATH_FACET: &str = "path";
@@ -117,7 +118,10 @@ impl Adapter for RepositoryAdapter {
         let path_attribute = AttributeName::new(PATH_ATTRIBUTE);
         match item.attributes.get(&path_attribute) {
             Some(Attribute::Path(path)) => {
-                vec![InvocationRequest::RepositoryState { path: path.clone() }]
+                vec![InvocationRequest {
+                    kind: RequestKind("repository-state".into()),
+                    payload: Box::new(RepositoryStateRequest { path: path.clone() }),
+                }]
             }
             _ => Vec::new(),
         }
@@ -214,11 +218,15 @@ mod tests {
         let item = item_with_path("/home/marcus/notes.md");
         let requests =
             RepositoryAdapter.invoke(&ActionId::from_str(REPOSITORY_STATE_ACTION), &[item], None);
+        let [request] = requests.as_slice() else {
+            panic!("expected one request");
+        };
+        assert_eq!(request.kind, RequestKind("repository-state".into()));
         assert_eq!(
-            requests,
-            vec![InvocationRequest::RepositoryState {
+            request.payload.downcast_ref::<RepositoryStateRequest>(),
+            Some(&RepositoryStateRequest {
                 path: PathBuf::from("/home/marcus/notes.md")
-            }]
+            })
         );
     }
 

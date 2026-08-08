@@ -4,8 +4,7 @@
 //! Named for what it acts on, not for a program (§4.1, this crate's own
 //! task brief) — it is not paired with any one Adapter or Provider; it
 //! serves whichever request kind names a filesystem operation, today
-//! `InvocationRequest::DeleteFile`, from whichever capability produces
-//! one.
+//! `delete-file`, from whichever capability produces one.
 //!
 //! Holds no connection and spawns no process, unlike `manifold-integrator-git`'s
 //! own `gix` dependency: the filesystem is the operating system rather
@@ -18,6 +17,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use manifold_integrator::Integrator;
+use manifold_protocols::{CopyFileRequest, DeleteFileRequest};
 use manifold_vocab::{InvocationRequest, Outcome, PremiseRequest, RequestKind, Unavailable};
 
 pub struct FilesystemIntegrator;
@@ -31,13 +31,13 @@ impl Integrator for FilesystemIntegrator {
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
-        match request {
-            InvocationRequest::DeleteFile { path } => delete_file(path),
-            InvocationRequest::CopyFile { from, to } => copy_file(from, to),
-            // Core routes by `serves()` before invoking (§4.2); this is
-            // unreachable and exists solely to satisfy enum exhaustiveness.
-            _ => Err(Unavailable::NotApplicable),
+        if let Some(request) = request.payload.downcast_ref::<DeleteFileRequest>() {
+            return delete_file(&request.path);
         }
+        if let Some(request) = request.payload.downcast_ref::<CopyFileRequest>() {
+            return copy_file(&request.from, &request.to);
+        }
+        Err(Unavailable::Failed)
     }
 
     fn probes(&self) -> Vec<RequestKind> {
@@ -331,9 +331,12 @@ mod tests {
         let to = dir.join("destination.txt");
         fs::write(&from, b"payload").unwrap();
 
-        let result = FilesystemIntegrator.invoke(&InvocationRequest::CopyFile {
-            from: from.clone(),
-            to: to.clone(),
+        let result = FilesystemIntegrator.invoke(&InvocationRequest {
+            kind: RequestKind("copy-file".into()),
+            payload: Box::new(CopyFileRequest {
+                from: from.clone(),
+                to: to.clone(),
+            }),
         });
 
         assert_eq!(result, Ok(Outcome::Succeeded));
@@ -349,12 +352,24 @@ mod tests {
         let file = dir.join("victim.txt");
         fs::write(&file, b"gone soon").unwrap();
 
-        let result =
-            FilesystemIntegrator.invoke(&InvocationRequest::DeleteFile { path: file.clone() });
+        let result = FilesystemIntegrator.invoke(&InvocationRequest {
+            kind: RequestKind("delete-file".into()),
+            payload: Box::new(DeleteFileRequest { path: file.clone() }),
+        });
 
         assert_eq!(result, Ok(Outcome::SubjectGone));
         assert!(!file.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invoking_a_foreign_payload_returns_failed() {
+        let result = FilesystemIntegrator.invoke(&InvocationRequest {
+            kind: RequestKind("delete-file".into()),
+            payload: Box::new(()),
+        });
+
+        assert_eq!(result, Err(Unavailable::Failed));
     }
 }

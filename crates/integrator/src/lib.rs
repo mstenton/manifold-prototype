@@ -10,8 +10,9 @@ use manifold_vocab::{InvocationRequest, Outcome, PremiseRequest, RequestKind, Un
 
 /// Carries out an invocation request Core has already resolved to this
 /// Integrator (§4.2). An Integrator never sees a request it does not
-/// serve — Core matches on `serves()` before ever calling `invoke` — so
-/// this trait itself never has to decline a request it is handed.
+/// serve — Core matches on `serves()` before ever calling `invoke`. The
+/// erased payload is still downcast by the implementation; a failure means
+/// its declaration and body disagree and must return `Unavailable::Failed`.
 ///
 /// **An Integrator cannot reach the Layer stack, the Cursor, or any
 /// other Core state.** Not by convention — by construction: no method
@@ -39,8 +40,8 @@ pub trait Integrator {
     /// unavailability" — a path outside any repository is this, not an
     /// error) — `Outcome` is the structural fact Core acts on (§11's last
     /// paragraph), not merely "it worked". `Err` is one of §11.5's closed
-    /// reasons: a condition a person encounters, never a development
-    /// state.
+    /// reasons. A payload downcast mismatch is the one internal failure
+    /// represented here, rather than a panic or a widened reason set.
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable>;
 
     /// Which premise kinds this Integrator can answer (§6.1, §6.2) — the

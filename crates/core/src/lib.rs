@@ -953,14 +953,13 @@ impl Core {
         requests
             .iter()
             .map(|request| {
-                let kind = request.kind();
-                if self.registry.lookup_request_kind(&kind).is_err() {
+                if self.registry.lookup_request_kind(&request.kind).is_err() {
                     return Err(Unavailable::NotApplicable);
                 }
                 let Some(integrator) = self
                     .integrators
                     .iter()
-                    .find(|integrator| integrator.serves().contains(&kind))
+                    .find(|integrator| integrator.serves().contains(&request.kind))
                 else {
                     return Err(Unavailable::NotApplicable);
                 };

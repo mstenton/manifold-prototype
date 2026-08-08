@@ -320,10 +320,8 @@ pub enum Outcome {
 /// subjects that happen to produce an identical request must compare
 /// equal, or a cached answer could never be found on a second look.
 ///
-/// One variant, for the same reason `InvocationRequest` has one: this
-/// slice needs exactly one premise checked (§17, a worktree). A second
-/// Integrator's premise grows this enum by one variant when it is
-/// actually built, not in anticipation of it.
+/// This slice has two premises, each added when it was actually built rather
+/// than in anticipation of later Integrators.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PremiseRequest {
     /// Whether the worktree containing `path` exists, right now (§17's
@@ -351,56 +349,21 @@ impl PremiseRequest {
 }
 
 /// What an Adapter hands Core in order to invoke one of its own actions
-/// (§4.2): domain terms only — what is wanted, and on what — never a
-/// program, a binary, or a concrete Integrator. Produced lazily, at the
-/// moment of invocation, the same way `Provider::commit` is asked lazily
-/// rather than precomputed for a whole result set: most bids are never
-/// invoked, so building a request for each would be work `§1.2` does not
-/// need done.
+/// (§4.2): domain terms only — what is wanted, and on what — never a program,
+/// a binary, or a concrete Integrator. Produced lazily, at the moment of
+/// invocation, the same way `Provider::commit` is asked lazily rather than
+/// precomputed for a whole result set: most bids are never invoked, so
+/// building a request for each would be work `§1.2` does not need done.
 ///
-/// Two variants now: reading a repository's state for a path (§17), and
-/// deleting a file (§11.3, this crate's own doc comment on why an
-/// Integrator rather than the Adapter performs it). Not a general command
-/// vocabulary (§15) — each Integrator's action grows this enum by one
-/// variant when it is actually built, not in anticipation of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InvocationRequest {
-    /// Read the version-control state of whichever worktree contains
-    /// `path`, if any (§17's git capability). Not "the git status of
-    /// `path`" — the request names the shape of the answer wanted, and
-    /// which Integrator resolves it is Core's decision (§4.2), made by
-    /// matching `kind()` below, never by this variant naming git.
-    RepositoryState { path: PathBuf },
-    /// Delete the file at `path` (§17's file capability). Domain terms
-    /// only — what to delete, nothing about how — the same shape
-    /// `RepositoryState` already has. Files only: a directory is a
-    /// different operation with different confirmation needs (§11.4),
-    /// and the filesystem Integrator that carries this out reports
-    /// `Unavailable::NotApplicable` rather than recursing into one.
-    DeleteFile { path: PathBuf },
-    /// Copy the file at `from` to `to` (§11.3's argument-resolution task).
-    /// `to` already names the final path — the destination file's own
-    /// name included, not just the directory it lands in — because
-    /// `FileAdapter` is the one role that knows how many requests a copy
-    /// of several files becomes (`Adapter::invoke`'s own doc comment) and
-    /// therefore the one role that decides each request's own target
-    /// name; the filesystem Integrator that carries this out just copies
-    /// bytes from one exact path to another. Files only, the same
-    /// restriction `DeleteFile` already carries and for the same reason.
-    CopyFile { from: PathBuf, to: PathBuf },
-}
-
-impl InvocationRequest {
-    /// The discriminant an Integrator declares it serves (§4.2), with the
-    /// payload stripped off. Core routes it only after checking the open
-    /// name was declared by an Integrator at load.
-    pub fn kind(&self) -> RequestKind {
-        match self {
-            InvocationRequest::RepositoryState { .. } => RequestKind("repository-state".into()),
-            InvocationRequest::DeleteFile { .. } => RequestKind("delete-file".into()),
-            InvocationRequest::CopyFile { .. } => RequestKind("copy-file".into()),
-        }
-    }
+/// `Box<dyn Any>` is an internal, erased execution representation for
+/// compile-time-linked Integrators. It is not a plugin ABI. A future
+/// dynamically-loaded plugin boundary is a separate, unspecified design
+/// question and must not be assumed solved by this mechanism.
+pub struct InvocationRequest {
+    /// The declared request name Core uses to select an Integrator.
+    pub kind: RequestKind,
+    /// The concrete capability request, interpreted only by its Integrator.
+    pub payload: Box<dyn std::any::Any + Send + Sync>,
 }
 
 /// Where an Action's effect lands (§4, §11): on Core's own state — the

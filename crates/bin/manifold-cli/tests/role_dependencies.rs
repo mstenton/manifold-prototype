@@ -10,6 +10,9 @@ enum Role {
     Provider,
     Adapter,
     Core,
+    Integrator,
+    Protocol,
+    Vocab,
 }
 
 fn closing_delimiter(input: &str, start: usize, open: u8, close: u8) -> usize {
@@ -92,12 +95,15 @@ fn role(manifest_directory: &Path, workspace_root: &Path) -> Option<Role> {
         "provider" | "providers" => Some(Role::Provider),
         "adapter" | "adapters" => Some(Role::Adapter),
         "core" => Some(Role::Core),
+        "integrator" | "integrators" => Some(Role::Integrator),
+        "protocols" => Some(Role::Protocol),
+        "vocab" => Some(Role::Vocab),
         _ => None,
     }
 }
 
 #[test]
-fn providers_and_adapters_do_not_depend_on_each_other() {
+fn role_dependencies_preserve_the_declared_boundaries() {
     let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(3)
@@ -139,6 +145,14 @@ fn providers_and_adapters_do_not_depend_on_each_other() {
             Role::Provider => vec![Role::Adapter, Role::Core],
             Role::Adapter => vec![Role::Provider],
             Role::Core => Vec::new(),
+            Role::Integrator | Role::Vocab => Vec::new(),
+            Role::Protocol => vec![
+                Role::Adapter,
+                Role::Core,
+                Role::Integrator,
+                Role::Provider,
+                Role::Vocab,
+            ],
         };
         let mut seen = HashSet::new();
         let mut pending = dependencies.clone();

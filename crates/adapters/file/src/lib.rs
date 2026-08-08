@@ -9,9 +9,10 @@
 use std::collections::BTreeSet;
 
 use manifold_adapter::Adapter;
+use manifold_protocols::{CopyFileRequest, DeleteFileRequest};
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, Attribute, AttributeName, AttributeShape, Facet,
-    FacetContract, InvocationRequest, Item, Performer, PremiseRequest, Registrations,
+    FacetContract, InvocationRequest, Item, Performer, PremiseRequest, Registrations, RequestKind,
 };
 
 const PATH_FACET: &str = "path";
@@ -155,9 +156,10 @@ impl Adapter for FileAdapter {
             return subject
                 .iter()
                 .filter_map(|item| match item.attributes.get(&path_attribute) {
-                    Some(Attribute::Path(path)) => {
-                        Some(InvocationRequest::DeleteFile { path: path.clone() })
-                    }
+                    Some(Attribute::Path(path)) => Some(InvocationRequest {
+                        kind: RequestKind("delete-file".into()),
+                        payload: Box::new(DeleteFileRequest { path: path.clone() }),
+                    }),
                     _ => None,
                 })
                 .collect();
@@ -175,9 +177,12 @@ impl Adapter for FileAdapter {
                 .filter_map(|item| match item.attributes.get(&path_attribute) {
                     Some(Attribute::Path(from)) => {
                         let to = destination.join(from.file_name()?);
-                        Some(InvocationRequest::CopyFile {
-                            from: from.clone(),
-                            to,
+                        Some(InvocationRequest {
+                            kind: RequestKind("copy-file".into()),
+                            payload: Box::new(CopyFileRequest {
+                                from: from.clone(),
+                                to,
+                            }),
                         })
                     }
                     _ => None,
@@ -238,6 +243,27 @@ mod tests {
         item
     }
 
+    fn assert_delete_request(request: &InvocationRequest, path: &str) {
+        assert_eq!(request.kind, RequestKind("delete-file".into()));
+        assert_eq!(
+            request.payload.downcast_ref::<DeleteFileRequest>(),
+            Some(&DeleteFileRequest {
+                path: PathBuf::from(path)
+            })
+        );
+    }
+
+    fn assert_copy_request(request: &InvocationRequest, from: &str, to: &str) {
+        assert_eq!(request.kind, RequestKind("copy-file".into()));
+        assert_eq!(
+            request.payload.downcast_ref::<CopyFileRequest>(),
+            Some(&CopyFileRequest {
+                from: PathBuf::from(from),
+                to: PathBuf::from(to),
+            })
+        );
+    }
+
     #[test]
     fn bids_on_an_item_with_the_path_facet() {
         let item = item_with_facets(&["path"]);
@@ -256,12 +282,7 @@ mod tests {
     fn invoking_delete_produces_a_request_naming_the_subjects_path() {
         let item = item_with_path("/tmp/example.txt");
         let requests = FileAdapter.invoke(&ActionId::from_str(DELETE_ACTION), &[item], None);
-        assert_eq!(
-            requests,
-            vec![InvocationRequest::DeleteFile {
-                path: PathBuf::from("/tmp/example.txt")
-            }]
-        );
+        assert_delete_request(&requests[0], "/tmp/example.txt");
     }
 
     /// §11.3: copy requires an argument (its destination), and this
@@ -288,13 +309,7 @@ mod tests {
             &[item],
             Some(&destination),
         );
-        assert_eq!(
-            requests,
-            vec![InvocationRequest::CopyFile {
-                from: PathBuf::from("/tmp/example.txt"),
-                to: PathBuf::from("/tmp/dest/example.txt"),
-            }]
-        );
+        assert_copy_request(&requests[0], "/tmp/example.txt", "/tmp/dest/example.txt");
     }
 
     /// The multi-item-subject task brief's own worked example: deleting
@@ -306,17 +321,9 @@ mod tests {
         let a = item_with_path("/tmp/a.txt");
         let b = item_with_path("/tmp/b.txt");
         let requests = FileAdapter.invoke(&ActionId::from_str(DELETE_ACTION), &[a, b], None);
-        assert_eq!(
-            requests,
-            vec![
-                InvocationRequest::DeleteFile {
-                    path: PathBuf::from("/tmp/a.txt")
-                },
-                InvocationRequest::DeleteFile {
-                    path: PathBuf::from("/tmp/b.txt")
-                },
-            ]
-        );
+        assert_eq!(requests.len(), 2);
+        assert_delete_request(&requests[0], "/tmp/a.txt");
+        assert_delete_request(&requests[1], "/tmp/b.txt");
     }
 
     /// Copying several selected files into one directory is one request
@@ -333,19 +340,9 @@ mod tests {
             &[a, b],
             Some(&destination),
         );
-        assert_eq!(
-            requests,
-            vec![
-                InvocationRequest::CopyFile {
-                    from: PathBuf::from("/tmp/a.txt"),
-                    to: PathBuf::from("/tmp/dest/a.txt"),
-                },
-                InvocationRequest::CopyFile {
-                    from: PathBuf::from("/tmp/b.txt"),
-                    to: PathBuf::from("/tmp/dest/b.txt"),
-                },
-            ]
-        );
+        assert_eq!(requests.len(), 2);
+        assert_copy_request(&requests[0], "/tmp/a.txt", "/tmp/dest/a.txt");
+        assert_copy_request(&requests[1], "/tmp/b.txt", "/tmp/dest/b.txt");
     }
 
     /// The one boundary this whole crate exists to hold (§4.1): what it

@@ -29,6 +29,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use manifold_integrator::Integrator;
+use manifold_protocols::RepositoryStateRequest;
 use manifold_vocab::{InvocationRequest, Outcome, PremiseRequest, RequestKind, Unavailable};
 
 pub struct GitIntegrator;
@@ -39,19 +40,14 @@ impl Integrator for GitIntegrator {
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
-        match request {
-            // Reading a repository's state changes nothing about the
-            // subject it was read from (§11's last paragraph) — its
-            // outcome is the plain "it worked" case, never
-            // `SubjectGone`, which belongs to an action like delete that
-            // makes its subject stop existing.
-            InvocationRequest::RepositoryState { path } => {
-                repository_state(path).map(|_state| Outcome::Succeeded)
-            }
-            // Core routes by `serves()` before invoking (§4.2); this is
-            // unreachable and exists solely to satisfy enum exhaustiveness.
-            _ => Err(Unavailable::NotApplicable),
-        }
+        let Some(request) = request.payload.downcast_ref::<RepositoryStateRequest>() else {
+            return Err(Unavailable::Failed);
+        };
+        // Reading a repository's state changes nothing about the subject it
+        // was read from (§11's last paragraph) — its outcome is the plain
+        // "it worked" case, never `SubjectGone`, which belongs to an action
+        // like delete that makes its subject stop existing.
+        repository_state(&request.path).map(|_state| Outcome::Succeeded)
     }
 
     /// The repository capability's premise (§6.1, §17): whether `path`
@@ -204,12 +200,24 @@ mod tests {
         let dir = temp_dir("via-trait");
         gix::init(&dir).expect("gix::init must succeed in a fresh directory");
 
-        let result =
-            GitIntegrator.invoke(&InvocationRequest::RepositoryState { path: dir.clone() });
+        let result = GitIntegrator.invoke(&InvocationRequest {
+            kind: RequestKind("repository-state".into()),
+            payload: Box::new(RepositoryStateRequest { path: dir.clone() }),
+        });
 
         assert_eq!(result, Ok(Outcome::Succeeded));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invoking_a_foreign_payload_returns_failed() {
+        let result = GitIntegrator.invoke(&InvocationRequest {
+            kind: RequestKind("repository-state".into()),
+            payload: Box::new(()),
+        });
+
+        assert_eq!(result, Err(Unavailable::Failed));
     }
 
     #[test]
