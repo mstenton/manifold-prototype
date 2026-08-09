@@ -5,7 +5,7 @@ mod delete_file;
 mod filesystem_enumeration;
 mod paths_exist;
 mod repository_description;
-mod repository_descriptors;
+mod repository_description_request;
 mod repository_state;
 mod worktree;
 
@@ -14,6 +14,6 @@ pub use delete_file::DeleteFileRequest;
 pub use filesystem_enumeration::{FilesystemEntry, FilesystemEnumerationRequest};
 pub use paths_exist::PathsExistRequest;
 pub use repository_description::RepositoryDescription;
-pub use repository_descriptors::RepositoryDescriptorsRequest;
+pub use repository_description_request::RepositoryDescriptionRequest;
 pub use repository_state::RepositoryStateRequest;
 pub use worktree::WorktreeRequest;

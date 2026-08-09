@@ -24,7 +24,7 @@ use manifold_frontend_recording::RecordingFrontend;
 use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
 use manifold_protocols::{
-    RepositoryDescription, RepositoryDescriptorsRequest, RepositoryStateRequest,
+    RepositoryDescription, RepositoryDescriptionRequest, RepositoryStateRequest,
 };
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::PresentedCard;
@@ -2670,8 +2670,8 @@ fn this_crates_repository_path() -> std::path::PathBuf {
 /// repository question and response shape, but neither Core nor which
 /// Integrator Core selects to answer it.
 struct RepositorySourcingProvider {
-    roots: Vec<std::path::PathBuf>,
-    received: Rc<RefCell<Option<Vec<RepositoryDescription>>>>,
+    path: std::path::PathBuf,
+    received: Rc<RefCell<Option<RepositoryDescription>>>,
 }
 
 impl Provider for RepositorySourcingProvider {
@@ -2682,21 +2682,21 @@ impl Provider for RepositorySourcingProvider {
         source: &dyn SourceAccess,
     ) -> SearchResult {
         let response = source.source(&SourceRequest {
-            kind: RequestKind("repository-descriptors".into()),
-            payload: Box::new(RepositoryDescriptorsRequest {
-                roots: self.roots.clone(),
+            kind: RequestKind("repository-description".into()),
+            payload: Box::new(RepositoryDescriptionRequest {
+                path: self.path.clone(),
             }),
         });
-        let descriptions = response.and_then(|response| {
+        let description = response.and_then(|response| {
             response
                 .payload
-                .downcast::<Vec<RepositoryDescription>>()
-                .map(|descriptions| *descriptions)
+                .downcast::<RepositoryDescription>()
+                .map(|description| *description)
                 .map_err(|_| Unavailable::Failed)
         });
-        match descriptions {
-            Ok(descriptions) => {
-                *self.received.borrow_mut() = Some(descriptions);
+        match description {
+            Ok(description) => {
+                *self.received.borrow_mut() = Some(description);
                 SearchResult::default()
             }
             Err(reason) => SearchResult {
@@ -2708,7 +2708,7 @@ impl Provider for RepositorySourcingProvider {
 }
 
 #[test]
-fn a_provider_sources_repository_descriptions_through_core_without_naming_an_integrator() {
+fn a_provider_sources_a_repository_description_through_core_without_naming_an_integrator() {
     let root = this_crates_repository_path()
         .ancestors()
         .nth(2)
@@ -2717,7 +2717,7 @@ fn a_provider_sources_repository_descriptions_through_core_without_naming_an_int
     let received = Rc::new(RefCell::new(None));
     let mut core = Core::new(
         vec![Box::new(RepositorySourcingProvider {
-            roots: vec![root.clone()],
+            path: root.clone(),
             received: received.clone(),
         })],
         Vec::new(),
@@ -2727,12 +2727,11 @@ fn a_provider_sources_repository_descriptions_through_core_without_naming_an_int
 
     let _ = core.render();
 
-    let descriptions = received
+    let description = received
         .borrow()
         .clone()
         .expect("the Provider must receive Core's source response");
-    assert_eq!(descriptions.len(), 1);
-    assert_eq!(descriptions[0].worktree, root);
+    assert_eq!(description.worktree, root);
 }
 
 #[test]
@@ -2785,7 +2784,7 @@ impl SourceAccess for WrongSourceResponse {
 fn a_provider_reports_failed_when_a_source_response_has_the_wrong_payload() {
     let received = Rc::new(RefCell::new(None));
     let provider = RepositorySourcingProvider {
-        roots: Vec::new(),
+        path: std::path::PathBuf::new(),
         received,
     };
 
