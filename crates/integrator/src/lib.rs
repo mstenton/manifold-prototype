@@ -26,7 +26,7 @@ use manifold_vocab::{
 /// value — `Result<Outcome, Unavailable>` — which is why `Outcome`
 /// exists: reporting a structural fact through a typed return is the
 /// entire mechanism (§11's last paragraph).
-pub trait Integrator {
+pub trait Integrator: Send + Sync {
     /// Which request kinds this Integrator serves (§4.2) — a static
     /// declaration, the same footing as `Adapter::registrations` and
     /// `Provider::registrations`: no I/O, no connection, known before this

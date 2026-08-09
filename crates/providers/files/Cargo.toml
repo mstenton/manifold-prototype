@@ -7,3 +7,4 @@ edition = "2024"
 ignore = "0.4.33"
 manifold-vocab = { path = "../../vocab" }
 manifold-provider = { path = "../../provider" }
+manifold-protocols = { path = "../../protocols" }

@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use manifold_adapter::Adapter;
 use manifold_adapter_container::ContainerAdapter;
@@ -20,6 +21,7 @@ use manifold_adapter_repository::RepositoryAdapter;
 use manifold_core::{Core, Intent, IntentOutcome, LayerKind};
 use manifold_frontend::Frontend;
 use manifold_frontend_recording::RecordingFrontend;
+use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
 use manifold_protocols::{
     RepositoryDescription, RepositoryDescriptorsRequest, RepositoryStateRequest,
@@ -2733,6 +2735,42 @@ fn a_provider_sources_repository_descriptions_through_core_without_naming_an_int
     assert_eq!(descriptions[0].worktree, root);
 }
 
+#[test]
+fn files_provider_sources_filesystem_entries_through_core() {
+    let directory = std::env::temp_dir().join(format!(
+        "manifold-files-source-routing-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("sourced-entry.txt"), b"").unwrap();
+    let mut core = Core::new(
+        vec![Box::new(
+            manifold_provider_files::FilesProvider::from_dir(&directory).unwrap(),
+        )],
+        Vec::new(),
+        vec![Box::new(FilesystemIntegrator)],
+    )
+    .expect("the files Provider and filesystem Integrator must construct");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let presentation = core.set_buffer("sourced-entry");
+        if presentation
+            .cards
+            .iter()
+            .any(|card| card.spec.primary == "sourced-entry.txt")
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "filesystem source did not arrive"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 struct WrongSourceResponse;
 
 impl SourceAccess for WrongSourceResponse {
@@ -2887,7 +2925,7 @@ fn a_request_no_bound_integrator_serves_reports_unavailability() {
 /// freshness is always zero, so the flip is never masked by a cached
 /// answer.
 struct FlakyWorktreeIntegrator {
-    still_a_worktree: Rc<RefCell<bool>>,
+    still_a_worktree: Arc<Mutex<bool>>,
 }
 
 impl manifold_integrator::Integrator for FlakyWorktreeIntegrator {
@@ -2908,7 +2946,10 @@ impl manifold_integrator::Integrator for FlakyWorktreeIntegrator {
     }
 
     fn probe(&self, _request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
-        Ok(*self.still_a_worktree.borrow())
+        Ok(*self
+            .still_a_worktree
+            .lock()
+            .expect("worktree flag mutex poisoned"))
     }
 }
 
@@ -2922,7 +2963,7 @@ impl manifold_integrator::Integrator for FlakyWorktreeIntegrator {
 /// whatever invocation itself would have reported.
 #[test]
 fn a_premise_that_held_at_the_first_checkpoint_and_fails_at_the_second_reports_that_distinctly() {
-    let still_a_worktree = Rc::new(RefCell::new(true));
+    let still_a_worktree = Arc::new(Mutex::new(true));
     let path = this_crates_repository_path();
     let (mut core, _frontend) = core_with_repository_capability(
         vec![item_with_path_attribute("a", &path)],
@@ -2940,7 +2981,9 @@ fn a_premise_that_held_at_the_first_checkpoint_and_fails_at_the_second_reports_t
         "the premise holds, so the action must be offered"
     );
 
-    *still_a_worktree.borrow_mut() = false; // the world moves between offer and invoke
+    *still_a_worktree
+        .lock()
+        .expect("worktree flag mutex poisoned") = false; // the world moves between offer and invoke
 
     core.handle_intent(Intent::Activate); // invokes the bid card; the second checkpoint re-checks
     let _ = core.render();
@@ -2957,7 +3000,7 @@ fn a_premise_that_held_at_the_first_checkpoint_and_fails_at_the_second_reports_t
 /// several cards sharing a directory share one probe, and that a probe
 /// answer is not reused past its declared freshness.
 struct CountingWorktreeIntegrator {
-    calls: Rc<RefCell<u32>>,
+    calls: Arc<Mutex<u32>>,
     freshness: std::time::Duration,
 }
 
@@ -2979,7 +3022,7 @@ impl manifold_integrator::Integrator for CountingWorktreeIntegrator {
     }
 
     fn probe(&self, _request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
-        *self.calls.borrow_mut() += 1;
+        *self.calls.lock().expect("worktree count mutex poisoned") += 1;
         Ok(true)
     }
 
@@ -2995,7 +3038,7 @@ impl manifold_integrator::Integrator for CountingWorktreeIntegrator {
 /// or invoke something, and nothing has asked either question yet.
 #[test]
 fn nothing_probes_before_something_asks() {
-    let calls = Rc::new(RefCell::new(0u32));
+    let calls = Arc::new(Mutex::new(0u32));
     let path = this_crates_repository_path();
     let (mut core, _frontend) = core_with_repository_capability(
         vec![item_with_path_attribute("a", &path)],
@@ -3008,7 +3051,7 @@ fn nothing_probes_before_something_asks() {
     let _ = core.render();
 
     assert_eq!(
-        *calls.borrow(),
+        *calls.lock().expect("worktree count mutex poisoned"),
         0,
         "the first frame must not probe anything the Cursor has not yet asked about"
     );
@@ -3023,7 +3066,7 @@ fn nothing_probes_before_something_asks() {
 /// third from the first without asking the Integrator again.
 #[test]
 fn several_cards_in_one_directory_resolve_the_premise_without_one_probe_per_card() {
-    let calls = Rc::new(RefCell::new(0u32));
+    let calls = Arc::new(Mutex::new(0u32));
     let dir = this_crates_repository_path();
     let siblings: Vec<Item> = ["a", "b", "c"]
         .iter()
@@ -3049,9 +3092,9 @@ fn several_cards_in_one_directory_resolve_the_premise_without_one_probe_per_card
     }
 
     assert!(
-        (*calls.borrow() as usize) < siblings.len(),
+        (*calls.lock().expect("worktree count mutex poisoned") as usize) < siblings.len(),
         "expected fewer probes ({}) than cards ({})",
-        calls.borrow(),
+        calls.lock().expect("worktree count mutex poisoned"),
         siblings.len()
     );
 }
@@ -3062,7 +3105,7 @@ fn several_cards_in_one_directory_resolve_the_premise_without_one_probe_per_card
 /// second and third asks are cache hits.
 #[test]
 fn a_probe_answer_is_not_reused_past_its_declared_freshness() {
-    let calls = Rc::new(RefCell::new(0u32));
+    let calls = Arc::new(Mutex::new(0u32));
     let path = this_crates_repository_path();
     let item = item_with_path_attribute("a", &path);
     let (mut core, _frontend) = core_with_repository_capability(
@@ -3078,7 +3121,7 @@ fn a_probe_answer_is_not_reused_past_its_declared_freshness() {
     core.actions_for(std::slice::from_ref(&item));
 
     assert_eq!(
-        *calls.borrow(),
+        *calls.lock().expect("worktree count mutex poisoned"),
         2,
         "a probe declared with zero freshness must be asked again every time"
     );
@@ -3093,8 +3136,6 @@ fn a_probe_answer_is_not_reused_past_its_declared_freshness() {
 // end to end (`FileAdapter` → `FilesystemIntegrator`) against a scratch
 // directory each test builds and tears down itself, never a real home
 // directory.
-
-use manifold_integrator_filesystem::FilesystemIntegrator;
 
 /// A uniquely named directory under the OS temp dir, built and torn down
 /// by the test itself — the same shape `manifold-provider-files`'s own

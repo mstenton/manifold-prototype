@@ -1386,6 +1386,8 @@ dependencies = [
  "manifold-core",
  "manifold-frontend",
  "manifold-frontend-cli",
+ "manifold-integrator",
+ "manifold-integrator-filesystem",
  "manifold-provider",
  "manifold-provider-files",
  "manifold-provider-stdin",
@@ -1502,6 +1504,7 @@ name = "manifold-provider-files"
 version = "0.1.0"
 dependencies = [
  "ignore",
+ "manifold-protocols",
  "manifold-provider",
  "manifold-vocab",
 ]

@@ -1,5 +1,7 @@
 //! The Provider role (§4, §7). Finds and describes items.
 
+use std::sync::Arc;
+
 use manifold_vocab::{
     CommittedToken, Control, Item, Modifier, PresentationHints, Registrations, SourceRequest,
     SourceResponse, Unavailable,
@@ -8,7 +10,7 @@ use manifold_vocab::{
 /// A Provider's route to domain data held by an Integrator. Core implements
 /// this contract, so a Provider can request domain data without depending on
 /// Core or any concrete Integrator (§4.2).
-pub trait SourceAccess {
+pub trait SourceAccess: Send + Sync {
     fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable>;
 }
 
@@ -33,6 +35,13 @@ pub struct SearchResult {
 /// A user-facing domain: finds and describes items (§4, §7). One method
 /// is the entire default contract.
 pub trait Provider {
+    /// Supplies the Core-owned source route once construction has assembled
+    /// the Integrators. Providers that need a construction-time source retain
+    /// the route and may start their own background work from it.
+    fn initialize(&self, source: Arc<dyn SourceAccess>) {
+        let _ = source;
+    }
+
     /// Searches the domain for `query`, under opaque active Modifier
     /// identities. Core forwards them unchanged; the Provider alone matches
     /// the identities it authored (§4.2).

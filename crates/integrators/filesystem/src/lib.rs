@@ -337,10 +337,16 @@ mod tests {
             .downcast_ref::<Vec<FilesystemEntry>>()
             .expect("filesystem enumeration must return filesystem entries");
 
-        assert!(entries.iter().any(|entry| entry.path == nested && entry.is_directory));
-        assert!(entries
-            .iter()
-            .any(|entry| entry.path == dir.join("nested/entry.txt") && !entry.is_directory));
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.path == nested && entry.is_directory)
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.path == dir.join("nested/entry.txt") && !entry.is_directory)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

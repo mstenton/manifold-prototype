@@ -13,4 +13,6 @@ manifold-provider-stdin = { path = "../../providers/stdin" }
 manifold-provider-files = { path = "../../providers/files" }
 manifold-adapter-file = { path = "../../adapters/file" }
 manifold-adapter-container = { path = "../../adapters/container" }
+manifold-integrator = { path = "../../integrator" }
+manifold-integrator-filesystem = { path = "../../integrators/filesystem" }
 manifold-core = { path = "../../core" }

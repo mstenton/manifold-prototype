@@ -2,6 +2,7 @@
 //! Provider and Adapter exist (§5.2).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use manifold_adapter::Adapter;
@@ -31,7 +32,7 @@ pub struct Core {
     /// implementation (`docs/notes/repository-layout.md`'s external
     /// dependency rule) — the concrete Integrators a deployment binds are
     /// the wiring binary's choice, not Core's.
-    integrators: Vec<Box<dyn Integrator>>,
+    integrators: Arc<Vec<Arc<dyn Integrator>>>,
     /// Core holds the registry and owns nothing in it (§3.2) — this field
     /// stores contracts registered by Providers and Adapters, and Core
     /// never inspects what any of them mean.
@@ -153,6 +154,14 @@ impl Core {
             }
         }
 
+        let integrators: Arc<Vec<Arc<dyn Integrator>>> =
+            Arc::new(integrators.into_iter().map(Arc::from).collect());
+        let source: Arc<dyn SourceAccess> = Arc::new(SourceRouter {
+            integrators: Arc::clone(&integrators),
+        });
+        for provider in &providers {
+            provider.initialize(Arc::clone(&source));
+        }
         let constructed_at = Instant::now();
 
         Ok(Self {
@@ -1731,31 +1740,13 @@ impl Core {
     }
 
     fn search_all(&self, query: &str, modifiers: &[ModifierId]) -> Vec<Item> {
+        let source = SourceRouter {
+            integrators: Arc::clone(&self.integrators),
+        };
         self.providers
             .iter()
-            .flat_map(|provider| provider.search(query, modifiers, self).items)
+            .flat_map(|provider| provider.search(query, modifiers, &source).items)
             .collect()
-    }
-
-    /// Routes a Provider's source request to an Integrator that declared the
-    /// same name in `serves()` (§4.2). Core reads only the request name; the
-    /// Integrator and Provider respectively interpret the request and answer
-    /// payloads.
-    fn source_via_integrator(
-        &self,
-        request: &SourceRequest,
-    ) -> Result<SourceResponse, Unavailable> {
-        if self.registry.lookup_request_kind(&request.kind).is_err() {
-            return Err(Unavailable::NotApplicable);
-        }
-        let Some(integrator) = self
-            .integrators
-            .iter()
-            .find(|integrator| integrator.serves().contains(&request.kind))
-        else {
-            return Err(Unavailable::NotApplicable);
-        };
-        integrator.source(request)
     }
 
     fn modifier_request(&self, tail: &str) -> (String, Vec<ModifierId>) {
@@ -1943,9 +1934,20 @@ impl Core {
     }
 }
 
-impl SourceAccess for Core {
+struct SourceRouter {
+    integrators: Arc<Vec<Arc<dyn Integrator>>>,
+}
+
+impl SourceAccess for SourceRouter {
     fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
-        self.source_via_integrator(request)
+        let Some(integrator) = self
+            .integrators
+            .iter()
+            .find(|integrator| integrator.serves().contains(&request.kind))
+        else {
+            return Err(Unavailable::NotApplicable);
+        };
+        integrator.source(request)
     }
 }
 
@@ -2252,13 +2254,13 @@ mod tests {
         let core =
             Core::new(vec![], vec![], Vec::new()).expect("construction without roles must succeed");
 
-        let result = SourceAccess::source(
-            &core,
-            &SourceRequest {
-                kind: RequestKind("unregistered-source".into()),
-                payload: Box::new(()),
-            },
-        );
+        let result = SourceRouter {
+            integrators: Arc::clone(&core.integrators),
+        }
+        .source(&SourceRequest {
+            kind: RequestKind("unregistered-source".into()),
+            payload: Box::new(()),
+        });
 
         assert!(matches!(result, Err(Unavailable::NotApplicable)));
     }
@@ -2352,7 +2354,9 @@ mod tests {
         let mut core = Core::new(
             vec![Box::new(provider)],
             vec![Box::new(manifold_adapter_container::ContainerAdapter)],
-            Vec::new(),
+            vec![Box::new(
+                manifold_integrator_filesystem::FilesystemIntegrator,
+            )],
         )
         .unwrap();
 

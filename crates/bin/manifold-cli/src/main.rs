@@ -11,6 +11,8 @@ use manifold_adapter_file::FileAdapter;
 use manifold_core::{Core, QueryTimings};
 use manifold_frontend::Frontend;
 use manifold_frontend_cli::CliFrontend;
+use manifold_integrator::Integrator;
+use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_provider::Provider;
 use manifold_provider_files::FilesProvider;
 use manifold_provider_stdin::StdinProvider;
@@ -37,7 +39,8 @@ fn main() {
 
     let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(FileAdapter), Box::new(ContainerAdapter)];
 
-    let mut core = Core::new(vec![provider], adapters, Vec::new()).unwrap_or_else(|conflict| {
+    let integrators: Vec<Box<dyn Integrator>> = vec![Box::new(FilesystemIntegrator)];
+    let mut core = Core::new(vec![provider], adapters, integrators).unwrap_or_else(|conflict| {
         eprintln!("registration conflict at startup: {conflict:?}");
         std::process::exit(1);
     });

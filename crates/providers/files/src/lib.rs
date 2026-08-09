@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use manifold_provider::{Provider, SearchResult};
+use manifold_protocols::{FilesystemEntry, FilesystemEnumerationRequest};
+use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
     FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
-    Unavailable,
+    SourceRequest, Unavailable,
 };
 
 const PARENT_GLYPH: &str = "..";
@@ -95,6 +96,7 @@ struct WalkState {
     entries: Vec<(std::path::PathBuf, bool)>,
     complete: bool,
     failed: bool,
+    started: bool,
 }
 
 struct WalkBatch {
@@ -158,10 +160,10 @@ impl FilesProvider {
                 entries: Vec::new(),
                 complete: false,
                 failed: false,
+                started: false,
             }),
             Condvar::new(),
         ));
-        start_walk(dir.clone(), Arc::clone(&walk))?;
         Ok(Self { dir, mime, walk })
     }
 
@@ -553,77 +555,108 @@ fn glob_matches(pattern: &str, value: &str) -> bool {
     states[value.len()]
 }
 
-fn start_walk(dir: std::path::PathBuf, walk: Arc<(Mutex<WalkState>, Condvar)>) -> io::Result<()> {
+fn start_walk(
+    dir: std::path::PathBuf,
+    walk: Arc<(Mutex<WalkState>, Condvar)>,
+    source: Arc<dyn SourceAccess>,
+) -> io::Result<()> {
     std::thread::Builder::new()
         .name("manifold-files-walk".to_string())
         .spawn(move || {
-            let default_ignore = match write_default_ignore() {
-                Ok(path) => path,
-                Err(error) => {
-                    eprintln!("files walk could not prepare the default ignore file: {error}");
-                    finish_walk(&walk, true);
-                    return;
-                }
-            };
-            let cache_home = cache_home();
-            let trash_home = trash_home();
-            let per_volume_trash = per_volume_trash();
-            let mut builder = ignore::WalkBuilder::new(&dir);
-            builder
-                .follow_links(false)
-                // `ignore` hides dotfiles by default; that previously omitted
-                // `.config` and indexed 33,853 paths instead of 251,809.
-                .hidden(false)
-                .git_ignore(true)
-                .ignore(true)
-                // Explicit ignore files are otherwise relative to the process
-                // CWD. The shipped file describes paths beneath this walk root.
-                .current_dir(&dir);
-            if let Some(path) = default_ignore
-                && let Some(error) = builder.add_ignore(path)
-            {
-                eprintln!("files walk could not register the default ignore file: {error}");
-                finish_walk(&walk, true);
-                return;
-            }
-            builder.filter_entry(move |entry| {
-                [cache_home.as_ref(), trash_home.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .all(|root| entry.path() != root)
-                    && !(entry
-                        .file_type()
-                        .is_some_and(|file_type| file_type.is_dir())
-                        && per_volume_trash
-                            .as_ref()
-                            .is_some_and(|name| entry.file_name() == name))
+            let entries = source.source(&SourceRequest {
+                kind: manifold_vocab::RequestKind("filesystem-enumeration".into()),
+                payload: Box::new(FilesystemEnumerationRequest { root: dir.clone() }),
             });
-
-            builder.build_parallel().run(|| {
-                let mut batch = WalkBatch::new(Arc::clone(&walk));
-                Box::new(move |entry| {
-                    let Ok(entry) = entry else {
-                        return ignore::WalkState::Continue;
-                    };
-                    if entry.depth() == 0 {
-                        return ignore::WalkState::Continue;
-                    }
-
-                    // On Linux `ignore` implements this with a fresh
-                    // `symlink_metadata` call per entry. The swap is for
-                    // editable exclusion sources, not metadata reuse.
-                    let Ok(metadata) = entry.metadata() else {
-                        return ignore::WalkState::Continue;
-                    };
-                    batch.push((entry.into_path(), metadata.is_dir()));
-                    ignore::WalkState::Continue
+            let entries = entries
+                .and_then(|response| {
+                    response
+                        .payload
+                        .downcast::<Vec<FilesystemEntry>>()
+                        .map(|entries| *entries)
+                        .map_err(|_| Unavailable::Failed)
                 })
-            });
-
-            finish_walk(&walk, false);
+                .and_then(|entries| filter_walk_entries(&dir, entries));
+            match entries {
+                Ok(entries) => {
+                    let mut batch = WalkBatch::new(Arc::clone(&walk));
+                    for entry in entries {
+                        batch.push((entry.path, entry.is_directory));
+                    }
+                    // Publish the final batch before declaring completion, so a
+                    // search observing `complete` cannot miss trailing entries.
+                    drop(batch);
+                    finish_walk(&walk, false);
+                }
+                Err(reason) => {
+                    eprintln!("files walk could not enumerate {dir:?}: {reason:?}");
+                    finish_walk(&walk, true);
+                }
+            }
         })
         .map(|_| ())
         .map_err(io::Error::other)
+}
+
+fn filter_walk_entries(
+    root: &Path,
+    entries: Vec<FilesystemEntry>,
+) -> Result<Vec<FilesystemEntry>, Unavailable> {
+    let default_ignore = write_default_ignore().map_err(|_| Unavailable::Failed)?;
+    let mut matchers = Vec::new();
+    if let Some(path) = default_ignore {
+        let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
+        builder.add(path);
+        matchers.push(builder.build().map_err(|_| Unavailable::Failed)?);
+    }
+    for entry in &entries {
+        if !matches!(
+            entry.path.file_name().and_then(|name| name.to_str()),
+            Some(".gitignore" | ".ignore")
+        ) {
+            continue;
+        }
+        let Some(parent) = entry.path.parent() else {
+            continue;
+        };
+        let mut builder = ignore::gitignore::GitignoreBuilder::new(parent);
+        builder.add(&entry.path);
+        if let Ok(matcher) = builder.build() {
+            matchers.push(matcher);
+        }
+    }
+    matchers.sort_unstable_by_key(|matcher| std::cmp::Reverse(matcher.path().components().count()));
+    let cache_home = cache_home();
+    let trash_home = trash_home();
+    let per_volume_trash = per_volume_trash();
+    Ok(entries
+        .into_iter()
+        .filter(|entry| {
+            [cache_home.as_ref(), trash_home.as_ref()]
+                .into_iter()
+                .flatten()
+                .all(|excluded| !entry.path.starts_with(excluded))
+                && !per_volume_trash.as_ref().is_some_and(|name| {
+                    entry
+                        .path
+                        .ancestors()
+                        .any(|ancestor| ancestor.file_name() == Some(name))
+                })
+                && !matchers
+                    .iter()
+                    // The nearest ignore file that says anything wins, so a
+                    // nested whitelist can restore an entry a parent ignored.
+                    .find(|matcher| {
+                        !matcher
+                            .matched_path_or_any_parents(&entry.path, entry.is_directory)
+                            .is_none()
+                    })
+                    .is_some_and(|matcher| {
+                        matcher
+                            .matched_path_or_any_parents(&entry.path, entry.is_directory)
+                            .is_ignore()
+                    })
+        })
+        .collect())
 }
 
 fn config_dir() -> Option<PathBuf> {
@@ -835,6 +868,18 @@ fn compare_matches(
 }
 
 impl Provider for FilesProvider {
+    fn initialize(&self, source: Arc<dyn SourceAccess>) {
+        let mut state = self.walk.0.lock().expect("files walk state mutex poisoned");
+        if state.started {
+            return;
+        }
+        state.started = true;
+        drop(state);
+        if start_walk(self.dir.clone(), Arc::clone(&self.walk), source).is_err() {
+            finish_walk(&self.walk, true);
+        }
+    }
+
     fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
         let mut candidates: Vec<_> = [
             (HIDDEN_MODIFIER, "#hidden", "."),
@@ -1155,19 +1200,76 @@ mod tests {
     impl manifold_provider::SourceAccess for NoSource {
         fn source(
             &self,
-            _request: &manifold_vocab::SourceRequest,
+            request: &manifold_vocab::SourceRequest,
         ) -> Result<manifold_vocab::SourceResponse, Unavailable> {
-            Err(Unavailable::NotApplicable)
+            let Some(request) = request
+                .payload
+                .downcast_ref::<FilesystemEnumerationRequest>()
+            else {
+                return Err(Unavailable::Failed);
+            };
+            let mut entries = Vec::new();
+            collect_test_entries(&request.root, &mut entries)?;
+            Ok(manifold_vocab::SourceResponse {
+                payload: Box::new(entries),
+            })
         }
     }
 
     impl FilesProvider {
         fn search(&self, query: &str, modifiers: &[ModifierId]) -> SearchResult {
+            self.initialize(Arc::new(NoSource));
             <Self as Provider>::search(self, query, modifiers, &NoSource)
         }
     }
+
+    fn collect_test_entries(
+        dir: &Path,
+        entries: &mut Vec<FilesystemEntry>,
+    ) -> Result<(), Unavailable> {
+        for entry in std::fs::read_dir(dir).map_err(|_| Unavailable::Failed)? {
+            let entry = entry.map_err(|_| Unavailable::Failed)?;
+            let file_type = entry.file_type().map_err(|_| Unavailable::Failed)?;
+            let entry = FilesystemEntry {
+                path: entry.path(),
+                is_directory: file_type.is_dir(),
+            };
+            if entry.is_directory {
+                collect_test_entries(&entry.path, entries)?;
+            }
+            entries.push(entry);
+        }
+        Ok(())
+    }
+
+    struct CountingSource {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl manifold_provider::SourceAccess for CountingSource {
+        fn source(
+            &self,
+            request: &manifold_vocab::SourceRequest,
+        ) -> Result<manifold_vocab::SourceResponse, Unavailable> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            NoSource.source(request)
+        }
+    }
+
+    struct WrongSource;
+
+    impl manifold_provider::SourceAccess for WrongSource {
+        fn source(
+            &self,
+            _request: &manifold_vocab::SourceRequest,
+        ) -> Result<manifold_vocab::SourceResponse, Unavailable> {
+            Ok(manifold_vocab::SourceResponse {
+                payload: Box::new(()),
+            })
+        }
+    }
     use std::ffi::OsString;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1345,6 +1447,35 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(provider.search("", &[]).items.len(), 64);
+    }
+
+    #[test]
+    fn recursive_sourcing_happens_once_per_provider_lifetime() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path.join("alpha.txt"), b"").unwrap();
+        std::fs::write(dir.path.join("beta.txt"), b"").unwrap();
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        provider.initialize(Arc::new(CountingSource {
+            calls: Arc::clone(&calls),
+        }));
+
+        let _ = search_until_complete(&provider, "alpha");
+        let _ = search_until_complete(&provider, "beta");
+
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_wrong_filesystem_source_response_reports_failed() {
+        let dir = TempDir::new();
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+        provider.initialize(Arc::new(WrongSource));
+
+        assert_eq!(
+            search_until_complete(&provider, "anything").reason,
+            Some(Unavailable::Failed)
+        );
     }
 
     /// §7: the root listing must be as fresh as a container query already
@@ -1659,6 +1790,7 @@ mod tests {
                     entries: vec![(path, false)],
                     complete: false,
                     failed: false,
+                    started: true,
                 }),
                 Condvar::new(),
             )),
