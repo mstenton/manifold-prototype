@@ -104,6 +104,42 @@ struct WalkBatch {
     entries: Vec<(std::path::PathBuf, bool)>,
 }
 
+#[derive(Default)]
+struct MatcherIndex {
+    by_root: HashMap<PathBuf, Vec<ignore::gitignore::Gitignore>>,
+}
+
+impl MatcherIndex {
+    fn add(&mut self, matcher: ignore::gitignore::Gitignore) {
+        self.by_root
+            .entry(matcher.path().to_path_buf())
+            .or_default()
+            .push(matcher);
+    }
+
+    fn matches(&self, path: &Path, is_directory: bool) -> bool {
+        // Walking ancestors finds only roots that structurally contain `path`.
+        // This preserves Gitignore's precondition without scanning unrelated
+        // matchers elsewhere in the tree.
+        path.ancestors()
+            .filter_map(|ancestor| self.by_root.get(ancestor))
+            .flat_map(|matchers| matchers.iter())
+            .find_map(|matcher| {
+                let matched = matcher.matched_path_or_any_parents(path, is_directory);
+                (!matched.is_none()).then_some(matched.is_ignore())
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    fn matcher_count_for(&self, path: &Path) -> usize {
+        path.ancestors()
+            .filter_map(|ancestor| self.by_root.get(ancestor))
+            .map(Vec::len)
+            .sum()
+    }
+}
+
 impl WalkBatch {
     fn new(walk: Arc<(Mutex<WalkState>, Condvar)>) -> Self {
         Self {
@@ -602,11 +638,11 @@ fn filter_walk_entries(
     entries: Vec<FilesystemEntry>,
 ) -> Result<Vec<FilesystemEntry>, Unavailable> {
     let default_ignore = write_default_ignore().map_err(|_| Unavailable::Failed)?;
-    let mut matchers = Vec::new();
+    let mut matchers = MatcherIndex::default();
     if let Some(path) = default_ignore {
         let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
         builder.add(path);
-        matchers.push(builder.build().map_err(|_| Unavailable::Failed)?);
+        matchers.add(builder.build().map_err(|_| Unavailable::Failed)?);
     }
     for entry in &entries {
         if !matches!(
@@ -621,10 +657,9 @@ fn filter_walk_entries(
         let mut builder = ignore::gitignore::GitignoreBuilder::new(parent);
         builder.add(&entry.path);
         if let Ok(matcher) = builder.build() {
-            matchers.push(matcher);
+            matchers.add(matcher);
         }
     }
-    matchers.sort_unstable_by_key(|matcher| std::cmp::Reverse(matcher.path().components().count()));
     let cache_home = cache_home();
     let trash_home = trash_home();
     let per_volume_trash = per_volume_trash();
@@ -641,19 +676,7 @@ fn filter_walk_entries(
                         .ancestors()
                         .any(|ancestor| ancestor.file_name() == Some(name))
                 })
-                && !matchers
-                    .iter()
-                    // `Gitignore` requires candidates beneath its own root.
-                    // The nearest applicable ignore file that says anything
-                    // wins, so a nested whitelist can restore an entry a
-                    // parent ignored.
-                    .filter(|matcher| entry.path.starts_with(matcher.path()))
-                    .find_map(|matcher| {
-                        let matched =
-                            matcher.matched_path_or_any_parents(&entry.path, entry.is_directory);
-                        (!matched.is_none()).then_some(matched.is_ignore())
-                    })
-                    .unwrap_or(false)
+                && !matchers.matches(&entry.path, entry.is_directory)
         })
         .collect())
 }
@@ -1679,6 +1702,24 @@ mod tests {
         assert_eq!(unrelated.items.len(), 1);
         assert_eq!(unrelated.items[0].presentation_hints.primary, "Documents");
         assert!(search_until_complete(&provider, "ignored").items.is_empty());
+    }
+
+    #[test]
+    fn matcher_lookup_visits_only_roots_on_an_entries_ancestor_path() {
+        let dir = TempDir::new();
+        let nested = dir.path.join("one").join("two");
+        let unrelated = dir.path.join("elsewhere");
+        let mut index = MatcherIndex::default();
+        for root in [&dir.path, nested.as_path(), unrelated.as_path()] {
+            index.add(
+                ignore::gitignore::GitignoreBuilder::new(root)
+                    .build()
+                    .expect("an empty matcher must build"),
+            );
+        }
+
+        assert_eq!(index.matcher_count_for(&nested.join("entry.txt")), 2);
+        assert_eq!(index.matcher_count_for(&unrelated.join("entry.txt")), 2);
     }
 
     #[test]
