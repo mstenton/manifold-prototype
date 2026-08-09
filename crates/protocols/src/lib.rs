@@ -2,6 +2,7 @@
 
 mod copy_file;
 mod delete_file;
+mod filesystem_enumeration;
 mod paths_exist;
 mod repository_description;
 mod repository_descriptors;
@@ -10,6 +11,7 @@ mod worktree;
 
 pub use copy_file::CopyFileRequest;
 pub use delete_file::DeleteFileRequest;
+pub use filesystem_enumeration::{FilesystemEntry, FilesystemEnumerationRequest};
 pub use paths_exist::PathsExistRequest;
 pub use repository_description::RepositoryDescription;
 pub use repository_descriptors::RepositoryDescriptorsRequest;

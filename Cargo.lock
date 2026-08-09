@@ -1470,6 +1470,7 @@ dependencies = [
 name = "manifold-integrator-filesystem"
 version = "0.1.0"
 dependencies = [
+ "ignore",
  "manifold-integrator",
  "manifold-protocols",
  "manifold-vocab",

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ignore = "0.4.33"
 manifold-integrator = { path = "../../integrator" }
 manifold-vocab = { path = "../../vocab" }
 manifold-protocols = { path = "../../protocols" }

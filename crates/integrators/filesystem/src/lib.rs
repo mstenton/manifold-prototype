@@ -14,11 +14,18 @@
 
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use manifold_integrator::Integrator;
-use manifold_protocols::{CopyFileRequest, DeleteFileRequest, PathsExistRequest};
-use manifold_vocab::{InvocationRequest, Outcome, PremiseRequest, RequestKind, Unavailable};
+use manifold_protocols::{
+    CopyFileRequest, DeleteFileRequest, FilesystemEntry, FilesystemEnumerationRequest,
+    PathsExistRequest,
+};
+use manifold_vocab::{
+    InvocationRequest, Outcome, PremiseRequest, RequestKind, SourceRequest, SourceResponse,
+    Unavailable,
+};
 
 pub struct FilesystemIntegrator;
 
@@ -27,7 +34,20 @@ impl Integrator for FilesystemIntegrator {
         vec![
             RequestKind("delete-file".into()),
             RequestKind("copy-file".into()),
+            RequestKind("filesystem-enumeration".into()),
         ]
+    }
+
+    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        let Some(request) = request
+            .payload
+            .downcast_ref::<FilesystemEnumerationRequest>()
+        else {
+            return Err(Unavailable::Failed);
+        };
+        Ok(SourceResponse {
+            payload: Box::new(enumerate(&request.root)?),
+        })
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
@@ -60,6 +80,48 @@ impl Integrator for FilesystemIntegrator {
     fn probe_freshness(&self, _kind: RequestKind) -> Duration {
         Duration::ZERO
     }
+}
+
+/// Reads every accessible descendant without following links. Ignore files and
+/// visibility policy are intentionally disabled: this reports filesystem facts
+/// for a Provider to judge, rather than deciding what a person should see.
+fn enumerate(root: &Path) -> Result<Vec<FilesystemEntry>, Unavailable> {
+    let entries = Arc::new(Mutex::new(Vec::new()));
+    let mut builder = ignore::WalkBuilder::new(root);
+    builder
+        .follow_links(false)
+        .hidden(false)
+        .git_ignore(false)
+        .git_global(false)
+        .git_exclude(false)
+        .ignore(false)
+        .parents(false);
+    builder.build_parallel().run(|| {
+        let entries = Arc::clone(&entries);
+        Box::new(move |entry| {
+            let Ok(entry) = entry else {
+                return ignore::WalkState::Continue;
+            };
+            if entry.depth() == 0 {
+                return ignore::WalkState::Continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                return ignore::WalkState::Continue;
+            };
+            entries
+                .lock()
+                .expect("filesystem enumeration mutex poisoned")
+                .push(FilesystemEntry {
+                    path: entry.into_path(),
+                    is_directory: metadata.is_dir(),
+                });
+            ignore::WalkState::Continue
+        })
+    });
+    Arc::try_unwrap(entries)
+        .expect("filesystem enumeration workers must finish before returning")
+        .into_inner()
+        .map_err(|_| Unavailable::Failed)
 }
 
 /// Deletes the file at `path` (§17). Files only — a directory delete is
@@ -251,9 +313,45 @@ mod tests {
             served,
             vec![
                 RequestKind("delete-file".into()),
-                RequestKind("copy-file".into())
+                RequestKind("copy-file".into()),
+                RequestKind("filesystem-enumeration".into())
             ]
         );
+    }
+
+    #[test]
+    fn sourcing_a_directory_returns_its_recursive_entries() {
+        let dir = temp_dir("source");
+        let nested = dir.join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("entry.txt"), b"").unwrap();
+
+        let response = FilesystemIntegrator
+            .source(&SourceRequest {
+                kind: RequestKind("filesystem-enumeration".into()),
+                payload: Box::new(FilesystemEnumerationRequest { root: dir.clone() }),
+            })
+            .expect("the readable directory must enumerate");
+        let entries = response
+            .payload
+            .downcast_ref::<Vec<FilesystemEntry>>()
+            .expect("filesystem enumeration must return filesystem entries");
+
+        assert!(entries.iter().any(|entry| entry.path == nested && entry.is_directory));
+        assert!(entries
+            .iter()
+            .any(|entry| entry.path == dir.join("nested/entry.txt") && !entry.is_directory));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sourcing_a_foreign_payload_returns_failed() {
+        let result = FilesystemIntegrator.source(&SourceRequest {
+            kind: RequestKind("filesystem-enumeration".into()),
+            payload: Box::new(()),
+        });
+
+        assert!(matches!(result, Err(Unavailable::Failed)));
     }
 
     #[test]
