@@ -643,18 +643,17 @@ fn filter_walk_entries(
                 })
                 && !matchers
                     .iter()
-                    // The nearest ignore file that says anything wins, so a
-                    // nested whitelist can restore an entry a parent ignored.
-                    .find(|matcher| {
-                        !matcher
-                            .matched_path_or_any_parents(&entry.path, entry.is_directory)
-                            .is_none()
+                    // `Gitignore` requires candidates beneath its own root.
+                    // The nearest applicable ignore file that says anything
+                    // wins, so a nested whitelist can restore an entry a
+                    // parent ignored.
+                    .filter(|matcher| entry.path.starts_with(matcher.path()))
+                    .find_map(|matcher| {
+                        let matched =
+                            matcher.matched_path_or_any_parents(&entry.path, entry.is_directory);
+                        (!matched.is_none()).then_some(matched.is_ignore())
                     })
-                    .is_some_and(|matcher| {
-                        matcher
-                            .matched_path_or_any_parents(&entry.path, entry.is_directory)
-                            .is_ignore()
-                    })
+                    .unwrap_or(false)
         })
         .collect())
 }
@@ -1663,6 +1662,23 @@ mod tests {
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
 
         assert!(search_until_complete(&provider, "skipped").items.is_empty());
+    }
+
+    #[test]
+    fn a_nested_ignore_skips_only_its_own_descendants() {
+        let dir = TempDir::new();
+        let ignored_root = dir.path.join("one").join("two").join("three");
+        std::fs::create_dir_all(&ignored_root).unwrap();
+        std::fs::write(ignored_root.join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(ignored_root.join("ignored.txt"), b"").unwrap();
+        std::fs::write(dir.path.join("Documents"), b"").unwrap();
+
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+
+        let unrelated = search_until_complete(&provider, "Documents");
+        assert_eq!(unrelated.items.len(), 1);
+        assert_eq!(unrelated.items[0].presentation_hints.primary, "Documents");
+        assert!(search_until_complete(&provider, "ignored").items.is_empty());
     }
 
     #[test]
