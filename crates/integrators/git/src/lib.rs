@@ -25,6 +25,7 @@
 //! never touches: discovering a repository and reading its current branch
 //! needs none of them.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -68,10 +69,7 @@ impl Integrator for GitIntegrator {
         let descriptions = request
             .roots
             .iter()
-            .map(|root| repository_description(root))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
+            .flat_map(|root| repository_descriptions(root))
             .collect::<Vec<_>>();
         Ok(SourceResponse {
             payload: Box::new(descriptions),
@@ -162,34 +160,67 @@ pub fn repository_state(path: &Path) -> Result<Option<RepositoryState>, Unavaila
     }
 }
 
-/// Discovers a worktree at `root` and describes the branch it currently has.
-/// A path outside any repository, and a bare repository with no worktree, are
-/// both absent descriptions rather than source failures: neither can describe
-/// a worktree Provider could attach to an item.
-fn repository_description(path: &Path) -> Result<Option<RepositoryDescription>, Unavailable> {
+/// Finds worktrees below `root`, without following links or walking inside an
+/// accepted worktree. Nested repositories are deliberately out of scope: the
+/// common source layout has sibling worktrees, and pruning keeps discovery from
+/// scanning every file beneath each one.
+fn repository_descriptions(root: &Path) -> Vec<RepositoryDescription> {
+    let mut pending = vec![root.to_path_buf()];
+    let mut descriptions = Vec::new();
+    let mut seen = HashSet::new();
+
+    while let Some(path) = pending.pop() {
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+
+        if path.join(".git").symlink_metadata().is_ok() {
+            if let Some(description) = repository_description(&path)
+                && seen.insert(description.worktree.clone())
+            {
+                descriptions.push(description);
+            }
+            continue;
+        }
+
+        let Ok(entries) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+
+    descriptions.sort_by(|left, right| left.worktree.cmp(&right.worktree));
+    descriptions
+}
+
+/// Confirms one `.git` candidate and reads its branch. Invalid repositories and
+/// bare repositories are absent descriptions: neither describes a worktree a
+/// Provider could attach to an item.
+fn repository_description(path: &Path) -> Option<RepositoryDescription> {
     match gix::discover(path) {
         Ok(repo) => {
-            let Some(worktree) = repo.workdir() else {
-                return Ok(None);
-            };
+            let worktree = repo.workdir()?;
             let branch = repo
                 .head_name()
                 .ok()
                 .flatten()
                 .map(|name| name.shorten().to_string());
-            Ok(Some(RepositoryDescription {
+            Some(RepositoryDescription {
                 worktree: worktree.to_path_buf(),
                 branch,
-            }))
+            })
         }
-        Err(gix::discover::Error::Discover(
-            gix::discover::upwards::Error::NoGitRepository { .. }
-            | gix::discover::upwards::Error::NoGitRepositoryWithinCeiling { .. }
-            | gix::discover::upwards::Error::NoGitRepositoryWithinFs { .. }
-            | gix::discover::upwards::Error::NoMatchingCeilingDir
-            | gix::discover::upwards::Error::NoTrustedGitRepository { .. },
-        )) => Ok(None),
-        Err(_) => Err(Unavailable::Failed),
+        Err(_) => None,
     }
 }
 
@@ -205,6 +236,19 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn source_descriptions(root: std::path::PathBuf) -> Vec<RepositoryDescription> {
+        let response = GitIntegrator
+            .source(&SourceRequest {
+                kind: RequestKind("repository-descriptors".into()),
+                payload: Box::new(RepositoryDescriptorsRequest { roots: vec![root] }),
+            })
+            .expect("repository discovery must not fail for inaccessible or invalid entries");
+        *response
+            .payload
+            .downcast::<Vec<RepositoryDescription>>()
+            .expect("git must return repository descriptions")
     }
 
     /// §17's own conformance target: invoking against a real repository
@@ -286,18 +330,7 @@ mod tests {
         let dir = temp_dir("source");
         gix::init(&dir).expect("gix::init must succeed in a fresh directory");
 
-        let result = GitIntegrator.source(&SourceRequest {
-            kind: RequestKind("repository-descriptors".into()),
-            payload: Box::new(RepositoryDescriptorsRequest {
-                roots: vec![dir.clone()],
-            }),
-        });
-
-        let response = result.expect("a real repository must source successfully");
-        let descriptions = response
-            .payload
-            .downcast_ref::<Vec<RepositoryDescription>>()
-            .expect("git must return repository descriptions");
+        let descriptions = source_descriptions(dir.clone());
         assert_eq!(descriptions.len(), 1);
         assert_eq!(descriptions[0].worktree, dir);
         assert!(
@@ -306,6 +339,86 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&descriptions[0].worktree);
+    }
+
+    #[test]
+    fn sourcing_a_directory_finds_each_worktree_beneath_it() {
+        let root = temp_dir("several-worktrees");
+        let first = root.join("first");
+        let second = root.join("second");
+        let third = root.join("third");
+        let fourth = root.join("fourth");
+        gix::init(&first).expect("first worktree must initialise");
+        gix::init(&second).expect("second worktree must initialise");
+        gix::init(&third).expect("third worktree must initialise");
+        gix::init(&fourth).expect("fourth worktree must initialise");
+
+        let descriptions = source_descriptions(root.clone());
+
+        assert_eq!(
+            descriptions
+                .iter()
+                .map(|description| description.worktree.clone())
+                .collect::<Vec<_>>(),
+            vec![first, fourth, second, third]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sourcing_a_directory_without_worktrees_is_empty() {
+        let root = temp_dir("no-worktrees");
+        std::fs::create_dir(root.join("ordinary-directory")).unwrap();
+
+        assert!(source_descriptions(root.clone()).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sourcing_skips_corrupted_git_entries() {
+        let root = temp_dir("corrupted-entry");
+        let valid = root.join("valid");
+        let corrupted = root.join("corrupted");
+        gix::init(&valid).expect("valid worktree must initialise");
+        std::fs::create_dir(&corrupted).unwrap();
+        std::fs::write(corrupted.join(".git"), "not a gitdir\n").unwrap();
+
+        let descriptions = source_descriptions(root.clone());
+
+        assert_eq!(descriptions.len(), 1);
+        assert_eq!(descriptions[0].worktree, valid);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sourcing_does_not_descend_into_worktrees_for_nested_repositories() {
+        let root = temp_dir("nested-worktree");
+        let outer = root.join("outer");
+        let nested = outer.join("nested");
+        gix::init(&outer).expect("outer worktree must initialise");
+        gix::init(&nested).expect("nested worktree must initialise");
+
+        let descriptions = source_descriptions(root.clone());
+
+        assert_eq!(descriptions.len(), 1);
+        assert_eq!(descriptions[0].worktree, outer);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sourcing_excludes_bare_repositories() {
+        let root = temp_dir("bare-repository");
+        let bare = root.join("bare.git");
+        gix::init_bare(&bare).expect("bare repository must initialise");
+
+        assert!(source_descriptions(root.clone()).is_empty());
+        assert!(source_descriptions(bare).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
