@@ -611,16 +611,19 @@ fn start_walk(
                         .map(|entries| *entries)
                         .map_err(|_| Unavailable::Failed)
                 })
-                .and_then(|entries| filter_walk_entries(&dir, entries));
-            match entries {
-                Ok(entries) => {
+                .and_then(|entries| {
                     let mut batch = WalkBatch::new(Arc::clone(&walk));
-                    for entry in entries {
+                    filter_walk_entries(&dir, entries, |entry| {
                         batch.push((entry.path, entry.is_directory));
-                    }
-                    // Publish the final batch before declaring completion, so a
-                    // search observing `complete` cannot miss trailing entries.
+                    })?;
+                    // Publish the trailing partial batch before marking the
+                    // walk complete; full batches publish as filtering reaches
+                    // them, so searches can use progress immediately.
                     drop(batch);
+                    Ok(())
+                });
+            match entries {
+                Ok(()) => {
                     finish_walk(&walk, false);
                 }
                 Err(reason) => {
@@ -636,7 +639,8 @@ fn start_walk(
 fn filter_walk_entries(
     root: &Path,
     entries: Vec<FilesystemEntry>,
-) -> Result<Vec<FilesystemEntry>, Unavailable> {
+    mut publish: impl FnMut(FilesystemEntry),
+) -> Result<(), Unavailable> {
     let default_ignore = write_default_ignore().map_err(|_| Unavailable::Failed)?;
     let mut matchers = MatcherIndex::default();
     if let Some(path) = default_ignore {
@@ -663,22 +667,23 @@ fn filter_walk_entries(
     let cache_home = cache_home();
     let trash_home = trash_home();
     let per_volume_trash = per_volume_trash();
-    Ok(entries
-        .into_iter()
-        .filter(|entry| {
-            [cache_home.as_ref(), trash_home.as_ref()]
-                .into_iter()
-                .flatten()
-                .all(|excluded| !entry.path.starts_with(excluded))
-                && !per_volume_trash.as_ref().is_some_and(|name| {
-                    entry
-                        .path
-                        .ancestors()
-                        .any(|ancestor| ancestor.file_name() == Some(name))
-                })
-                && !matchers.matches(&entry.path, entry.is_directory)
-        })
-        .collect())
+    for entry in entries {
+        let keep = [cache_home.as_ref(), trash_home.as_ref()]
+            .into_iter()
+            .flatten()
+            .all(|excluded| !entry.path.starts_with(excluded))
+            && !per_volume_trash.as_ref().is_some_and(|name| {
+                entry
+                    .path
+                    .ancestors()
+                    .any(|ancestor| ancestor.file_name() == Some(name))
+            })
+            && !matchers.matches(&entry.path, entry.is_directory);
+        if keep {
+            publish(entry);
+        }
+    }
+    Ok(())
 }
 
 fn config_dir() -> Option<PathBuf> {
@@ -1866,6 +1871,61 @@ mod tests {
             result.items[0].presentation_hints.primary,
             "partial-match.txt"
         );
+    }
+
+    #[test]
+    fn filtering_publishes_a_batch_before_the_full_walk_finishes() {
+        let dir = TempDir::new();
+        let walk = Arc::new((
+            Mutex::new(WalkState {
+                entries: Vec::new(),
+                complete: false,
+                failed: false,
+                started: true,
+            }),
+            Condvar::new(),
+        ));
+        let provider = FilesProvider {
+            dir: dir.path.clone(),
+            mime: None,
+            walk: Arc::clone(&walk),
+        };
+        let entries = (0..WALK_MERGE_BATCH_SIZE + 1)
+            .map(|index| FilesystemEntry {
+                path: dir.path.join(format!("partial-{index:04}.txt")),
+                is_directory: false,
+            })
+            .collect();
+        let (published, wait_for_search) = std::sync::mpsc::sync_channel(0);
+        let (continue_filtering, search_finished) = std::sync::mpsc::sync_channel(0);
+        let root = dir.path.clone();
+        let worker = std::thread::spawn(move || {
+            let mut batch = WalkBatch::new(Arc::clone(&walk));
+            let mut count = 0;
+            filter_walk_entries(&root, entries, |entry| {
+                batch.push((entry.path, entry.is_directory));
+                count += 1;
+                if count == WALK_MERGE_BATCH_SIZE {
+                    published.send(()).expect("test must await the batch");
+                    search_finished.recv().expect("test must release filtering");
+                }
+            })
+            .expect("filtering test entries must succeed");
+            drop(batch);
+            finish_walk(&walk, false);
+        });
+        wait_for_search
+            .recv()
+            .expect("a filtered batch must publish before the test searches");
+
+        let result = provider.search("partial", &[]);
+
+        assert_eq!(result.reason, Some(Unavailable::TimedOut));
+        assert!(!result.items.is_empty());
+        continue_filtering
+            .send(())
+            .expect("filtering worker must still be waiting");
+        worker.join().expect("filtering worker must not panic");
     }
 
     #[test]
