@@ -886,7 +886,12 @@ impl Provider for FilesProvider {
     /// background walk's current path-set snapshot, waiting only briefly
     /// for completion; an unfinished answer carries §11.5's `TimedOut`
     /// rather than pretending a partial set is a successful empty one.
-    fn search(&self, query: &str, modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
+    fn search(
+        &self,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        _source: &dyn manifold_provider::SourceAccess,
+    ) -> SearchResult {
         let hidden = modifiers.contains(&ModifierId::from_str(HIDDEN_MODIFIER));
         let dirs = modifiers.contains(&ModifierId::from_str(DIR_MODIFIER));
         let files = modifiers.contains(&ModifierId::from_str(FILE_MODIFIER));
@@ -1144,6 +1149,23 @@ impl Provider for FilesProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct NoSource;
+
+    impl manifold_provider::SourceAccess for NoSource {
+        fn source(
+            &self,
+            _request: &manifold_vocab::SourceRequest,
+        ) -> Result<manifold_vocab::SourceResponse, Unavailable> {
+            Err(Unavailable::NotApplicable)
+        }
+    }
+
+    impl FilesProvider {
+        fn search(&self, query: &str, modifiers: &[ModifierId]) -> SearchResult {
+            <Self as Provider>::search(self, query, modifiers, &NoSource)
+        }
+    }
     use std::ffi::OsString;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};

@@ -142,7 +142,7 @@ fn role_dependencies_preserve_the_declared_boundaries() {
             continue;
         };
         let forbidden = match source_role {
-            Role::Provider => vec![Role::Adapter, Role::Core],
+            Role::Provider => vec![Role::Adapter, Role::Core, Role::Integrator],
             Role::Adapter => vec![Role::Provider],
             Role::Core => Vec::new(),
             Role::Integrator | Role::Vocab => Vec::new(),

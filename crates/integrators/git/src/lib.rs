@@ -29,14 +29,22 @@ use std::path::Path;
 use std::time::Duration;
 
 use manifold_integrator::Integrator;
-use manifold_protocols::{RepositoryStateRequest, WorktreeRequest};
-use manifold_vocab::{InvocationRequest, Outcome, PremiseRequest, RequestKind, Unavailable};
+use manifold_protocols::{
+    RepositoryDescription, RepositoryDescriptorsRequest, RepositoryStateRequest, WorktreeRequest,
+};
+use manifold_vocab::{
+    InvocationRequest, Outcome, PremiseRequest, RequestKind, SourceRequest, SourceResponse,
+    Unavailable,
+};
 
 pub struct GitIntegrator;
 
 impl Integrator for GitIntegrator {
     fn serves(&self) -> Vec<RequestKind> {
-        vec![RequestKind("repository-state".into())]
+        vec![
+            RequestKind("repository-state".into()),
+            RequestKind("repository-descriptors".into()),
+        ]
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
@@ -48,6 +56,26 @@ impl Integrator for GitIntegrator {
         // "it worked" case, never `SubjectGone`, which belongs to an action
         // like delete that makes its subject stop existing.
         repository_state(&request.path).map(|_state| Outcome::Succeeded)
+    }
+
+    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        let Some(request) = request
+            .payload
+            .downcast_ref::<RepositoryDescriptorsRequest>()
+        else {
+            return Err(Unavailable::Failed);
+        };
+        let descriptions = request
+            .roots
+            .iter()
+            .map(|root| repository_description(root))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        Ok(SourceResponse {
+            payload: Box::new(descriptions),
+        })
     }
 
     /// The repository capability's premise (§6.1, §17): whether `path`
@@ -134,6 +162,37 @@ pub fn repository_state(path: &Path) -> Result<Option<RepositoryState>, Unavaila
     }
 }
 
+/// Discovers a worktree at `root` and describes the branch it currently has.
+/// A path outside any repository, and a bare repository with no worktree, are
+/// both absent descriptions rather than source failures: neither can describe
+/// a worktree Provider could attach to an item.
+fn repository_description(path: &Path) -> Result<Option<RepositoryDescription>, Unavailable> {
+    match gix::discover(path) {
+        Ok(repo) => {
+            let Some(worktree) = repo.workdir() else {
+                return Ok(None);
+            };
+            let branch = repo
+                .head_name()
+                .ok()
+                .flatten()
+                .map(|name| name.shorten().to_string());
+            Ok(Some(RepositoryDescription {
+                worktree: worktree.to_path_buf(),
+                branch,
+            }))
+        }
+        Err(gix::discover::Error::Discover(
+            gix::discover::upwards::Error::NoGitRepository { .. }
+            | gix::discover::upwards::Error::NoGitRepositoryWithinCeiling { .. }
+            | gix::discover::upwards::Error::NoGitRepositoryWithinFs { .. }
+            | gix::discover::upwards::Error::NoMatchingCeilingDir
+            | gix::discover::upwards::Error::NoTrustedGitRepository { .. },
+        )) => Ok(None),
+        Err(_) => Err(Unavailable::Failed),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,9 +245,15 @@ mod tests {
     }
 
     #[test]
-    fn the_integrator_declares_it_serves_repository_state() {
+    fn the_integrator_declares_its_invocation_and_source_request_kinds() {
         let served = GitIntegrator.serves();
-        assert_eq!(served, vec![RequestKind("repository-state".into())]);
+        assert_eq!(
+            served,
+            vec![
+                RequestKind("repository-state".into()),
+                RequestKind("repository-descriptors".into()),
+            ]
+        );
     }
 
     #[test]
@@ -213,7 +278,44 @@ mod tests {
             payload: Box::new(()),
         });
 
-        assert_eq!(result, Err(Unavailable::Failed));
+        assert!(matches!(result, Err(Unavailable::Failed)));
+    }
+
+    #[test]
+    fn sourcing_a_real_repository_returns_its_worktree_description() {
+        let dir = temp_dir("source");
+        gix::init(&dir).expect("gix::init must succeed in a fresh directory");
+
+        let result = GitIntegrator.source(&SourceRequest {
+            kind: RequestKind("repository-descriptors".into()),
+            payload: Box::new(RepositoryDescriptorsRequest {
+                roots: vec![dir.clone()],
+            }),
+        });
+
+        let response = result.expect("a real repository must source successfully");
+        let descriptions = response
+            .payload
+            .downcast_ref::<Vec<RepositoryDescription>>()
+            .expect("git must return repository descriptions");
+        assert_eq!(descriptions.len(), 1);
+        assert_eq!(descriptions[0].worktree, dir);
+        assert!(
+            descriptions[0].branch.is_some(),
+            "a newly initialised repository has a named default branch"
+        );
+
+        let _ = std::fs::remove_dir_all(&descriptions[0].worktree);
+    }
+
+    #[test]
+    fn sourcing_a_foreign_payload_returns_failed() {
+        let result = GitIntegrator.source(&SourceRequest {
+            kind: RequestKind("repository-descriptors".into()),
+            payload: Box::new(()),
+        });
+
+        assert!(matches!(result, Err(Unavailable::Failed)));
     }
 
     #[test]

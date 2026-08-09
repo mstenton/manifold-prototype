@@ -57,7 +57,12 @@ impl Provider for StdinProvider {
     ///
     /// Registers nothing — no facets, no attribute names — which is
     /// correct for this Provider, not an oversight.
-    fn search(&self, query: &str, modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
+    fn search(
+        &self,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        _source: &dyn manifold_provider::SourceAccess,
+    ) -> SearchResult {
         if !modifiers.is_empty() {
             return SearchResult::default();
         }
@@ -85,6 +90,23 @@ impl Provider for StdinProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct NoSource;
+
+    impl manifold_provider::SourceAccess for NoSource {
+        fn source(
+            &self,
+            _request: &manifold_vocab::SourceRequest,
+        ) -> Result<manifold_vocab::SourceResponse, manifold_vocab::Unavailable> {
+            Err(manifold_vocab::Unavailable::NotApplicable)
+        }
+    }
+
+    impl StdinProvider {
+        fn search(&self, query: &str, modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
+            <Self as Provider>::search(self, query, modifiers, &NoSource)
+        }
+    }
 
     #[test]
     fn each_line_becomes_one_item_with_matching_primary() {

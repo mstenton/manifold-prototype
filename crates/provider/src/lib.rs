@@ -1,8 +1,16 @@
 //! The Provider role (§4, §7). Finds and describes items.
 
 use manifold_vocab::{
-    CommittedToken, Control, Item, Modifier, PresentationHints, Registrations, Unavailable,
+    CommittedToken, Control, Item, Modifier, PresentationHints, Registrations, SourceRequest,
+    SourceResponse, Unavailable,
 };
+
+/// A Provider's route to domain data held by an Integrator. Core implements
+/// this contract, so a Provider can request domain data without depending on
+/// Core or any concrete Integrator (§4.2).
+pub trait SourceAccess {
+    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable>;
+}
 
 /// A selectable answer to a sigil token. The vocabulary remains closed: new
 /// card kinds widen this enum with their corresponding vocabulary type.
@@ -28,7 +36,12 @@ pub trait Provider {
     /// Searches the domain for `query`, under opaque active Modifier
     /// identities. Core forwards them unchanged; the Provider alone matches
     /// the identities it authored (§4.2).
-    fn search(&self, query: &str, modifiers: &[manifold_vocab::ModifierId]) -> SearchResult;
+    fn search(
+        &self,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        source: &dyn SourceAccess,
+    ) -> SearchResult;
 
     /// Answers a request sigil from this Provider's own domain (§4.2). This
     /// is on demand: a Provider proposes names for the partial token it was

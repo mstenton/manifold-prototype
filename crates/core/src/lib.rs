@@ -6,12 +6,12 @@ use std::time::Instant;
 
 use manifold_adapter::Adapter;
 use manifold_integrator::Integrator;
-use manifold_provider::Provider;
+use manifold_provider::{Provider, SourceAccess};
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, CommittedTokenKind,
     Control, ControlEmphasis, ControlId, CoreEffect, EntryView, Item, ItemId, Modifier, ModifierId,
     Outcome, Performer, PremiseRequest, PresentationHints, PresentedCard, Registry, RegistryError,
-    Unavailable,
+    SourceRequest, SourceResponse, Unavailable,
 };
 
 mod bindings;
@@ -1733,8 +1733,29 @@ impl Core {
     fn search_all(&self, query: &str, modifiers: &[ModifierId]) -> Vec<Item> {
         self.providers
             .iter()
-            .flat_map(|provider| provider.search(query, modifiers).items)
+            .flat_map(|provider| provider.search(query, modifiers, self).items)
             .collect()
+    }
+
+    /// Routes a Provider's source request to an Integrator that declared the
+    /// same name in `serves()` (§4.2). Core reads only the request name; the
+    /// Integrator and Provider respectively interpret the request and answer
+    /// payloads.
+    fn source_via_integrator(
+        &self,
+        request: &SourceRequest,
+    ) -> Result<SourceResponse, Unavailable> {
+        if self.registry.lookup_request_kind(&request.kind).is_err() {
+            return Err(Unavailable::NotApplicable);
+        }
+        let Some(integrator) = self
+            .integrators
+            .iter()
+            .find(|integrator| integrator.serves().contains(&request.kind))
+        else {
+            return Err(Unavailable::NotApplicable);
+        };
+        integrator.source(request)
     }
 
     fn modifier_request(&self, tail: &str) -> (String, Vec<ModifierId>) {
@@ -1922,6 +1943,12 @@ impl Core {
     }
 }
 
+impl SourceAccess for Core {
+    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        self.source_via_integrator(request)
+    }
+}
+
 /// Folds a batch of per-request outcomes (§4.2: "Adapters produce a list
 /// of requests") into the single value `Core::invoke_action` stores as
 /// `last_outcome` (§11's last paragraph). **Deliberately no
@@ -2096,7 +2123,12 @@ mod tests {
 
     struct SilentProvider;
     impl Provider for SilentProvider {
-        fn search(&self, _query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
+        fn search(
+            &self,
+            _query: &str,
+            _modifiers: &[manifold_vocab::ModifierId],
+            _source: &dyn SourceAccess,
+        ) -> SearchResult {
             SearchResult::default()
         }
     }
@@ -2110,7 +2142,12 @@ mod tests {
 
     struct ContainerProvider;
     impl Provider for ContainerProvider {
-        fn search(&self, _query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
+        fn search(
+            &self,
+            _query: &str,
+            _modifiers: &[manifold_vocab::ModifierId],
+            _source: &dyn SourceAccess,
+        ) -> SearchResult {
             SearchResult::default()
         }
 
@@ -2124,7 +2161,12 @@ mod tests {
 
     struct PathProvider;
     impl Provider for PathProvider {
-        fn search(&self, _query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
+        fn search(
+            &self,
+            _query: &str,
+            _modifiers: &[manifold_vocab::ModifierId],
+            _source: &dyn SourceAccess,
+        ) -> SearchResult {
             SearchResult::default()
         }
 
@@ -2203,6 +2245,22 @@ mod tests {
                 .lookup_request_kind(&RequestKind("paths-exist".into())),
             Ok(())
         );
+    }
+
+    #[test]
+    fn sourcing_an_unregistered_request_kind_reports_unavailability() {
+        let core =
+            Core::new(vec![], vec![], Vec::new()).expect("construction without roles must succeed");
+
+        let result = SourceAccess::source(
+            &core,
+            &SourceRequest {
+                kind: RequestKind("unregistered-source".into()),
+                payload: Box::new(()),
+            },
+        );
+
+        assert!(matches!(result, Err(Unavailable::NotApplicable)));
     }
 
     #[test]

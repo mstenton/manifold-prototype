@@ -6,7 +6,10 @@
 
 use std::time::Duration;
 
-use manifold_vocab::{InvocationRequest, Outcome, PremiseRequest, RequestKind, Unavailable};
+use manifold_vocab::{
+    InvocationRequest, Outcome, PremiseRequest, RequestKind, SourceRequest, SourceResponse,
+    Unavailable,
+};
 
 /// Carries out an invocation request Core has already resolved to this
 /// Integrator (§4.2). An Integrator never sees a request it does not
@@ -43,6 +46,15 @@ pub trait Integrator {
     /// reasons. A payload downcast mismatch is the one internal failure
     /// represented here, rather than a panic or a widened reason set.
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable>;
+
+    /// Retrieves domain data for a Provider through Core (§4.2). Core routes
+    /// by `serves()` before calling this method; an erased payload mismatch is
+    /// an Integrator declaration/body disagreement and returns
+    /// `Unavailable::Failed` from an override.
+    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        let _ = request;
+        Err(Unavailable::NotApplicable)
+    }
 
     /// Which premise kinds this Integrator can answer (§6.1, §6.2) — the
     /// same declaration shape as `serves`, asked one step earlier in the

@@ -21,13 +21,15 @@ use manifold_core::{Core, Intent, IntentOutcome, LayerKind};
 use manifold_frontend::Frontend;
 use manifold_frontend_recording::RecordingFrontend;
 use manifold_integrator_git::GitIntegrator;
-use manifold_protocols::RepositoryStateRequest;
-use manifold_provider::{Provider, SearchResult};
+use manifold_protocols::{
+    RepositoryDescription, RepositoryDescriptorsRequest, RepositoryStateRequest,
+};
+use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::PresentedCard;
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, CardKey, CommittedToken, CommittedTokenKind,
     ControlId, CoreEffect, Facet, Item, ItemId, Modifier, ModifierId, Outcome, Performer,
-    PresentationHints, RegistryError, Unavailable,
+    PresentationHints, RegistryError, RequestKind, SourceRequest, SourceResponse, Unavailable,
 };
 
 /// A Provider whose match quality (§10.6: "a Provider's own business") is
@@ -39,7 +41,12 @@ struct FixedProvider {
 }
 
 impl Provider for FixedProvider {
-    fn search(&self, query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
+    fn search(
+        &self,
+        query: &str,
+        _modifiers: &[manifold_vocab::ModifierId],
+        _source: &dyn manifold_provider::SourceAccess,
+    ) -> SearchResult {
         SearchResult {
             items: self
                 .items
@@ -64,7 +71,12 @@ struct ScriptedProvider {
 }
 
 impl Provider for ScriptedProvider {
-    fn search(&self, query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
+    fn search(
+        &self,
+        query: &str,
+        _modifiers: &[manifold_vocab::ModifierId],
+        _source: &dyn manifold_provider::SourceAccess,
+    ) -> SearchResult {
         *self.calls.borrow_mut() += 1;
         SearchResult {
             items: self.responses.get(query).cloned().unwrap_or_default(),
@@ -1309,7 +1321,12 @@ struct TreeProvider {
 }
 
 impl Provider for TreeProvider {
-    fn search(&self, query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
+    fn search(
+        &self,
+        query: &str,
+        _modifiers: &[manifold_vocab::ModifierId],
+        _source: &dyn manifold_provider::SourceAccess,
+    ) -> SearchResult {
         *self.search_calls.borrow_mut() += 1;
         SearchResult {
             items: self
@@ -1392,7 +1409,12 @@ struct ModifierTreeProvider {
 }
 
 impl Provider for ModifierTreeProvider {
-    fn search(&self, _query: &str, _modifiers: &[ModifierId]) -> SearchResult {
+    fn search(
+        &self,
+        _query: &str,
+        _modifiers: &[ModifierId],
+        _source: &dyn manifold_provider::SourceAccess,
+    ) -> SearchResult {
         SearchResult {
             items: vec![self.root.clone()],
             reason: None,
@@ -2642,6 +2664,98 @@ fn this_crates_repository_path() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// A Provider that uses only the role-level source contract. It knows the
+/// repository question and response shape, but neither Core nor which
+/// Integrator Core selects to answer it.
+struct RepositorySourcingProvider {
+    roots: Vec<std::path::PathBuf>,
+    received: Rc<RefCell<Option<Vec<RepositoryDescription>>>>,
+}
+
+impl Provider for RepositorySourcingProvider {
+    fn search(
+        &self,
+        _query: &str,
+        _modifiers: &[manifold_vocab::ModifierId],
+        source: &dyn SourceAccess,
+    ) -> SearchResult {
+        let response = source.source(&SourceRequest {
+            kind: RequestKind("repository-descriptors".into()),
+            payload: Box::new(RepositoryDescriptorsRequest {
+                roots: self.roots.clone(),
+            }),
+        });
+        let descriptions = response.and_then(|response| {
+            response
+                .payload
+                .downcast::<Vec<RepositoryDescription>>()
+                .map(|descriptions| *descriptions)
+                .map_err(|_| Unavailable::Failed)
+        });
+        match descriptions {
+            Ok(descriptions) => {
+                *self.received.borrow_mut() = Some(descriptions);
+                SearchResult::default()
+            }
+            Err(reason) => SearchResult {
+                items: Vec::new(),
+                reason: Some(reason),
+            },
+        }
+    }
+}
+
+#[test]
+fn a_provider_sources_repository_descriptions_through_core_without_naming_an_integrator() {
+    let root = this_crates_repository_path()
+        .ancestors()
+        .nth(2)
+        .expect("crates/core must be nested below the workspace root")
+        .to_path_buf();
+    let received = Rc::new(RefCell::new(None));
+    let mut core = Core::new(
+        vec![Box::new(RepositorySourcingProvider {
+            roots: vec![root.clone()],
+            received: received.clone(),
+        })],
+        Vec::new(),
+        vec![Box::new(GitIntegrator)],
+    )
+    .expect("the source Provider and Integrator must construct");
+
+    let _ = core.render();
+
+    let descriptions = received
+        .borrow()
+        .clone()
+        .expect("the Provider must receive Core's source response");
+    assert_eq!(descriptions.len(), 1);
+    assert_eq!(descriptions[0].worktree, root);
+}
+
+struct WrongSourceResponse;
+
+impl SourceAccess for WrongSourceResponse {
+    fn source(&self, _request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        Ok(SourceResponse {
+            payload: Box::new(()),
+        })
+    }
+}
+
+#[test]
+fn a_provider_reports_failed_when_a_source_response_has_the_wrong_payload() {
+    let received = Rc::new(RefCell::new(None));
+    let provider = RepositorySourcingProvider {
+        roots: Vec::new(),
+        received,
+    };
+
+    let result = provider.search("", &[], &WrongSourceResponse);
+
+    assert_eq!(result.reason, Some(Unavailable::Failed));
+}
+
 #[test]
 fn invoking_the_repository_action_against_a_real_repository_reports_no_unavailability() {
     let path = this_crates_repository_path();
@@ -3415,7 +3529,12 @@ struct OrderedRealFilesProvider {
 }
 
 impl Provider for OrderedRealFilesProvider {
-    fn search(&self, _query: &str, _modifiers: &[manifold_vocab::ModifierId]) -> SearchResult {
+    fn search(
+        &self,
+        _query: &str,
+        _modifiers: &[manifold_vocab::ModifierId],
+        _source: &dyn manifold_provider::SourceAccess,
+    ) -> SearchResult {
         SearchResult {
             items: self
                 .items

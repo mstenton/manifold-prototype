@@ -414,6 +414,30 @@ pub struct PremiseRequest {
     pub payload: Box<dyn std::any::Any + Send + Sync>,
 }
 
+/// What a Provider asks Core to retrieve from an Integrator (§4.2). The
+/// Provider names the domain question and Core resolves the Integrator; no
+/// Provider names a concrete program or depends on an Integrator crate.
+///
+/// `Box<dyn Any>` is an internal, erased execution representation for
+/// compile-time-linked Integrators. It is not a plugin ABI. A future
+/// dynamically-loaded plugin boundary is a separate, unspecified design
+/// question and must not be assumed solved by this mechanism.
+pub struct SourceRequest {
+    /// The declared request name Core uses to select an Integrator.
+    pub kind: RequestKind,
+    /// The concrete source request, interpreted only by its Integrator.
+    pub payload: Box<dyn std::any::Any + Send + Sync>,
+}
+
+/// A source answer returned from an Integrator through Core to a Provider.
+/// Core routes this opaque payload but does not inspect its domain data.
+/// Like `SourceRequest`, it is an internal representation for compile-time-
+/// linked roles, not a plugin ABI.
+pub struct SourceResponse {
+    /// The concrete source response, interpreted only by the requesting Provider.
+    pub payload: Box<dyn std::any::Any + Send + Sync>,
+}
+
 impl PremiseRequest {
     /// Builds a premise and its value cache key from the same concrete value
     /// before the payload is erased.
