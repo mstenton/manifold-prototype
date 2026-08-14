@@ -11,8 +11,14 @@ manifold-frontend = { path = "../../frontend" }
 manifold-frontend-cli = { path = "../../frontends/cli" }
 manifold-provider-stdin = { path = "../../providers/stdin" }
 manifold-provider-files = { path = "../../providers/files" }
+manifold-provider-repository = { path = "../../providers/repository" }
 manifold-adapter-file = { path = "../../adapters/file" }
 manifold-adapter-container = { path = "../../adapters/container" }
 manifold-integrator = { path = "../../integrator" }
 manifold-integrator-filesystem = { path = "../../integrators/filesystem" }
+manifold-integrator-git = { path = "../../integrators/git" }
+manifold-adapter-repository = { path = "../../adapters/repository" }
 manifold-core = { path = "../../core" }
+
+[dev-dependencies]
+gix = { version = "0.86", default-features = false, features = ["sha1"] }

@@ -1,0 +1,9 @@
+[package]
+name = "manifold-provider-repository"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-provider = { path = "../../provider" }
+manifold-protocols = { path = "../../protocols" }
+manifold-vocab = { path = "../../vocab" }

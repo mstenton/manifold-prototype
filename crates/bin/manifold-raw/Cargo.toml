@@ -10,6 +10,7 @@ manifold-adapter = { path = "../../adapter" }
 manifold-frontend-raw = { path = "../../frontends/raw" }
 manifold-provider-stdin = { path = "../../providers/stdin" }
 manifold-provider-files = { path = "../../providers/files" }
+manifold-provider-repository = { path = "../../providers/repository" }
 manifold-adapter-file = { path = "../../adapters/file" }
 manifold-adapter-container = { path = "../../adapters/container" }
 manifold-adapter-repository = { path = "../../adapters/repository" }

@@ -8,38 +8,44 @@ use std::time::Instant;
 use manifold_adapter::Adapter;
 use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_file::FileAdapter;
+use manifold_adapter_repository::RepositoryAdapter;
 use manifold_core::{Core, QueryTimings};
 use manifold_frontend::Frontend;
 use manifold_frontend_cli::CliFrontend;
 use manifold_integrator::Integrator;
 use manifold_integrator_filesystem::FilesystemIntegrator;
+use manifold_integrator_git::GitIntegrator;
 use manifold_provider::Provider;
 use manifold_provider_files::FilesProvider;
+use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
 
 fn main() {
     // Process start, as early as this function can record it (§1.2).
     let process_start = Instant::now();
 
-    // Crude provider selection, not a configuration system: MANIFOLD_PROVIDER=files
-    // lists $HOME instead of reading stdin. Core never sees this choice —
-    // it only ever holds a Box<dyn Provider>.
-    let provider: Box<dyn Provider> =
-        if std::env::var("MANIFOLD_PROVIDER").as_deref() == Ok("files") {
-            Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
-                eprintln!("failed to read home directory: {err}");
-                std::process::exit(1);
-            }))
-        } else {
-            Box::new(StdinProvider::from_stdin().unwrap_or_else(|err| {
-                eprintln!("failed to read standard input: {err}");
-                std::process::exit(1);
-            }))
-        };
+    // Crude provider selection, not a configuration system. Core never sees
+    // this choice — it only ever holds a Box<dyn Provider>.
+    let provider: Box<dyn Provider> = match std::env::var("MANIFOLD_PROVIDER").as_deref() {
+        Ok("files") => Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
+            eprintln!("failed to read home directory: {err}");
+            std::process::exit(1);
+        })),
+        Ok("repository") => Box::new(RepositoryProvider::from_environment()),
+        _ => Box::new(StdinProvider::from_stdin().unwrap_or_else(|err| {
+            eprintln!("failed to read standard input: {err}");
+            std::process::exit(1);
+        })),
+    };
 
-    let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(FileAdapter), Box::new(ContainerAdapter)];
+    let adapters: Vec<Box<dyn Adapter>> = vec![
+        Box::new(FileAdapter),
+        Box::new(ContainerAdapter),
+        Box::new(RepositoryAdapter),
+    ];
 
-    let integrators: Vec<Box<dyn Integrator>> = vec![Box::new(FilesystemIntegrator)];
+    let integrators: Vec<Box<dyn Integrator>> =
+        vec![Box::new(FilesystemIntegrator), Box::new(GitIntegrator)];
     let mut core = Core::new(vec![provider], adapters, integrators).unwrap_or_else(|conflict| {
         eprintln!("registration conflict at startup: {conflict:?}");
         std::process::exit(1);
@@ -111,9 +117,17 @@ fn report_timing(
 
 #[cfg(test)]
 mod tests {
-    use manifold_core::Core;
+    use manifold_adapter::Adapter;
+    use manifold_adapter_container::ContainerAdapter;
+    use manifold_adapter_file::FileAdapter;
+    use manifold_adapter_repository::RepositoryAdapter;
+    use manifold_core::{Core, Intent};
+    use manifold_integrator::Integrator;
+    use manifold_integrator_filesystem::FilesystemIntegrator;
+    use manifold_integrator_git::GitIntegrator;
     use manifold_provider::Provider;
     use manifold_provider_files::FilesProvider;
+    use manifold_provider_repository::RepositoryProvider;
     use manifold_provider_stdin::StdinProvider;
 
     /// The files Provider is the first to register anything; the stdin
@@ -141,5 +155,56 @@ mod tests {
             "expected no registration conflict, got {:?}",
             result.err()
         );
+    }
+
+    #[test]
+    fn a_discovered_repository_receives_the_existing_repository_capability_bid() {
+        let root = std::env::temp_dir().join(format!(
+            "manifold-cli-repository-provider-test-{}",
+            std::process::id()
+        ));
+        let first = root.join("first-worktree");
+        let second = root.join("second-worktree");
+        gix::init(&first).expect("first fixture worktree must initialise");
+        gix::init(&second).expect("second fixture worktree must initialise");
+        std::fs::create_dir(root.join("ordinary-directory")).unwrap();
+
+        let providers: Vec<Box<dyn Provider>> =
+            vec![Box::new(RepositoryProvider::from_root(&root))];
+        let adapters: Vec<Box<dyn Adapter>> = vec![
+            Box::new(FileAdapter),
+            Box::new(ContainerAdapter),
+            Box::new(RepositoryAdapter),
+        ];
+        let integrators: Vec<Box<dyn Integrator>> =
+            vec![Box::new(FilesystemIntegrator), Box::new(GitIntegrator)];
+        let mut core = Core::new(providers, adapters, integrators).unwrap();
+
+        let root_cards = core.render();
+        assert!(
+            root_cards
+                .cards
+                .iter()
+                .any(|card| card.spec.primary == "first-worktree"),
+            "the Provider must discover every real fixture worktree"
+        );
+        assert!(
+            root_cards
+                .cards
+                .iter()
+                .any(|card| card.spec.primary == "second-worktree"),
+            "the Provider must skip ordinary directories while retaining siblings"
+        );
+        core.handle_intent(Intent::Activate);
+        let action_cards = core.render();
+        assert!(
+            action_cards
+                .cards
+                .iter()
+                .any(|card| card.spec.primary == "Repository state"),
+            "Core must include the existing repository Adapter's bid"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -10,21 +10,21 @@ use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
 use manifold_provider::Provider;
 use manifold_provider_files::FilesProvider;
+use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
 
 fn main() {
-    let provider: Box<dyn Provider> =
-        if std::env::var("MANIFOLD_PROVIDER").as_deref() == Ok("files") {
-            Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
-                eprintln!("failed to read home directory: {err}");
-                std::process::exit(1);
-            }))
-        } else {
-            Box::new(StdinProvider::from_stdin().unwrap_or_else(|err| {
-                eprintln!("failed to read standard input: {err}");
-                std::process::exit(1);
-            }))
-        };
+    let provider: Box<dyn Provider> = match std::env::var("MANIFOLD_PROVIDER").as_deref() {
+        Ok("files") => Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
+            eprintln!("failed to read home directory: {err}");
+            std::process::exit(1);
+        })),
+        Ok("repository") => Box::new(RepositoryProvider::from_environment()),
+        _ => Box::new(StdinProvider::from_stdin().unwrap_or_else(|err| {
+            eprintln!("failed to read standard input: {err}");
+            std::process::exit(1);
+        })),
+    };
 
     let adapters: Vec<Box<dyn Adapter>> = vec![
         Box::new(FileAdapter),

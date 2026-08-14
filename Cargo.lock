@@ -1380,16 +1380,20 @@ dependencies = [
 name = "manifold-cli"
 version = "0.1.0"
 dependencies = [
+ "gix",
  "manifold-adapter",
  "manifold-adapter-container",
  "manifold-adapter-file",
+ "manifold-adapter-repository",
  "manifold-core",
  "manifold-frontend",
  "manifold-frontend-cli",
  "manifold-integrator",
  "manifold-integrator-filesystem",
+ "manifold-integrator-git",
  "manifold-provider",
  "manifold-provider-files",
+ "manifold-provider-repository",
  "manifold-provider-stdin",
  "manifold-vocab",
 ]
@@ -1510,6 +1514,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-provider-repository"
+version = "0.1.0"
+dependencies = [
+ "manifold-protocols",
+ "manifold-provider",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-provider-stdin"
 version = "0.1.0"
 dependencies = [
@@ -1532,6 +1545,7 @@ dependencies = [
  "manifold-integrator-git",
  "manifold-provider",
  "manifold-provider-files",
+ "manifold-provider-repository",
  "manifold-provider-stdin",
  "manifold-vocab",
 ]
@@ -1555,6 +1569,7 @@ dependencies = [
  "manifold-integrator-git",
  "manifold-provider",
  "manifold-provider-files",
+ "manifold-provider-repository",
  "manifold-provider-stdin",
 ]
 

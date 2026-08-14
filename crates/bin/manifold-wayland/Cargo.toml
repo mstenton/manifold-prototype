@@ -15,4 +15,5 @@ manifold-integrator-filesystem = { path = "../../integrators/filesystem" }
 manifold-integrator-git = { path = "../../integrators/git" }
 manifold-provider = { path = "../../provider" }
 manifold-provider-files = { path = "../../providers/files" }
+manifold-provider-repository = { path = "../../providers/repository" }
 manifold-provider-stdin = { path = "../../providers/stdin" }

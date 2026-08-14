@@ -1,0 +1,355 @@
+//! The repository Provider (§4, §7): discovers worktrees by composing the
+//! filesystem enumeration and repository-description source contracts.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use manifold_protocols::{
+    FilesystemEntry, FilesystemEnumerationRequest, RepositoryDescription,
+    RepositoryDescriptionRequest,
+};
+use manifold_provider::{Provider, SearchResult, SourceAccess};
+use manifold_vocab::{
+    Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId,
+    PresentationHints, Registrations, RequestKind, SourceRequest,
+};
+
+const PROVENANCE: &str = "repository";
+const REPOSITORY_GLYPH: &str = "r";
+const PATH_FACET: &str = "path";
+const CONTAINER_FACET: &str = "container";
+const REPOSITORY_FACET: &str = "repository";
+const PATH_ATTRIBUTE: &str = "path";
+const BRANCH_ATTRIBUTE: &str = "branch";
+
+/// A construction-time snapshot of worktrees beneath one projects root.
+pub struct RepositoryProvider {
+    root: PathBuf,
+    items: Mutex<Vec<Item>>,
+}
+
+impl RepositoryProvider {
+    /// Uses a provisional setting until projects-directory discovery has a
+    /// widely-adopted XDG default; then this should use that rather than a
+    /// Manifold-specific variable.
+    pub fn from_environment() -> Self {
+        let root = std::env::var_os("MANIFOLD_REPOSITORY_ROOT")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Projects")))
+            .unwrap_or_else(|| PathBuf::from("~/Projects"));
+        Self::from_root(root)
+    }
+
+    pub fn from_root(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            items: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Provider for RepositoryProvider {
+    fn initialize(&self, source: Arc<dyn SourceAccess>) {
+        let items = enumerate_candidates(&self.root, source.as_ref())
+            .into_iter()
+            .filter_map(|path| describe_candidate(&path, source.as_ref()))
+            .map(item_from_description)
+            .collect();
+        *self.items.lock().expect("repository items mutex poisoned") = items;
+    }
+
+    fn search(
+        &self,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        _source: &dyn SourceAccess,
+    ) -> SearchResult {
+        if !modifiers.is_empty() {
+            return SearchResult::default();
+        }
+        let query = query.to_lowercase();
+        let items = self
+            .items
+            .lock()
+            .expect("repository items mutex poisoned")
+            .iter()
+            .filter(|item| {
+                item.presentation_hints
+                    .primary
+                    .to_lowercase()
+                    .contains(&query)
+            })
+            .cloned()
+            .collect();
+        SearchResult {
+            items,
+            reason: None,
+        }
+    }
+
+    fn registrations(&self) -> Registrations {
+        Registrations {
+            facets: vec![
+                (
+                    Facet(PATH_FACET.to_string()),
+                    FacetContract::RequiresAttribute {
+                        name: AttributeName::new(PATH_ATTRIBUTE),
+                        shape: AttributeShape::Path,
+                    },
+                ),
+                (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
+                (Facet(REPOSITORY_FACET.to_string()), FacetContract::None),
+            ],
+            attribute_names: vec![
+                (AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path),
+                (AttributeName::new(BRANCH_ATTRIBUTE), AttributeShape::Text),
+            ],
+            relation_names: Vec::new(),
+        }
+    }
+
+    fn children(
+        &self,
+        container: &Item,
+        _query: &str,
+        _modifiers: &[manifold_vocab::ModifierId],
+    ) -> Option<SearchResult> {
+        (container.provenance == PROVENANCE).then_some(SearchResult::default())
+    }
+}
+
+/// Candidate selection is deliberately based on the raw enumeration, not git:
+/// every directory with a `.git` entry is checked. This includes nested
+/// worktrees, which are emitted independently rather than pruned by ancestry.
+fn enumerate_candidates(root: &Path, source: &dyn SourceAccess) -> Vec<PathBuf> {
+    let Ok(response) = source.source(&SourceRequest {
+        kind: RequestKind("filesystem-enumeration".into()),
+        payload: Box::new(FilesystemEnumerationRequest {
+            root: root.to_path_buf(),
+        }),
+    }) else {
+        return Vec::new();
+    };
+    let Ok(entries) = response.payload.downcast::<Vec<FilesystemEntry>>() else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter(|entry| entry.path.file_name().is_some_and(|name| name == ".git"))
+        .filter_map(|entry| entry.path.parent().map(Path::to_path_buf))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn describe_candidate(path: &Path, source: &dyn SourceAccess) -> Option<RepositoryDescription> {
+    let response = source
+        .source(&SourceRequest {
+            kind: RequestKind("repository-description".into()),
+            payload: Box::new(RepositoryDescriptionRequest {
+                path: path.to_path_buf(),
+            }),
+        })
+        .ok()?;
+    response
+        .payload
+        .downcast::<RepositoryDescription>()
+        .ok()
+        .map(|description| *description)
+}
+
+fn item_from_description(description: RepositoryDescription) -> Item {
+    let path = description.worktree;
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned();
+    let mut attributes = BTreeMap::from([(
+        AttributeName::new(PATH_ATTRIBUTE),
+        Attribute::Path(path.clone()),
+    )]);
+    if let Some(branch) = description.branch {
+        attributes.insert(
+            AttributeName::new(BRANCH_ATTRIBUTE),
+            Attribute::Text(branch),
+        );
+    }
+    Item {
+        identity: ItemId::from_os_str(path.as_os_str()),
+        kind: "Repository".to_string(),
+        facets: BTreeSet::from([
+            Facet(PATH_FACET.to_string()),
+            Facet(CONTAINER_FACET.to_string()),
+            Facet(REPOSITORY_FACET.to_string()),
+        ]),
+        attributes,
+        relations: BTreeMap::new(),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            glyph: REPOSITORY_GLYPH.to_string(),
+            primary: name,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_vocab::Unavailable;
+
+    struct FixtureSource {
+        entries: Result<Vec<FilesystemEntry>, Unavailable>,
+        descriptions: BTreeMap<PathBuf, Result<RepositoryDescription, Unavailable>>,
+        described: Mutex<Vec<PathBuf>>,
+    }
+
+    impl SourceAccess for FixtureSource {
+        fn source(
+            &self,
+            request: &SourceRequest,
+        ) -> Result<manifold_vocab::SourceResponse, Unavailable> {
+            if request.kind == RequestKind("filesystem-enumeration".into()) {
+                return self
+                    .entries
+                    .clone()
+                    .map(|entries| manifold_vocab::SourceResponse {
+                        payload: Box::new(entries),
+                    });
+            }
+            let request = request
+                .payload
+                .downcast_ref::<RepositoryDescriptionRequest>()
+                .ok_or(Unavailable::Failed)?;
+            self.described.lock().unwrap().push(request.path.clone());
+            self.descriptions
+                .get(&request.path)
+                .cloned()
+                .unwrap_or(Err(Unavailable::NotApplicable))
+                .map(|description| manifold_vocab::SourceResponse {
+                    payload: Box::new(description),
+                })
+        }
+    }
+
+    fn entry(path: &str, is_directory: bool) -> FilesystemEntry {
+        FilesystemEntry {
+            path: PathBuf::from(path),
+            is_directory,
+        }
+    }
+
+    fn provider_with(source: Arc<FixtureSource>) -> RepositoryProvider {
+        let provider = RepositoryProvider::from_root("/projects");
+        provider.initialize(source);
+        provider
+    }
+
+    #[test]
+    fn discovers_only_git_marked_directories_and_keeps_nested_repositories() {
+        let outer = PathBuf::from("/projects/outer");
+        let nested = outer.join("nested");
+        let source = Arc::new(FixtureSource {
+            entries: Ok(vec![
+                entry("/projects/plain", true),
+                entry("/projects/outer/.git", true),
+                entry("/projects/outer/nested/.git", true),
+                entry("/projects/bare/.git", true),
+            ]),
+            descriptions: BTreeMap::from([
+                (
+                    outer.clone(),
+                    Ok(RepositoryDescription {
+                        worktree: outer.clone(),
+                        branch: Some("main".to_string()),
+                    }),
+                ),
+                (
+                    nested.clone(),
+                    Ok(RepositoryDescription {
+                        worktree: nested.clone(),
+                        branch: None,
+                    }),
+                ),
+                (PathBuf::from("/projects/bare"), Err(Unavailable::Failed)),
+            ]),
+            described: Mutex::new(Vec::new()),
+        });
+        let provider = provider_with(Arc::clone(&source));
+        let result = provider.search("", &[], source.as_ref());
+
+        assert_eq!(result.items.len(), 2);
+        assert_eq!(result.items[0].presentation_hints.primary, "outer");
+        assert_eq!(result.items[1].presentation_hints.primary, "nested");
+        assert!(
+            !result.items[1]
+                .attributes
+                .contains_key(&AttributeName::new(BRANCH_ATTRIBUTE)),
+            "a source response without a branch does not trigger another lookup"
+        );
+        assert_eq!(source.described.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn registers_and_carries_the_repository_shape_and_branch() {
+        let path = PathBuf::from("/projects/manifold");
+        let source = Arc::new(FixtureSource {
+            entries: Ok(vec![entry("/projects/manifold/.git", true)]),
+            descriptions: BTreeMap::from([(
+                path.clone(),
+                Ok(RepositoryDescription {
+                    worktree: path.clone(),
+                    branch: Some("main".to_string()),
+                }),
+            )]),
+            described: Mutex::new(Vec::new()),
+        });
+        let provider = provider_with(Arc::clone(&source));
+        let item = provider
+            .search("", &[], source.as_ref())
+            .items
+            .pop()
+            .unwrap();
+
+        assert!(item.facets.contains(&Facet(PATH_FACET.to_string())));
+        assert!(item.facets.contains(&Facet(CONTAINER_FACET.to_string())));
+        assert!(item.facets.contains(&Facet(REPOSITORY_FACET.to_string())));
+        assert_eq!(
+            item.attributes.get(&AttributeName::new(BRANCH_ATTRIBUTE)),
+            Some(&Attribute::Text("main".to_string()))
+        );
+        let children = provider
+            .children(&item, "", &[])
+            .expect("repository containers are recognised");
+        assert!(children.items.is_empty());
+        assert_eq!(children.reason, None);
+    }
+
+    #[test]
+    fn enumeration_failure_produces_no_items() {
+        let source = Arc::new(FixtureSource {
+            entries: Err(Unavailable::Failed),
+            descriptions: BTreeMap::new(),
+            described: Mutex::new(Vec::new()),
+        });
+        let provider = provider_with(Arc::clone(&source));
+
+        assert!(provider.search("", &[], source.as_ref()).items.is_empty());
+    }
+
+    #[test]
+    fn unavailable_repository_descriptions_produce_no_items() {
+        let source = Arc::new(FixtureSource {
+            entries: Ok(vec![entry("/projects/worktree/.git", true)]),
+            descriptions: BTreeMap::from([(
+                PathBuf::from("/projects/worktree"),
+                Err(Unavailable::NotApplicable),
+            )]),
+            described: Mutex::new(Vec::new()),
+        });
+        let provider = provider_with(Arc::clone(&source));
+
+        assert!(provider.search("", &[], source.as_ref()).items.is_empty());
+    }
+}
