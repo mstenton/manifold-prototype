@@ -109,6 +109,7 @@ struct Layout {
     entry: EntryLayout,
     first_card: usize,
     cards: Vec<CardLayout>,
+    supporting: bool,
 }
 
 impl Layout {
@@ -243,29 +244,25 @@ impl WaylandFrontend {
     }
 
     fn redraw(&mut self) {
-        let heights = self.card_heights();
         let cursor = self
             .frame
             .cards
             .iter()
             .position(|card| card.cursor)
             .unwrap_or(0);
-        self.viewport_start = viewport_start(self.viewport_start, heights.len(), cursor);
-        let layout = layout(&heights, self.viewport_start);
+        let (viewport_start, layout) = layout_for_cards(
+            &mut self.font_system,
+            &self.frame.cards,
+            self.viewport_start,
+            cursor,
+        );
+        self.viewport_start = viewport_start;
         let geometry = layout.geometry;
         if self.geometry == Some(geometry) && self.acknowledged == Some((WIDTH, geometry.height)) {
             self.draw(&layout);
         } else {
             self.request_layout(layout);
         }
-    }
-
-    fn card_heights(&mut self) -> Vec<u32> {
-        self.frame
-            .cards
-            .iter()
-            .map(|card| card_height(&mut self.font_system, card))
-            .collect()
     }
 
     fn draw(&mut self, layout: &Layout) {
@@ -353,7 +350,7 @@ fn explicit_font_system() -> Result<FontSystem, Box<dyn Error>> {
     Ok(FontSystem::new_with_fonts(fonts))
 }
 
-fn layout(card_heights: &[u32], first_card: usize) -> Layout {
+fn layout(card_heights: &[u32], first_card: usize, supporting: bool) -> Layout {
     let first_card = first_card.min(card_heights.len());
     let card_heights =
         &card_heights[first_card..card_heights.len().min(first_card + MAX_VISIBLE_CARDS)];
@@ -392,7 +389,34 @@ fn layout(card_heights: &[u32], first_card: usize) -> Layout {
         entry,
         first_card,
         cards,
+        supporting,
     }
+}
+
+fn layout_for_cards(
+    font_system: &mut FontSystem,
+    cards: &[PresentedCard],
+    current_viewport_start: usize,
+    cursor: usize,
+) -> (usize, Layout) {
+    let card_heights: Vec<_> = cards
+        .iter()
+        .map(|card| card_height(font_system, card))
+        .collect();
+    let start = viewport_start(current_viewport_start, card_heights.len(), cursor);
+    let full_layout = layout(&card_heights, start, true);
+    if full_layout.geometry.height <= MAX_HEIGHT {
+        return (start, full_layout);
+    }
+
+    // The required primary row survives when metadata would exceed the fixed
+    // wl_shm slot. This is §10.2's prescribed degradation.
+    let card_heights: Vec<_> = cards
+        .iter()
+        .map(|card| card_floor_height(font_system, card))
+        .collect();
+    let start = viewport_start(start, card_heights.len(), cursor);
+    (start, layout(&card_heights, start, false))
 }
 
 fn viewport_start(current: usize, card_count: usize, cursor: usize) -> usize {
@@ -432,6 +456,10 @@ fn card_height(font_system: &mut FontSystem, card: &PresentedCard) -> u32 {
         text.push_str(line);
     }
     measured_height(font_system, &text)
+}
+
+fn card_floor_height(font_system: &mut FontSystem, card: &PresentedCard) -> u32 {
+    measured_height(font_system, &format!("{} {}", card.spec.glyph, card.spec.primary))
 }
 
 fn text_buffer(font_system: &mut FontSystem, text: &str) -> Buffer {
@@ -490,17 +518,19 @@ fn paint_surface(
             - (CARD_PADDING_Y * 2) as i32;
         // Dim text is this Frontend's provisional supporting-line theme;
         // providers supply only the complete text (§10.2, §10.3).
-        for line in &card.spec.supporting {
-            draw_text(
-                canvas,
-                card_layout.text_x,
-                y,
-                line,
-                TextColor::rgb(166, 166, 166),
-                font_system,
-                swash_cache,
-            );
-            y += measured_height(font_system, line) as i32 - (CARD_PADDING_Y * 2) as i32;
+        if layout.supporting {
+            for line in &card.spec.supporting {
+                draw_text(
+                    canvas,
+                    card_layout.text_x,
+                    y,
+                    line,
+                    TextColor::rgb(166, 166, 166),
+                    font_system,
+                    swash_cache,
+                );
+                y += measured_height(font_system, line) as i32 - (CARD_PADDING_Y * 2) as i32;
+            }
         }
     }
     draw_entry(canvas, layout.entry, frame, font_system, swash_cache);
@@ -866,11 +896,11 @@ mod tests {
     #[test]
     fn entry_anchor_is_invariant_as_variable_card_heights_change() {
         let frames = [
-            layout(&[38], 0),
-            layout(&[38, 52, 41], 0),
-            layout(&[38, 52, 41, 67, 44], 0),
-            layout(&[38; 20], 10),
-            layout(&[38, 52], 0),
+            layout(&[38], 0, true),
+            layout(&[38, 52, 41], 0, true),
+            layout(&[38, 52, 41, 67, 44], 0, true),
+            layout(&[38; 20], 10, true),
+            layout(&[38, 52], 0, true),
         ];
         let frame = Frame::default();
         let mut font_system = FontSystem::new();
@@ -894,7 +924,7 @@ mod tests {
 
     #[test]
     fn cap_paints_exactly_ten_cards() {
-        let frame = layout(&[38; 12], 0);
+        let frame = layout(&[38; 12], 0, true);
         assert_eq!(frame.cards.len(), MAX_VISIBLE_CARDS);
     }
 
@@ -939,6 +969,38 @@ mod tests {
             card_height(&mut font_system, &enriched),
             card_height(&mut font_system, &floor) + 2 * LINE_HEIGHT as u32
         );
+    }
+
+    #[test]
+    fn metadata_overflow_degrades_to_primary_rows_within_the_shm_slot() {
+        let cards: Vec<_> = (0..MAX_VISIBLE_CARDS)
+            .map(|index| PresentedCard {
+                spec: manifold_vocab::CardSpec {
+                    glyph: "f".to_string(),
+                    primary: format!("file-{index}"),
+                    supporting: vec![
+                        "Path: /home/marcus/Downloads/file".to_string(),
+                        "Size: 1024 bytes".to_string(),
+                        "Modified: 1784440998 seconds since Unix epoch".to_string(),
+                    ],
+                },
+                cursor: index == MAX_VISIBLE_CARDS - 1,
+                selected: false,
+            })
+            .collect();
+        let mut font_system = FontSystem::new();
+
+        let (start, layout) = layout_for_cards(
+            &mut font_system,
+            &cards,
+            0,
+            MAX_VISIBLE_CARDS - 1,
+        );
+
+        assert_eq!(start, 0);
+        assert!(!layout.supporting);
+        assert!(layout.geometry.height <= MAX_HEIGHT);
+        assert_eq!(layout.cards.len(), MAX_VISIBLE_CARDS);
     }
 
     fn entry_painted_y(canvas: &[u8], height: u32) -> Option<i32> {
