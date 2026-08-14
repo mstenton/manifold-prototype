@@ -930,6 +930,7 @@ mod tests {
                 presentation_hints: manifold_vocab::PresentationHints {
                     glyph: ">".to_string(),
                     primary: name.to_string(),
+                    supporting: Vec::new(),
                 },
             })
             .collect()

@@ -88,19 +88,8 @@ impl Frontend for RawFrontend {
         // carriage — every line ends "\r\n" explicitly instead.
         let _ = write!(stdout, "\r\n");
 
-        for card in cards {
-            // §10.2's floor, marked with a leading ASCII character per
-            // card rather than colour (task instructions: no colour at
-            // all here) — cursor and selection are Core-owned facts
-            // handed across on `PresentedCard`, never derived by this
-            // Frontend (§4).
-            let cursor_mark = if card.cursor { '>' } else { ' ' };
-            let selected_mark = if card.selected { '*' } else { ' ' };
-            let _ = write!(
-                stdout,
-                "{cursor_mark}{selected_mark} {} {}\r\n",
-                card.spec.glyph, card.spec.primary
-            );
+        for row in card_rows(cards) {
+            let _ = write!(stdout, "{row}\r\n");
         }
 
         // The card list left the hardware cursor several lines below the
@@ -111,6 +100,27 @@ impl Frontend for RawFrontend {
 
         let _ = stdout.flush();
     }
+}
+
+fn card_rows(cards: &[PresentedCard]) -> Vec<String> {
+    let mut rows = Vec::new();
+    for card in cards {
+        // §10.2's floor, marked with a leading ASCII character per
+        // card rather than colour (task instructions: no colour at
+        // all here) — cursor and selection are Core-owned facts
+        // handed across on `PresentedCard`, never derived by this
+        // Frontend (§4).
+        let cursor_mark = if card.cursor { '>' } else { ' ' };
+        let selected_mark = if card.selected { '*' } else { ' ' };
+        rows.push(format!(
+            "{cursor_mark}{selected_mark} {} {}",
+            card.spec.glyph, card.spec.primary
+        ));
+        // Indentation is this Frontend's provisional supporting-line style;
+        // the Provider has already supplied the complete text (§10.2, §10.3).
+        rows.extend(card.spec.supporting.iter().map(|line| format!("   {line}")));
+    }
+    rows
 }
 
 /// Translates one `crossterm` key event into Core's neutral `Key` (§4:
@@ -222,4 +232,50 @@ fn event_loop(core: &mut Core, frontend: &mut RawFrontend) -> io::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_vocab::CardSpec;
+
+    #[test]
+    fn supporting_lines_follow_the_primary_row() {
+        let cards = [PresentedCard {
+            spec: CardSpec {
+                glyph: "f".to_string(),
+                primary: "image.png".to_string(),
+                supporting: vec![
+                    "Size: 24 bytes".to_string(),
+                    "Dimensions: 2 x 3 px".to_string(),
+                ],
+            },
+            cursor: true,
+            selected: false,
+        }];
+
+        assert_eq!(
+            card_rows(&cards),
+            [
+                ">  f image.png",
+                "   Size: 24 bytes",
+                "   Dimensions: 2 x 3 px"
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_supporting_lines_preserve_the_single_floor_row() {
+        let cards = [PresentedCard {
+            spec: CardSpec {
+                glyph: "f".to_string(),
+                primary: "notes.txt".to_string(),
+                supporting: Vec::new(),
+            },
+            cursor: false,
+            selected: false,
+        }];
+
+        assert_eq!(card_rows(&cards), ["   f notes.txt"]);
+    }
 }

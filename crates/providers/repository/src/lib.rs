@@ -190,6 +190,7 @@ fn item_from_description(description: RepositoryDescription) -> Item {
         presentation_hints: PresentationHints {
             glyph: REPOSITORY_GLYPH.to_string(),
             primary: name,
+            supporting: Vec::new(),
         },
     }
 }

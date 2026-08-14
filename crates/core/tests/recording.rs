@@ -98,6 +98,7 @@ fn item(name: &str) -> Item {
         presentation_hints: PresentationHints {
             glyph: ">".to_string(),
             primary: name.to_string(),
+            supporting: Vec::new(),
         },
     }
 }
@@ -1287,6 +1288,7 @@ fn tree_dir(id: &str) -> Item {
         presentation_hints: PresentationHints {
             glyph: "d".to_string(),
             primary: id.to_string(),
+            supporting: Vec::new(),
         },
     }
 }
@@ -1304,6 +1306,7 @@ fn tree_file(id: &str) -> Item {
         presentation_hints: PresentationHints {
             glyph: "f".to_string(),
             primary: id.to_string(),
+            supporting: Vec::new(),
         },
     };
     item.attributes.insert(

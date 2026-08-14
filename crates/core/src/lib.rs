@@ -1276,6 +1276,7 @@ impl Core {
         answered.unwrap_or_else(|| PresentationHints {
             glyph: DEFAULT_BACK_GLYPH.to_string(),
             primary: DEFAULT_BACK_LABEL.to_string(),
+            supporting: Vec::new(),
         })
     }
 
@@ -2051,6 +2052,7 @@ fn card_spec(item: &Item) -> CardSpec {
     CardSpec {
         glyph: item.presentation_hints.glyph.clone(),
         primary: item.presentation_hints.primary.clone(),
+        supporting: item.presentation_hints.supporting.clone(),
     }
 }
 
@@ -2062,6 +2064,7 @@ fn action_card_spec(action: &Action) -> CardSpec {
     CardSpec {
         glyph: action.glyph.clone(),
         primary: action.label.clone(),
+        supporting: Vec::new(),
     }
 }
 
@@ -2074,6 +2077,7 @@ fn control_card_spec(control: &Control) -> CardSpec {
     CardSpec {
         glyph: control.glyph.clone(),
         primary: control.label.clone(),
+        supporting: Vec::new(),
     }
 }
 
@@ -2081,6 +2085,7 @@ fn modifier_card_spec(modifier: &Modifier) -> CardSpec {
     CardSpec {
         glyph: modifier.glyph.clone(),
         primary: modifier.label.clone(),
+        supporting: Vec::new(),
     }
 }
 
@@ -2211,6 +2216,7 @@ mod tests {
                 presentation_hints: PresentationHints {
                     glyph: "r".to_string(),
                     primary: "repository".to_string(),
+                    supporting: Vec::new(),
                 },
             })
         };
@@ -2227,6 +2233,7 @@ mod tests {
             presentation_hints: PresentationHints {
                 glyph: "f".to_string(),
                 primary: "subject".to_string(),
+                supporting: Vec::new(),
             },
         }
     }
@@ -2460,8 +2467,20 @@ mod tests {
             presentation_hints: manifold_vocab::PresentationHints {
                 glyph: glyph.to_string(),
                 primary: primary.to_string(),
+                supporting: Vec::new(),
             },
         }
+    }
+
+    #[test]
+    fn item_card_spec_carries_provider_formatted_supporting_lines_unchanged() {
+        let mut item = item_with_hints("f", "image.png");
+        item.presentation_hints.supporting = vec!["Dimensions: 2 x 3 px".to_string()];
+
+        assert_eq!(
+            card_spec(&item).supporting,
+            ["Dimensions: 2 x 3 px".to_string()]
+        );
     }
 
     #[test]

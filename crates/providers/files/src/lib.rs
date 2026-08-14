@@ -914,6 +914,7 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&Mi
             },
         );
     }
+    let supporting = supporting_lines(&attributes, is_directory);
     let mut relations = BTreeMap::new();
     if let Some(parent) = path.parent() {
         relations.insert(
@@ -960,8 +961,41 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&Mi
             }
             .to_string(),
             primary: name,
+            supporting,
         },
     }
+}
+
+/// Files owns the display order and units for its metadata. Directories keep
+/// their path and modification time, but not `metadata.len()`: that byte count
+/// describes the directory entry rather than a useful directory size.
+fn supporting_lines(
+    attributes: &BTreeMap<AttributeName, Attribute>,
+    is_directory: bool,
+) -> Vec<String> {
+    let attribute = |name| attributes.get(&AttributeName::new(name));
+    let mut lines = Vec::new();
+    if let Some(Attribute::Path(path)) = attribute(PATH_ATTRIBUTE) {
+        lines.push(format!("Path: {}", path.display()));
+    }
+    if let Some(Attribute::Text(mime_type)) = attribute(MIME_TYPE_ATTRIBUTE) {
+        lines.push(format!("Type: {mime_type}"));
+    }
+    if !is_directory && let Some(Attribute::Integer { value, .. }) = attribute(SIZE_ATTRIBUTE) {
+        lines.push(format!("Size: {value} bytes"));
+    }
+    if !is_directory
+        && let (
+            Some(Attribute::Integer { value: width, .. }),
+            Some(Attribute::Integer { value: height, .. }),
+        ) = (attribute(WIDTH_ATTRIBUTE), attribute(HEIGHT_ATTRIBUTE))
+    {
+        lines.push(format!("Dimensions: {width} x {height} px"));
+    }
+    if let Some(Attribute::Integer { value, .. }) = attribute(MODIFIED_ATTRIBUTE) {
+        lines.push(format!("Modified: {value} seconds since Unix epoch"));
+    }
+    lines
 }
 
 fn parent_item(path: &Path) -> Item {
@@ -995,6 +1029,7 @@ fn parent_item(path: &Path) -> Item {
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
                 .into_owned(),
+            supporting: Vec::new(),
         },
     }
 }
@@ -1021,6 +1056,7 @@ fn repository_item(description: manifold_protocols::RepositoryDescription) -> It
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
                 .into_owned(),
+            supporting: Vec::new(),
         },
     }
 }
@@ -1430,6 +1466,7 @@ impl Provider for FilesProvider {
         Some(PresentationHints {
             glyph: PARENT_GLYPH.to_string(),
             primary: PARENT_LABEL.to_string(),
+            supporting: Vec::new(),
         })
     }
 }
@@ -2575,6 +2612,49 @@ mod tests {
             paths.len(),
             started.elapsed().as_secs_f64() * 1_000.0 / 20.0,
         );
+    }
+
+    #[test]
+    fn an_image_card_formats_all_present_attributes_in_a_fixed_order() {
+        let dir = TempDir::new();
+        let image = dir.path.join("image.png");
+        let mut png = vec![0; 24];
+        png[..8].copy_from_slice(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+        png[16..20].copy_from_slice(&2_u32.to_be_bytes());
+        png[20..24].copy_from_slice(&3_u32.to_be_bytes());
+        std::fs::write(&image, png).unwrap();
+
+        let provider = provider_with_fixture(&dir);
+        let result = provider.search("", &[]);
+        let item = item_named(&result.items, "image.png");
+
+        assert_eq!(
+            item.presentation_hints.supporting[..4],
+            [
+                format!("Path: {}", image.display()),
+                "Type: image/png".to_string(),
+                "Size: 24 bytes".to_string(),
+                "Dimensions: 2 x 3 px".to_string(),
+            ]
+        );
+        assert!(item.presentation_hints.supporting[4].starts_with("Modified: "));
+        assert!(item.presentation_hints.supporting[4].ends_with(" seconds since Unix epoch"));
+    }
+
+    #[test]
+    fn a_directory_card_omits_file_size_and_dimensions() {
+        let dir = TempDir::new();
+        let folder = dir.path.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+
+        let item = item_from_path(folder.clone(), true, None);
+
+        assert_eq!(
+            item.presentation_hints.supporting[0],
+            format!("Path: {}", folder.display())
+        );
+        assert_eq!(item.presentation_hints.supporting.len(), 2);
+        assert!(item.presentation_hints.supporting[1].starts_with("Modified: "));
     }
 
     #[test]

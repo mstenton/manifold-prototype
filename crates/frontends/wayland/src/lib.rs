@@ -264,10 +264,7 @@ impl WaylandFrontend {
         self.frame
             .cards
             .iter()
-            .map(|card| {
-                let text = format!("{} {}", card.spec.glyph, card.spec.primary);
-                measured_height(&mut self.font_system, &text)
-            })
+            .map(|card| card_height(&mut self.font_system, card))
             .collect()
     }
 
@@ -428,6 +425,15 @@ fn measured_height(font_system: &mut FontSystem, text: &str) -> u32 {
     content + CARD_PADDING_Y * 2
 }
 
+fn card_height(font_system: &mut FontSystem, card: &PresentedCard) -> u32 {
+    let mut text = format!("{} {}", card.spec.glyph, card.spec.primary);
+    for line in &card.spec.supporting {
+        text.push('\n');
+        text.push_str(line);
+    }
+    measured_height(font_system, &text)
+}
+
 fn text_buffer(font_system: &mut FontSystem, text: &str) -> Buffer {
     let mut buffer = Buffer::new(font_system, Metrics::new(TEXT_SIZE, LINE_HEIGHT));
     buffer.set_size(Some((WIDTH - 2 * CARD_PADDING_X as u32) as f32), None);
@@ -470,15 +476,32 @@ fn paint_surface(
         .skip(layout.first_card)
         .zip(&layout.cards)
     {
+        let primary = format!("{} {}", card.spec.glyph, card.spec.primary);
         draw_text(
             canvas,
             card_layout.text_x,
             card_layout.text_y,
-            &format!("{} {}", card.spec.glyph, card.spec.primary),
+            &primary,
             TextColor::rgb(238, 238, 238),
             font_system,
             swash_cache,
         );
+        let mut y = card_layout.text_y + measured_height(font_system, &primary) as i32
+            - (CARD_PADDING_Y * 2) as i32;
+        // Dim text is this Frontend's provisional supporting-line theme;
+        // providers supply only the complete text (§10.2, §10.3).
+        for line in &card.spec.supporting {
+            draw_text(
+                canvas,
+                card_layout.text_x,
+                y,
+                line,
+                TextColor::rgb(166, 166, 166),
+                font_system,
+                swash_cache,
+            );
+            y += measured_height(font_system, line) as i32 - (CARD_PADDING_Y * 2) as i32;
+        }
     }
     draw_entry(canvas, layout.entry, frame, font_system, swash_cache);
 }
@@ -887,6 +910,35 @@ mod tests {
     #[test]
     fn transparent_glyph_pixels_do_not_leave_unpremultiplied_colour() {
         assert_eq!(premultiplied_bgra([255, 255, 255, 0]), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn supporting_lines_increase_a_cards_measured_height() {
+        let mut font_system = FontSystem::new();
+        let floor = PresentedCard {
+            spec: manifold_vocab::CardSpec {
+                glyph: "f".to_string(),
+                primary: "notes.txt".to_string(),
+                supporting: Vec::new(),
+            },
+            cursor: false,
+            selected: false,
+        };
+        let enriched = PresentedCard {
+            spec: manifold_vocab::CardSpec {
+                supporting: vec![
+                    "Size: 14 bytes".to_string(),
+                    "Modified: 1 seconds since Unix epoch".to_string(),
+                ],
+                ..floor.spec.clone()
+            },
+            ..floor.clone()
+        };
+
+        assert_eq!(
+            card_height(&mut font_system, &enriched),
+            card_height(&mut font_system, &floor) + 2 * LINE_HEIGHT as u32
+        );
     }
 
     fn entry_painted_y(canvas: &[u8], height: u32) -> Option<i32> {

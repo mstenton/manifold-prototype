@@ -19,28 +19,24 @@ pub struct Facet(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RequestKind(pub String);
 
-/// Presentation hints (§3.2, §9). Still a stub, widened only as far as
-/// §10.2's required floor needs: a glyph and a primary line. Trailing,
-/// visual, supporting, arrangement and prominence are §10 proper and not
-/// designed here.
+/// Presentation hints (§3.2, §9). Glyph and primary satisfy §10.2's
+/// required floor; supporting lines are opaque Provider-formatted text.
 #[derive(Debug, Clone, Default)]
 pub struct PresentationHints {
     pub glyph: String,
     pub primary: String,
+    pub supporting: Vec<String>,
 }
 
 /// A Card in semantic form, before any Frontend has realised it (§10.2).
-/// Two required fields, matching §10.2's required floor exactly: Glyph
-/// and Primary are the only slots that must always be present, and
-/// together they already render on one line — so this *is* the terminal
-/// rendering, not a subset of a richer type. Trailing, Visual,
-/// Supporting, arrangement and prominence belong to §10 proper and are
-/// deliberately absent; adding them here would be designing that section
-/// as a side effect of this one.
+/// Glyph and Primary satisfy §10.2's required floor. Supporting is already
+/// formatted text supplied by the card author; Frontends decide whether and
+/// how their medium renders it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardSpec {
     pub glyph: String,
     pub primary: String,
+    pub supporting: Vec<String>,
 }
 
 /// One card as Core hands it to a Frontend (§2, §4): the CardSpec itself,

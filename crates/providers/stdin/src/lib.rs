@@ -35,6 +35,7 @@ impl StdinProvider {
                 presentation_hints: PresentationHints {
                     glyph: GLYPH.to_string(),
                     primary: line,
+                    supporting: Vec::new(),
                 },
             });
         }
