@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use manifold_protocols::{
     FilesystemEntry, FilesystemEnumerationRequest, RepositoryDescriptionRequest,
@@ -993,9 +993,40 @@ fn supporting_lines(
         lines.push(format!("Dimensions: {width} x {height} px"));
     }
     if let Some(Attribute::Integer { value, .. }) = attribute(MODIFIED_ATTRIBUTE) {
-        lines.push(format!("Modified: {value} seconds since Unix epoch"));
+        lines.push(modified_line(*value, SystemTime::now()));
     }
     lines
+}
+
+fn modified_line(seconds_since_epoch: i64, now: SystemTime) -> String {
+    let Some(modified) = u64::try_from(seconds_since_epoch)
+        .ok()
+        .and_then(|seconds| std::time::UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
+    else {
+        return "Modified: unavailable".to_string();
+    };
+    match now.duration_since(modified) {
+        Ok(age) => format!("Modified: {} ago", relative_duration(age)),
+        Err(error) => format!("Modified: in {}", relative_duration(error.duration())),
+    }
+}
+
+fn relative_duration(duration: Duration) -> String {
+    for (unit, seconds) in [
+        ("year", 365 * 24 * 60 * 60),
+        ("month", 30 * 24 * 60 * 60),
+        ("day", 24 * 60 * 60),
+        ("hour", 60 * 60),
+        ("minute", 60),
+        ("second", 1),
+    ] {
+        let count = duration.as_secs() / seconds;
+        if count > 0 {
+            let suffix = if count == 1 { "" } else { "s" };
+            return format!("{count} {unit}{suffix}");
+        }
+    }
+    "just now".to_string()
 }
 
 fn parent_item(path: &Path) -> Item {
@@ -2638,7 +2669,7 @@ mod tests {
             ]
         );
         assert!(item.presentation_hints.supporting[4].starts_with("Modified: "));
-        assert!(item.presentation_hints.supporting[4].ends_with(" seconds since Unix epoch"));
+        assert!(!item.presentation_hints.supporting[4].contains("Unix epoch"));
     }
 
     #[test]
@@ -2655,6 +2686,14 @@ mod tests {
         );
         assert_eq!(item.presentation_hints.supporting.len(), 2);
         assert!(item.presentation_hints.supporting[1].starts_with("Modified: "));
+    }
+
+    #[test]
+    fn modified_timestamps_use_readable_relative_time() {
+        let now = std::time::UNIX_EPOCH + Duration::from_secs(2 * 60 * 60);
+
+        assert_eq!(modified_line(0, now), "Modified: 2 hours ago");
+        assert_eq!(modified_line(2 * 60 * 60 + 60, now), "Modified: in 1 minute");
     }
 
     #[test]
