@@ -25,7 +25,9 @@
 
 use std::collections::BTreeSet;
 
-use manifold_vocab::{Action, ArgumentRequirement, CardKey, CommittedToken, Item, ItemId};
+use manifold_vocab::{
+    Action, ArgumentRequirement, CardKey, CommittedToken, Item, ItemId, Relation, SourceAccess,
+};
 
 use crate::interaction::{Cursor, Entry, Selection, subject};
 
@@ -111,6 +113,9 @@ pub enum LayerKind {
     Action {
         subject: Vec<ItemId>,
         actions: Vec<Action>,
+        relations: Vec<Relation>,
+        resolved_relations: Vec<Item>,
+        relations_resolved: bool,
         cursor: Cursor,
         selection: Selection,
         tail: Entry,
@@ -213,11 +218,14 @@ impl Layer {
         }
     }
 
-    fn action(subject: Vec<ItemId>, actions: Vec<Action>) -> Self {
+    fn action(subject: Vec<ItemId>, actions: Vec<Action>, relations: Vec<Relation>) -> Self {
         Self {
             kind: LayerKind::Action {
                 subject,
                 actions,
+                relations,
+                resolved_relations: Vec::new(),
+                relations_resolved: false,
                 cursor: Cursor::new(),
                 selection: Selection::new(),
                 tail: Entry::new(),
@@ -453,11 +461,7 @@ impl Layer {
                 .iter()
                 .map(|item| CardKey::Item(item.identity.clone()))
                 .collect(),
-            LayerKind::Action { .. } => self
-                .cards()
-                .into_iter()
-                .map(|action| CardKey::Action(action.id.clone()))
-                .collect(),
+            LayerKind::Action { .. } => self.cards().into_iter().map(|card| card.key()).collect(),
             LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => Vec::new(),
         }
     }
@@ -465,26 +469,70 @@ impl Layer {
     /// The visible action cards, narrowed by this Action Layer's own tail.
     /// Core owns these cards, so it performs this small local match rather
     /// than asking a Provider to re-query them.
-    pub(crate) fn cards(&self) -> Vec<&Action> {
-        let LayerKind::Action { actions, tail, .. } = &self.kind else {
+    pub(crate) fn cards(&self) -> Vec<ActionCard<'_>> {
+        let LayerKind::Action {
+            actions,
+            resolved_relations,
+            tail,
+            ..
+        } = &self.kind
+        else {
             return Vec::new();
         };
         let query = tail.buffer().to_lowercase();
         let mut cards: Vec<_> = actions
             .iter()
-            .filter(|action| action.label.to_lowercase().contains(&query))
+            .map(ActionCard::Action)
+            .chain(resolved_relations.iter().map(ActionCard::Item))
+            .filter(|card| card.label().to_lowercase().contains(&query))
             .collect();
         cards.sort_unstable_by(|left, right| {
-            let left_primary = left.label.to_lowercase();
-            let right_primary = right.label.to_lowercase();
+            let left_primary = left.label().to_lowercase();
+            let right_primary = right.label().to_lowercase();
             right_primary
                 .starts_with(&query)
                 .cmp(&left_primary.starts_with(&query))
                 .then_with(|| left_primary.len().cmp(&right_primary.len()))
                 .then_with(|| left_primary.cmp(&right_primary))
-                .then_with(|| left.label.cmp(&right.label))
+                .then_with(|| left.label().cmp(right.label()))
         });
         cards
+    }
+
+    pub(crate) fn resolve_relations(&mut self, source: &dyn SourceAccess) {
+        let LayerKind::Action {
+            relations,
+            resolved_relations,
+            relations_resolved,
+            ..
+        } = &mut self.kind
+        else {
+            return;
+        };
+        if *relations_resolved {
+            return;
+        }
+        *resolved_relations = relations
+            .iter()
+            .filter_map(|relation| match relation {
+                Relation::Eager(item) => Some((**item).clone()),
+                Relation::Lazy(resolve) => resolve(source),
+            })
+            .collect();
+        *relations_resolved = true;
+    }
+
+    pub(crate) fn related_item(&self, id: &ItemId) -> Option<Item> {
+        let LayerKind::Action {
+            resolved_relations, ..
+        } = &self.kind
+        else {
+            return None;
+        };
+        resolved_relations
+            .iter()
+            .find(|item| &item.identity == id)
+            .cloned()
     }
 
     /// Mutable access to this Layer's own Cursor (§2, §9.1) — used by
@@ -558,6 +606,27 @@ impl Layer {
     }
 }
 
+pub(crate) enum ActionCard<'a> {
+    Action(&'a Action),
+    Item(&'a Item),
+}
+
+impl ActionCard<'_> {
+    pub(crate) fn key(&self) -> CardKey {
+        match self {
+            Self::Action(action) => CardKey::Action(action.id.clone()),
+            Self::Item(item) => CardKey::Item(item.identity.clone()),
+        }
+    }
+
+    pub(crate) fn label(&self) -> &str {
+        match self {
+            Self::Action(action) => &action.label,
+            Self::Item(item) => &item.presentation_hints.primary,
+        }
+    }
+}
+
 /// Escape semantics (§9.1): what happened when `LayerStack::pop` was
 /// asked to act.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -609,7 +678,16 @@ impl LayerStack {
     /// this moment, from the Layer beneath (§4.4, §5.13) — never
     /// recomputed later from a Layer that may have moved on.
     pub fn push_action(&mut self, subject: Vec<ItemId>, actions: Vec<Action>) {
-        self.stack.push(Layer::action(subject, actions));
+        self.push_action_with_relations(subject, actions, Vec::new());
+    }
+
+    pub(crate) fn push_action_with_relations(
+        &mut self,
+        subject: Vec<ItemId>,
+        actions: Vec<Action>,
+        relations: Vec<Relation>,
+    ) {
+        self.stack.push(Layer::action(subject, actions, relations));
     }
 
     /// Pushes a scope Layer bound to `container` (§8.2) — drilling in.
@@ -847,6 +925,7 @@ mod tests {
                 kind: "Line".to_string(),
                 facets: Default::default(),
                 attributes: Default::default(),
+                relations: Default::default(),
                 provenance: "test".to_string(),
                 presentation_hints: manifold_vocab::PresentationHints {
                     glyph: ">".to_string(),

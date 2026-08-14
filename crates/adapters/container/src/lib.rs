@@ -107,6 +107,7 @@ impl Adapter for ContainerAdapter {
         Registrations {
             facets: vec![(Facet(CONTAINER_FACET.to_string()), FacetContract::None)],
             attribute_names: Vec::new(),
+            relation_names: Vec::new(),
         }
     }
 }
@@ -125,6 +126,7 @@ mod tests {
                 .map(|f| Facet(f.to_string()))
                 .collect::<BTreeSet<_>>(),
             attributes: Default::default(),
+            relations: Default::default(),
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints::default(),
         }

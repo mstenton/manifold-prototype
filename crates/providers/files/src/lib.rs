@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use manifold_protocols::{FilesystemEntry, FilesystemEnumerationRequest};
+use manifold_protocols::{
+    FilesystemEntry, FilesystemEnumerationRequest, RepositoryDescriptionRequest,
+};
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
-    FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
-    SourceRequest, Unavailable,
+    FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations, Relation,
+    RelationName, RequestKind, SourceRequest, Unavailable, Unit,
 };
 
 const PARENT_GLYPH: &str = "..";
@@ -25,6 +27,13 @@ const DIRECTORY_GLYPH: &str = "d";
 const FILE_GLYPH: &str = "f";
 
 const PATH_ATTRIBUTE: &str = "path";
+const SIZE_ATTRIBUTE: &str = "size";
+const MODIFIED_ATTRIBUTE: &str = "modified";
+const MIME_TYPE_ATTRIBUTE: &str = "mime-type";
+const WIDTH_ATTRIBUTE: &str = "width";
+const HEIGHT_ATTRIBUTE: &str = "height";
+const PARENT_RELATION: &str = "parent";
+const REPOSITORY_RELATION: &str = "repository";
 const PATH_FACET: &str = "path";
 const CONTAINER_FACET: &str = "container";
 const HIDDEN_MODIFIER: &str = "files:hidden";
@@ -219,6 +228,18 @@ impl FilesProvider {
 }
 
 impl MimeIndex {
+    fn mime_for_path(&self, path: &Path) -> Option<&str> {
+        let basename = path.file_name()?.to_string_lossy().to_lowercase();
+        self.basenames
+            .get(&basename)
+            .map(String::as_str)
+            .or_else(|| {
+                basename
+                    .match_indices('.')
+                    .map(|(index, _)| &basename[index + 1..])
+                    .find_map(|extension| self.extensions.get(extension).map(String::as_str))
+            })
+    }
     fn load(dir: &Path, overrides: &[(&str, &str)]) -> io::Result<Option<Self>> {
         let globs = match fs::read_to_string(dir.join("globs2")) {
             Ok(globs) => globs,
@@ -819,7 +840,7 @@ fn is_hidden(path: &Path) -> bool {
         .is_some_and(|name| name.to_string_lossy().starts_with('.'))
 }
 
-fn item_from_path(path: std::path::PathBuf, is_directory: bool) -> Item {
+fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&MimeIndex>) -> Item {
     // ItemId is built from the exact bytes of the path, not a
     // lossy conversion — two entries differing only in a byte a
     // lossy conversion would map identically must not collide
@@ -847,7 +868,78 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool) -> Item {
     }
 
     let mut attributes = std::collections::BTreeMap::new();
-    attributes.insert(AttributeName::new(PATH_ATTRIBUTE), Attribute::Path(path));
+    attributes.insert(
+        AttributeName::new(PATH_ATTRIBUTE),
+        Attribute::Path(path.clone()),
+    );
+    if let Ok(metadata) = fs::metadata(&path) {
+        attributes.insert(
+            AttributeName::new(SIZE_ATTRIBUTE),
+            Attribute::Integer {
+                value: metadata.len() as i64,
+                unit: Unit::new("bytes"),
+            },
+        );
+        if let Ok(modified) = metadata.modified()
+            && let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH)
+        {
+            attributes.insert(
+                AttributeName::new(MODIFIED_ATTRIBUTE),
+                Attribute::Integer {
+                    value: duration.as_secs() as i64,
+                    unit: Unit::new("seconds"),
+                },
+            );
+        }
+    }
+    if let Some(mime_type) = mime.and_then(|index| index.mime_for_path(&path)) {
+        attributes.insert(
+            AttributeName::new(MIME_TYPE_ATTRIBUTE),
+            Attribute::Text(mime_type.to_string()),
+        );
+    }
+    if let Some((width, height)) = image_dimensions(&path) {
+        attributes.insert(
+            AttributeName::new(WIDTH_ATTRIBUTE),
+            Attribute::Integer {
+                value: i64::from(width),
+                unit: Unit::new("pixels"),
+            },
+        );
+        attributes.insert(
+            AttributeName::new(HEIGHT_ATTRIBUTE),
+            Attribute::Integer {
+                value: i64::from(height),
+                unit: Unit::new("pixels"),
+            },
+        );
+    }
+    let mut relations = BTreeMap::new();
+    if let Some(parent) = path.parent() {
+        relations.insert(
+            RelationName::new(PARENT_RELATION),
+            Relation::Eager(Box::new(parent_item(parent))),
+        );
+    }
+    let repository_path = path.clone();
+    relations.insert(
+        RelationName::new(REPOSITORY_RELATION),
+        Relation::Lazy(std::sync::Arc::new(move |source| {
+            let response = source
+                .source(&SourceRequest {
+                    kind: RequestKind("repository-description".into()),
+                    payload: Box::new(RepositoryDescriptionRequest {
+                        path: repository_path.clone(),
+                    }),
+                })
+                .ok()?;
+            let description = *response
+                .payload
+                .downcast::<manifold_protocols::RepositoryDescription>()
+                .ok()?;
+            Some(repository_item(description))
+        })),
+    );
 
     Item {
         identity,
@@ -858,6 +950,7 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool) -> Item {
         kind: if is_directory { "Directory" } else { "File" }.to_string(),
         facets,
         attributes,
+        relations,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             glyph: if is_directory {
@@ -869,6 +962,101 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool) -> Item {
             primary: name,
         },
     }
+}
+
+fn parent_item(path: &Path) -> Item {
+    let is_directory = fs::metadata(path).is_ok_and(|metadata| metadata.is_dir());
+    Item {
+        identity: ItemId::from_os_str(path.as_os_str()),
+        kind: if is_directory { "Directory" } else { "File" }.to_string(),
+        facets: if is_directory {
+            BTreeSet::from([
+                Facet(PATH_FACET.to_string()),
+                Facet(CONTAINER_FACET.to_string()),
+            ])
+        } else {
+            BTreeSet::from([Facet(PATH_FACET.to_string())])
+        },
+        attributes: BTreeMap::from([(
+            AttributeName::new(PATH_ATTRIBUTE),
+            Attribute::Path(path.to_path_buf()),
+        )]),
+        relations: BTreeMap::new(),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            glyph: if is_directory {
+                DIRECTORY_GLYPH
+            } else {
+                FILE_GLYPH
+            }
+            .to_string(),
+            primary: path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+        },
+    }
+}
+
+fn repository_item(description: manifold_protocols::RepositoryDescription) -> Item {
+    let path = description.worktree;
+    Item {
+        identity: ItemId::from_os_str(path.as_os_str()),
+        kind: "Repository".to_string(),
+        facets: BTreeSet::from([
+            Facet(PATH_FACET.to_string()),
+            Facet(CONTAINER_FACET.to_string()),
+        ]),
+        attributes: BTreeMap::from([(
+            AttributeName::new(PATH_ATTRIBUTE),
+            Attribute::Path(path.clone()),
+        )]),
+        relations: BTreeMap::new(),
+        provenance: "repository".to_string(),
+        presentation_hints: PresentationHints {
+            glyph: "r".to_string(),
+            primary: path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+        },
+    }
+}
+
+fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let bytes = fs::read(path).ok()?;
+    if let [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] = bytes.as_slice() {
+        return Some((
+            u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?),
+            u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?),
+        ));
+    }
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        let mut index = 2;
+        while index + 9 <= bytes.len() {
+            if bytes[index] != 0xff {
+                return None;
+            }
+            let marker = bytes[index + 1];
+            index += 2;
+            if marker == 0xd9 || marker == 0xda {
+                return None;
+            }
+            let length = u16::from_be_bytes(bytes.get(index..index + 2)?.try_into().ok()?) as usize;
+            if length < 2 || index + length > bytes.len() {
+                return None;
+            }
+            if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+                let height = u16::from_be_bytes(bytes.get(index + 3..index + 5)?.try_into().ok()?);
+                let width = u16::from_be_bytes(bytes.get(index + 5..index + 7)?.try_into().ok()?);
+                return Some((u32::from(width), u32::from(height)));
+            }
+            index += length;
+        }
+    }
+    None
 }
 
 /// Case-insensitive basename matching supplies Provider-side match quality:
@@ -996,7 +1184,9 @@ impl Provider for FilesProvider {
                                     .iter()
                                     .all(|filter| filter.matches(&lower_basename(path)))
                         })
-                        .map(|(path, is_directory)| item_from_path(path, is_directory))
+                        .map(|(path, is_directory)| {
+                            item_from_path(path, is_directory, self.mime.as_ref())
+                        })
                         .collect(),
                     reason: None,
                 },
@@ -1046,7 +1236,9 @@ impl Provider for FilesProvider {
         });
         let items = matches
             .into_iter()
-            .map(|(path, is_directory, _)| item_from_path(path.clone(), is_directory))
+            .map(|(path, is_directory, _)| {
+                item_from_path(path.clone(), is_directory, self.mime.as_ref())
+            })
             .collect();
 
         SearchResult {
@@ -1078,7 +1270,27 @@ impl Provider for FilesProvider {
                 ),
                 (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
             ],
-            attribute_names: vec![(AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path)],
+            attribute_names: vec![
+                (AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path),
+                (AttributeName::new(SIZE_ATTRIBUTE), AttributeShape::Integer),
+                (
+                    AttributeName::new(MODIFIED_ATTRIBUTE),
+                    AttributeShape::Integer,
+                ),
+                (
+                    AttributeName::new(MIME_TYPE_ATTRIBUTE),
+                    AttributeShape::Text,
+                ),
+                (AttributeName::new(WIDTH_ATTRIBUTE), AttributeShape::Integer),
+                (
+                    AttributeName::new(HEIGHT_ATTRIBUTE),
+                    AttributeShape::Integer,
+                ),
+            ],
+            relation_names: vec![
+                RelationName::new(PARENT_RELATION),
+                RelationName::new(REPOSITORY_RELATION),
+            ],
         }
     }
 
@@ -1142,7 +1354,9 @@ impl Provider for FilesProvider {
                                     .iter()
                                     .all(|filter| filter.matches(&lower_basename(path)))
                         })
-                        .map(|(path, is_directory)| item_from_path(path, is_directory))
+                        .map(|(path, is_directory)| {
+                            item_from_path(path, is_directory, self.mime.as_ref())
+                        })
                         .collect()
                 } else {
                     let lower_query = query.to_lowercase();
@@ -1165,7 +1379,9 @@ impl Provider for FilesProvider {
                     });
                     matches
                         .into_iter()
-                        .map(|(path, is_directory, _)| item_from_path(path, is_directory))
+                        .map(|(path, is_directory, _)| {
+                            item_from_path(path, is_directory, self.mime.as_ref())
+                        })
                         .collect()
                 },
                 reason: None,
@@ -1297,9 +1513,18 @@ mod tests {
     }
     use std::ffi::OsString;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{MutexGuard, OnceLock};
     use std::time::{Duration, Instant};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+    static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+    fn env_lock() -> MutexGuard<'static, ()> {
+        ENV_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .expect("environment test mutex poisoned")
+    }
 
     struct CacheHome {
         previous: Option<OsString>,
@@ -1440,7 +1665,7 @@ mod tests {
             ["visible.txt"]
         );
 
-        let hidden_container = item_from_path(hidden, true);
+        let hidden_container = item_from_path(hidden, true, None);
         let children = provider.children(&hidden_container, "", &[]).unwrap();
         assert_eq!(
             children
@@ -1768,6 +1993,7 @@ mod tests {
 
     #[test]
     fn walk_skips_the_xdg_cache_home_root() {
+        let _environment = env_lock();
         let dir = TempDir::new();
         let cache_home = dir.path.join("cache");
         std::fs::create_dir_all(cache_home.join("nested")).unwrap();
@@ -1781,6 +2007,7 @@ mod tests {
 
     #[test]
     fn shipped_default_ignores_slashed_paths_relative_to_the_walk_root() {
+        let _environment = env_lock();
         let dir = TempDir::new();
         let config = TempDir::new();
         let _config_home = unsafe { EnvironmentVariable::set("XDG_CONFIG_HOME", &config.path) };
@@ -1795,6 +2022,7 @@ mod tests {
 
     #[test]
     fn walk_skips_the_derived_xdg_trash_home_without_an_ignore_rule() {
+        let _environment = env_lock();
         let dir = TempDir::new();
         let config = TempDir::new();
         let _config_home = unsafe { EnvironmentVariable::set("XDG_CONFIG_HOME", &config.path) };
@@ -2370,7 +2598,30 @@ mod tests {
         );
         assert_eq!(
             registrations.attribute_names,
-            vec![(AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path)]
+            vec![
+                (AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path),
+                (AttributeName::new(SIZE_ATTRIBUTE), AttributeShape::Integer),
+                (
+                    AttributeName::new(MODIFIED_ATTRIBUTE),
+                    AttributeShape::Integer
+                ),
+                (
+                    AttributeName::new(MIME_TYPE_ATTRIBUTE),
+                    AttributeShape::Text
+                ),
+                (AttributeName::new(WIDTH_ATTRIBUTE), AttributeShape::Integer),
+                (
+                    AttributeName::new(HEIGHT_ATTRIBUTE),
+                    AttributeShape::Integer
+                ),
+            ]
+        );
+        assert_eq!(
+            registrations.relation_names,
+            vec![
+                RelationName::new(PARENT_RELATION),
+                RelationName::new(REPOSITORY_RELATION)
+            ]
         );
     }
 
@@ -2402,6 +2653,7 @@ mod tests {
             kind: "Directory".to_string(),
             facets: Default::default(),
             attributes: Default::default(),
+            relations: Default::default(),
             provenance: "not-files".to_string(),
             presentation_hints: PresentationHints::default(),
         };

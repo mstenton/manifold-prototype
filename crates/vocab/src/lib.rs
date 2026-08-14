@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 mod registry;
 pub use registry::{AttributeShape, FacetContract, Registrations, Registry, RegistryError};
@@ -212,7 +213,7 @@ pub struct Modifier {
 
 /// An addressable thing (§3, §3.2). Carries no actions and no styling.
 ///
-/// Six things, and conflating any two of them is the failure §3.2 exists
+/// Seven things, and conflating any two of them is the failure §3.2 exists
 /// to prevent: identity, kind, facets, attributes, provenance, presentation
 /// hints.
 #[derive(Debug, Clone)]
@@ -227,6 +228,8 @@ pub struct Item {
     pub facets: BTreeSet<Facet>,
     /// An items attributes assigned at time of fetch.
     pub attributes: BTreeMap<AttributeName, Attribute>,
+    /// Related items, already materialised or deferred until requested.
+    pub relations: BTreeMap<RelationName, Relation>,
     /// Which Integrator this item came from (§3.2).
     pub provenance: String,
     /// Glyph, primary, trailing, visual, arrangement (§3.2, §9).
@@ -246,11 +249,51 @@ impl AttributeName {
     }
 }
 
+/// An open, registered relation vocabulary name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RelationName(String);
+
+impl RelationName {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+}
+
+pub type LazyRelationResolver = dyn Fn(&dyn SourceAccess) -> Option<Item> + Send + Sync;
+
+/// A relation either already has its item or retains the Provider-owned work
+/// that materialises one on demand. `Box` makes recursive related Items finite
+/// in size.
+#[derive(Clone)]
+pub enum Relation {
+    Eager(Box<Item>),
+    Lazy(Arc<LazyRelationResolver>),
+}
+
+/// The narrow source route a lazy relation receives at resolution time.
+pub trait SourceAccess: Send + Sync {
+    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable>;
+}
+
+impl std::fmt::Debug for Relation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Eager(item) => f.debug_tuple("Eager").field(item).finish(),
+            Self::Lazy(_) => f.write_str("Lazy(..)"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Unit(String);
 
-/// Typed data actions read to build an invocation, and presentation reads
-/// to build a card (§3.2).
+impl Unit {
+    pub fn new(unit: impl Into<String>) -> Self {
+        Self(unit.into())
+    }
+}
+
+/// A named value about an Item, whether or not anything acts on it.
 ///
 /// `Path` holds a `PathBuf`, not a `String`: a Linux path is arbitrary
 /// bytes, not guaranteed UTF-8, and an action that invokes on a lossily
@@ -427,6 +470,14 @@ pub struct SourceRequest {
     pub kind: RequestKind,
     /// The concrete source request, interpreted only by its Integrator.
     pub payload: Box<dyn std::any::Any + Send + Sync>,
+}
+
+impl std::fmt::Debug for SourceRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SourceRequest")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A source answer returned from an Integrator through Core to a Provider.

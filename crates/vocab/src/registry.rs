@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{ActionId, AttributeName, Facet, RequestKind};
+use crate::{ActionId, AttributeName, Facet, RelationName, RequestKind};
 
 /// Which `Attribute` variant a name must hold. Mirrors `Attribute`'s
 /// variants without their values: declaring `path` obliges the shape
@@ -53,6 +53,7 @@ pub enum RegistryError {
         attempted: FacetContract,
     },
     UnregisteredAttributeName(AttributeName),
+    UnregisteredRelationName(RelationName),
     ConflictingAttributeName {
         name: AttributeName,
         existing: AttributeShape,
@@ -80,6 +81,7 @@ pub enum RegistryError {
 pub struct Registrations {
     pub facets: Vec<(Facet, FacetContract)>,
     pub attribute_names: Vec<(AttributeName, AttributeShape)>,
+    pub relation_names: Vec<RelationName>,
 }
 
 /// The registry itself (§3.2): a symbol table. It knows a name has been
@@ -89,6 +91,7 @@ pub struct Registrations {
 pub struct Registry {
     facets: BTreeMap<Facet, FacetContract>,
     attribute_names: BTreeMap<AttributeName, AttributeShape>,
+    relation_names: BTreeMap<RelationName, ()>,
     request_kinds: BTreeMap<RequestKind, ()>,
     /// Which action is the default for a kind (§3.2, §4.3). Keyed on the
     /// bare kind string, the same way `Item::kind` carries it — this is
@@ -158,6 +161,18 @@ impl Registry {
         self.attribute_names
             .get(name)
             .ok_or_else(|| RegistryError::UnregisteredAttributeName(name.clone()))
+    }
+
+    pub fn register_relation_name(&mut self, name: RelationName) -> Result<(), RegistryError> {
+        self.relation_names.insert(name, ());
+        Ok(())
+    }
+
+    pub fn lookup_relation_name(&self, name: &RelationName) -> Result<(), RegistryError> {
+        self.relation_names
+            .get(name)
+            .map(|_| ())
+            .ok_or_else(|| RegistryError::UnregisteredRelationName(name.clone()))
     }
 
     /// Declares a request kind an Integrator serves or probes. Unlike a
@@ -313,6 +328,15 @@ mod tests {
             registry.lookup_request_kind(&RequestKind("worktree".into())),
             Ok(())
         );
+    }
+
+    #[test]
+    fn relation_name_lookup_of_unregistered_name_fails() {
+        let registry = Registry::new();
+        assert!(matches!(
+            registry.lookup_relation_name(&RelationName::new("parent")),
+            Err(RegistryError::UnregisteredRelationName(_))
+        ));
     }
 
     #[test]
