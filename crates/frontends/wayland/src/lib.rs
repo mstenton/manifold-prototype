@@ -50,12 +50,12 @@ use wayland_client::{
 };
 
 const WIDTH: u32 = 980;
-const MAX_HEIGHT: u32 = 880;
 const ENTRY_SCREEN_Y: i32 = 264;
 const TOP_CHROME: u32 = 20;
 const SURFACE_MARGIN: i32 = ENTRY_SCREEN_Y - TOP_CHROME as i32;
 const ENTRY_HEIGHT: u32 = 40;
 const BOTTOM_CHROME: u32 = 20;
+const INITIAL_SLOT_HEIGHT: u32 = TOP_CHROME + ENTRY_HEIGHT + BOTTOM_CHROME;
 const CARD_GAP: u32 = 6;
 const MAX_VISIBLE_CARDS: usize = 10;
 const CARD_PADDING_Y: u32 = 8;
@@ -109,7 +109,6 @@ struct Layout {
     entry: EntryLayout,
     first_card: usize,
     cards: Vec<CardLayout>,
-    supporting: bool,
 }
 
 impl Layout {
@@ -129,6 +128,7 @@ pub struct WaylandFrontend {
     layer: LayerSurface,
     pool: SlotPool,
     slots: [Slot; 2],
+    slot_size: usize,
     queue: Option<QueueHandle<Self>>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     modifiers: SeatModifiers,
@@ -162,15 +162,24 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
 
-    // Two maximum-size slots are allocated and touched before the first
-    // configure, so later resizes only create buffers from live shared memory.
-    let mut pool = SlotPool::new((WIDTH * MAX_HEIGHT * 4 * 2) as usize, &shm)?;
-    let first = pool.new_slot((WIDTH * MAX_HEIGHT * 4) as usize)?;
+    // The slots begin at the entry-only size. `request_layout` grows them from
+    // measured content before a newly configured surface can be drawn.
+    let slot_size = slot_size(INITIAL_SLOT_HEIGHT);
+    let mut pool = SlotPool::new(slot_size * 2, &shm)?;
+    let first = pool.new_slot(slot_size)?;
     pool.raw_data_mut(&first).fill(0);
-    let second = pool.new_slot((WIDTH * MAX_HEIGHT * 4) as usize)?;
+    let second = pool.new_slot(slot_size)?;
     pool.raw_data_mut(&second).fill(0);
 
-    let mut frontend = WaylandFrontend::new(&globals, &qh, shm, layer, pool, [first, second])?;
+    let mut frontend = WaylandFrontend::new(
+        &globals,
+        &qh,
+        shm,
+        layer,
+        pool,
+        [first, second],
+        slot_size,
+    )?;
     frontend.queue = Some(qh);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
@@ -205,6 +214,7 @@ impl WaylandFrontend {
         layer: LayerSurface,
         pool: SlotPool,
         slots: [Slot; 2],
+        slot_size: usize,
     ) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             registry_state: RegistryState::new(globals),
@@ -214,6 +224,7 @@ impl WaylandFrontend {
             layer,
             pool,
             slots,
+            slot_size,
             queue: None,
             keyboard: None,
             modifiers: SeatModifiers::default(),
@@ -238,9 +249,25 @@ impl WaylandFrontend {
             "Entry screen anchor must remain invariant"
         );
         let geometry = layout.geometry;
+        self.ensure_slot_size(geometry.height)
+            .expect("Wayland shm pool must grow for measured card content");
         self.awaiting = Some(layout);
         self.layer.set_size(WIDTH, geometry.height);
         self.layer.commit();
+    }
+
+    fn ensure_slot_size(&mut self, height: u32) -> std::io::Result<()> {
+        let required = slot_size(height);
+        if required <= self.slot_size {
+            return Ok(());
+        }
+        let first = self.pool.new_slot(required)?;
+        self.pool.raw_data_mut(&first).fill(0);
+        let second = self.pool.new_slot(required)?;
+        self.pool.raw_data_mut(&second).fill(0);
+        self.slots = [first, second];
+        self.slot_size = required;
+        Ok(())
     }
 
     fn redraw(&mut self) {
@@ -276,15 +303,16 @@ impl WaylandFrontend {
             return;
         }
         let slot = &self.slots[self.next_slot];
-        let Ok(buffer) = self.pool.create_buffer_in(
-            slot,
-            WIDTH as i32,
-            geometry.height as i32,
-            (WIDTH * 4) as i32,
-            wl_shm::Format::Argb8888,
-        ) else {
-            return;
-        };
+        let buffer = self
+            .pool
+            .create_buffer_in(
+                slot,
+                WIDTH as i32,
+                geometry.height as i32,
+                (WIDTH * 4) as i32,
+                wl_shm::Format::Argb8888,
+            )
+            .expect("measured layout must fit its resized shm slot");
         self.next_slot = (self.next_slot + 1) % self.slots.len();
         let Some(canvas) = buffer.canvas(&mut self.pool) else {
             return;
@@ -350,7 +378,7 @@ fn explicit_font_system() -> Result<FontSystem, Box<dyn Error>> {
     Ok(FontSystem::new_with_fonts(fonts))
 }
 
-fn layout(card_heights: &[u32], first_card: usize, supporting: bool) -> Layout {
+fn layout(card_heights: &[u32], first_card: usize) -> Layout {
     let first_card = first_card.min(card_heights.len());
     let card_heights =
         &card_heights[first_card..card_heights.len().min(first_card + MAX_VISIBLE_CARDS)];
@@ -389,7 +417,6 @@ fn layout(card_heights: &[u32], first_card: usize, supporting: bool) -> Layout {
         entry,
         first_card,
         cards,
-        supporting,
     }
 }
 
@@ -404,19 +431,7 @@ fn layout_for_cards(
         .map(|card| card_height(font_system, card))
         .collect();
     let start = viewport_start(current_viewport_start, card_heights.len(), cursor);
-    let full_layout = layout(&card_heights, start, true);
-    if full_layout.geometry.height <= MAX_HEIGHT {
-        return (start, full_layout);
-    }
-
-    // The required primary row survives when metadata would exceed the fixed
-    // wl_shm slot. This is §10.2's prescribed degradation.
-    let card_heights: Vec<_> = cards
-        .iter()
-        .map(|card| card_floor_height(font_system, card))
-        .collect();
-    let start = viewport_start(start, card_heights.len(), cursor);
-    (start, layout(&card_heights, start, false))
+    (start, layout(&card_heights, start))
 }
 
 fn viewport_start(current: usize, card_count: usize, cursor: usize) -> usize {
@@ -438,6 +453,10 @@ fn layout_height(card_heights: &[u32]) -> u32 {
     TOP_CHROME + ENTRY_HEIGHT + BOTTOM_CHROME + stacked_height(card_heights)
 }
 
+fn slot_size(height: u32) -> usize {
+    WIDTH as usize * height as usize * 4
+}
+
 fn measured_height(font_system: &mut FontSystem, text: &str) -> u32 {
     let mut buffer = text_buffer(font_system, text);
     buffer.shape_until_scroll(font_system, false);
@@ -456,10 +475,6 @@ fn card_height(font_system: &mut FontSystem, card: &PresentedCard) -> u32 {
         text.push_str(line);
     }
     measured_height(font_system, &text)
-}
-
-fn card_floor_height(font_system: &mut FontSystem, card: &PresentedCard) -> u32 {
-    measured_height(font_system, &format!("{} {}", card.spec.glyph, card.spec.primary))
 }
 
 fn text_buffer(font_system: &mut FontSystem, text: &str) -> Buffer {
@@ -518,19 +533,17 @@ fn paint_surface(
             - (CARD_PADDING_Y * 2) as i32;
         // Dim text is this Frontend's provisional supporting-line theme;
         // providers supply only the complete text (§10.2, §10.3).
-        if layout.supporting {
-            for line in &card.spec.supporting {
-                draw_text(
-                    canvas,
-                    card_layout.text_x,
-                    y,
-                    line,
-                    TextColor::rgb(166, 166, 166),
-                    font_system,
-                    swash_cache,
-                );
-                y += measured_height(font_system, line) as i32 - (CARD_PADDING_Y * 2) as i32;
-            }
+        for line in &card.spec.supporting {
+            draw_text(
+                canvas,
+                card_layout.text_x,
+                y,
+                line,
+                TextColor::rgb(166, 166, 166),
+                font_system,
+                swash_cache,
+            );
+            y += measured_height(font_system, line) as i32 - (CARD_PADDING_Y * 2) as i32;
         }
     }
     draw_entry(canvas, layout.entry, frame, font_system, swash_cache);
@@ -645,12 +658,12 @@ fn draw_text(
             }
             let offset = (pixel_y as usize * WIDTH as usize + pixel_x as usize) * 4;
             if offset + 3 < canvas.len() {
-                let pixels = premultiplied_bgra(glyph_color.as_rgba());
+                let source = premultiplied_bgra(glyph_color.as_rgba());
                 // wl_shm's ARGB8888 bytes are premultiplied. cosmic-text gives
-                // mask coverage as alpha with the requested foreground colour;
-                // copying unmultiplied white into transparent pixels turns every
-                // glyph's bounding box white in the compositor.
-                canvas[offset..offset + 4].copy_from_slice(&pixels);
+                // mask coverage as alpha with the requested foreground colour.
+                // Glyph raster passes can overlap, so source-copy would erase
+                // previously painted card pixels wherever coverage is low.
+                blend_premultiplied_bgra(&mut canvas[offset..offset + 4], source);
             }
         },
     );
@@ -665,6 +678,15 @@ fn premultiplied_bgra([red, green, blue, alpha]: [u8; 4]) -> [u8; 4] {
         premultiply(red) as u8,
         alpha,
     ]
+}
+
+fn blend_premultiplied_bgra(destination: &mut [u8], source: [u8; 4]) {
+    let inverse_alpha = u16::from(255 - source[3]);
+    for component in 0..4 {
+        destination[component] = source[component].saturating_add(
+            (u16::from(destination[component]) * inverse_alpha / 255) as u8,
+        );
+    }
 }
 
 fn fill_rect(pixmap: &mut PixmapMut<'_>, rect: Rect, paint: &Paint) {
@@ -896,11 +918,11 @@ mod tests {
     #[test]
     fn entry_anchor_is_invariant_as_variable_card_heights_change() {
         let frames = [
-            layout(&[38], 0, true),
-            layout(&[38, 52, 41], 0, true),
-            layout(&[38, 52, 41, 67, 44], 0, true),
-            layout(&[38; 20], 10, true),
-            layout(&[38, 52], 0, true),
+            layout(&[38], 0),
+            layout(&[38, 52, 41], 0),
+            layout(&[38, 52, 41, 67, 44], 0),
+            layout(&[38; 20], 10),
+            layout(&[38, 52], 0),
         ];
         let frame = Frame::default();
         let mut font_system = FontSystem::new();
@@ -924,7 +946,7 @@ mod tests {
 
     #[test]
     fn cap_paints_exactly_ten_cards() {
-        let frame = layout(&[38; 12], 0, true);
+        let frame = layout(&[38; 12], 0);
         assert_eq!(frame.cards.len(), MAX_VISIBLE_CARDS);
     }
 
@@ -938,8 +960,20 @@ mod tests {
     }
 
     #[test]
-    fn transparent_glyph_pixels_do_not_leave_unpremultiplied_colour() {
+    fn glyph_pixels_are_premultiplied_and_composited_source_over() {
         assert_eq!(premultiplied_bgra([255, 255, 255, 0]), [0, 0, 0, 0]);
+        let mut card_background = [24, 24, 24, 235];
+        let source = premultiplied_bgra([238, 238, 238, 128]);
+
+        blend_premultiplied_bgra(&mut card_background, source);
+
+        assert_ne!(card_background, source);
+        assert_eq!(card_background[3], 245);
+        assert!(card_background[..3].iter().all(|component| *component > source[0]));
+
+        let before = card_background;
+        blend_premultiplied_bgra(&mut card_background, [0, 0, 0, 0]);
+        assert_eq!(card_background, before);
     }
 
     #[test]
@@ -972,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_overflow_degrades_to_primary_rows_within_the_shm_slot() {
+    fn metadata_rich_cards_keep_supporting_lines_as_the_viewport_grows() {
         let cards: Vec<_> = (0..MAX_VISIBLE_CARDS)
             .map(|index| PresentedCard {
                 spec: manifold_vocab::CardSpec {
@@ -990,17 +1024,15 @@ mod tests {
             .collect();
         let mut font_system = FontSystem::new();
 
-        let (start, layout) = layout_for_cards(
-            &mut font_system,
-            &cards,
-            0,
-            MAX_VISIBLE_CARDS - 1,
-        );
+        let (start, listing) =
+            layout_for_cards(&mut font_system, &cards, 0, MAX_VISIBLE_CARDS - 1);
+        let (_, single) = layout_for_cards(&mut font_system, &cards[..1], 0, 0);
 
         assert_eq!(start, 0);
-        assert!(!layout.supporting);
-        assert!(layout.geometry.height <= MAX_HEIGHT);
-        assert_eq!(layout.cards.len(), MAX_VISIBLE_CARDS);
+        assert_eq!(listing.cards.len(), MAX_VISIBLE_CARDS);
+        assert_eq!(listing.cards[0].rect.height, single.cards[0].rect.height);
+        assert!(listing.geometry.height > 880);
+        assert!(slot_size(listing.geometry.height) > slot_size(880));
     }
 
     fn entry_painted_y(canvas: &[u8], height: u32) -> Option<i32> {
