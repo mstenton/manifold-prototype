@@ -10,7 +10,12 @@
 //! composition (§9.3). Until Core owns that limit, this Frontend paints fewer
 //! cards than it receives while retaining the Cursor's card in its viewport.
 
-use std::{collections::VecDeque, error::Error, num::NonZeroU32, path::PathBuf};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    error::Error,
+    num::NonZeroU32,
+    path::PathBuf,
+};
 
 use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
@@ -18,7 +23,7 @@ use cosmic_text::{
     Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache,
     fontdb::Source,
 };
-use manifold_core::{Core, IntentOutcome, Key, NamedKey};
+use manifold_core::{Core, IntentOutcome, Key, NamedKey, VisibilityReport};
 use manifold_frontend::{EntryView, Frontend, PresentedCard};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
@@ -133,6 +138,7 @@ pub struct WaylandFrontend {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     modifiers: SeatModifiers,
     frame: Frame,
+    visible_cards: BTreeSet<manifold_vocab::CardKey>,
     viewport_start: usize,
     geometry: Option<Geometry>,
     awaiting: Option<Layout>,
@@ -174,8 +180,7 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
     let mut frontend =
         WaylandFrontend::new(&globals, &qh, shm, layer, pool, [first, second], slot_size)?;
     frontend.queue = Some(qh);
-    let presentation = core.render();
-    frontend.present(presentation.entry, presentation.cards);
+    present_and_report(&mut core, &mut frontend);
 
     let mut event_loop: EventLoop<WaylandFrontend> = EventLoop::try_new()?;
     WaylandSource::new(conn, event_queue)
@@ -192,8 +197,7 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
                 frontend.closed = true;
                 break;
             }
-            let presentation = core.render();
-            frontend.present(presentation.entry, presentation.cards);
+            present_and_report(&mut core, &mut frontend);
         }
     }
     Ok(())
@@ -222,6 +226,7 @@ impl WaylandFrontend {
             keyboard: None,
             modifiers: SeatModifiers::default(),
             frame: Frame::default(),
+            visible_cards: BTreeSet::new(),
             viewport_start: 0,
             geometry: None,
             awaiting: None,
@@ -277,6 +282,11 @@ impl WaylandFrontend {
             cursor,
         );
         self.viewport_start = viewport_start;
+        self.visible_cards = self.frame.cards[layout.first_card..]
+            .iter()
+            .take(layout.cards.len())
+            .map(|card| card.key.clone())
+            .collect();
         let geometry = layout.geometry;
         if self.geometry == Some(geometry) && self.acknowledged == Some((WIDTH, geometry.height)) {
             self.draw(&layout);
@@ -333,6 +343,16 @@ impl WaylandFrontend {
             self.keys.push_back(key);
         }
     }
+}
+
+/// The report follows `present`: Wayland's layout has selected the exact
+/// viewport it will paint, including the cursor-preserving scroll position.
+fn present_and_report(core: &mut Core, frontend: &mut WaylandFrontend) {
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    core.report_visibility(VisibilityReport {
+        cards: frontend.visible_cards.clone(),
+    });
 }
 
 impl Frontend for WaylandFrontend {
@@ -986,11 +1006,13 @@ mod tests {
     fn supporting_lines_increase_a_cards_measured_height() {
         let mut font_system = FontSystem::new();
         let floor = PresentedCard {
+            key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str("notes.txt")),
             spec: manifold_vocab::CardSpec {
                 glyph: "f".to_string(),
                 primary: "notes.txt".to_string(),
                 markers: Vec::new(),
                 supporting: Vec::new(),
+                bound_slots: Vec::new(),
             },
             cursor: false,
             selected: false,
@@ -1016,6 +1038,9 @@ mod tests {
     fn metadata_rich_cards_keep_supporting_lines_as_the_viewport_grows() {
         let cards: Vec<_> = (0..MAX_VISIBLE_CARDS)
             .map(|index| PresentedCard {
+                key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str(&format!(
+                    "file-{index}"
+                ))),
                 spec: manifold_vocab::CardSpec {
                     glyph: "f".to_string(),
                     primary: format!("file-{index}"),
@@ -1025,6 +1050,7 @@ mod tests {
                         "Size: 1024 bytes".to_string(),
                         "Modified: 1784440998 seconds since Unix epoch".to_string(),
                     ],
+                    bound_slots: Vec::new(),
                 },
                 cursor: index == MAX_VISIBLE_CARDS - 1,
                 selected: false,

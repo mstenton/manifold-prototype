@@ -10,9 +10,10 @@ use manifold_integrator::Integrator;
 use manifold_provider::{Provider, SourceAccess};
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, CommittedTokenKind,
-    Control, ControlEmphasis, ControlId, CoreEffect, EntryView, Item, ItemId, Modifier, ModifierId,
-    Outcome, Performer, PremiseRequest, PresentationHints, PresentedCard, Registry, RegistryError,
-    RelationName, RelationOffer, SourceRequest, SourceResponse, Unavailable,
+    Control, ControlEmphasis, ControlId, CoreEffect, EntryView, Item, ItemId, Lease, Modifier,
+    ModifierId, Outcome, Performer, PremiseRequest, PresentationHints, PresentedCard, Registry,
+    RegistryError, RelationName, RelationOffer, SourceRequest, SourceResponse, SubscriptionName,
+    Unavailable,
 };
 
 mod bindings;
@@ -78,6 +79,9 @@ pub struct Core {
     /// likely to matter, not where it stops being valid.
     probe_cache: BTreeMap<PremiseRequest, (bool, Instant)>,
     relation_cache: BTreeMap<RelationCacheKey, RelationResolution>,
+    /// Subscriptions held by their declaring surface element (§6.2), never by
+    /// a Layer or Scope. A Frontend that sends no report leaves this empty.
+    leases: BTreeMap<CardKey, BTreeSet<SubscriptionName>>,
     query_changed: bool,
     sigils: Vec<sigil::Sigil>,
 }
@@ -123,6 +127,13 @@ pub struct Presentation<'a> {
     pub entry: EntryView<'a>,
     pub cards: &'a [PresentedCard],
     pub timings: QueryTimings,
+}
+
+/// The loop owner's advisory report of what it presented (§9.1). It carries
+/// no semantic action and therefore cannot cause a render.
+#[derive(Debug, Clone, Default)]
+pub struct VisibilityReport {
+    pub cards: BTreeSet<CardKey>,
 }
 
 impl Core {
@@ -174,6 +185,9 @@ impl Core {
             for kind in integrator.probes() {
                 registry.register_request_kind(kind)?;
             }
+            for name in integrator.subscriptions() {
+                registry.register_subscription_name(name);
+            }
         }
 
         let integrators: Arc<Vec<Arc<dyn Integrator>>> =
@@ -199,6 +213,7 @@ impl Core {
             last_outcome: None,
             probe_cache: BTreeMap::new(),
             relation_cache: BTreeMap::new(),
+            leases: BTreeMap::new(),
             query_changed: false,
             sigils: vec![
                 sigil::Sigil::new(
@@ -213,6 +228,69 @@ impl Core {
     /// When construction finished, including registration (§1.2).
     pub fn constructed_at(&self) -> Instant {
         self.constructed_at
+    }
+
+    /// Diffs the loop owner's post-present visibility report against held
+    /// leases (§6.2, §9.1). This deliberately neither renders nor marks the
+    /// query dirty: visibility is advisory realization state, not an Intent.
+    pub fn report_visibility(&mut self, report: VisibilityReport) {
+        let mut wanted = BTreeMap::<CardKey, BTreeSet<SubscriptionName>>::new();
+        for card in &self.presented_cards {
+            if report.cards.contains(&card.key) {
+                let subscriptions = card
+                    .spec
+                    .bound_slots
+                    .iter()
+                    .map(|slot| slot.subscription.clone())
+                    .collect::<BTreeSet<_>>();
+                if !subscriptions.is_empty() {
+                    wanted.insert(card.key.clone(), subscriptions);
+                }
+            }
+        }
+
+        let held: BTreeSet<_> = self
+            .leases
+            .iter()
+            .flat_map(|(card, subscriptions)| {
+                subscriptions.iter().cloned().map(|subscription| Lease {
+                    card: card.clone(),
+                    subscription,
+                })
+            })
+            .collect();
+        let desired: BTreeSet<_> = wanted
+            .iter()
+            .flat_map(|(card, subscriptions)| {
+                subscriptions.iter().cloned().map(|subscription| Lease {
+                    card: card.clone(),
+                    subscription,
+                })
+            })
+            .collect();
+
+        for lease in desired.difference(&held) {
+            self.registry
+                .lookup_subscription_name(&lease.subscription)
+                .expect("bound slot subscription must be registered");
+            for integrator in self
+                .integrators
+                .iter()
+                .filter(|integrator| integrator.subscriptions().contains(&lease.subscription))
+            {
+                integrator.grant_lease(lease);
+            }
+        }
+        for lease in held.difference(&desired) {
+            for integrator in self
+                .integrators
+                .iter()
+                .filter(|integrator| integrator.subscriptions().contains(&lease.subscription))
+            {
+                integrator.release_lease(lease);
+            }
+        }
+        self.leases = wanted;
     }
 
     /// Applies one `Intent` (§4) to the interaction state Core owns. The
@@ -1312,6 +1390,7 @@ impl Core {
             glyph: DEFAULT_BACK_GLYPH.to_string(),
             primary: DEFAULT_BACK_LABEL.to_string(),
             supporting: Vec::new(),
+            bound_slots: Vec::new(),
         })
     }
 
@@ -1538,6 +1617,7 @@ impl Core {
             .map(|control| {
                 let key = CardKey::Control(control.id.clone());
                 PresentedCard {
+                    key: key.clone(),
                     spec: control_card_spec(control),
                     cursor: cursor == Some(&key),
                     selected: selection.contains(&key),
@@ -1688,6 +1768,7 @@ impl Core {
             .map(|control| {
                 let key = CardKey::Control(control.id.clone());
                 PresentedCard {
+                    key: key.clone(),
                     spec: control_card_spec(control),
                     cursor: cursor == Some(&key),
                     selected: selection.contains(&key),
@@ -1699,6 +1780,7 @@ impl Core {
             .into_iter()
             .flatten()
             .map(|(item, author, cursor, selected)| PresentedCard {
+                key: CardKey::Item(item.identity.clone()),
                 spec: card_spec(item, self.relation_markers(*author, item)),
                 cursor: *cursor,
                 selected: *selected,
@@ -1747,6 +1829,7 @@ impl Core {
             .map(|card| {
                 let key = card.key();
                 PresentedCard {
+                    key: key.clone(),
                     spec: match card {
                         layer::ActionCard::Action(action) => action_card_spec(action),
                         layer::ActionCard::Item(item) => card_spec(item, Vec::new()),
@@ -1794,6 +1877,7 @@ impl Core {
             .map(|control| {
                 let key = CardKey::Control(control.id.clone());
                 PresentedCard {
+                    key: key.clone(),
                     spec: control_card_spec(control),
                     cursor: cursor == Some(&key),
                     selected: selection.contains(&key),
@@ -1892,6 +1976,7 @@ impl Core {
         self.presented_cards = modifiers
             .iter()
             .map(|modifier| PresentedCard {
+                key: CardKey::Modifier(modifier.id.clone()),
                 spec: modifier_card_spec(modifier),
                 cursor: cursor == Some(&CardKey::Modifier(modifier.id.clone())),
                 selected: false,
@@ -2166,6 +2251,7 @@ fn card_spec(item: &Item, markers: Vec<String>) -> CardSpec {
         primary: item.presentation_hints.primary.clone(),
         markers,
         supporting: item.presentation_hints.supporting.clone(),
+        bound_slots: item.presentation_hints.bound_slots.clone(),
     }
 }
 
@@ -2179,6 +2265,7 @@ fn action_card_spec(action: &Action) -> CardSpec {
         primary: action.label.clone(),
         markers: Vec::new(),
         supporting: Vec::new(),
+        bound_slots: Vec::new(),
     }
 }
 
@@ -2193,6 +2280,7 @@ fn control_card_spec(control: &Control) -> CardSpec {
         primary: control.label.clone(),
         markers: Vec::new(),
         supporting: Vec::new(),
+        bound_slots: Vec::new(),
     }
 }
 
@@ -2202,6 +2290,7 @@ fn modifier_card_spec(modifier: &Modifier) -> CardSpec {
         primary: modifier.label.clone(),
         markers: Vec::new(),
         supporting: Vec::new(),
+        bound_slots: Vec::new(),
     }
 }
 
@@ -2268,10 +2357,11 @@ mod tests {
     use super::*;
     use manifold_provider::SearchResult;
     use manifold_vocab::{
-        Action, ActionId, AttributeName, AttributeShape, Facet, FacetContract, Item, RequestKind,
+        Action, ActionId, AttributeName, AttributeShape, BoundSlot, CardSlot, Facet, FacetContract,
+        Item, Lease, RequestKind, SubscriptionName,
     };
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     struct SilentProvider;
     impl Provider for SilentProvider {
@@ -2290,6 +2380,100 @@ mod tests {
         fn actions(&self, _subject: &[Item]) -> Vec<Action> {
             Vec::new()
         }
+    }
+
+    struct LiveCardProvider;
+    impl Provider for LiveCardProvider {
+        fn search(
+            &self,
+            _query: &str,
+            _modifiers: &[manifold_vocab::ModifierId],
+            _source: &dyn SourceAccess,
+        ) -> SearchResult {
+            SearchResult {
+                items: vec![Item {
+                    identity: ItemId::from_str("live"),
+                    kind: "Live".to_string(),
+                    facets: BTreeSet::new(),
+                    attributes: BTreeMap::new(),
+                    provenance: "test".to_string(),
+                    presentation_hints: PresentationHints {
+                        glyph: "*".to_string(),
+                        primary: "static fallback".to_string(),
+                        supporting: Vec::new(),
+                        bound_slots: vec![BoundSlot {
+                            slot: CardSlot::Primary,
+                            subscription: SubscriptionName("test.live".to_string()),
+                        }],
+                    },
+                }],
+                reason: None,
+            }
+        }
+    }
+
+    struct LeaseRecorder(Arc<Mutex<Vec<(bool, Lease)>>>);
+    impl Integrator for LeaseRecorder {
+        fn serves(&self) -> Vec<RequestKind> {
+            Vec::new()
+        }
+
+        fn invoke(
+            &self,
+            _request: &manifold_vocab::InvocationRequest,
+        ) -> Result<Outcome, Unavailable> {
+            Err(Unavailable::NotApplicable)
+        }
+
+        fn subscriptions(&self) -> Vec<SubscriptionName> {
+            vec![SubscriptionName("test.live".to_string())]
+        }
+
+        fn grant_lease(&self, lease: &Lease) {
+            self.0.lock().unwrap().push((true, lease.clone()));
+        }
+
+        fn release_lease(&self, lease: &Lease) {
+            self.0.lock().unwrap().push((false, lease.clone()));
+        }
+    }
+
+    #[test]
+    fn visibility_leases_follow_the_viewport_without_rendering() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut core = Core::new(
+            vec![Box::new(LiveCardProvider)],
+            Vec::new(),
+            vec![Box::new(LeaseRecorder(Arc::clone(&events)))],
+        )
+        .unwrap();
+        core.render();
+        let presented = core.presented_cards.clone();
+
+        // No report is no lease: headless and CLI remain static by construction.
+        assert!(core.leases.is_empty());
+        assert!(events.lock().unwrap().is_empty());
+
+        let visible = VisibilityReport {
+            cards: [CardKey::Item(ItemId::from_str("live"))]
+                .into_iter()
+                .collect(),
+        };
+        core.report_visibility(visible.clone());
+        assert_eq!(core.presented_cards, presented);
+        assert!(!core.query_changed);
+
+        core.report_visibility(VisibilityReport::default());
+        core.report_visibility(visible);
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(granted, _)| *granted)
+                .collect::<Vec<_>>(),
+            [true, false, true]
+        );
     }
 
     struct RelationSubjectProvider;
@@ -2311,6 +2495,7 @@ mod tests {
                         glyph: "f".to_string(),
                         primary: "subject".to_string(),
                         supporting: Vec::new(),
+                        bound_slots: Vec::new(),
                     },
                 }],
                 reason: None,
@@ -2415,6 +2600,7 @@ mod tests {
                     glyph: "r".to_string(),
                     primary: "related".to_string(),
                     supporting: Vec::new(),
+                    bound_slots: Vec::new(),
                 },
             }])
         }
@@ -2663,6 +2849,7 @@ mod tests {
                 glyph: glyph.to_string(),
                 primary: primary.to_string(),
                 supporting: Vec::new(),
+                bound_slots: Vec::new(),
             },
         }
     }

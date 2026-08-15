@@ -15,7 +15,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::style::{Attribute, SetAttribute};
 use crossterm::{cursor, execute, terminal};
 
-use manifold_core::{Core, IntentOutcome};
+use manifold_core::{Core, IntentOutcome, VisibilityReport};
 use manifold_frontend::{EntryView, Frontend, PresentedCard};
 
 /// Realises `Frontend::present` by clearing the screen and reprinting
@@ -194,8 +194,7 @@ fn event_loop(core: &mut Core, frontend: &mut RawFrontend) -> io::Result<()> {
     // query lifecycle (§7) run once for the empty buffer it starts with —
     // this loop never decides when a search happens, only when to ask for
     // the render that results from one.
-    let presentation = core.render();
-    frontend.present(presentation.entry, presentation.cards);
+    present_and_report(core, frontend);
 
     loop {
         let Event::Key(key) = event::read()? else {
@@ -233,11 +232,23 @@ fn event_loop(core: &mut Core, frontend: &mut RawFrontend) -> io::Result<()> {
         if core.handle_intent(intent) == IntentOutcome::Exited {
             break;
         }
-        let presentation = core.render();
-        frontend.present(presentation.entry, presentation.cards);
+        present_and_report(core, frontend);
     }
 
     Ok(())
+}
+
+/// Raw has no viewport: every card it presents is visible, so its honest
+/// report contains the entire frame (§9.1).
+fn present_and_report(core: &mut Core, frontend: &mut RawFrontend) {
+    let presentation = core.render();
+    let cards = presentation
+        .cards
+        .iter()
+        .map(|card| card.key.clone())
+        .collect();
+    frontend.present(presentation.entry, presentation.cards);
+    core.report_visibility(VisibilityReport { cards });
 }
 
 #[cfg(test)]
@@ -248,6 +259,7 @@ mod tests {
     #[test]
     fn supporting_lines_follow_the_primary_row() {
         let cards = [PresentedCard {
+            key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str("image.png")),
             spec: CardSpec {
                 glyph: "f".to_string(),
                 primary: "image.png".to_string(),
@@ -256,6 +268,7 @@ mod tests {
                     "Size: 24 bytes".to_string(),
                     "Dimensions: 2 x 3 px".to_string(),
                 ],
+                bound_slots: Vec::new(),
             },
             cursor: true,
             selected: false,
@@ -274,11 +287,13 @@ mod tests {
     #[test]
     fn empty_supporting_lines_preserve_the_single_floor_row() {
         let cards = [PresentedCard {
+            key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str("notes.txt")),
             spec: CardSpec {
                 glyph: "f".to_string(),
                 primary: "notes.txt".to_string(),
                 markers: Vec::new(),
                 supporting: Vec::new(),
+                bound_slots: Vec::new(),
             },
             cursor: false,
             selected: false,

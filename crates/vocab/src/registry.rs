@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{ActionId, AttributeName, Facet, RelationName, RequestKind};
+use crate::{ActionId, AttributeName, Facet, RelationName, RequestKind, SubscriptionName};
 
 /// Which `Attribute` variant a name must hold. Mirrors `Attribute`'s
 /// variants without their values: declaring `path` obliges the shape
@@ -60,6 +60,7 @@ pub enum RegistryError {
         attempted: AttributeShape,
     },
     UnregisteredRequestKind(RequestKind),
+    UnregisteredSubscriptionName(SubscriptionName),
     /// Two Adapters claimed the default action (§4.3) for the same kind.
     /// Named the same way a facet conflict is: the kind, and both
     /// claimants — because this is the same shape of disagreement (two
@@ -93,6 +94,7 @@ pub struct Registry {
     attribute_names: BTreeMap<AttributeName, AttributeShape>,
     relation_names: BTreeMap<RelationName, ()>,
     request_kinds: BTreeMap<RequestKind, ()>,
+    subscription_names: BTreeMap<SubscriptionName, ()>,
     /// Which action is the default for a kind (§3.2, §4.3). Keyed on the
     /// bare kind string, the same way `Item::kind` carries it — this is
     /// not a vocabulary Core interprets, only one more name it can reject
@@ -188,6 +190,18 @@ impl Registry {
             .get(kind)
             .map(|_| ())
             .ok_or_else(|| RegistryError::UnregisteredRequestKind(kind.clone()))
+    }
+
+    /// Declares a live-value name served by an Integrator (§6.2, §10.5).
+    pub fn register_subscription_name(&mut self, name: SubscriptionName) {
+        self.subscription_names.insert(name, ());
+    }
+
+    pub fn lookup_subscription_name(&self, name: &SubscriptionName) -> Result<(), RegistryError> {
+        self.subscription_names
+            .get(name)
+            .map(|_| ())
+            .ok_or_else(|| RegistryError::UnregisteredSubscriptionName(name.clone()))
     }
 
     /// Claims `action` as the default for `kind` (§4.3). First claim

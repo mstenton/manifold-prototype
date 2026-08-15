@@ -7,8 +7,8 @@
 use std::time::Duration;
 
 use manifold_vocab::{
-    InvocationRequest, Outcome, PremiseRequest, RequestKind, SourceRequest, SourceResponse,
-    Unavailable,
+    InvocationRequest, Lease, Outcome, PremiseRequest, RequestKind, SourceRequest, SourceResponse,
+    SubscriptionName, Unavailable,
 };
 
 /// Carries out an invocation request Core has already resolved to this
@@ -87,5 +87,22 @@ pub trait Integrator: Send + Sync {
     fn probe_freshness(&self, kind: RequestKind) -> Duration {
         let _ = kind;
         Duration::ZERO
+    }
+
+    /// Live-value names this Integrator can lease (§6.2, §10.5). The default
+    /// is empty so existing Integrators do not opt into subscriptions.
+    fn subscriptions(&self) -> Vec<SubscriptionName> {
+        Vec::new()
+    }
+
+    /// Starts a visible surface element's subscription. Delivery is not part
+    /// of this lifecycle mechanism yet (§6.2).
+    fn grant_lease(&self, lease: &Lease) {
+        let _ = lease;
+    }
+
+    /// Stops a subscription previously granted for this surface element.
+    fn release_lease(&self, lease: &Lease) {
+        let _ = lease;
     }
 }

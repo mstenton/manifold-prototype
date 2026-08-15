@@ -35,6 +35,7 @@ impl StdinProvider {
                     glyph: GLYPH.to_string(),
                     primary: line,
                     supporting: Vec::new(),
+                    bound_slots: Vec::new(),
                 },
             });
         }

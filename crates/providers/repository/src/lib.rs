@@ -220,6 +220,7 @@ fn item_from_description(description: RepositoryDescription) -> Item {
             glyph: REPOSITORY_GLYPH.to_string(),
             primary: name,
             supporting: Vec::new(),
+            bound_slots: Vec::new(),
         },
     }
 }

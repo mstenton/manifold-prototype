@@ -18,6 +18,28 @@ pub struct Facet(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RequestKind(pub String);
 
+/// An Integrator-owned live-value name (§6.2, §10.5). Core validates this
+/// opaque name against the registry but never interprets it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SubscriptionName(pub String);
+
+/// A Card slot whose static fallback is live-bound (§10.5).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CardSlot {
+    Glyph,
+    Primary,
+    Marker(usize),
+    Supporting(usize),
+}
+
+/// Declares that `slot` is updated by `subscription`; its CardSpec field
+/// remains the static fallback required by §10.5.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BoundSlot {
+    pub slot: CardSlot,
+    pub subscription: SubscriptionName,
+}
+
 /// Presentation hints (§3.2, §9). Glyph and primary satisfy §10.2's
 /// required floor; supporting lines are opaque Provider-formatted text.
 #[derive(Debug, Clone, Default)]
@@ -25,6 +47,7 @@ pub struct PresentationHints {
     pub glyph: String,
     pub primary: String,
     pub supporting: Vec<String>,
+    pub bound_slots: Vec<BoundSlot>,
 }
 
 /// A Card in semantic form, before any Frontend has realised it (§10.2).
@@ -39,6 +62,8 @@ pub struct CardSpec {
     /// time; Items remain free of relation behaviour (§3.0).
     pub markers: Vec<String>,
     pub supporting: Vec<String>,
+    /// Bound slots retain their static fallback in the fields above (§10.5).
+    pub bound_slots: Vec<BoundSlot>,
 }
 
 /// One card as Core hands it to a Frontend (§2, §4): the CardSpec itself,
@@ -47,6 +72,8 @@ pub struct CardSpec {
 /// Frontend to derive state it does not own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresentedCard {
+    /// The surface element that owns any lease this card declares (§6.2).
+    pub key: CardKey,
     pub spec: CardSpec,
     /// Core's Cursor is on this card (§2). Exactly one card in a non-empty
     /// presentation has this set, never more (§4.4).
@@ -198,6 +225,14 @@ pub enum CardKey {
     Action(ActionId),
     Control(ControlId),
     Modifier(ModifierId),
+}
+
+/// One card-owned Integrator subscription lease (§6.2), never Layer- or
+/// Scope-owned.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Lease {
+    pub card: CardKey,
+    pub subscription: SubscriptionName,
 }
 
 /// A declarative request transformation proposed by a role (§4.2, §10.1).

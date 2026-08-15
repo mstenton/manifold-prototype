@@ -47,11 +47,13 @@ mod tests {
     fn present_appends_to_the_transcript_rather_than_overwriting_it() {
         let mut frontend = RecordingFrontend::new();
         let card = |primary: &str, cursor: bool| PresentedCard {
+            key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str(primary)),
             spec: CardSpec {
                 glyph: ">".to_string(),
                 primary: primary.to_string(),
                 markers: Vec::new(),
                 supporting: Vec::new(),
+                bound_slots: Vec::new(),
             },
             cursor,
             selected: false,
