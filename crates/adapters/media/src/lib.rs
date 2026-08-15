@@ -1,4 +1,4 @@
-//! The media capability (§4.1): declares playback transport for audio media.
+//! The media capability (§4.1): declares playback transport for a player.
 
 use manifold_adapter::Adapter;
 use manifold_protocols::{
@@ -11,11 +11,10 @@ use manifold_vocab::{
 
 const MEDIA_FACET: &str = "media";
 const AUDIO_FACET: &str = "audio";
-const PLAYBACK_SECTION: &str = "playback";
 const AVAILABILITY_REQUEST: &str = "playback-available";
 const TRANSPORT_REQUEST: &str = "playback-transport";
 
-/// What audio media affords (§4.3). The premise is a world question at both
+/// What an audio-media player affords (§4.3). The premise is a world question at both
 /// checkpoints (§6.1); this declaration has no subscription or lease state.
 pub struct MediaAdapter;
 
@@ -49,9 +48,7 @@ impl Adapter for MediaAdapter {
             glyph: glyph.to_string(),
             performer: Performer::Integrator,
             disposition: Disposition::Stay,
-            exposure: Exposure::SelectionViewSection(manifold_vocab::SectionId(
-                PLAYBACK_SECTION.to_string(),
-            )),
+            exposure: Exposure::ActionLayer,
             premise: Some(PremiseRequest::new(
                 RequestKind(AVAILABILITY_REQUEST.into()),
                 PremiseFailure::Unavailable,
@@ -92,10 +89,10 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    fn audio_media() -> Item {
+    fn player() -> Item {
         Item {
-            identity: manifold_vocab::ItemId::from_str("track"),
-            kind: "Track".to_string(),
+            identity: manifold_vocab::ItemId::from_str("player"),
+            kind: "Player".to_string(),
             facets: BTreeSet::from([Facet("media".to_string()), Facet("audio".to_string())]),
             attributes: Default::default(),
             provenance: "test".to_string(),
@@ -103,9 +100,20 @@ mod tests {
         }
     }
 
+    fn queue_entry() -> Item {
+        Item {
+            identity: manifold_vocab::ItemId::from_str("queue-entry"),
+            kind: "Track".to_string(),
+            facets: BTreeSet::from([Facet("queue-entry".to_string())]),
+            attributes: Default::default(),
+            provenance: "test".to_string(),
+            presentation_hints: Default::default(),
+        }
+    }
+
     #[test]
-    fn declares_four_staying_transport_actions_for_audio_media() {
-        let actions = MediaAdapter.actions(&[audio_media()]);
+    fn declares_four_staying_transport_actions_for_the_player_not_queue_entries() {
+        let actions = MediaAdapter.actions(&[player()]);
         assert_eq!(actions.len(), 4);
         assert!(
             actions
@@ -113,10 +121,7 @@ mod tests {
                 .all(|action| action.disposition == Disposition::Stay)
         );
         assert!(actions.iter().all(|action| {
-            matches!(
-                action.exposure,
-                Exposure::SelectionViewSection(ref section) if section.0 == PLAYBACK_SECTION
-            ) && matches!(
+            action.exposure == Exposure::ActionLayer && matches!(
                 action.premise.as_ref(),
                 Some(premise)
                     if premise.kind == RequestKind(AVAILABILITY_REQUEST.into())
@@ -124,11 +129,12 @@ mod tests {
                         && premise.payload.downcast_ref::<PlaybackAvailabilityRequest>().is_some()
             )
         }));
+        assert!(MediaAdapter.actions(&[queue_entry()]).is_empty());
     }
 
     #[test]
     fn invocation_uses_a_playback_transport_request() {
-        let request = MediaAdapter.invoke(&ActionId::from_str("next"), &[audio_media()], None);
+        let request = MediaAdapter.invoke(&ActionId::from_str("next"), &[player()], None);
         assert_eq!(request.len(), 1);
         assert_eq!(request[0].kind, RequestKind(TRANSPORT_REQUEST.into()));
         assert_eq!(

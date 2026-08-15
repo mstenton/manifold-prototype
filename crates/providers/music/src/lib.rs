@@ -64,8 +64,12 @@ impl Provider for MusicProvider {
         }]
     }
 
-    fn section_for(&self, _: &Item) -> Option<SectionId> {
-        Some(SectionId(QUEUE_SECTION.to_string()))
+    fn section_for(&self, item: &Item) -> Option<SectionId> {
+        if item.facets.contains(&Facet(MEDIA_FACET.to_string())) {
+            Some(SectionId(PLAYBACK_SECTION.to_string()))
+        } else {
+            Some(SectionId(QUEUE_SECTION.to_string()))
+        }
     }
 
     fn context_panel(&self, _: Option<&Item>) -> Option<PanelSpec> {
@@ -131,7 +135,9 @@ impl Provider for MusicProvider {
         };
 
         SearchResult {
-            items: queue.tracks.into_iter().map(item_for_track).collect(),
+            items: std::iter::once(item_for_player())
+                .chain(queue.tracks.into_iter().map(item_for_track))
+                .collect(),
             reason: None,
         }
     }
@@ -152,17 +158,32 @@ fn item_for_track(track: MusicTrack) -> Item {
     Item {
         identity: ItemId::from_str(&format!("mpd-queue:{}", track.id)),
         kind: "Track".to_string(),
-        facets: BTreeSet::from([
-            Facet(MEDIA_FACET.to_string()),
-            Facet(AUDIO_FACET.to_string()),
-            Facet(QUEUE_ENTRY_FACET.to_string()),
-        ]),
+        facets: BTreeSet::from([Facet(QUEUE_ENTRY_FACET.to_string())]),
         attributes: Default::default(),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             glyph: "music".to_string(),
             primary,
             supporting,
+            bound_slots: Vec::new(),
+        },
+    }
+}
+
+fn item_for_player() -> Item {
+    Item {
+        identity: ItemId::from_str("mpd-player"),
+        kind: "Player".to_string(),
+        facets: BTreeSet::from([
+            Facet(MEDIA_FACET.to_string()),
+            Facet(AUDIO_FACET.to_string()),
+        ]),
+        attributes: Default::default(),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            glyph: "music".to_string(),
+            primary: "MPD".to_string(),
+            supporting: Vec::new(),
             bound_slots: Vec::new(),
         },
     }
@@ -177,7 +198,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registers_three_music_facets_and_never_path() {
+    fn player_carries_transport_facets_while_queue_entries_do_not() {
         let provider = MusicProvider;
         let registrations = provider.registrations();
         let names: BTreeSet<_> = registrations
@@ -188,13 +209,23 @@ mod tests {
         assert_eq!(names.len(), 3);
         assert!(!names.contains(&Facet("path".to_string())));
 
-        let item = item_for_track(MusicTrack {
+        let queue_entry = item_for_track(MusicTrack {
             id: "12".to_string(),
             title: "Track".to_string(),
             artist: None,
             album: None,
             duration_seconds: None,
         });
-        assert_eq!(item.facets, names);
+        assert_eq!(
+            queue_entry.facets,
+            BTreeSet::from([Facet(QUEUE_ENTRY_FACET.to_string())])
+        );
+        assert_eq!(
+            item_for_player().facets,
+            BTreeSet::from([
+                Facet(MEDIA_FACET.to_string()),
+                Facet(AUDIO_FACET.to_string()),
+            ])
+        );
     }
 }

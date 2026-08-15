@@ -27,7 +27,7 @@ impl Provider for PlaybackProvider {
         _: &dyn SourceAccess,
     ) -> SearchResult {
         SearchResult {
-            items: vec![audio_media()],
+            items: vec![player(), queue_entry()],
             reason: None,
         }
     }
@@ -45,19 +45,37 @@ impl Provider for PlaybackProvider {
         ]
     }
 
-    fn section_for(&self, _: &Item) -> Option<SectionId> {
-        Some(SectionId("queue".to_string()))
+    fn section_for(&self, item: &Item) -> Option<SectionId> {
+        if item
+            .facets
+            .contains(&manifold_vocab::Facet("media".to_string()))
+        {
+            Some(SectionId("playback".to_string()))
+        } else {
+            Some(SectionId("queue".to_string()))
+        }
     }
 }
 
-fn audio_media() -> Item {
+fn player() -> Item {
     Item {
-        identity: ItemId::from_str("track"),
-        kind: "Track".to_string(),
+        identity: ItemId::from_str("player"),
+        kind: "Player".to_string(),
         facets: BTreeSet::from([
             manifold_vocab::Facet("media".to_string()),
             manifold_vocab::Facet("audio".to_string()),
         ]),
+        attributes: Default::default(),
+        provenance: "test".to_string(),
+        presentation_hints: PresentationHints::default(),
+    }
+}
+
+fn queue_entry() -> Item {
+    Item {
+        identity: ItemId::from_str("queue-entry"),
+        kind: "Track".to_string(),
+        facets: BTreeSet::from([manifold_vocab::Facet("queue-entry".to_string())]),
         attributes: Default::default(),
         provenance: "test".to_string(),
         presentation_hints: PresentationHints::default(),
@@ -140,8 +158,9 @@ fn transport_is_routed_by_serves_and_rechecked_before_invocation() {
         "the first checkpoint only offers the action"
     );
 
+    core.handle_intent(Intent::Activate);
+    core.render();
     *available.lock().unwrap() = false;
-    core.handle_intent(Intent::CursorDown);
     core.handle_intent(Intent::Activate);
     assert_eq!(core.last_outcome(), Some(&Err(Unavailable::NotApplicable)));
     assert!(
