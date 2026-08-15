@@ -21,8 +21,13 @@
 `manifold-vocab` holds the inert shared data every role must agree on: closed
 kinds and the names that participate in the registry discipline below. It does
 not hold behavior. The test for a borderline case is direct: *does this thing
-execute, or merely describe?* Traits and closures execute; data shapes and
-names describe.
+execute, or merely describe?* A trait used only as a bound describes what a
+value is — comparable, cloneable, orderable — so another role can route or
+cache it without inspecting it. `PremiseCacheKeyValue` is private internal
+machinery for `PremiseCacheKey` and does no work, so it stays. A contract for a
+callable service that performs work or reaches outside the process does not:
+`SourceAccess` is this kind of trait and goes outside vocab. Closures likewise
+execute; data shapes and names describe.
 
 This rule is being restated rather than allowed to erode by precedent. Two
 exceptions were admitted in one session under real pressure, both honestly
