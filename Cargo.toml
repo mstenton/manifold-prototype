@@ -8,6 +8,7 @@ members = [
     "crates/adapters/file",
     "crates/adapters/container",
     "crates/adapters/repository",
+    "crates/adapters/media",
     "crates/integrator",
     "crates/integrators/git",
     "crates/integrators/filesystem",

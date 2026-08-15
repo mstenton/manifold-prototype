@@ -1,0 +1,151 @@
+use std::{
+    collections::BTreeSet,
+    fs,
+    sync::{Arc, Mutex},
+};
+
+use manifold_adapter_media::MediaAdapter;
+use manifold_core::{Core, Intent};
+use manifold_integrator::Integrator;
+use manifold_protocols::{PlaybackAvailabilityRequest, PlaybackTransportRequest};
+use manifold_provider::{Provider, SearchResult, SourceAccess};
+use manifold_vocab::{
+    Item, ItemId, Outcome, PremiseRequest, PresentationHints, RequestKind, Section, SectionId,
+    Unavailable,
+};
+
+const AVAILABILITY_REQUEST: &str = "playback-available";
+const TRANSPORT_REQUEST: &str = "playback-transport";
+
+struct PlaybackProvider;
+
+impl Provider for PlaybackProvider {
+    fn search(
+        &self,
+        _: &str,
+        _: &[manifold_vocab::ModifierId],
+        _: &dyn SourceAccess,
+    ) -> SearchResult {
+        SearchResult {
+            items: vec![audio_media()],
+            reason: None,
+        }
+    }
+
+    fn sections(&self) -> Vec<Section> {
+        vec![
+            Section {
+                id: SectionId("playback".to_string()),
+                heading: "Playback".to_string(),
+            },
+            Section {
+                id: SectionId("queue".to_string()),
+                heading: "Queue".to_string(),
+            },
+        ]
+    }
+
+    fn section_for(&self, _: &Item) -> Option<SectionId> {
+        Some(SectionId("queue".to_string()))
+    }
+}
+
+fn audio_media() -> Item {
+    Item {
+        identity: ItemId::from_str("track"),
+        kind: "Track".to_string(),
+        facets: BTreeSet::from([
+            manifold_vocab::Facet("media".to_string()),
+            manifold_vocab::Facet("audio".to_string()),
+        ]),
+        attributes: Default::default(),
+        provenance: "test".to_string(),
+        presentation_hints: PresentationHints::default(),
+    }
+}
+
+struct FlakyPlaybackIntegrator {
+    available: Arc<Mutex<bool>>,
+    invoked: Arc<Mutex<bool>>,
+}
+
+impl Integrator for FlakyPlaybackIntegrator {
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![RequestKind(TRANSPORT_REQUEST.to_string())]
+    }
+
+    fn invoke(&self, request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
+        if request
+            .payload
+            .downcast_ref::<PlaybackTransportRequest>()
+            .is_none()
+        {
+            return Err(Unavailable::Failed);
+        }
+        *self.invoked.lock().unwrap() = true;
+        Ok(Outcome::Succeeded)
+    }
+
+    fn probes(&self) -> Vec<RequestKind> {
+        vec![RequestKind(AVAILABILITY_REQUEST.to_string())]
+    }
+
+    fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
+        if request
+            .payload
+            .downcast_ref::<PlaybackAvailabilityRequest>()
+            .is_none()
+        {
+            return Err(Unavailable::Failed);
+        }
+        Ok(*self.available.lock().unwrap())
+    }
+}
+
+#[test]
+fn adapter_source_and_manifest_do_not_name_the_program_integrator() {
+    let adapter = format!("{}/../adapters/media", env!("CARGO_MANIFEST_DIR"));
+    let forbidden = "mpd";
+    for path in ["src/lib.rs", "Cargo.toml"] {
+        let source = fs::read_to_string(format!("{adapter}/{path}")).unwrap();
+        assert!(!source.to_ascii_lowercase().contains(forbidden));
+    }
+}
+
+#[test]
+fn transport_is_routed_by_serves_and_rechecked_before_invocation() {
+    let available = Arc::new(Mutex::new(true));
+    let invoked = Arc::new(Mutex::new(false));
+    let mut core = Core::new(
+        vec![Box::new(PlaybackProvider)],
+        vec![Box::new(MediaAdapter)],
+        vec![Box::new(FlakyPlaybackIntegrator {
+            available: Arc::clone(&available),
+            invoked: Arc::clone(&invoked),
+        })],
+    )
+    .unwrap();
+
+    let presentation = core.render();
+    assert_eq!(
+        presentation
+            .sections
+            .iter()
+            .map(|section| section.heading.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("Playback"), Some("Queue")]
+    );
+    assert!(
+        !*invoked.lock().unwrap(),
+        "the first checkpoint only offers the action"
+    );
+
+    *available.lock().unwrap() = false;
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::Activate);
+    assert_eq!(core.last_outcome(), Some(&Err(Unavailable::NotApplicable)));
+    assert!(
+        !*invoked.lock().unwrap(),
+        "the failed second checkpoint must not invoke transport"
+    );
+}

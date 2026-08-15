@@ -1,0 +1,143 @@
+//! The media capability (§4.1): declares playback transport for audio media.
+
+use manifold_adapter::Adapter;
+use manifold_protocols::{
+    PlaybackAvailabilityRequest, PlaybackTransport, PlaybackTransportRequest,
+};
+use manifold_vocab::{
+    Action, ActionId, Disposition, Exposure, Facet, InvocationRequest, Item, Performer,
+    PremiseFailure, PremiseRequest, RequestKind,
+};
+
+const MEDIA_FACET: &str = "media";
+const AUDIO_FACET: &str = "audio";
+const PLAYBACK_SECTION: &str = "playback";
+const AVAILABILITY_REQUEST: &str = "playback-available";
+const TRANSPORT_REQUEST: &str = "playback-transport";
+
+/// What audio media affords (§4.3). The premise is a world question at both
+/// checkpoints (§6.1); this declaration has no subscription or lease state.
+pub struct MediaAdapter;
+
+impl Adapter for MediaAdapter {
+    fn actions(&self, subject: &[Item]) -> Vec<Action> {
+        let media = Facet(MEDIA_FACET.to_string());
+        let audio = Facet(AUDIO_FACET.to_string());
+        if subject.is_empty()
+            || !subject
+                .iter()
+                .all(|item| item.facets.contains(&media) && item.facets.contains(&audio))
+        {
+            return Vec::new();
+        }
+
+        [
+            ("play", "Play", "play", PlaybackTransport::Play),
+            ("pause", "Pause", "pause", PlaybackTransport::Pause),
+            ("next", "Next", "next", PlaybackTransport::Next),
+            (
+                "previous",
+                "Previous",
+                "previous",
+                PlaybackTransport::Previous,
+            ),
+        ]
+        .into_iter()
+        .map(|(id, label, glyph, _)| Action {
+            id: ActionId::from_str(id),
+            label: label.to_string(),
+            glyph: glyph.to_string(),
+            performer: Performer::Integrator,
+            disposition: Disposition::Stay,
+            exposure: Exposure::SelectionViewSection(manifold_vocab::SectionId(
+                PLAYBACK_SECTION.to_string(),
+            )),
+            premise: Some(PremiseRequest::new(
+                RequestKind(AVAILABILITY_REQUEST.into()),
+                PremiseFailure::Unavailable,
+                PlaybackAvailabilityRequest,
+            )),
+            unavailable: None,
+            argument: None,
+        })
+        .collect()
+    }
+
+    fn invoke(
+        &self,
+        action_id: &ActionId,
+        _subject: &[Item],
+        _argument: Option<&Item>,
+    ) -> Vec<InvocationRequest> {
+        let transport = [
+            ("play", PlaybackTransport::Play),
+            ("pause", PlaybackTransport::Pause),
+            ("next", PlaybackTransport::Next),
+            ("previous", PlaybackTransport::Previous),
+        ]
+        .into_iter()
+        .find_map(|(id, transport)| (action_id == &ActionId::from_str(id)).then_some(transport));
+        let Some(transport) = transport else {
+            return Vec::new();
+        };
+        vec![InvocationRequest {
+            kind: RequestKind(TRANSPORT_REQUEST.into()),
+            payload: Box::new(PlaybackTransportRequest { transport }),
+        }]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn audio_media() -> Item {
+        Item {
+            identity: manifold_vocab::ItemId::from_str("track"),
+            kind: "Track".to_string(),
+            facets: BTreeSet::from([Facet("media".to_string()), Facet("audio".to_string())]),
+            attributes: Default::default(),
+            provenance: "test".to_string(),
+            presentation_hints: Default::default(),
+        }
+    }
+
+    #[test]
+    fn declares_four_staying_transport_actions_for_audio_media() {
+        let actions = MediaAdapter.actions(&[audio_media()]);
+        assert_eq!(actions.len(), 4);
+        assert!(
+            actions
+                .iter()
+                .all(|action| action.disposition == Disposition::Stay)
+        );
+        assert!(actions.iter().all(|action| {
+            matches!(
+                action.exposure,
+                Exposure::SelectionViewSection(ref section) if section.0 == PLAYBACK_SECTION
+            ) && matches!(
+                action.premise.as_ref(),
+                Some(premise)
+                    if premise.kind == RequestKind(AVAILABILITY_REQUEST.into())
+                        && premise.failure == PremiseFailure::Unavailable
+                        && premise.payload.downcast_ref::<PlaybackAvailabilityRequest>().is_some()
+            )
+        }));
+    }
+
+    #[test]
+    fn invocation_uses_a_playback_transport_request() {
+        let request = MediaAdapter.invoke(&ActionId::from_str("next"), &[audio_media()], None);
+        assert_eq!(request.len(), 1);
+        assert_eq!(request[0].kind, RequestKind(TRANSPORT_REQUEST.into()));
+        assert_eq!(
+            request[0]
+                .payload
+                .downcast_ref::<PlaybackTransportRequest>(),
+            Some(&PlaybackTransportRequest {
+                transport: PlaybackTransport::Next,
+            })
+        );
+    }
+}

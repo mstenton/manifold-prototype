@@ -9,6 +9,7 @@ use manifold_vocab::{
 };
 
 const PROVENANCE: &str = "music";
+const PLAYBACK_SECTION: &str = "playback";
 const QUEUE_SECTION: &str = "music-queue";
 const PLAYLIST_SUBSCRIPTION: &str = "music.mpd.playlist";
 const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
@@ -43,10 +44,16 @@ impl Provider for MusicProvider {
     }
 
     fn sections(&self) -> Vec<Section> {
-        vec![Section {
-            id: SectionId(QUEUE_SECTION.to_string()),
-            heading: "Queue".to_string(),
-        }]
+        vec![
+            Section {
+                id: SectionId(PLAYBACK_SECTION.to_string()),
+                heading: "Playback".to_string(),
+            },
+            Section {
+                id: SectionId(QUEUE_SECTION.to_string()),
+                heading: "Queue".to_string(),
+            },
+        ]
     }
 
     fn live_result_sets(&self) -> Vec<LiveResultSet> {

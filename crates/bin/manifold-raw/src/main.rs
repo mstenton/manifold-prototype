@@ -8,6 +8,7 @@
 use manifold_adapter::Adapter;
 use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_file::FileAdapter;
+use manifold_adapter_media::MediaAdapter;
 use manifold_adapter_repository::RepositoryAdapter;
 use manifold_core::Core;
 use manifold_integrator::Integrator;
@@ -54,6 +55,7 @@ fn main() {
         Box::new(FileAdapter),
         Box::new(ContainerAdapter),
         Box::new(RepositoryAdapter),
+        Box::new(MediaAdapter),
     ];
     let integrators: Vec<Box<dyn Integrator>> = vec![
         Box::new(GitIntegrator),

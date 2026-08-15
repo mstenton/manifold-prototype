@@ -16,13 +16,18 @@ use std::{
 };
 
 use manifold_integrator::Integrator;
-use manifold_protocols::{MusicQueue, MusicQueueRequest, MusicTrack};
+use manifold_protocols::{
+    MusicQueue, MusicQueueRequest, MusicTrack, PlaybackAvailabilityRequest, PlaybackTransport,
+    PlaybackTransportRequest,
+};
 use manifold_vocab::{
     BindValue, IntegratorEvent, InvocationRequest, Lease, LeaseElement, Outcome, RequestKind,
     SourceRequest, SourceResponse, SubscriptionName, Unavailable,
 };
 
 const QUEUE_REQUEST: &str = "music-queue";
+const PLAYBACK_AVAILABILITY_REQUEST: &str = "playback-available";
+const PLAYBACK_TRANSPORT_REQUEST: &str = "playback-transport";
 const PLAYLIST_SUBSCRIPTION: &str = "music.mpd.playlist";
 const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
 
@@ -101,11 +106,21 @@ impl Default for MpdIntegrator {
 
 impl Integrator for MpdIntegrator {
     fn serves(&self) -> Vec<RequestKind> {
-        vec![RequestKind(QUEUE_REQUEST.to_string())]
+        vec![
+            RequestKind(QUEUE_REQUEST.to_string()),
+            RequestKind(PLAYBACK_TRANSPORT_REQUEST.to_string()),
+        ]
     }
 
-    fn invoke(&self, _: &InvocationRequest) -> Result<Outcome, Unavailable> {
-        Err(Unavailable::NotApplicable)
+    fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        let Some(request) = request.payload.downcast_ref::<PlaybackTransportRequest>() else {
+            return Err(Unavailable::Failed);
+        };
+        self.command(|stream| {
+            write_command(stream, transport_command(request.transport))?;
+            read_response(stream)?;
+            Ok(Outcome::Succeeded)
+        })
     }
 
     fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
@@ -123,6 +138,25 @@ impl Integrator for MpdIntegrator {
                     tracks: parse_queue(read_response(stream)?),
                 }),
             })
+        })
+    }
+
+    fn probes(&self) -> Vec<RequestKind> {
+        vec![RequestKind(PLAYBACK_AVAILABILITY_REQUEST.to_string())]
+    }
+
+    fn probe(&self, request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
+        if request
+            .payload
+            .downcast_ref::<PlaybackAvailabilityRequest>()
+            .is_none()
+        {
+            return Err(Unavailable::Failed);
+        }
+        self.command(|stream| {
+            write_command(stream, "status")?;
+            read_response(stream)?;
+            Ok(true)
         })
     }
 
@@ -332,6 +366,15 @@ fn write_command(stream: &mut TcpStream, command: &str) -> Result<(), Unavailabl
         .map_err(|_| Unavailable::NotRunning)
 }
 
+fn transport_command(transport: PlaybackTransport) -> &'static str {
+    match transport {
+        PlaybackTransport::Play => "play",
+        PlaybackTransport::Pause => "pause 1",
+        PlaybackTransport::Next => "next",
+        PlaybackTransport::Previous => "previous",
+    }
+}
+
 fn read_response(stream: &mut TcpStream) -> Result<Vec<String>, Unavailable> {
     let mut lines = Vec::new();
     loop {
@@ -440,5 +483,28 @@ mod tests {
         assert_eq!(queue[0].title, "One");
         assert_eq!(queue[1].title, "two.flac");
         assert_eq!(queue[1].id, "8");
+    }
+
+    #[test]
+    fn declares_playback_transport_routing_and_availability_probe() {
+        let integrator = MpdIntegrator::at("127.0.0.1:9".to_string());
+        assert!(
+            integrator
+                .serves()
+                .contains(&RequestKind(PLAYBACK_TRANSPORT_REQUEST.to_string()))
+        );
+        assert!(
+            integrator
+                .probes()
+                .contains(&RequestKind(PLAYBACK_AVAILABILITY_REQUEST.to_string()))
+        );
+    }
+
+    #[test]
+    fn maps_each_transport_to_its_protocol_command() {
+        assert_eq!(transport_command(PlaybackTransport::Play), "play");
+        assert_eq!(transport_command(PlaybackTransport::Pause), "pause 1");
+        assert_eq!(transport_command(PlaybackTransport::Next), "next");
+        assert_eq!(transport_command(PlaybackTransport::Previous), "previous");
     }
 }

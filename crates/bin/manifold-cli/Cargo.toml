@@ -20,6 +20,7 @@ manifold-integrator-git = { path = "../../integrators/git" }
 manifold-integrator-counter = { path = "../../integrators/counter" }
 manifold-integrator-mpd = { path = "../../integrators/mpd" }
 manifold-adapter-repository = { path = "../../adapters/repository" }
+manifold-adapter-media = { path = "../../adapters/media" }
 manifold-core = { path = "../../core" }
 manifold-provider-counter = { path = "../../providers/counter" }
 manifold-provider-music = { path = "../../providers/music" }

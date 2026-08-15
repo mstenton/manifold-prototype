@@ -13,6 +13,7 @@ manifold-integrator = { path = "../integrator" }
 manifold-adapter-file = { path = "../adapters/file" }
 manifold-adapter-container = { path = "../adapters/container" }
 manifold-adapter-repository = { path = "../adapters/repository" }
+manifold-adapter-media = { path = "../adapters/media" }
 manifold-integrator-git = { path = "../integrators/git" }
 manifold-integrator-filesystem = { path = "../integrators/filesystem" }
 manifold-provider-files = { path = "../providers/files" }

@@ -7,6 +7,7 @@ edition = "2024"
 manifold-adapter = { path = "../../adapter" }
 manifold-adapter-container = { path = "../../adapters/container" }
 manifold-adapter-file = { path = "../../adapters/file" }
+manifold-adapter-media = { path = "../../adapters/media" }
 manifold-adapter-repository = { path = "../../adapters/repository" }
 manifold-core = { path = "../../core" }
 manifold-frontend-wayland = { path = "../../frontends/wayland" }
