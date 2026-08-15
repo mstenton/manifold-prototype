@@ -160,6 +160,14 @@ impl Integrator for MpdIntegrator {
         })
     }
 
+    fn probe_freshness(&self, kind: RequestKind) -> Duration {
+        if kind == RequestKind(PLAYBACK_AVAILABILITY_REQUEST.to_string()) {
+            Duration::from_secs(1)
+        } else {
+            Duration::ZERO
+        }
+    }
+
     fn subscriptions(&self) -> Vec<SubscriptionName> {
         vec![
             SubscriptionName(PLAYLIST_SUBSCRIPTION.to_string()),
@@ -497,6 +505,10 @@ mod tests {
             integrator
                 .probes()
                 .contains(&RequestKind(PLAYBACK_AVAILABILITY_REQUEST.to_string()))
+        );
+        assert_eq!(
+            integrator.probe_freshness(RequestKind(PLAYBACK_AVAILABILITY_REQUEST.to_string())),
+            Duration::from_secs(1)
         );
     }
 
