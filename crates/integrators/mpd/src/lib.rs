@@ -1,0 +1,444 @@
+//! MPD protocol ownership (§5.1). The command socket serves Provider reads;
+//! the separate socket remains in `idle`, because MPD cannot accept a command
+//! while an `idle` request is outstanding.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Read, Write},
+    net::TcpStream,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use manifold_integrator::Integrator;
+use manifold_protocols::{MusicQueue, MusicQueueRequest, MusicTrack};
+use manifold_vocab::{
+    BindValue, IntegratorEvent, InvocationRequest, Lease, LeaseElement, Outcome, RequestKind,
+    SourceRequest, SourceResponse, SubscriptionName, Unavailable,
+};
+
+const QUEUE_REQUEST: &str = "music-queue";
+const PLAYLIST_SUBSCRIPTION: &str = "music.mpd.playlist";
+const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
+
+pub struct MpdIntegrator {
+    address: String,
+    command: Arc<Mutex<Option<TcpStream>>>,
+    failed: Arc<AtomicBool>,
+    leases: Arc<Mutex<BTreeSet<Lease>>>,
+    sender: Mutex<Option<Sender<IntegratorEvent>>>,
+    idle_started: Mutex<bool>,
+}
+
+impl MpdIntegrator {
+    pub fn new() -> Self {
+        let host = std::env::var("MPD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+        let port = std::env::var("MPD_PORT").unwrap_or_else(|_| "6600".to_string());
+        Self::at(format!("{host}:{port}"))
+    }
+
+    fn at(address: String) -> Self {
+        Self {
+            address,
+            command: Arc::new(Mutex::new(None)),
+            failed: Arc::new(AtomicBool::new(false)),
+            leases: Arc::new(Mutex::new(BTreeSet::new())),
+            sender: Mutex::new(None),
+            idle_started: Mutex::new(false),
+        }
+    }
+
+    fn command<T>(
+        &self,
+        operation: impl FnOnce(&mut TcpStream) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
+        if self.failed.load(Ordering::Relaxed) {
+            return Err(Unavailable::NotRunning);
+        }
+        let mut command = self.command.lock().unwrap();
+        if command.is_none() {
+            *command = match connect(&self.address) {
+                Ok(stream) => Some(stream),
+                Err(reason) => {
+                    self.failed.store(true, Ordering::Relaxed);
+                    return Err(reason);
+                }
+            };
+        }
+        let result = operation(command.as_mut().expect("command connection was installed"));
+        if result.is_err() {
+            *command = None;
+            self.failed.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn start_idle_if_needed(&self) {
+        let mut started = self.idle_started.lock().unwrap();
+        if *started {
+            return;
+        }
+        *started = true;
+        let address = self.address.clone();
+        let command = Arc::clone(&self.command);
+        let failed = Arc::clone(&self.failed);
+        let leases = Arc::clone(&self.leases);
+        let sender = self.sender.lock().unwrap().clone();
+        thread::spawn(move || idle_loop(address, command, failed, leases, sender));
+    }
+}
+
+impl Default for MpdIntegrator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Integrator for MpdIntegrator {
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![RequestKind(QUEUE_REQUEST.to_string())]
+    }
+
+    fn invoke(&self, _: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        Err(Unavailable::NotApplicable)
+    }
+
+    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        if request
+            .payload
+            .downcast_ref::<MusicQueueRequest>()
+            .is_none()
+        {
+            return Err(Unavailable::Failed);
+        }
+        self.command(|stream| {
+            write_command(stream, "playlistinfo")?;
+            Ok(SourceResponse {
+                payload: Box::new(MusicQueue {
+                    tracks: parse_queue(read_response(stream)?),
+                }),
+            })
+        })
+    }
+
+    fn subscriptions(&self) -> Vec<SubscriptionName> {
+        vec![
+            SubscriptionName(PLAYLIST_SUBSCRIPTION.to_string()),
+            SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
+        ]
+    }
+
+    fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
+        *self.sender.lock().unwrap() = Some(sender);
+    }
+
+    fn grant_lease(&self, lease: &Lease) {
+        if self.leases.lock().unwrap().insert(lease.clone()) {
+            self.start_idle_if_needed();
+        }
+    }
+
+    fn release_lease(&self, lease: &Lease) {
+        self.leases.lock().unwrap().remove(lease);
+    }
+}
+
+fn connect(address: &str) -> Result<TcpStream, Unavailable> {
+    let mut stream = TcpStream::connect(address).map_err(|_| Unavailable::NotRunning)?;
+    let greeting = read_line(&mut stream).map_err(|_| Unavailable::NotRunning)?;
+    if greeting.starts_with("OK MPD ") {
+        Ok(stream)
+    } else {
+        Err(Unavailable::NotRunning)
+    }
+}
+
+fn idle_loop(
+    address: String,
+    command: Arc<Mutex<Option<TcpStream>>>,
+    failed: Arc<AtomicBool>,
+    leases: Arc<Mutex<BTreeSet<Lease>>>,
+    sender: Option<Sender<IntegratorEvent>>,
+) {
+    let Some(sender) = sender else { return };
+    let mut idle = match connect(&address) {
+        Ok(stream) => stream,
+        Err(reason) => {
+            failed.store(true, Ordering::Relaxed);
+            send_unavailable(&sender, &leases, reason);
+            return;
+        }
+    };
+    let mut playback = command_playback(&command).ok();
+    loop {
+        if leases.lock().unwrap().is_empty() {
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        if write_command(&mut idle, "idle player playlist").is_err() {
+            failed.store(true, Ordering::Relaxed);
+            send_unavailable(&sender, &leases, Unavailable::NotRunning);
+            return;
+        }
+        if let Some(status) = playback.as_ref() {
+            send_playback(&sender, &leases, status);
+        }
+        let _ = idle.set_read_timeout(Some(Duration::from_secs(1)));
+        loop {
+            match read_line(&mut idle) {
+                Ok(line) if line == "OK" => break,
+                Ok(line) if line.starts_with("changed: ") => {
+                    if line == "changed: playlist" {
+                        invalidate_playlist(&sender, &leases);
+                    }
+                }
+                Ok(_) => continue,
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock
+                        || error.kind() == io::ErrorKind::TimedOut =>
+                {
+                    if let Some(status) = playback.as_ref() {
+                        send_playback(&sender, &leases, status);
+                    }
+                }
+                Err(_) => {
+                    failed.store(true, Ordering::Relaxed);
+                    send_unavailable(&sender, &leases, Unavailable::NotRunning);
+                    return;
+                }
+            }
+        }
+        match command_playback(&command) {
+            Ok(status) => {
+                send_playback(&sender, &leases, &status);
+                playback = Some(status);
+            }
+            Err(reason) => {
+                failed.store(true, Ordering::Relaxed);
+                send_unavailable(&sender, &leases, reason);
+                return;
+            }
+        }
+    }
+}
+
+fn command_playback(command: &Mutex<Option<TcpStream>>) -> Result<Playback, Unavailable> {
+    let mut command = command.lock().unwrap();
+    let stream = command.as_mut().ok_or(Unavailable::NotRunning)?;
+    write_command(stream, "status")?;
+    let fields = response_fields(read_response(stream)?);
+    let elapsed = fields
+        .get("elapsed")
+        .and_then(|value| value.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    write_command(stream, "currentsong")?;
+    let song = response_fields(read_response(stream)?);
+    let now_playing = song
+        .get("Title")
+        .cloned()
+        .or_else(|| song.get("file").cloned())
+        .map_or_else(
+            || "Nothing playing".to_string(),
+            |title| match song.get("Artist") {
+                Some(artist) => format!("{artist} - {title}"),
+                None => title,
+            },
+        );
+    Ok(Playback {
+        elapsed: Elapsed {
+            seconds: elapsed,
+            sampled_at: Instant::now(),
+        },
+        now_playing,
+    })
+}
+
+struct Playback {
+    elapsed: Elapsed,
+    now_playing: String,
+}
+
+struct Elapsed {
+    seconds: f64,
+    sampled_at: Instant,
+}
+
+impl Elapsed {
+    fn current(&self) -> u64 {
+        (self.seconds + self.sampled_at.elapsed().as_secs_f64()).floor() as u64
+    }
+}
+
+fn send_playback(
+    sender: &Sender<IntegratorEvent>,
+    leases: &Mutex<BTreeSet<Lease>>,
+    playback: &Playback,
+) {
+    for lease in leases
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|lease| lease.subscription == SubscriptionName(PLAYER_SUBSCRIPTION.to_string()))
+    {
+        let _ = sender.send(IntegratorEvent::BindValue(BindValue {
+            lease: lease.clone(),
+            field: "now-playing".to_string(),
+            value: Ok(playback.now_playing.clone()),
+        }));
+        let _ = sender.send(IntegratorEvent::BindValue(BindValue {
+            lease: lease.clone(),
+            field: "elapsed".to_string(),
+            value: Ok(format_duration(playback.elapsed.current())),
+        }));
+    }
+}
+
+fn invalidate_playlist(sender: &Sender<IntegratorEvent>, leases: &Mutex<BTreeSet<Lease>>) {
+    for lease in leases.lock().unwrap().iter().filter(|lease| {
+        lease.subscription == SubscriptionName(PLAYLIST_SUBSCRIPTION.to_string())
+            && matches!(lease.element, LeaseElement::Section(_))
+    }) {
+        let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
+    }
+}
+
+fn send_unavailable(
+    sender: &Sender<IntegratorEvent>,
+    leases: &Mutex<BTreeSet<Lease>>,
+    reason: Unavailable,
+) {
+    for lease in leases.lock().unwrap().iter() {
+        if lease.subscription == SubscriptionName(PLAYER_SUBSCRIPTION.to_string()) {
+            for field in ["now-playing", "elapsed"] {
+                let _ = sender.send(IntegratorEvent::BindValue(BindValue {
+                    lease: lease.clone(),
+                    field: field.to_string(),
+                    value: Err(reason.clone()),
+                }));
+            }
+        }
+    }
+}
+
+fn write_command(stream: &mut TcpStream, command: &str) -> Result<(), Unavailable> {
+    stream
+        .write_all(command.as_bytes())
+        .and_then(|_| stream.write_all(b"\n"))
+        .map_err(|_| Unavailable::NotRunning)
+}
+
+fn read_response(stream: &mut TcpStream) -> Result<Vec<String>, Unavailable> {
+    let mut lines = Vec::new();
+    loop {
+        let line = read_line(stream).map_err(|_| Unavailable::NotRunning)?;
+        if line == "OK" {
+            return Ok(lines);
+        }
+        if line.starts_with("ACK ") {
+            return Err(Unavailable::Failed);
+        }
+        lines.push(line);
+    }
+}
+
+fn read_line(stream: &mut TcpStream) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    loop {
+        let mut byte = [0_u8; 1];
+        stream.read_exact(&mut byte)?;
+        if byte[0] == b'\n' {
+            break;
+        }
+        if byte[0] != b'\r' {
+            bytes.push(byte[0]);
+        }
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn response_fields(lines: Vec<String>) -> BTreeMap<String, String> {
+    lines
+        .into_iter()
+        .filter_map(|line| {
+            line.split_once(": ")
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+        })
+        .collect()
+}
+
+fn parse_queue(lines: Vec<String>) -> Vec<MusicTrack> {
+    let mut tracks = Vec::new();
+    let mut fields = BTreeMap::new();
+    for line in lines {
+        let Some((key, value)) = line.split_once(": ") else {
+            continue;
+        };
+        if key == "file" && !fields.is_empty() {
+            if let Some(track) = track_from_fields(&fields) {
+                tracks.push(track);
+            }
+            fields.clear();
+        }
+        fields.insert(key.to_string(), value.to_string());
+    }
+    if let Some(track) = track_from_fields(&fields) {
+        tracks.push(track);
+    }
+    tracks
+}
+
+fn track_from_fields(fields: &BTreeMap<String, String>) -> Option<MusicTrack> {
+    let id = fields.get("Id")?.clone();
+    let title = fields
+        .get("Title")
+        .cloned()
+        .or_else(|| fields.get("file").cloned())?;
+    Some(MusicTrack {
+        id,
+        title,
+        artist: fields.get("Artist").cloned(),
+        album: fields.get("Album").cloned(),
+        duration_seconds: fields
+            .get("duration")
+            .or_else(|| fields.get("Time"))
+            .and_then(|value| value.parse().ok()),
+    })
+}
+
+fn format_duration(seconds: u64) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absent_mpd_is_not_running() {
+        let integrator = MpdIntegrator::at("127.0.0.1:9".to_string());
+        let result = integrator.source(&SourceRequest {
+            kind: RequestKind(QUEUE_REQUEST.to_string()),
+            payload: Box::new(MusicQueueRequest),
+        });
+        assert_eq!(result.err(), Some(Unavailable::NotRunning));
+    }
+
+    #[test]
+    fn playlistinfo_is_grouped_by_file_and_uses_queue_identity() {
+        let queue = parse_queue(vec![
+            "file: one.flac".to_string(),
+            "Title: One".to_string(),
+            "Id: 7".to_string(),
+            "file: two.flac".to_string(),
+            "Id: 8".to_string(),
+        ]);
+        assert_eq!(queue[0].title, "One");
+        assert_eq!(queue[1].title, "two.flac");
+        assert_eq!(queue[1].id, "8");
+    }
+}

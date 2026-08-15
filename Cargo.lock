@@ -1392,9 +1392,11 @@ dependencies = [
  "manifold-integrator-counter",
  "manifold-integrator-filesystem",
  "manifold-integrator-git",
+ "manifold-integrator-mpd",
  "manifold-provider",
  "manifold-provider-counter",
  "manifold-provider-files",
+ "manifold-provider-music",
  "manifold-provider-repository",
  "manifold-provider-stdin",
  "manifold-vocab",
@@ -1503,6 +1505,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-mpd"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-protocols"
 version = "0.1.0"
 
@@ -1526,6 +1537,15 @@ name = "manifold-provider-files"
 version = "0.1.0"
 dependencies = [
  "ignore",
+ "manifold-protocols",
+ "manifold-provider",
+ "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-provider-music"
+version = "0.1.0"
+dependencies = [
  "manifold-protocols",
  "manifold-provider",
  "manifold-vocab",
@@ -1562,9 +1582,11 @@ dependencies = [
  "manifold-integrator-counter",
  "manifold-integrator-filesystem",
  "manifold-integrator-git",
+ "manifold-integrator-mpd",
  "manifold-provider",
  "manifold-provider-counter",
  "manifold-provider-files",
+ "manifold-provider-music",
  "manifold-provider-repository",
  "manifold-provider-stdin",
  "manifold-vocab",
@@ -1588,9 +1610,11 @@ dependencies = [
  "manifold-integrator-counter",
  "manifold-integrator-filesystem",
  "manifold-integrator-git",
+ "manifold-integrator-mpd",
  "manifold-provider",
  "manifold-provider-counter",
  "manifold-provider-files",
+ "manifold-provider-music",
  "manifold-provider-repository",
  "manifold-provider-stdin",
 ]

@@ -9,9 +9,11 @@ use manifold_integrator::Integrator;
 use manifold_integrator_counter::CounterIntegrator;
 use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
+use manifold_integrator_mpd::MpdIntegrator;
 use manifold_provider::Provider;
 use manifold_provider_counter::CounterProvider;
 use manifold_provider_files::FilesProvider;
+use manifold_provider_music::MusicProvider;
 use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
 
@@ -26,6 +28,7 @@ fn main() {
                 })) as Box<dyn Provider>,
                 "repository" => Box::new(RepositoryProvider::from_environment()),
                 "counter" => Box::new(CounterProvider::new()),
+                "music" => Box::new(MusicProvider::new()),
                 _ => {
                     eprintln!("unrecognised provider: {name}");
                     std::process::exit(1);
@@ -49,6 +52,7 @@ fn main() {
         Box::new(GitIntegrator),
         Box::new(FilesystemIntegrator),
         Box::new(CounterIntegrator::new()),
+        Box::new(MpdIntegrator::new()),
     ];
     let core = Core::new(providers, adapters, integrators).unwrap_or_else(|conflict| {
         eprintln!("registration conflict at startup: {conflict:?}");

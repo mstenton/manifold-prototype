@@ -3,6 +3,7 @@
 mod copy_file;
 mod delete_file;
 mod filesystem_enumeration;
+mod music;
 mod paths_exist;
 mod repository_description;
 mod repository_description_request;
@@ -12,6 +13,7 @@ mod worktree;
 pub use copy_file::CopyFileRequest;
 pub use delete_file::DeleteFileRequest;
 pub use filesystem_enumeration::{FilesystemEntry, FilesystemEnumerationRequest};
+pub use music::{MusicQueue, MusicQueueRequest, MusicTrack};
 pub use paths_exist::PathsExistRequest;
 pub use repository_description::RepositoryDescription;
 pub use repository_description_request::RepositoryDescriptionRequest;

@@ -18,9 +18,11 @@ manifold-integrator = { path = "../../integrator" }
 manifold-integrator-filesystem = { path = "../../integrators/filesystem" }
 manifold-integrator-git = { path = "../../integrators/git" }
 manifold-integrator-counter = { path = "../../integrators/counter" }
+manifold-integrator-mpd = { path = "../../integrators/mpd" }
 manifold-adapter-repository = { path = "../../adapters/repository" }
 manifold-core = { path = "../../core" }
 manifold-provider-counter = { path = "../../providers/counter" }
+manifold-provider-music = { path = "../../providers/music" }
 
 [dev-dependencies]
 gix = { version = "0.86", default-features = false, features = ["sha1"] }
