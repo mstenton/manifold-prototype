@@ -131,7 +131,7 @@ Action is a real role. It must never be represented as an Item with a special ki
 
 Item, Action, Control, and Modifier are distinct roles (above), and an Action must never be represented as an Item with a special kind. Sharing one id type across Item and Action would be the same collapse in smaller form: an item's id is unique within its provenance (§3.2), and an Action has no provenance. ItemId and ActionId are separate types over the same representation, and are not interchangeable.
 
-The Cursor points at a card, not at an item. A Layer's kind determines its source (§9.1), not its contents: a scope Layer contains items, the Controls Core authors (§4.2), and promoted actions (§11.2), so a cursor restricted to items could not point at everything in view. The Subject remains items only (§4.4), derived by filtering what is selected.
+The Cursor points at a card, not at an item. A Layer's kind determines its source (§9.1), not its contents: a scope Layer contains items and the Controls Core authors (§4.2), so a cursor restricted to items could not point at everything in view. The Subject remains items only (§4.4), derived by filtering what is selected.
 
 Anything that stands for a selectable thing is keyed by CardKey, not by ItemId. §3.3 names four selectable roles — Item, Action, Control, Modifier — and a mechanism designed against whichever role happened to be in hand will silently exclude the other three. This governs the Cursor and the Selection, and it governs any later mechanism that refers to something a person selected or committed. Routing follows from the key: an Item routes to the Provider that emitted it by provenance (§4.2), an Action to the Adapter that declared it. Core asks whoever owns the thing and does not interpret the answer.
 
