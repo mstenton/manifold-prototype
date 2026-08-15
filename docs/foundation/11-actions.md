@@ -10,9 +10,11 @@ Four states: **declared** (an Adapter says this subject affords it), **offered**
 
 **An Adapter declares actions whose premise is about the world, and stays silent on those whose premise is about shape.** Editing text is relevant to a text item whether or not an editor exists, so it is declared and may be unavailable. Launching a game is irrelevant to a text item, so it is never declared.
 
+Every premise declares what failure means: **not relevant here**, in which case Core omits the action, or **relevant but unavailable**, in which case Core offers it unavailable with the reason. The relevance/availability distinction remains correct, but it cannot be expressed as a distinction between bid time and premise time: some relevance questions are too expensive to answer while bidding. The distinction therefore belongs on the premise declaration. Nothing about the pipeline's cost ordering changes.
+
 Availability is not a boolean. *Not installed*, *not running*, *disabled by configuration*, *timed out* and *failed on invocation* are distinguishable, and the distinction reaches the user. Silent absence is the worst failure mode a launcher has: there is no feedback loop, and the user cannot tell whether they typed wrong or the system is broken. An action shown unavailable with "MPD is not running" is strictly better than a card that does not appear.
 
-Premises are how expensive discovery stays out of the keystroke path (§6). A git capability bids on `path` and carries *"this is a worktree"* as a premise resolved once the candidate set has narrowed.
+Premises are how expensive discovery stays out of the keystroke path (§6). A git capability bids on `path` and carries *"this is a worktree"* as a premise resolved once the candidate set has narrowed. It remains a premise; its failure means the action is not relevant here.
 
 **An action declares whether its effect is on Core's own state or outside the process.** Entering a container changes the Layer stack; copying a file does not. The first is Core's own state, and Core carries it out itself. The second reaches outside the process, and only an Integrator can carry it out.
 
