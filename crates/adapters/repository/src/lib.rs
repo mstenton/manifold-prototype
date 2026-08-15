@@ -29,7 +29,7 @@ use manifold_adapter::Adapter;
 use manifold_protocols::{RepositoryStateRequest, WorktreeRequest};
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, Disposition, Facet, InvocationRequest, Item,
-    Performer, PremiseRequest, RequestKind,
+    Performer, PremiseFailure, PremiseRequest, RequestKind,
 };
 
 const PATH_FACET: &str = "path";
@@ -161,6 +161,7 @@ fn worktree_premise(item: &Item) -> Option<PremiseRequest> {
 
     Some(PremiseRequest::new(
         RequestKind("worktree".into()),
+        PremiseFailure::NotRelevant,
         WorktreeRequest { path: probed },
     ))
 }
@@ -289,6 +290,7 @@ mod tests {
         let actions = RepositoryAdapter.actions(&[item]);
         let premise = actions[0].premise.as_ref().expect("expected a premise");
         assert_eq!(premise.kind, RequestKind("worktree".into()));
+        assert_eq!(premise.failure, PremiseFailure::NotRelevant);
         assert_eq!(
             premise.payload.downcast_ref::<WorktreeRequest>(),
             Some(&WorktreeRequest {

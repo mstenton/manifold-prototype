@@ -465,6 +465,15 @@ pub enum Unavailable {
     NotApplicable,
 }
 
+/// What a false premise says about the action (§11.1). This is separate
+/// from `Unavailable`: a false premise may mean the action does not apply,
+/// or that it applies but cannot run in the current world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PremiseFailure {
+    NotRelevant,
+    Unavailable,
+}
+
 impl Unavailable {
     /// The text-safe form every Frontend can render (§10.4, §11.5).
     pub fn text(&self) -> &'static str {
@@ -607,6 +616,9 @@ impl Ord for PremiseCacheKey {
 pub struct PremiseRequest {
     /// The declared request name Core uses to select an Integrator.
     pub kind: RequestKind,
+    /// Whether a failed answer omits the action or presents it unavailable
+    /// (§11.1). No default: the Adapter must declare the meaning.
+    pub failure: PremiseFailure,
     /// The comparable request value Core uses for its freshness cache (§6.2).
     cache_key: PremiseCacheKey,
     /// The concrete premise request, interpreted only by its Integrator.
@@ -648,12 +660,13 @@ pub struct SourceResponse {
 impl PremiseRequest {
     /// Builds a premise and its value cache key from the same concrete value
     /// before the payload is erased.
-    pub fn new<T>(kind: RequestKind, payload: T) -> Self
+    pub fn new<T>(kind: RequestKind, failure: PremiseFailure, payload: T) -> Self
     where
         T: std::any::Any + Clone + Ord + Send + Sync,
     {
         Self {
             kind,
+            failure,
             cache_key: PremiseCacheKey::new(payload.clone()),
             payload: Box::new(payload),
         }
@@ -673,6 +686,7 @@ impl Clone for PremiseRequest {
     fn clone(&self) -> Self {
         Self {
             kind: self.kind.clone(),
+            failure: self.failure,
             cache_key: self.cache_key.clone(),
             payload: self.cache_key.0.clone_payload(),
         }
@@ -1017,9 +1031,17 @@ mod tests {
 
     #[test]
     fn premise_requests_compare_by_the_adapter_supplied_value_key() {
-        let first = PremiseRequest::new(RequestKind("test".into()), vec!["one".to_string()]);
+        let first = PremiseRequest::new(
+            RequestKind("test".into()),
+            PremiseFailure::Unavailable,
+            vec!["one".to_string()],
+        );
         let identical = first.clone();
-        let different = PremiseRequest::new(RequestKind("test".into()), vec!["two".to_string()]);
+        let different = PremiseRequest::new(
+            RequestKind("test".into()),
+            PremiseFailure::Unavailable,
+            vec!["two".to_string()],
+        );
 
         assert_eq!(first, identical);
         assert_ne!(first, different);

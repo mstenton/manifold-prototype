@@ -249,8 +249,11 @@ mod tests {
 
     #[test]
     fn probing_a_foreign_payload_returns_failed() {
-        let answer =
-            FilesystemIntegrator.probe(&PremiseRequest::new(RequestKind("paths-exist".into()), ()));
+        let answer = FilesystemIntegrator.probe(&PremiseRequest::new(
+            RequestKind("paths-exist".into()),
+            manifold_vocab::PremiseFailure::Unavailable,
+            (),
+        ));
 
         assert_eq!(answer, Err(Unavailable::Failed));
     }
@@ -369,12 +372,14 @@ mod tests {
 
         let present_answer = FilesystemIntegrator.probe(&PremiseRequest::new(
             RequestKind("paths-exist".into()),
+            manifold_vocab::PremiseFailure::Unavailable,
             PathsExistRequest {
                 paths: vec![present.clone()],
             },
         ));
         let missing_answer = FilesystemIntegrator.probe(&PremiseRequest::new(
             RequestKind("paths-exist".into()),
+            manifold_vocab::PremiseFailure::Unavailable,
             PathsExistRequest {
                 paths: vec![present.clone(), missing],
             },

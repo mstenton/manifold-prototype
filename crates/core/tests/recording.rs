@@ -31,8 +31,8 @@ use manifold_vocab::PresentedCard;
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, CardKey, CommittedToken, CommittedTokenKind,
     ControlId, CoreEffect, Facet, Item, ItemId, Modifier, ModifierId, Outcome, Performer,
-    PresentationHints, RegistryError, RequestKind, Section, SectionId, SourceRequest,
-    SourceResponse, Unavailable,
+    PremiseFailure, PremiseRequest, PresentationHints, RegistryError, RequestKind, Section,
+    SectionId, SourceRequest, SourceResponse, Unavailable,
 };
 
 /// A Provider whose match quality (§10.6: "a Provider's own business") is
@@ -2964,10 +2964,11 @@ fn a_file_inside_a_worktree_is_offered_the_repository_action() {
     );
 }
 
-/// §11.1: a failed premise leaves its relevant action visible with its
-/// reason, rather than silently removing it from the action Layer.
+/// §11.1: the worktree premise is a relevance question, so a false answer
+/// omits the repository action rather than adding ordinary directories to
+/// the action Layer as unavailable noise.
 #[test]
-fn a_file_outside_any_worktree_offers_the_repository_action_unavailable() {
+fn a_file_outside_any_worktree_does_not_offer_the_repository_action() {
     let dir = std::env::temp_dir().join(format!(
         "manifold-core-repository-outside-any-repo-{}",
         std::process::id()
@@ -2983,14 +2984,85 @@ fn a_file_outside_any_worktree_offers_the_repository_action_unavailable() {
     core.handle_intent(Intent::Activate);
     let _ = core.render();
 
-    let LayerKind::Action { actions, .. } = core.top_layer().kind() else {
-        panic!("expected the action layer");
-    };
-    assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].id, ActionId::from_str("repository-state"));
-    assert_eq!(actions[0].unavailable, Some(Unavailable::NotApplicable));
+    assert!(
+        bid_action_ids(&core).is_empty(),
+        "a failed not-relevant premise must omit the action"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct PremiseAdapter {
+    failure: PremiseFailure,
+}
+
+impl Adapter for PremiseAdapter {
+    fn actions(&self, _subject: &[Item]) -> Vec<Action> {
+        vec![Action {
+            id: ActionId::from_str("premised-action"),
+            label: "Premised action".to_string(),
+            glyph: "?".to_string(),
+            performer: Performer::Integrator,
+            disposition: manifold_vocab::Disposition::Stay,
+            premise: Some(PremiseRequest::new(
+                RequestKind("test-premise".into()),
+                self.failure,
+                (),
+            )),
+            unavailable: None,
+            argument: None,
+        }]
+    }
+}
+
+struct FailedPremiseIntegrator;
+
+impl manifold_integrator::Integrator for FailedPremiseIntegrator {
+    fn serves(&self) -> Vec<RequestKind> {
+        Vec::new()
+    }
+
+    fn invoke(&self, _request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
+        Err(Unavailable::NotApplicable)
+    }
+
+    fn probes(&self) -> Vec<RequestKind> {
+        vec![RequestKind("test-premise".into())]
+    }
+
+    fn probe(&self, _request: &PremiseRequest) -> Result<bool, Unavailable> {
+        Err(Unavailable::NotRunning)
+    }
+}
+
+#[test]
+fn a_not_relevant_premise_failure_omits_the_action() {
+    let mut core = Core::new(
+        Vec::new(),
+        vec![Box::new(PremiseAdapter {
+            failure: PremiseFailure::NotRelevant,
+        })],
+        vec![Box::new(FailedPremiseIntegrator)],
+    )
+    .unwrap();
+
+    assert!(core.actions_for(&[item("subject")]).is_empty());
+}
+
+#[test]
+fn an_unavailable_premise_failure_presents_the_action_with_its_reason() {
+    let mut core = Core::new(
+        Vec::new(),
+        vec![Box::new(PremiseAdapter {
+            failure: PremiseFailure::Unavailable,
+        })],
+        vec![Box::new(FailedPremiseIntegrator)],
+    )
+    .unwrap();
+
+    let actions = core.actions_for(&[item("subject")]);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].unavailable, Some(Unavailable::NotRunning));
 }
 
 /// A fake Integrator that always answers the worktree premise `true` but

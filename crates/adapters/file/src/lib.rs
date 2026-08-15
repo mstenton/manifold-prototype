@@ -12,8 +12,8 @@ use manifold_adapter::Adapter;
 use manifold_protocols::{CopyFileRequest, DeleteFileRequest, PathsExistRequest};
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, Attribute, AttributeName, AttributeShape, Disposition,
-    Facet, FacetContract, InvocationRequest, Item, Performer, PremiseRequest, Registrations,
-    RequestKind,
+    Facet, FacetContract, InvocationRequest, Item, Performer, PremiseFailure, PremiseRequest,
+    Registrations, RequestKind,
 };
 
 const PATH_FACET: &str = "path";
@@ -55,6 +55,7 @@ fn delete_premise(subject: &[Item]) -> Option<PremiseRequest> {
         .collect::<Option<Vec<_>>>()?;
     (!paths.is_empty()).then_some(PremiseRequest::new(
         RequestKind("paths-exist".into()),
+        PremiseFailure::Unavailable,
         PathsExistRequest { paths },
     ))
 }

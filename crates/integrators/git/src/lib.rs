@@ -369,6 +369,7 @@ mod tests {
 
         let answer = GitIntegrator.probe(&PremiseRequest::new(
             RequestKind("worktree".into()),
+            manifold_vocab::PremiseFailure::NotRelevant,
             WorktreeRequest { path: dir.clone() },
         ));
 
@@ -383,6 +384,7 @@ mod tests {
 
         let answer = GitIntegrator.probe(&PremiseRequest::new(
             RequestKind("worktree".into()),
+            manifold_vocab::PremiseFailure::NotRelevant,
             WorktreeRequest { path: dir.clone() },
         ));
 
@@ -393,7 +395,11 @@ mod tests {
 
     #[test]
     fn probing_a_foreign_payload_returns_failed() {
-        let answer = GitIntegrator.probe(&PremiseRequest::new(RequestKind("worktree".into()), ()));
+        let answer = GitIntegrator.probe(&PremiseRequest::new(
+            RequestKind("worktree".into()),
+            manifold_vocab::PremiseFailure::NotRelevant,
+            (),
+        ));
 
         assert_eq!(answer, Err(Unavailable::Failed));
     }

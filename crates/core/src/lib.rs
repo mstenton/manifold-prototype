@@ -15,9 +15,9 @@ use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, BindValue, CardKey, CardSlot, CardSpec, CommittedToken,
     CommittedTokenKind, Control, ControlEmphasis, ControlId, CoreEffect, Disposition, EntryView,
     IntegratorEvent, Item, ItemId, Lease, LeaseElement, LiveOrdering, LiveResultSet, Modifier,
-    ModifierId, Outcome, PanelField, PanelSpec, PanelValue, Performer, PremiseRequest,
-    PresentationHints, PresentedCard, PresentedPanel, PresentedSection, Registry, RegistryError,
-    RelationName, RelationOffer, Section, SectionId, SourceRequest, SourceResponse,
+    ModifierId, Outcome, PanelField, PanelSpec, PanelValue, Performer, PremiseFailure,
+    PremiseRequest, PresentationHints, PresentedCard, PresentedPanel, PresentedSection, Registry,
+    RegistryError, RelationName, RelationOffer, Section, SectionId, SourceRequest, SourceResponse,
     SubscriptionName, Unavailable,
 };
 
@@ -1307,9 +1307,13 @@ impl Core {
     /// itself keeps the two distinguishable via `Result` for whoever
     /// wants the reason.
     fn premise_holds(&mut self, action: &Action) -> bool {
+        matches!(self.check_premise(action), Ok(true))
+    }
+
+    fn check_premise(&mut self, action: &Action) -> Result<bool, Unavailable> {
         match &action.premise {
-            None => true,
-            Some(request) => matches!(self.probe(request), Ok(true)),
+            None => Ok(true),
+            Some(request) => self.probe(request),
         }
     }
 
@@ -2509,14 +2513,12 @@ impl Core {
     /// to derive a default from — this is a gap, noted rather than faked
     /// with a guess at what "the" default should be.
     ///
-    /// §6.1's first checkpoint is the last step: every merged, deduplicated
-    /// bid whose `premise` does not hold (`premise_holds`) is dropped
-    /// before this returns, so a bid an Adapter made unconditionally on
-    /// shape (§11.1) may still fail to be *offered* once its declared
-    /// premise about the world is actually checked. `&mut self` rather
-    /// than `&self`, unlike the bidding loop above, because that check may
-    /// probe an Integrator and cache the answer (§6.2) — bidding itself
-    /// stays a pure, read-only fan-out.
+    /// §6.1's first checkpoint is the last step. A failed premise has the
+    /// meaning its Adapter declared (§11.1): omit an action that is not
+    /// relevant here, or retain an applicable action as unavailable. `&mut
+    /// self` rather than `&self`, unlike the bidding loop above, because
+    /// that check may probe an Integrator and cache the answer (§6.2) —
+    /// bidding itself stays a pure, read-only fan-out.
     pub fn actions_for(&mut self, subject: &[Item]) -> Vec<Action> {
         let mut seen_ids = std::collections::BTreeSet::new();
         let mut merged = Vec::new();
@@ -2529,11 +2531,36 @@ impl Core {
             }
         }
 
-        for action in &mut merged {
-            action.unavailable =
-                (!self.premise_holds(action)).then_some(Unavailable::NotApplicable);
-        }
         merged
+            .into_iter()
+            .filter_map(|mut action| match self.check_premise(&action) {
+                Ok(true) => Some(action),
+                Ok(false)
+                    if action
+                        .premise
+                        .as_ref()
+                        .is_some_and(|premise| premise.failure == PremiseFailure::NotRelevant) =>
+                {
+                    None
+                }
+                Ok(false) => {
+                    action.unavailable = Some(Unavailable::NotApplicable);
+                    Some(action)
+                }
+                Err(_)
+                    if action
+                        .premise
+                        .as_ref()
+                        .is_some_and(|premise| premise.failure == PremiseFailure::NotRelevant) =>
+                {
+                    None
+                }
+                Err(reason) => {
+                    action.unavailable = Some(reason);
+                    Some(action)
+                }
+            })
+            .collect()
     }
 
     /// Refreshes §12.2's ghost text from the rendered card under the real
