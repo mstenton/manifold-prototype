@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 
 use manifold_vocab::{
     Action, ArgumentRequirement, CardKey, CommittedToken, Item, ItemId, LiveOrdering, PanelSpec,
+    SectionId,
 };
 
 use crate::interaction::{Cursor, Entry, Selection, subject};
@@ -50,6 +51,16 @@ pub struct PendingArgument {
     pub requirement: ArgumentRequirement,
 }
 
+/// A Core-assembled promoted action (§11.2). The Adapter remains its source;
+/// Core retains the item it was offered for so later cursor movement cannot
+/// change its subject.
+#[derive(Debug, Clone)]
+pub struct PromotedAction {
+    pub action: Action,
+    pub subject: Item,
+    pub section: SectionId,
+}
+
 /// What a Layer is showing (§9.1), and what its own Cursor and Selection
 /// move over. An Action layer also carries the subject it was pushed for,
 /// and a confirmation Layer carries its pending invocation and prompt;
@@ -68,6 +79,7 @@ pub struct PendingArgument {
 pub enum LayerKind {
     Scope {
         items: Vec<Item>,
+        promoted_actions: Vec<PromotedAction>,
         /// Core-owned author indices, parallel to `items`. Item stays a shared
         /// vocabulary shape; its author is routing metadata, not provenance.
         authors: Vec<usize>,
@@ -156,6 +168,7 @@ impl Layer {
         Self {
             kind: LayerKind::Scope {
                 items: Vec::new(),
+                promoted_actions: Vec::new(),
                 authors: Vec::new(),
                 searched_for: None,
                 cursor: Cursor::new(),
@@ -187,6 +200,7 @@ impl Layer {
         Self {
             kind: LayerKind::Scope {
                 items: Vec::new(),
+                promoted_actions: Vec::new(),
                 authors: Vec::new(),
                 searched_for: None,
                 cursor: Cursor::new(),
@@ -211,6 +225,7 @@ impl Layer {
         Self {
             kind: LayerKind::Scope {
                 items: Vec::new(),
+                promoted_actions: Vec::new(),
                 authors: Vec::new(),
                 searched_for: None,
                 cursor: Cursor::new(),
@@ -407,6 +422,7 @@ impl Layer {
     pub fn refresh_authored_items(&mut self, buffer: &str, next: Vec<(usize, Item)>) {
         let LayerKind::Scope {
             items,
+            promoted_actions: _,
             authors,
             searched_for,
             cursor,
@@ -430,6 +446,24 @@ impl Layer {
         *authors = next.iter().map(|(author, _)| *author).collect();
         *items = next.into_iter().map(|(_, item)| item).collect();
         *searched_for = Some(buffer.to_string());
+    }
+
+    pub(crate) fn replace_promoted_actions(&mut self, actions: Vec<PromotedAction>) {
+        if let LayerKind::Scope {
+            promoted_actions, ..
+        } = &mut self.kind
+        {
+            *promoted_actions = actions;
+        }
+    }
+
+    pub(crate) fn promoted_actions(&self) -> &[PromotedAction] {
+        match &self.kind {
+            LayerKind::Scope {
+                promoted_actions, ..
+            } => promoted_actions,
+            _ => &[],
+        }
     }
 
     pub fn refresh_live_authored_items(
@@ -561,9 +595,18 @@ impl Layer {
     /// Cursor (§2, §7.1) over the same combined list.
     pub(crate) fn own_keys(&self) -> Vec<CardKey> {
         match &self.kind {
-            LayerKind::Scope { items, .. } => items
+            LayerKind::Scope {
+                items,
+                promoted_actions,
+                ..
+            } => items
                 .iter()
                 .map(|item| CardKey::Item(item.identity.clone()))
+                .chain(
+                    promoted_actions
+                        .iter()
+                        .map(|promoted| CardKey::Action(promoted.action.id.clone())),
+                )
                 .collect(),
             LayerKind::Action { .. } => self.cards().into_iter().map(|card| card.key()).collect(),
             LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => Vec::new(),
@@ -813,6 +856,7 @@ impl LayerStack {
         self.stack.push(Layer {
             kind: LayerKind::Scope {
                 items: Vec::new(),
+                promoted_actions: Vec::new(),
                 authors: Vec::new(),
                 searched_for: None,
                 cursor: Cursor::new(),
@@ -1107,6 +1151,7 @@ mod tests {
             glyph: ">".to_string(),
             performer: manifold_vocab::Performer::Integrator,
             disposition: manifold_vocab::Disposition::Stay,
+            exposure: manifold_vocab::Exposure::ActionLayer,
             premise: None,
             unavailable: None,
             argument: None,
@@ -1143,6 +1188,7 @@ mod tests {
                 glyph: ">".to_string(),
                 performer: manifold_vocab::Performer::Integrator,
                 disposition: manifold_vocab::Disposition::Stay,
+                exposure: manifold_vocab::Exposure::ActionLayer,
                 premise: None,
                 unavailable: None,
                 argument: None,
@@ -1194,6 +1240,7 @@ mod tests {
                 glyph: ">".to_string(),
                 performer: manifold_vocab::Performer::Integrator,
                 disposition: manifold_vocab::Disposition::Stay,
+                exposure: manifold_vocab::Exposure::ActionLayer,
                 premise: None,
                 unavailable: None,
                 argument: None,

@@ -12,8 +12,8 @@ use manifold_adapter::Adapter;
 use manifold_protocols::{CopyFileRequest, DeleteFileRequest, PathsExistRequest};
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, Attribute, AttributeName, AttributeShape, Disposition,
-    Facet, FacetContract, InvocationRequest, Item, Performer, PremiseFailure, PremiseRequest,
-    Registrations, RequestKind,
+    Exposure, Facet, FacetContract, InvocationRequest, Item, Performer, PremiseFailure,
+    PremiseRequest, Registrations, RequestKind,
 };
 
 const PATH_FACET: &str = "path";
@@ -86,6 +86,7 @@ impl Adapter for FileAdapter {
                     glyph: "c".to_string(),
                     performer: Performer::Integrator,
                     disposition: Disposition::Stay,
+                    exposure: Exposure::ActionLayer,
                     // Copy has no world premise. Its source may still
                     // vanish later; that is the Integrator's invocation
                     // result, not a condition to offer copy on (§11.1).
@@ -110,6 +111,7 @@ impl Adapter for FileAdapter {
                     glyph: "x".to_string(),
                     performer: Performer::Integrator,
                     disposition: Disposition::Stay,
+                    exposure: Exposure::ActionLayer,
                     premise: Some(premise),
                     unavailable: None,
                     // §11.3: confirmation is a requirement like Copy's

@@ -30,7 +30,7 @@ use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::PresentedCard;
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, CardKey, CommittedToken, CommittedTokenKind,
-    ControlId, CoreEffect, Facet, Item, ItemId, Modifier, ModifierId, Outcome, Performer,
+    ControlId, CoreEffect, Exposure, Facet, Item, ItemId, Modifier, ModifierId, Outcome, Performer,
     PremiseFailure, PremiseRequest, PresentationHints, RegistryError, RequestKind, Section,
     SectionId, SourceRequest, SourceResponse, Unavailable,
 };
@@ -3004,6 +3004,7 @@ impl Adapter for PremiseAdapter {
             glyph: "?".to_string(),
             performer: Performer::Integrator,
             disposition: manifold_vocab::Disposition::Stay,
+            exposure: Exposure::ActionLayer,
             premise: Some(PremiseRequest::new(
                 RequestKind("test-premise".into()),
                 self.failure,
@@ -3063,6 +3064,125 @@ fn an_unavailable_premise_failure_presents_the_action_with_its_reason() {
     let actions = core.actions_for(&[item("subject")]);
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].unavailable, Some(Unavailable::NotRunning));
+}
+
+struct PromotedActionAdapter {
+    premise: Option<PremiseFailure>,
+    invoked_subject: Rc<RefCell<Option<ItemId>>>,
+}
+
+impl Adapter for PromotedActionAdapter {
+    fn actions(&self, subject: &[Item]) -> Vec<Action> {
+        if subject.is_empty() {
+            return Vec::new();
+        }
+        let premise = self
+            .premise
+            .map(|failure| PremiseRequest::new(RequestKind("test-premise".into()), failure, ()));
+        vec![
+            Action {
+                id: ActionId::from_str("ordinary-action"),
+                label: "Ordinary".to_string(),
+                glyph: "o".to_string(),
+                performer: Performer::Integrator,
+                disposition: manifold_vocab::Disposition::Stay,
+                exposure: Exposure::ActionLayer,
+                premise: None,
+                unavailable: None,
+                argument: None,
+            },
+            Action {
+                id: ActionId::from_str("promoted-action"),
+                label: "Promoted".to_string(),
+                glyph: "p".to_string(),
+                performer: Performer::Integrator,
+                disposition: manifold_vocab::Disposition::Stay,
+                exposure: Exposure::SelectionViewSection(SectionId("playback".to_string())),
+                premise,
+                unavailable: None,
+                argument: None,
+            },
+        ]
+    }
+
+    fn invoke(
+        &self,
+        action_id: &ActionId,
+        subject: &[Item],
+        _argument: Option<&Item>,
+    ) -> Vec<manifold_vocab::InvocationRequest> {
+        if action_id == &ActionId::from_str("promoted-action") {
+            *self.invoked_subject.borrow_mut() = subject.first().map(|item| item.identity.clone());
+        }
+        Vec::new()
+    }
+}
+
+fn promoted_action_core(
+    premise: Option<PremiseFailure>,
+    invoked_subject: Rc<RefCell<Option<ItemId>>>,
+) -> Core {
+    Core::new(
+        vec![Box::new(SectionProvider {
+            section: Section {
+                id: SectionId("playback".to_string()),
+                heading: "Playback".to_string(),
+            },
+            items: items(&["track"]),
+            assigned: Vec::new(),
+        })],
+        vec![Box::new(PromotedActionAdapter {
+            premise,
+            invoked_subject,
+        })],
+        vec![Box::new(FailedPremiseIntegrator)],
+    )
+    .unwrap()
+}
+
+#[test]
+fn core_places_promoted_actions_in_their_selection_view_section_only() {
+    let invoked_subject = Rc::new(RefCell::new(None));
+    let mut core = promoted_action_core(None, Rc::clone(&invoked_subject));
+
+    {
+        let presentation = core.render();
+        let playback = presentation
+            .sections
+            .iter()
+            .find(|section| section.heading.as_deref() == Some("Playback"))
+            .expect("the promoted action declares the playback section");
+        assert_eq!(playback.cards.len(), 1);
+        assert_eq!(playback.cards[0].spec.primary, "Promoted");
+        assert!(
+            presentation
+                .cards
+                .iter()
+                .all(|card| card.spec.primary != "Ordinary"),
+            "an action-layer-only declaration must not leak into a Scope section"
+        );
+    }
+
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::Activate);
+    assert_eq!(*invoked_subject.borrow(), Some(ItemId::from_str("track")));
+}
+
+#[test]
+fn a_promoted_action_with_an_unavailable_premise_remains_rendered_with_its_reason() {
+    let mut core = promoted_action_core(
+        Some(PremiseFailure::Unavailable),
+        Rc::new(RefCell::new(None)),
+    );
+
+    let presentation = core.render();
+    let playback = presentation
+        .sections
+        .iter()
+        .find(|section| section.heading.as_deref() == Some("Playback"))
+        .expect("the promoted action remains in its declared section");
+    assert_eq!(playback.cards.len(), 1);
+    assert_eq!(playback.cards[0].unavailable, Some(Unavailable::NotRunning));
 }
 
 /// A fake Integrator that always answers the worktree premise `true` but
@@ -3691,6 +3811,7 @@ impl Adapter for SubjectRecordingAdapter {
             glyph: "r".to_string(),
             performer: Performer::Integrator,
             disposition: manifold_vocab::Disposition::Stay,
+            exposure: Exposure::ActionLayer,
             premise: None,
             unavailable: None,
             argument: None,
