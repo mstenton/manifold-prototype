@@ -5,8 +5,8 @@ use manifold_protocols::{
     PlaybackAvailabilityRequest, PlaybackTransport, PlaybackTransportRequest,
 };
 use manifold_vocab::{
-    Action, ActionId, Disposition, Exposure, Facet, InvocationRequest, Item, Performer,
-    PremiseFailure, PremiseRequest, RequestKind,
+    Action, ActionId, Disposition, Facet, InvocationRequest, Item, Performer, PremiseFailure,
+    PremiseRequest, RequestKind,
 };
 
 const MEDIA_FACET: &str = "media";
@@ -48,7 +48,6 @@ impl Adapter for MediaAdapter {
             glyph: glyph.to_string(),
             performer: Performer::Integrator,
             disposition: Disposition::Stay,
-            exposure: Exposure::ActionLayer,
             premise: Some(PremiseRequest::new(
                 RequestKind(AVAILABILITY_REQUEST.into()),
                 PremiseFailure::Unavailable,
@@ -121,7 +120,7 @@ mod tests {
                 .all(|action| action.disposition == Disposition::Stay)
         );
         assert!(actions.iter().all(|action| {
-            action.exposure == Exposure::ActionLayer && matches!(
+            matches!(
                 action.premise.as_ref(),
                 Some(premise)
                     if premise.kind == RequestKind(AVAILABILITY_REQUEST.into())

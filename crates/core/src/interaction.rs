@@ -7,8 +7,7 @@
 //! position only, never on kind, facets or attributes. Keyed on
 //! `CardKey` (§2, §3.3) rather than `ItemId` alone, because a scope Layer
 //! is not restricted to holding only items (§4.2 has Core authoring
-//! Controls into the view, §9.1 has the Back control, §11.2 has promoted
-//! actions surfacing beside the items they act on) — a Cursor over
+//! Controls into the view and §9.1 has the Back control) — a Cursor over
 //! `ItemId` could not point at any of those. Every `LayerKind` shares one
 //! `Cursor`/`Selection` shape now (see `crate::layer`); what varies is
 //! only which `CardKey` variant a given Layer's cards produce.

@@ -14,8 +14,8 @@ use manifold_provider::{Provider, SourceAccess};
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, BindValue, CardKey, CardSlot, CardSpec, CommittedToken,
     CommittedTokenKind, Control, ControlEmphasis, ControlId, CoreEffect, Disposition, EntryView,
-    Exposure, IntegratorEvent, Item, ItemId, Lease, LeaseElement, LiveOrdering, LiveResultSet,
-    Modifier, ModifierId, Outcome, PanelField, PanelSpec, PanelValue, Performer, PremiseFailure,
+    IntegratorEvent, Item, ItemId, Lease, LeaseElement, LiveOrdering, LiveResultSet, Modifier,
+    ModifierId, Outcome, PanelField, PanelSpec, PanelValue, Performer, PremiseFailure,
     PremiseRequest, PresentationHints, PresentedCard, PresentedPanel, PresentedSection, Registry,
     RegistryError, RelationName, RelationOffer, Section, SectionId, SourceRequest, SourceResponse,
     SubscriptionName, Unavailable,
@@ -571,21 +571,6 @@ impl Core {
             Some(CardKey::Control(_))
         ) {
             return self.activate_control();
-        }
-
-        if let Some(CardKey::Action(action_id)) = self.interaction.layers.top().cursor().current() {
-            let Some(promoted) = self
-                .interaction
-                .layers
-                .top()
-                .promoted_actions()
-                .iter()
-                .find(|promoted| &promoted.action.id == action_id)
-                .cloned()
-            else {
-                return IntentOutcome::Continue;
-            };
-            return self.dispatch_action(&promoted.action, &[promoted.subject]);
         }
 
         // §11.3, §1.1: on a Layer pushed to resolve a pending action's
@@ -2101,12 +2086,6 @@ impl Core {
                 .refresh_live_authored_items(&buffer, items);
         }
 
-        let promoted_actions = self.promoted_actions_for_visible_items();
-        self.interaction
-            .layers
-            .top_mut()
-            .replace_promoted_actions(promoted_actions);
-
         // §2's Cursor invariant ("exactly one card, always") is enforced
         // here rather than left to whichever `Intent` first happens to
         // move it — established before completion is read (next), so
@@ -2141,7 +2120,7 @@ impl Core {
         // same comparison itself (see `PresentedCard`'s doc comment) —
         // Core owns both (§2) and this is the one place they are read
         // for presentation.
-        let (scope_items, promoted_actions, cursor, selection) = {
+        let (scope_items, cursor, selection) = {
             let top = self.interaction.layers.top();
             let scope_items: Vec<_> = top
                 .items()
@@ -2159,7 +2138,6 @@ impl Core {
                 .collect();
             (
                 scope_items,
-                top.promoted_actions().to_vec(),
                 top.cursor().current().cloned(),
                 top.selection().clone(),
             )
@@ -2203,30 +2181,8 @@ impl Core {
                     .iter()
                     .map(|(item, author, _, _)| self.providers[*author].section_for(item)),
             );
-            self.presented_card_sections.extend(
-                promoted_actions
-                    .iter()
-                    .map(|promoted| Some(promoted.section.clone())),
-            );
         }
         self.presented_cards.extend(scope_cards);
-        if !sigil_active {
-            self.presented_cards
-                .extend(promoted_actions.iter().map(|promoted| {
-                    let key = CardKey::Action(promoted.action.id.clone());
-                    PresentedCard {
-                        key: key.clone(),
-                        spec: action_card_spec(&promoted.action),
-                        cursor: cursor.as_ref() == Some(&key),
-                        selected: selection.contains(&key),
-                        unavailable: promoted.action.unavailable.clone().or_else(|| {
-                            self.invocation_unavailable
-                                .get(&promoted.action.id)
-                                .cloned()
-                        }),
-                    }
-                }));
-        }
         let cardspecs_built = Instant::now();
 
         QueryTimings {
@@ -2613,46 +2569,6 @@ impl Core {
                 }
             })
             .collect()
-    }
-
-    /// Assembles promoted cards from Adapter declarations after the Scope's
-    /// visible items are known (§11.2). The Action remains Adapter-declared;
-    /// this only retains its fixed item subject for Core-owned presentation
-    /// and invocation (§5.13).
-    fn promoted_actions_for_visible_items(&mut self) -> Vec<layer::PromotedAction> {
-        let items = self.interaction.layers.top().items().to_vec();
-        let mut ids = BTreeSet::new();
-        let mut promoted = Vec::new();
-        for item in items {
-            // Bidding is pure and cheap (§4.3); inspect exposure before the
-            // premise checkpoint so ordinary action-layer bids do not probe
-            // merely because their subject is visible.
-            let promoted_ids: BTreeSet<_> = self
-                .adapters
-                .iter()
-                .flat_map(|adapter| adapter.actions(std::slice::from_ref(&item)))
-                .filter_map(|action| {
-                    matches!(action.exposure, Exposure::SelectionViewSection(_))
-                        .then_some(action.id)
-                })
-                .collect();
-            if promoted_ids.is_empty() {
-                continue;
-            }
-            for action in self.actions_for(std::slice::from_ref(&item)) {
-                if promoted_ids.contains(&action.id)
-                    && let Exposure::SelectionViewSection(section) = action.exposure.clone()
-                    && ids.insert(action.id.clone())
-                {
-                    promoted.push(layer::PromotedAction {
-                        action,
-                        subject: item.clone(),
-                        section,
-                    });
-                }
-            }
-        }
-        promoted
     }
 
     /// Refreshes §12.2's ghost text from the rendered card under the real
@@ -3293,7 +3209,6 @@ mod tests {
             glyph: "!".to_string(),
             performer: Performer::Integrator,
             disposition,
-            exposure: Exposure::ActionLayer,
             premise: None,
             unavailable: None,
             argument: None,
@@ -3503,7 +3418,6 @@ mod tests {
             glyph: "!".to_string(),
             performer: Performer::Integrator,
             disposition: Disposition::Stay,
-            exposure: Exposure::ActionLayer,
             premise: None,
             unavailable: None,
             argument: Some(ArgumentRequirement::Confirmation),
@@ -4345,7 +4259,6 @@ mod tests {
                     glyph: "!".to_string(),
                     performer: Performer::Integrator,
                     disposition: Disposition::Stay,
-                    exposure: Exposure::ActionLayer,
                     premise: None,
                     unavailable: None,
                     argument: Some(ArgumentRequirement::Confirmation),
