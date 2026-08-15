@@ -2964,12 +2964,10 @@ fn a_file_inside_a_worktree_is_offered_the_repository_action() {
     );
 }
 
-/// §6.1's first checkpoint, §17's own conformance target: a file outside
-/// any worktree is not offered the repository action — the premise fails
-/// before the bid ever reaches presentation, rather than being invoked
-/// and reported unavailable.
+/// §11.1: a failed premise leaves its relevant action visible with its
+/// reason, rather than silently removing it from the action Layer.
 #[test]
-fn a_file_outside_any_worktree_is_not_offered_the_repository_action() {
+fn a_file_outside_any_worktree_offers_the_repository_action_unavailable() {
     let dir = std::env::temp_dir().join(format!(
         "manifold-core-repository-outside-any-repo-{}",
         std::process::id()
@@ -2985,7 +2983,12 @@ fn a_file_outside_any_worktree_is_not_offered_the_repository_action() {
     core.handle_intent(Intent::Activate);
     let _ = core.render();
 
-    assert_eq!(bid_action_ids(&core), Vec::new());
+    let LayerKind::Action { actions, .. } = core.top_layer().kind() else {
+        panic!("expected the action layer");
+    };
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].id, ActionId::from_str("repository-state"));
+    assert_eq!(actions[0].unavailable, Some(Unavailable::NotApplicable));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3617,6 +3620,7 @@ impl Adapter for SubjectRecordingAdapter {
             performer: Performer::Integrator,
             disposition: manifold_vocab::Disposition::Stay,
             premise: None,
+            unavailable: None,
             argument: None,
         }]
     }
@@ -3840,7 +3844,7 @@ fn a_failed_invocation_pops_nothing_and_the_listing_is_unchanged() {
 }
 
 #[test]
-fn delete_is_not_offered_when_its_subject_is_already_gone() {
+fn delete_is_offered_unavailable_when_its_subject_is_already_gone() {
     let dir = ScratchDir::new("delete-first-checkpoint");
     let missing = dir.path.join("missing.txt");
     let mut core = Core::new(
@@ -3853,7 +3857,9 @@ fn delete_is_not_offered_when_its_subject_is_already_gone() {
     .expect("the file capability and filesystem Integrator must construct");
 
     let actions = core.actions_for(&[item_with_path_attribute("missing.txt", &missing)]);
-    assert!(!actions.iter().any(|action| action.label == "Delete"));
+    assert!(actions.iter().any(|action| {
+        action.label == "Delete" && action.unavailable == Some(Unavailable::NotApplicable)
+    }));
     assert!(
         actions.iter().any(|action| action.label == "Copy"),
         "Copy has no new existence premise"

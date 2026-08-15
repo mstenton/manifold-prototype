@@ -78,6 +78,8 @@ pub struct Core {
     /// string, no notify call (§13.2: where this is shown is undecided,
     /// and a string built now would be replaced rather than extended).
     last_outcome: Option<Result<Outcome, Unavailable>>,
+    invocation_unavailable: BTreeMap<ActionId, Unavailable>,
+    search_unavailable: Vec<(Option<SectionId>, Unavailable)>,
     /// Answered premises (§6.1, §6.2), keyed by the exact `PremiseRequest`
     /// an Adapter produced — not by Layer, not by item identity, so two
     /// different cards whose Adapter happens to produce an identical
@@ -253,6 +255,8 @@ impl Core {
             interaction: Interaction::new(),
             bindings: Bindings::new(),
             last_outcome: None,
+            invocation_unavailable: BTreeMap::new(),
+            search_unavailable: Vec::new(),
             probe_cache: BTreeMap::new(),
             relation_cache: BTreeMap::new(),
             leases: BTreeMap::new(),
@@ -1105,6 +1109,10 @@ impl Core {
         }
 
         self.last_outcome = Some(outcome);
+        if let Some(Err(reason)) = &self.last_outcome {
+            self.invocation_unavailable
+                .insert(action.id.clone(), reason.clone());
+        }
         match action.disposition {
             Disposition::Stay => IntentOutcome::Continue,
             Disposition::Dismiss => IntentOutcome::Exited,
@@ -1763,6 +1771,10 @@ impl Core {
                     section.id.clone(),
                     Some(section.heading.clone()),
                     Vec::new(),
+                    self.search_unavailable
+                        .iter()
+                        .find(|(id, _)| id.as_ref() == Some(&section.id))
+                        .map(|(_, reason)| reason.clone()),
                 )
             })
             .collect();
@@ -1788,13 +1800,22 @@ impl Core {
             presented.push(PresentedSection {
                 heading: None,
                 cards: default,
+                unavailable: self
+                    .search_unavailable
+                    .iter()
+                    .find(|(id, _)| id.is_none())
+                    .map(|(_, reason)| reason.clone()),
             });
         }
         presented.extend(
             sections
                 .into_iter()
-                .filter(|(_, _, cards)| !cards.is_empty())
-                .map(|(_, heading, cards)| PresentedSection { heading, cards }),
+                .filter(|(_, _, cards, unavailable)| !cards.is_empty() || unavailable.is_some())
+                .map(|(_, heading, cards, unavailable)| PresentedSection {
+                    heading,
+                    cards,
+                    unavailable,
+                }),
         );
         presented
     }
@@ -1938,6 +1959,7 @@ impl Core {
                     spec: control_card_spec(control),
                     cursor: cursor == Some(&key),
                     selected: selection.contains(&key),
+                    unavailable: None,
                 }
             })
             .collect();
@@ -2120,6 +2142,7 @@ impl Core {
                     spec: control_card_spec(control),
                     cursor: cursor == Some(&key),
                     selected: selection.contains(&key),
+                    unavailable: None,
                 }
             })
             .collect();
@@ -2132,6 +2155,7 @@ impl Core {
                 spec: card_spec(item, self.relation_markers(*author, item)),
                 cursor: *cursor,
                 selected: *selected,
+                unavailable: None,
             })
             .collect();
         if !sigil_active {
@@ -2196,6 +2220,13 @@ impl Core {
                     },
                     cursor: cursor == Some(&key),
                     selected: selection.contains(&key),
+                    unavailable: match card {
+                        layer::ActionCard::Action(action) => action
+                            .unavailable
+                            .clone()
+                            .or_else(|| self.invocation_unavailable.get(&action.id).cloned()),
+                        layer::ActionCard::Item(_) => None,
+                    },
                 }
             })
             .collect();
@@ -2242,6 +2273,7 @@ impl Core {
                     spec: control_card_spec(control),
                     cursor: cursor == Some(&key),
                     selected: selection.contains(&key),
+                    unavailable: None,
                 }
             })
             .collect();
@@ -2254,19 +2286,26 @@ impl Core {
         }
     }
 
-    fn search_all(&self, query: &str, modifiers: &[ModifierId]) -> Vec<(usize, Item)> {
+    fn search_all(&mut self, query: &str, modifiers: &[ModifierId]) -> Vec<(usize, Item)> {
         let source = SourceRouter {
             integrators: Arc::clone(&self.integrators),
         };
+        self.search_unavailable.clear();
         self.providers
             .iter()
             .enumerate()
             .flat_map(|(author, provider)| {
-                provider
-                    .search(query, modifiers, &source)
-                    .items
-                    .into_iter()
-                    .map(move |item| (author, item))
+                let result = provider.search(query, modifiers, &source);
+                if let Some(reason) = result.reason {
+                    self.search_unavailable.push((
+                        provider
+                            .sections()
+                            .first()
+                            .map(|section| section.id.clone()),
+                        reason,
+                    ));
+                }
+                result.items.into_iter().map(move |item| (author, item))
             })
             .collect()
     }
@@ -2342,6 +2381,7 @@ impl Core {
                 spec: modifier_card_spec(modifier),
                 cursor: cursor == Some(&CardKey::Modifier(modifier.id.clone())),
                 selected: false,
+                unavailable: None,
             })
             .collect();
         self.presented_card_sections = vec![None; self.presented_cards.len()];
@@ -2489,7 +2529,10 @@ impl Core {
             }
         }
 
-        merged.retain(|action| self.premise_holds(action));
+        for action in &mut merged {
+            action.unavailable =
+                (!self.premise_holds(action)).then_some(Unavailable::NotApplicable);
+        }
         merged
     }
 
@@ -3132,6 +3175,7 @@ mod tests {
             performer: Performer::Integrator,
             disposition,
             premise: None,
+            unavailable: None,
             argument: None,
         }
     }
@@ -3340,6 +3384,7 @@ mod tests {
             performer: Performer::Integrator,
             disposition: Disposition::Stay,
             premise: None,
+            unavailable: None,
             argument: Some(ArgumentRequirement::Confirmation),
         };
         core.interaction.layers.push_confirmation(
@@ -4180,6 +4225,7 @@ mod tests {
                     performer: Performer::Integrator,
                     disposition: Disposition::Stay,
                     premise: None,
+                    unavailable: None,
                     argument: Some(ArgumentRequirement::Confirmation),
                 },
                 subject: Vec::new(),

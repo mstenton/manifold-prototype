@@ -38,14 +38,23 @@ impl Frontend for CliFrontend {
         if sections.is_empty() {
             for card in cards {
                 println!("{} {}", card.spec.glyph, card.spec.primary);
+                if let Some(reason) = &card.unavailable {
+                    println!("unavailable: {}", reason.text());
+                }
             }
         } else {
             for section in sections {
                 if let Some(heading) = &section.heading {
                     println!("{heading}");
                 }
+                if let Some(reason) = &section.unavailable {
+                    println!("unavailable: {}", reason.text());
+                }
                 for card in &section.cards {
                     println!("{} {}", card.spec.glyph, card.spec.primary);
+                    if let Some(reason) = &card.unavailable {
+                        println!("unavailable: {}", reason.text());
+                    }
                 }
             }
         }

@@ -1108,6 +1108,7 @@ mod tests {
             performer: manifold_vocab::Performer::Integrator,
             disposition: manifold_vocab::Disposition::Stay,
             premise: None,
+            unavailable: None,
             argument: None,
         }];
         stack.push_action(vec![results[0].clone()], actions.clone());
@@ -1143,6 +1144,7 @@ mod tests {
                 performer: manifold_vocab::Performer::Integrator,
                 disposition: manifold_vocab::Disposition::Stay,
                 premise: None,
+                unavailable: None,
                 argument: None,
             }],
         );
@@ -1193,6 +1195,7 @@ mod tests {
                 performer: manifold_vocab::Performer::Integrator,
                 disposition: manifold_vocab::Disposition::Stay,
                 premise: None,
+                unavailable: None,
                 argument: None,
             }],
         );

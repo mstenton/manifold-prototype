@@ -89,6 +89,7 @@ impl Adapter for FileAdapter {
                     // vanish later; that is the Integrator's invocation
                     // result, not a condition to offer copy on (§11.1).
                     premise: None,
+                    unavailable: None,
                     // §11.3: copy needs a destination before it can
                     // invoke — Core resolves it by pushing a scope Layer
                     // constrained to items carrying both `path` and
@@ -109,6 +110,7 @@ impl Adapter for FileAdapter {
                     performer: Performer::Integrator,
                     disposition: Disposition::Stay,
                     premise: Some(premise),
+                    unavailable: None,
                     // §11.3: confirmation is a requirement like Copy's
                     // destination. Core holds this incomplete invocation
                     // until Confirm fills it, or Cancel abandons it.

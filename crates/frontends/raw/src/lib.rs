@@ -152,6 +152,9 @@ fn card_rows(cards: &[PresentedCard]) -> Vec<String> {
             "{cursor_mark}{selected_mark} {} {}{}",
             card.spec.glyph, card.spec.primary, markers
         ));
+        if let Some(reason) = &card.unavailable {
+            rows.push(format!("   unavailable: {}", reason.text()));
+        }
         // Indentation is this Frontend's provisional supporting-line style;
         // the Provider has already supplied the complete text (§10.2, §10.3).
         rows.extend(card.spec.supporting.iter().map(|line| format!("   {line}")));
@@ -170,6 +173,12 @@ fn section_rows(cards: &[PresentedCard], sections: &[PresentedSection]) -> Vec<S
                 .heading
                 .iter()
                 .cloned()
+                .chain(
+                    section
+                        .unavailable
+                        .iter()
+                        .map(|reason| format!("unavailable: {}", reason.text())),
+                )
                 .chain(card_rows(&section.cards))
         })
         .collect()
@@ -416,6 +425,7 @@ mod tests {
             },
             cursor: true,
             selected: false,
+            unavailable: None,
         }];
 
         assert_eq!(
@@ -442,6 +452,7 @@ mod tests {
             },
             cursor: false,
             selected: false,
+            unavailable: None,
         }];
 
         assert_eq!(card_rows(&cards), ["   f notes.txt"]);
@@ -461,13 +472,15 @@ mod tests {
             },
             cursor: false,
             selected: false,
+            unavailable: None,
         };
         assert_eq!(
             section_rows(
                 &[],
                 &[PresentedSection {
                     heading: Some("Files".to_string()),
-                    cards: vec![card]
+                    cards: vec![card],
+                    unavailable: None,
                 }]
             ),
             ["Files", "   > a"]
@@ -488,6 +501,7 @@ mod tests {
             },
             cursor: true,
             selected: false,
+            unavailable: None,
         }];
 
         assert_eq!(section_rows(&cards, &[]), card_rows(&cards));

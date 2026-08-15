@@ -423,6 +423,31 @@ impl Frontend for WaylandFrontend {
         self.frame.text_cursor = entry.text_cursor;
         self.frame.ghost = entry.ghost.map(str::to_string);
         self.frame.panel = panel.cloned();
+        let unavailable: Vec<_> = sections
+            .iter()
+            .filter_map(|section| section.unavailable.as_ref())
+            .map(|reason| reason.text().to_string())
+            .collect();
+        if !unavailable.is_empty() {
+            let panel = self.frame.panel.get_or_insert_with(|| PresentedPanel {
+                spec: manifold_vocab::PanelSpec {
+                    heading: manifold_vocab::PanelValue {
+                        value: "Unavailable".to_string(),
+                        binding: None,
+                    },
+                    visual: None,
+                    fields: Vec::new(),
+                },
+                bound_unavailable: Default::default(),
+            });
+            panel.spec.fields.push(manifold_vocab::PanelField {
+                label: "Unavailable".to_string(),
+                value: manifold_vocab::PanelValue {
+                    value: unavailable.join(", "),
+                    binding: None,
+                },
+            });
+        }
         self.frame.section_headings.clear();
         if sections.is_empty() {
             self.frame.cards = cards.to_vec();
@@ -626,7 +651,15 @@ fn card_primary(card: &PresentedCard) -> String {
     } else {
         format!(" [{markers}]")
     };
-    format!("{} {}{}", card.spec.glyph, card.spec.primary, markers)
+    let unavailable = card
+        .unavailable
+        .as_ref()
+        .map(|reason| format!("\nunavailable: {}", reason.text()))
+        .unwrap_or_default();
+    format!(
+        "{} {}{}{}",
+        card.spec.glyph, card.spec.primary, markers, unavailable
+    )
 }
 
 fn panel_text(panel: &PresentedPanel) -> String {
@@ -1207,6 +1240,7 @@ mod tests {
             },
             cursor: false,
             selected: false,
+            unavailable: None,
         };
         let enriched = PresentedCard {
             spec: manifold_vocab::CardSpec {
@@ -1240,6 +1274,7 @@ mod tests {
             },
             cursor: false,
             selected: false,
+            unavailable: None,
         };
 
         assert_eq!(
@@ -1269,6 +1304,7 @@ mod tests {
                 },
                 cursor: index == MAX_VISIBLE_CARDS - 1,
                 selected: false,
+                unavailable: None,
             })
             .collect();
         let mut font_system = FontSystem::new();

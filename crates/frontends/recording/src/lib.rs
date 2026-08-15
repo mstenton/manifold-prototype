@@ -82,6 +82,7 @@ mod tests {
             },
             cursor,
             selected: false,
+            unavailable: None,
         };
 
         let entry = || EntryView {

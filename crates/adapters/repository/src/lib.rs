@@ -87,6 +87,7 @@ impl Adapter for RepositoryAdapter {
             performer: Performer::Integrator,
             disposition: Disposition::Stay,
             premise: Some(premise),
+            unavailable: None,
             // Reading state needs nothing beyond its subject (§11.3's
             // "Nothing" row) — it invokes as soon as its premise holds.
             argument: None,

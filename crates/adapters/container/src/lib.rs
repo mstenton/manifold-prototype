@@ -66,6 +66,7 @@ impl Adapter for ContainerAdapter {
                     performer: Performer::Core(CoreEffect::EnterContainer),
                     disposition: Disposition::Stay,
                     premise: None,
+                    unavailable: None,
                     // Entering a container is Core's own state change
                     // (§11.1) — nothing outside the process, so nothing
                     // to resolve first (§11.3's "Nothing" row).
@@ -85,6 +86,7 @@ impl Adapter for ContainerAdapter {
                     performer: Performer::Integrator,
                     disposition: Disposition::Stay,
                     premise: None,
+                    unavailable: None,
                     argument: Some(copy_destination_requirement()),
                 },
             ]

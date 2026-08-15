@@ -188,6 +188,8 @@ pub struct PresentedCard {
     /// This card is a member of Core's Selection (§2), independently of
     /// `cursor` (§4.4).
     pub selected: bool,
+    /// Why this card cannot currently be activated (§11.5).
+    pub unavailable: Option<Unavailable>,
 }
 
 /// One section after Core has placed it (§9.2, §10.6). `heading: None` is
@@ -196,6 +198,8 @@ pub struct PresentedCard {
 pub struct PresentedSection {
     pub heading: Option<String>,
     pub cards: Vec<PresentedCard>,
+    /// A provider search failure, distinct from an empty successful search.
+    pub unavailable: Option<Unavailable>,
 }
 
 /// The Entry as Core hands it to a Frontend (§12.3): the parse state, not
@@ -459,6 +463,20 @@ pub enum Unavailable {
     TimedOut,
     Failed,
     NotApplicable,
+}
+
+impl Unavailable {
+    /// The text-safe form every Frontend can render (§10.4, §11.5).
+    pub fn text(&self) -> &'static str {
+        match self {
+            Self::NotInstalled => "not installed",
+            Self::NotRunning => "not running",
+            Self::Disabled => "disabled",
+            Self::TimedOut => "timed out",
+            Self::Failed => "failed",
+            Self::NotApplicable => "not applicable",
+        }
+    }
 }
 
 /// What Core does in response to an invocation, beyond success or failure
@@ -826,6 +844,8 @@ pub struct Action {
     /// this checkpoint's own logic, never by a premise that always
     /// answers true.
     pub premise: Option<PremiseRequest>,
+    /// The first premise checkpoint's result (§6.1), attached by Core.
+    pub unavailable: Option<Unavailable>,
     /// What this action needs before it may be invoked, beyond its
     /// subject (§11.3). `None` means §11.3's "Nothing" row: activating
     /// this action invokes it directly. `Some` means Core must resolve
