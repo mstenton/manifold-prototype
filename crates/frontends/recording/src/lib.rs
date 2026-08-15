@@ -54,6 +54,7 @@ mod tests {
                 markers: Vec::new(),
                 supporting: Vec::new(),
                 bound_slots: Vec::new(),
+                bound_unavailable: Default::default(),
             },
             cursor,
             selected: false,

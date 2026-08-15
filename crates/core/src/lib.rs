@@ -2,18 +2,21 @@
 //! Provider and Adapter exist (§5.2).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    mpsc::{self, Receiver},
+};
 use std::time::Instant;
 
 use manifold_adapter::Adapter;
 use manifold_integrator::Integrator;
 use manifold_provider::{Provider, SourceAccess};
 use manifold_vocab::{
-    Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, CommittedTokenKind,
-    Control, ControlEmphasis, ControlId, CoreEffect, EntryView, Item, ItemId, Lease, Modifier,
-    ModifierId, Outcome, Performer, PremiseRequest, PresentationHints, PresentedCard, Registry,
-    RegistryError, RelationName, RelationOffer, SourceRequest, SourceResponse, SubscriptionName,
-    Unavailable,
+    Action, ActionId, ArgumentRequirement, BindValue, CardKey, CardSlot, CardSpec, CommittedToken,
+    CommittedTokenKind, Control, ControlEmphasis, ControlId, CoreEffect, EntryView, Item, ItemId,
+    Lease, Modifier, ModifierId, Outcome, Performer, PremiseRequest, PresentationHints,
+    PresentedCard, Registry, RegistryError, RelationName, RelationOffer, SourceRequest,
+    SourceResponse, SubscriptionName, Unavailable,
 };
 
 mod bindings;
@@ -82,6 +85,8 @@ pub struct Core {
     /// Subscriptions held by their declaring surface element (§6.2), never by
     /// a Layer or Scope. A Frontend that sends no report leaves this empty.
     leases: BTreeMap<CardKey, BTreeSet<SubscriptionName>>,
+    bound_values: BTreeMap<(Lease, String), Result<String, Unavailable>>,
+    bind_value_receiver: Option<Receiver<BindValue>>,
     query_changed: bool,
     sigils: Vec<sigil::Sigil>,
 }
@@ -148,6 +153,7 @@ impl Core {
         integrators: Vec<Box<dyn Integrator>>,
     ) -> Result<Self, RegistryError> {
         let mut registry = Registry::new();
+        let (bind_value_sender, bind_value_receiver) = mpsc::channel();
 
         for provider in &providers {
             let declared = provider.registrations();
@@ -188,6 +194,7 @@ impl Core {
             for name in integrator.subscriptions() {
                 registry.register_subscription_name(name);
             }
+            integrator.set_bind_value_sender(bind_value_sender.clone());
         }
 
         let integrators: Arc<Vec<Arc<dyn Integrator>>> =
@@ -214,6 +221,8 @@ impl Core {
             probe_cache: BTreeMap::new(),
             relation_cache: BTreeMap::new(),
             leases: BTreeMap::new(),
+            bound_values: BTreeMap::new(),
+            bind_value_receiver: Some(bind_value_receiver),
             query_changed: false,
             sigils: vec![
                 sigil::Sigil::new(
@@ -291,6 +300,26 @@ impl Core {
             }
         }
         self.leases = wanted;
+        self.bound_values
+            .retain(|(lease, _), _| desired.contains(lease));
+    }
+
+    pub fn take_bind_value_receiver(&mut self) -> Option<Receiver<BindValue>> {
+        self.bind_value_receiver.take()
+    }
+
+    /// Returns false for an event already in flight after its lease released.
+    pub fn bind_value(&mut self, event: BindValue) -> bool {
+        if !self
+            .leases
+            .get(&event.lease.card)
+            .is_some_and(|subscriptions| subscriptions.contains(&event.lease.subscription))
+        {
+            return false;
+        }
+        self.bound_values
+            .insert((event.lease, event.field), event.value);
+        true
     }
 
     /// Applies one `Intent` (§4) to the interaction state Core owns. The
@@ -1540,6 +1569,7 @@ impl Core {
     }
 
     fn presentation(&mut self, timings: QueryTimings) -> Presentation<'_> {
+        self.apply_bound_values();
         self.presented_tokens = self.interaction.layers.committed_tokens();
         let tail_entry = self.interaction.layers.top().tail();
         Presentation {
@@ -1553,6 +1583,31 @@ impl Core {
             },
             cards: &self.presented_cards,
             timings,
+        }
+    }
+
+    fn apply_bound_values(&mut self) {
+        for card in &mut self.presented_cards {
+            for bound in card.spec.bound_slots.clone() {
+                let lease = Lease {
+                    card: card.key.clone(),
+                    subscription: bound.subscription.clone(),
+                };
+                let Some(value) = self.bound_values.get(&(lease, bound.field.clone())) else {
+                    continue;
+                };
+                match value {
+                    Ok(value) => {
+                        set_slot_value(&mut card.spec, &bound.slot, value);
+                        card.spec.bound_unavailable.remove(&bound.slot);
+                    }
+                    Err(reason) => {
+                        card.spec
+                            .bound_unavailable
+                            .insert(bound.slot, reason.clone());
+                    }
+                }
+            }
         }
     }
 
@@ -2252,6 +2307,24 @@ fn card_spec(item: &Item, markers: Vec<String>) -> CardSpec {
         markers,
         supporting: item.presentation_hints.supporting.clone(),
         bound_slots: item.presentation_hints.bound_slots.clone(),
+        bound_unavailable: BTreeMap::new(),
+    }
+}
+
+fn set_slot_value(spec: &mut CardSpec, slot: &CardSlot, value: &str) {
+    match slot {
+        CardSlot::Glyph => spec.glyph = value.to_string(),
+        CardSlot::Primary => spec.primary = value.to_string(),
+        CardSlot::Marker(index) => {
+            if let Some(marker) = spec.markers.get_mut(*index) {
+                *marker = value.to_string();
+            }
+        }
+        CardSlot::Supporting(index) => {
+            if let Some(line) = spec.supporting.get_mut(*index) {
+                *line = value.to_string();
+            }
+        }
     }
 }
 
@@ -2266,6 +2339,7 @@ fn action_card_spec(action: &Action) -> CardSpec {
         markers: Vec::new(),
         supporting: Vec::new(),
         bound_slots: Vec::new(),
+        bound_unavailable: BTreeMap::new(),
     }
 }
 
@@ -2281,6 +2355,7 @@ fn control_card_spec(control: &Control) -> CardSpec {
         markers: Vec::new(),
         supporting: Vec::new(),
         bound_slots: Vec::new(),
+        bound_unavailable: BTreeMap::new(),
     }
 }
 
@@ -2291,6 +2366,7 @@ fn modifier_card_spec(modifier: &Modifier) -> CardSpec {
         markers: Vec::new(),
         supporting: Vec::new(),
         bound_slots: Vec::new(),
+        bound_unavailable: BTreeMap::new(),
     }
 }
 
@@ -2400,11 +2476,24 @@ mod tests {
                     presentation_hints: PresentationHints {
                         glyph: "*".to_string(),
                         primary: "static fallback".to_string(),
-                        supporting: Vec::new(),
-                        bound_slots: vec![BoundSlot {
-                            slot: CardSlot::Primary,
-                            subscription: SubscriptionName("test.live".to_string()),
-                        }],
+                        supporting: vec!["static copy".to_string(), "other fallback".to_string()],
+                        bound_slots: vec![
+                            BoundSlot {
+                                slot: CardSlot::Primary,
+                                subscription: SubscriptionName("test.live".to_string()),
+                                field: "value".to_string(),
+                            },
+                            BoundSlot {
+                                slot: CardSlot::Supporting(0),
+                                subscription: SubscriptionName("test.live".to_string()),
+                                field: "value".to_string(),
+                            },
+                            BoundSlot {
+                                slot: CardSlot::Supporting(1),
+                                subscription: SubscriptionName("test.live".to_string()),
+                                field: "other".to_string(),
+                            },
+                        ],
                     },
                 }],
                 reason: None,
@@ -2473,6 +2562,113 @@ mod tests {
                 .map(|(granted, _)| *granted)
                 .collect::<Vec<_>>(),
             [true, false, true]
+        );
+    }
+
+    #[test]
+    fn a_bound_event_updates_every_matching_field_but_not_other_fields() {
+        let mut core = Core::new(
+            vec![Box::new(LiveCardProvider)],
+            Vec::new(),
+            vec![Box::new(LeaseRecorder(Arc::new(Mutex::new(Vec::new()))))],
+        )
+        .unwrap();
+        core.render();
+        let lease = Lease {
+            card: CardKey::Item(ItemId::from_str("live")),
+            subscription: SubscriptionName("test.live".to_string()),
+        };
+        core.report_visibility(VisibilityReport {
+            cards: [lease.card.clone()].into_iter().collect(),
+        });
+
+        assert!(core.bind_value(BindValue {
+            lease,
+            field: "value".to_string(),
+            value: Ok("updated".to_string()),
+        }));
+        let presentation = core.render();
+        assert_eq!(presentation.cards[0].spec.primary, "updated");
+        assert_eq!(presentation.cards[0].spec.supporting[0], "updated");
+        assert_eq!(presentation.cards[0].spec.supporting[1], "other fallback");
+    }
+
+    #[test]
+    fn an_event_for_a_released_lease_is_dropped_silently() {
+        let mut core = Core::new(
+            vec![Box::new(LiveCardProvider)],
+            Vec::new(),
+            vec![Box::new(LeaseRecorder(Arc::new(Mutex::new(Vec::new()))))],
+        )
+        .unwrap();
+        core.render();
+        let lease = Lease {
+            card: CardKey::Item(ItemId::from_str("live")),
+            subscription: SubscriptionName("test.live".to_string()),
+        };
+        core.report_visibility(VisibilityReport {
+            cards: [lease.card.clone()].into_iter().collect(),
+        });
+        core.report_visibility(VisibilityReport::default());
+
+        assert!(!core.bind_value(BindValue {
+            lease,
+            field: "value".to_string(),
+            value: Ok("late".to_string()),
+        }));
+        assert_eq!(core.render().cards[0].spec.primary, "static fallback");
+    }
+
+    #[test]
+    fn no_visibility_report_means_cli_cannot_receive_a_bound_value() {
+        let mut core = Core::new(
+            vec![Box::new(LiveCardProvider)],
+            Vec::new(),
+            vec![Box::new(LeaseRecorder(Arc::new(Mutex::new(Vec::new()))))],
+        )
+        .unwrap();
+        core.render();
+
+        assert!(!core.bind_value(BindValue {
+            lease: Lease {
+                card: CardKey::Item(ItemId::from_str("live")),
+                subscription: SubscriptionName("test.live".to_string()),
+            },
+            field: "value".to_string(),
+            value: Ok("not delivered".to_string()),
+        }));
+    }
+
+    #[test]
+    fn unavailable_bound_value_keeps_the_static_fallback_and_reason() {
+        let mut core = Core::new(
+            vec![Box::new(LiveCardProvider)],
+            Vec::new(),
+            vec![Box::new(LeaseRecorder(Arc::new(Mutex::new(Vec::new()))))],
+        )
+        .unwrap();
+        core.render();
+        let lease = Lease {
+            card: CardKey::Item(ItemId::from_str("live")),
+            subscription: SubscriptionName("test.live".to_string()),
+        };
+        core.report_visibility(VisibilityReport {
+            cards: [lease.card.clone()].into_iter().collect(),
+        });
+        core.bind_value(BindValue {
+            lease,
+            field: "value".to_string(),
+            value: Err(Unavailable::NotRunning),
+        });
+
+        let presentation = core.render();
+        assert_eq!(presentation.cards[0].spec.primary, "static fallback");
+        assert_eq!(
+            presentation.cards[0]
+                .spec
+                .bound_unavailable
+                .get(&CardSlot::Primary),
+            Some(&Unavailable::NotRunning)
         );
     }
 

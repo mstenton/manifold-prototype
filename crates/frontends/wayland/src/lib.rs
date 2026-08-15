@@ -25,6 +25,7 @@ use cosmic_text::{
 };
 use manifold_core::{Core, IntentOutcome, Key, NamedKey, VisibilityReport};
 use manifold_frontend::{EntryView, Frontend, PresentedCard};
+use manifold_vocab::BindValue;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_registry,
@@ -145,6 +146,7 @@ pub struct WaylandFrontend {
     acknowledged: Option<(u32, u32)>,
     next_slot: usize,
     keys: VecDeque<Key>,
+    bind_values: VecDeque<BindValue>,
     font_system: FontSystem,
     swash_cache: SwashCache,
     exit_after_first_frame: bool,
@@ -186,9 +188,31 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
     WaylandSource::new(conn, event_queue)
         .insert(event_loop.handle())
         .map_err(|_| "insert Wayland source")?;
+    let receiver = core
+        .take_bind_value_receiver()
+        .expect("Core installs exactly one BindValue receiver");
+    let (sender, channel) = calloop::channel::channel();
+    std::thread::spawn(move || {
+        for event in receiver {
+            let _ = sender.send(event);
+        }
+    });
+    event_loop
+        .handle()
+        .insert_source(channel, |event, _, frontend| {
+            if let calloop::channel::Event::Msg(event) = event {
+                frontend.bind_values.push_back(event);
+            }
+        })
+        .map_err(|_| "insert BindValue source")?;
 
     while !frontend.closed {
         event_loop.dispatch(None, &mut frontend)?;
+        while let Some(event) = frontend.bind_values.pop_front() {
+            if core.bind_value(event) {
+                present_and_report(&mut core, &mut frontend);
+            }
+        }
         while let Some(key) = frontend.keys.pop_front() {
             let Some(intent) = core.resolve_key(key) else {
                 continue;
@@ -233,6 +257,7 @@ impl WaylandFrontend {
             acknowledged: None,
             next_slot: 0,
             keys: VecDeque::new(),
+            bind_values: VecDeque::new(),
             font_system: explicit_font_system()?,
             swash_cache: SwashCache::new(),
             exit_after_first_frame: std::env::var_os("MANIFOLD_WAYLAND_ONESHOT").is_some(),
@@ -1013,6 +1038,7 @@ mod tests {
                 markers: Vec::new(),
                 supporting: Vec::new(),
                 bound_slots: Vec::new(),
+                bound_unavailable: Default::default(),
             },
             cursor: false,
             selected: false,
@@ -1035,6 +1061,29 @@ mod tests {
     }
 
     #[test]
+    fn changing_a_bound_primary_from_nine_to_ten_does_not_reflow_the_card() {
+        let mut font_system = FontSystem::new();
+        let card = |primary: &str| PresentedCard {
+            key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str("counter")),
+            spec: manifold_vocab::CardSpec {
+                glyph: "#".to_string(),
+                primary: primary.to_string(),
+                markers: Vec::new(),
+                supporting: Vec::new(),
+                bound_slots: Vec::new(),
+                bound_unavailable: Default::default(),
+            },
+            cursor: false,
+            selected: false,
+        };
+
+        assert_eq!(
+            card_height(&mut font_system, &card("9")),
+            card_height(&mut font_system, &card("10"))
+        );
+    }
+
+    #[test]
     fn metadata_rich_cards_keep_supporting_lines_as_the_viewport_grows() {
         let cards: Vec<_> = (0..MAX_VISIBLE_CARDS)
             .map(|index| PresentedCard {
@@ -1051,6 +1100,7 @@ mod tests {
                         "Modified: 1784440998 seconds since Unix epoch".to_string(),
                     ],
                     bound_slots: Vec::new(),
+                    bound_unavailable: Default::default(),
                 },
                 cursor: index == MAX_VISIBLE_CARDS - 1,
                 selected: false,

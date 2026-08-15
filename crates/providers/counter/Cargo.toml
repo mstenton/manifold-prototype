@@ -1,0 +1,8 @@
+[package]
+name = "manifold-provider-counter"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-provider = { path = "../../provider" }
+manifold-vocab = { path = "../../vocab" }

@@ -13,9 +13,11 @@ use manifold_core::{Core, QueryTimings};
 use manifold_frontend::Frontend;
 use manifold_frontend_cli::CliFrontend;
 use manifold_integrator::Integrator;
+use manifold_integrator_counter::CounterIntegrator;
 use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
 use manifold_provider::Provider;
+use manifold_provider_counter::CounterProvider;
 use manifold_provider_files::FilesProvider;
 use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
@@ -35,6 +37,7 @@ fn main() {
                     std::process::exit(1);
                 })) as Box<dyn Provider>,
                 "repository" => Box::new(RepositoryProvider::from_environment()),
+                "counter" => Box::new(CounterProvider),
                 _ => {
                     eprintln!("unrecognised provider: {name}");
                     std::process::exit(1);
@@ -55,8 +58,11 @@ fn main() {
         Box::new(RepositoryAdapter),
     ];
 
-    let integrators: Vec<Box<dyn Integrator>> =
-        vec![Box::new(FilesystemIntegrator), Box::new(GitIntegrator)];
+    let integrators: Vec<Box<dyn Integrator>> = vec![
+        Box::new(FilesystemIntegrator),
+        Box::new(GitIntegrator),
+        Box::new(CounterIntegrator::new()),
+    ];
     let mut core = Core::new(providers, adapters, integrators).unwrap_or_else(|conflict| {
         eprintln!("registration conflict at startup: {conflict:?}");
         std::process::exit(1);

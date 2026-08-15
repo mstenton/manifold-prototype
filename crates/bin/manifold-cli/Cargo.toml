@@ -17,8 +17,10 @@ manifold-adapter-container = { path = "../../adapters/container" }
 manifold-integrator = { path = "../../integrator" }
 manifold-integrator-filesystem = { path = "../../integrators/filesystem" }
 manifold-integrator-git = { path = "../../integrators/git" }
+manifold-integrator-counter = { path = "../../integrators/counter" }
 manifold-adapter-repository = { path = "../../adapters/repository" }
 manifold-core = { path = "../../core" }
+manifold-provider-counter = { path = "../../providers/counter" }
 
 [dev-dependencies]
 gix = { version = "0.86", default-features = false, features = ["sha1"] }

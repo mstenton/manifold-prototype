@@ -4,11 +4,11 @@
 //! built against this trait yet does, because this slice's one operation
 //! is a query, not a subscription.
 
-use std::time::Duration;
+use std::{sync::mpsc::Sender, time::Duration};
 
 use manifold_vocab::{
-    InvocationRequest, Lease, Outcome, PremiseRequest, RequestKind, SourceRequest, SourceResponse,
-    SubscriptionName, Unavailable,
+    BindValue, InvocationRequest, Lease, Outcome, PremiseRequest, RequestKind, SourceRequest,
+    SourceResponse, SubscriptionName, Unavailable,
 };
 
 /// Carries out an invocation request Core has already resolved to this
@@ -95,8 +95,13 @@ pub trait Integrator: Send + Sync {
         Vec::new()
     }
 
-    /// Starts a visible surface element's subscription. Delivery is not part
-    /// of this lifecycle mechanism yet (§6.2).
+    /// Installs Core's one event channel (§6.2). The sender is the only
+    /// thread-safe object an Integrator needs to retain.
+    fn set_bind_value_sender(&self, sender: Sender<BindValue>) {
+        let _ = sender;
+    }
+
+    /// Starts a visible surface element's subscription (§6.2, §10.5).
     fn grant_lease(&self, lease: &Lease) {
         let _ = lease;
     }

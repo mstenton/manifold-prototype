@@ -9,7 +9,11 @@
 //! Frontend implementation may reach for a terminal library, nothing
 //! beneath it may.
 
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    sync::mpsc,
+    thread,
+};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::style::{Attribute, SetAttribute};
@@ -17,6 +21,7 @@ use crossterm::{cursor, execute, terminal};
 
 use manifold_core::{Core, IntentOutcome, VisibilityReport};
 use manifold_frontend::{EntryView, Frontend, PresentedCard};
+use manifold_vocab::BindValue;
 
 /// Realises `Frontend::present` by clearing the screen and reprinting
 /// everything (task instructions: correct and sufficient at this size, no
@@ -196,8 +201,41 @@ fn event_loop(core: &mut Core, frontend: &mut RawFrontend) -> io::Result<()> {
     // the render that results from one.
     present_and_report(core, frontend);
 
-    loop {
-        let Event::Key(key) = event::read()? else {
+    enum LoopEvent {
+        Key(crossterm::event::KeyEvent),
+        BindValue(BindValue),
+    }
+    let (sender, receiver) = mpsc::channel();
+    let input_sender = sender.clone();
+    thread::spawn(move || {
+        loop {
+            if let Ok(Event::Key(key)) = event::read()
+                && input_sender.send(LoopEvent::Key(key)).is_err()
+            {
+                break;
+            }
+        }
+    });
+    let bind_sender = sender.clone();
+    let bind_receiver = core
+        .take_bind_value_receiver()
+        .expect("Core installs exactly one BindValue receiver");
+    thread::spawn(move || {
+        for event in bind_receiver {
+            if bind_sender.send(LoopEvent::BindValue(event)).is_err() {
+                break;
+            }
+        }
+    });
+
+    while let Ok(event) = receiver.recv() {
+        let LoopEvent::Key(key) = event else {
+            let LoopEvent::BindValue(event) = event else {
+                unreachable!();
+            };
+            if core.bind_value(event) {
+                present_and_report(core, frontend);
+            }
             continue;
         };
         // Terminals that report press/repeat/release (Kitty's protocol)
@@ -269,6 +307,7 @@ mod tests {
                     "Dimensions: 2 x 3 px".to_string(),
                 ],
                 bound_slots: Vec::new(),
+                bound_unavailable: Default::default(),
             },
             cursor: true,
             selected: false,
@@ -294,6 +333,7 @@ mod tests {
                 markers: Vec::new(),
                 supporting: Vec::new(),
                 bound_slots: Vec::new(),
+                bound_unavailable: Default::default(),
             },
             cursor: false,
             selected: false,

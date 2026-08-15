@@ -38,6 +38,18 @@ pub enum CardSlot {
 pub struct BoundSlot {
     pub slot: CardSlot,
     pub subscription: SubscriptionName,
+    /// The Integrator-owned field within `subscription` that supplies this
+    /// display-ready value. Core compares it but never interprets it (§6.2).
+    pub field: String,
+}
+
+/// The one cross-thread event type (§6.2): an Integrator supplies a
+/// display-ready value, or the shared reason why the declared fallback applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindValue {
+    pub lease: Lease,
+    pub field: String,
+    pub value: Result<String, Unavailable>,
 }
 
 /// Presentation hints (§3.2, §9). Glyph and primary satisfy §10.2's
@@ -64,6 +76,8 @@ pub struct CardSpec {
     pub supporting: Vec<String>,
     /// Bound slots retain their static fallback in the fields above (§10.5).
     pub bound_slots: Vec<BoundSlot>,
+    /// Reasons for bound slots currently displaying their declared fallback.
+    pub bound_unavailable: BTreeMap<CardSlot, Unavailable>,
 }
 
 /// One card as Core hands it to a Frontend (§2, §4): the CardSpec itself,

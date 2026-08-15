@@ -1389,9 +1389,11 @@ dependencies = [
  "manifold-frontend",
  "manifold-frontend-cli",
  "manifold-integrator",
+ "manifold-integrator-counter",
  "manifold-integrator-filesystem",
  "manifold-integrator-git",
  "manifold-provider",
+ "manifold-provider-counter",
  "manifold-provider-files",
  "manifold-provider-repository",
  "manifold-provider-stdin",
@@ -1473,6 +1475,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-counter"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-integrator-filesystem"
 version = "0.1.0"
 dependencies = [
@@ -1500,6 +1510,14 @@ version = "0.1.0"
 name = "manifold-provider"
 version = "0.1.0"
 dependencies = [
+ "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-provider-counter"
+version = "0.1.0"
+dependencies = [
+ "manifold-provider",
  "manifold-vocab",
 ]
 
@@ -1541,9 +1559,11 @@ dependencies = [
  "manifold-core",
  "manifold-frontend-raw",
  "manifold-integrator",
+ "manifold-integrator-counter",
  "manifold-integrator-filesystem",
  "manifold-integrator-git",
  "manifold-provider",
+ "manifold-provider-counter",
  "manifold-provider-files",
  "manifold-provider-repository",
  "manifold-provider-stdin",
@@ -1565,9 +1585,11 @@ dependencies = [
  "manifold-core",
  "manifold-frontend-wayland",
  "manifold-integrator",
+ "manifold-integrator-counter",
  "manifold-integrator-filesystem",
  "manifold-integrator-git",
  "manifold-provider",
+ "manifold-provider-counter",
  "manifold-provider-files",
  "manifold-provider-repository",
  "manifold-provider-stdin",
