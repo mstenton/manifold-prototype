@@ -24,11 +24,9 @@ This is separate from disposition (§3): disposition says whether an action dism
 
 An action producing something navigable — a search result that is itself a place to browse — reports it as an outcome rather than reaching into the Layer stack itself. An Integrator never manipulates navigation; only Core does, and only in response to what an action's outcome says happened.
 
-### 11.2 Exposure
+### 11.2 No action promotion
 
-An action declares whether it belongs only in the action Layer or may be **promoted** directly into a Selection View section. Adapters remain the sole source of actions; promotion does not make them Provider-owned commands and does not bypass validation.
-
-Music's Previous, Pause and Next are promoted actions in a playback section — the correct model for transport controls.
+Actions are offered in their action Layer. Promotion into a Selection View section was removed: its only use was music transport, which now acts on the player Item (§4.4). Retaining a separate exposure mechanism without a user would invite subjectless actions and redundant premise checks over unrelated visible Items.
 
 ### 11.3 Requirement resolution
 
