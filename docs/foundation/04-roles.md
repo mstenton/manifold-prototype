@@ -6,7 +6,7 @@
 
 | Role | Owns | In one word |
 |---|---|---|
-| **Provider** | A user-facing domain. Finds and describes items, composing them from one or more Integrators. Declares its scope: sections, qualifiers, container relationships, presentation hints, completion sources, inspection facts, relations, panel and preview content. | domain |
+| **Provider** | A user-facing domain. Finds and describes items, composing them from one or more Integrators. Declares its scope: sections, qualifiers, container relationships, presentation hints, completion sources, inspection facts, panel and preview content. | domain |
 | **Integrator** | Everything about talking to one specific external program: its protocol, its live state, its invocation. The only role permitted to originate events. | connections |
 | **Adapter** | What a shape affords. Declares which actions a subject supports, what each requires, and what premise each depends on. | capability |
 | **Core** | Layers, session and query lifecycle, selection, routing, section assembly, Controls, action presentation, argument resolution, reference materialisation, inspection, completion, hints, leases, surface composition. | orchestration |

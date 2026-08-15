@@ -4,7 +4,7 @@
 
 ## 3. Primitives
 
-**Item** — an addressable thing. Has a kind, facets, provenance, metadata. Carries no actions and no styling.
+**Item** — an addressable thing. Has a kind, facets, provenance, metadata. Carries no actions, relations, or styling.
 
 **Action** — something that can be done to a subject. Declares semantics only: id, kind, label, glyph, intent, exposure, argument requirement, validation premise, disposition. Never declares appearance.
 
@@ -15,6 +15,23 @@
 **Reference** — a typed pointer to a related thing, materialised on demand. See §13.3.
 
 **Context** — what is true right now. Four kinds; see §6.
+
+### 3.0 Vocabulary is shapes and names, never behavior
+
+`manifold-vocab` holds the inert shared data every role must agree on: closed
+kinds and the names that participate in the registry discipline below. It does
+not hold behavior. The test for a borderline case is direct: *does this thing
+execute, or merely describe?* Traits and closures execute; data shapes and
+names describe.
+
+This rule is being restated rather than allowed to erode by precedent. Two
+exceptions were admitted in one session under real pressure, both honestly
+flagged at the time, and neither received the promised review afterward. Their
+presence is not evidence that another exception is acceptable.
+
+`Relation` is removed pending a rebuild as a bid-based mechanism. Its absence
+is deliberate, not an oversight; no deferred relation behavior remains on an
+Item until that mechanism is specified.
 
 ### 3.1 An item is not a card
 
