@@ -186,7 +186,6 @@ mod tests {
             kind: "File".to_string(),
             facets: BTreeSet::from([Facet(PATH_FACET.to_string())]),
             attributes,
-            relations: BTreeMap::new(),
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints::default(),
         }
@@ -198,7 +197,6 @@ mod tests {
             kind: "Line".to_string(),
             facets: BTreeSet::new(),
             attributes: BTreeMap::new(),
-            relations: BTreeMap::new(),
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints::default(),
         }
@@ -276,7 +274,6 @@ mod tests {
             kind: "File".to_string(),
             facets: BTreeSet::from([Facet(PATH_FACET.to_string())]),
             attributes: BTreeMap::new(),
-            relations: BTreeMap::new(),
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints::default(),
         };
@@ -314,7 +311,6 @@ mod tests {
                 Facet(CONTAINER_FACET.to_string()),
             ]),
             attributes,
-            relations: BTreeMap::new(),
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints::default(),
         };

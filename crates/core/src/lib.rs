@@ -12,7 +12,7 @@ use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, CommittedTokenKind,
     Control, ControlEmphasis, ControlId, CoreEffect, EntryView, Item, ItemId, Modifier, ModifierId,
     Outcome, Performer, PremiseRequest, PresentationHints, PresentedCard, Registry, RegistryError,
-    Relation, SourceRequest, SourceResponse, Unavailable,
+    SourceRequest, SourceResponse, Unavailable,
 };
 
 mod bindings;
@@ -670,13 +670,7 @@ impl Core {
     /// intent reached it.
     fn push_action_layer_for(&mut self, subject_ids: Vec<ItemId>, subject_items: &[Item]) {
         let actions = self.actions_for(subject_items);
-        let relations: Vec<Relation> = subject_items
-            .iter()
-            .flat_map(|item| item.relations.values().cloned())
-            .collect();
-        self.interaction
-            .layers
-            .push_action_with_relations(subject_ids, actions, relations);
+        self.interaction.layers.push_action(subject_ids, actions);
     }
 
     /// The Action-layer half of `activate` (§4.2, §11): invokes whichever
@@ -698,13 +692,6 @@ impl Core {
             );
         };
 
-        if let Some(CardKey::Item(item_id)) = cursor.current() {
-            if let Some(item) = self.interaction.layers.top().related_item(item_id) {
-                let id = item.identity.clone();
-                self.push_action_layer_for(vec![id], &[item]);
-            }
-            return IntentOutcome::Continue;
-        }
         let Some(CardKey::Action(action_id)) = cursor.current() else {
             return IntentOutcome::Continue;
         };
@@ -1676,11 +1663,6 @@ impl Core {
     fn render_action(&mut self) -> QueryTimings {
         let providers_searched = Instant::now();
 
-        let source = SourceRouter {
-            integrators: Arc::clone(&self.integrators),
-        };
-        self.interaction.layers.top_mut().resolve_relations(&source);
-
         // A changed tail replaces the visible set just as it does in a
         // Scope Layer (§7.1): clear the old anchor, then establish the
         // first matching action below.
@@ -1708,7 +1690,6 @@ impl Core {
                 PresentedCard {
                     spec: match card {
                         layer::ActionCard::Action(action) => action_card_spec(action),
-                        layer::ActionCard::Item(item) => card_spec(item),
                     },
                     cursor: cursor == Some(&key),
                     selected: selection.contains(&key),
@@ -2152,11 +2133,9 @@ mod tests {
     use super::*;
     use manifold_provider::SearchResult;
     use manifold_vocab::{
-        Action, ActionId, AttributeName, AttributeShape, Facet, FacetContract, Item, Relation,
-        RelationName, RequestKind,
+        Action, ActionId, AttributeName, AttributeShape, Facet, FacetContract, Item, RequestKind,
     };
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct SilentProvider;
     impl Provider for SilentProvider {
@@ -2175,119 +2154,6 @@ mod tests {
         fn actions(&self, _subject: &[Item]) -> Vec<Action> {
             Vec::new()
         }
-    }
-
-    struct OneItemProvider {
-        item: Item,
-    }
-
-    impl Provider for OneItemProvider {
-        fn search(
-            &self,
-            _query: &str,
-            _modifiers: &[manifold_vocab::ModifierId],
-            _source: &dyn SourceAccess,
-        ) -> SearchResult {
-            SearchResult {
-                items: vec![self.item.clone()],
-                reason: None,
-            }
-        }
-
-        fn registrations(&self) -> manifold_vocab::Registrations {
-            manifold_vocab::Registrations {
-                facets: Vec::new(),
-                attribute_names: Vec::new(),
-                relation_names: vec![RelationName::new("repository")],
-            }
-        }
-    }
-
-    fn item_with_lazy_relation(calls: Arc<AtomicUsize>, resolves: bool) -> Item {
-        let resolver = move |_source: &dyn SourceAccess| {
-            calls.fetch_add(1, Ordering::Relaxed);
-            resolves.then(|| Item {
-                identity: ItemId::from_str("repository"),
-                kind: "Repository".to_string(),
-                facets: Default::default(),
-                attributes: Default::default(),
-                relations: Default::default(),
-                provenance: "test".to_string(),
-                presentation_hints: PresentationHints {
-                    glyph: "r".to_string(),
-                    primary: "repository".to_string(),
-                    supporting: Vec::new(),
-                },
-            })
-        };
-        Item {
-            identity: ItemId::from_str("subject"),
-            kind: "File".to_string(),
-            facets: Default::default(),
-            attributes: Default::default(),
-            relations: std::collections::BTreeMap::from([(
-                RelationName::new("repository"),
-                Relation::Lazy(Arc::new(resolver)),
-            )]),
-            provenance: "test".to_string(),
-            presentation_hints: PresentationHints {
-                glyph: "f".to_string(),
-                primary: "subject".to_string(),
-                supporting: Vec::new(),
-            },
-        }
-    }
-
-    #[test]
-    fn action_layer_defers_and_caches_a_resolved_repository_relation() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut core = Core::new(
-            vec![Box::new(OneItemProvider {
-                item: item_with_lazy_relation(Arc::clone(&calls), true),
-            })],
-            vec![Box::new(SilentAdapter)],
-            Vec::new(),
-        )
-        .unwrap();
-        let _ = core.render();
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
-        core.handle_intent(Intent::Activate);
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
-        let presentation = core.render();
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(
-            presentation
-                .cards
-                .iter()
-                .any(|card| card.spec.primary == "repository")
-        );
-        let _ = core.render();
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn action_layer_caches_a_repository_relation_absent_outside_a_worktree() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut core = Core::new(
-            vec![Box::new(OneItemProvider {
-                item: item_with_lazy_relation(Arc::clone(&calls), false),
-            })],
-            vec![Box::new(SilentAdapter)],
-            Vec::new(),
-        )
-        .unwrap();
-        let _ = core.render();
-        core.handle_intent(Intent::Activate);
-        let presentation = core.render();
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(
-            !presentation
-                .cards
-                .iter()
-                .any(|card| card.spec.primary == "repository")
-        );
-        let _ = core.render();
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     struct ContainerProvider;
@@ -2462,7 +2328,6 @@ mod tests {
             kind: "Line".to_string(),
             facets: Default::default(),
             attributes: Default::default(),
-            relations: Default::default(),
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints {
                 glyph: glyph.to_string(),
@@ -2631,7 +2496,6 @@ mod tests {
             kind: "Item".to_string(),
             facets: facets.iter().map(|f| Facet(f.to_string())).collect(),
             attributes: Default::default(),
-            relations: Default::default(),
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints::default(),
         };

@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 mod registry;
 pub use registry::{AttributeShape, FacetContract, Registrations, Registry, RegistryError};
@@ -224,8 +223,6 @@ pub struct Item {
     pub facets: BTreeSet<Facet>,
     /// An items attributes assigned at time of fetch.
     pub attributes: BTreeMap<AttributeName, Attribute>,
-    /// Related items, already materialised or deferred until requested.
-    pub relations: BTreeMap<RelationName, Relation>,
     /// Which Integrator this item came from (§3.2).
     pub provenance: String,
     /// Glyph, primary, trailing, visual, arrangement (§3.2, §9).
@@ -252,31 +249,6 @@ pub struct RelationName(String);
 impl RelationName {
     pub fn new(name: impl Into<String>) -> Self {
         Self(name.into())
-    }
-}
-
-pub type LazyRelationResolver = dyn Fn(&dyn SourceAccess) -> Option<Item> + Send + Sync;
-
-/// A relation either already has its item or retains the Provider-owned work
-/// that materialises one on demand. `Box` makes recursive related Items finite
-/// in size.
-#[derive(Clone)]
-pub enum Relation {
-    Eager(Box<Item>),
-    Lazy(Arc<LazyRelationResolver>),
-}
-
-/// The narrow source route a lazy relation receives at resolution time.
-pub trait SourceAccess: Send + Sync {
-    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable>;
-}
-
-impl std::fmt::Debug for Relation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Eager(item) => f.debug_tuple("Eager").field(item).finish(),
-            Self::Lazy(_) => f.write_str("Lazy(..)"),
-        }
     }
 }
 

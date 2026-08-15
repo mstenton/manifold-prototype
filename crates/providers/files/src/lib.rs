@@ -9,14 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
-use manifold_protocols::{
-    FilesystemEntry, FilesystemEnumerationRequest, RepositoryDescriptionRequest,
-};
+use manifold_protocols::{FilesystemEntry, FilesystemEnumerationRequest};
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
-    FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations, Relation,
-    RelationName, RequestKind, SourceRequest, Unavailable, Unit,
+    FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
+    SourceRequest, Unavailable, Unit,
 };
 
 const PARENT_GLYPH: &str = "..";
@@ -32,8 +30,6 @@ const MODIFIED_ATTRIBUTE: &str = "modified";
 const MIME_TYPE_ATTRIBUTE: &str = "mime-type";
 const WIDTH_ATTRIBUTE: &str = "width";
 const HEIGHT_ATTRIBUTE: &str = "height";
-const PARENT_RELATION: &str = "parent";
-const REPOSITORY_RELATION: &str = "repository";
 const PATH_FACET: &str = "path";
 const CONTAINER_FACET: &str = "container";
 const HIDDEN_MODIFIER: &str = "files:hidden";
@@ -915,33 +911,6 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&Mi
         );
     }
     let supporting = supporting_lines(&attributes, is_directory);
-    let mut relations = BTreeMap::new();
-    if let Some(parent) = path.parent() {
-        relations.insert(
-            RelationName::new(PARENT_RELATION),
-            Relation::Eager(Box::new(parent_item(parent))),
-        );
-    }
-    let repository_path = path.clone();
-    relations.insert(
-        RelationName::new(REPOSITORY_RELATION),
-        Relation::Lazy(std::sync::Arc::new(move |source| {
-            let response = source
-                .source(&SourceRequest {
-                    kind: RequestKind("repository-description".into()),
-                    payload: Box::new(RepositoryDescriptionRequest {
-                        path: repository_path.clone(),
-                    }),
-                })
-                .ok()?;
-            let description = *response
-                .payload
-                .downcast::<manifold_protocols::RepositoryDescription>()
-                .ok()?;
-            Some(repository_item(description))
-        })),
-    );
-
     Item {
         identity,
         // Placeholder: kind's only mechanical job is supplying a
@@ -951,7 +920,6 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&Mi
         kind: if is_directory { "Directory" } else { "File" }.to_string(),
         facets,
         attributes,
-        relations,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             glyph: if is_directory {
@@ -1027,69 +995,6 @@ fn relative_duration(duration: Duration) -> String {
         }
     }
     "just now".to_string()
-}
-
-fn parent_item(path: &Path) -> Item {
-    let is_directory = fs::metadata(path).is_ok_and(|metadata| metadata.is_dir());
-    Item {
-        identity: ItemId::from_os_str(path.as_os_str()),
-        kind: if is_directory { "Directory" } else { "File" }.to_string(),
-        facets: if is_directory {
-            BTreeSet::from([
-                Facet(PATH_FACET.to_string()),
-                Facet(CONTAINER_FACET.to_string()),
-            ])
-        } else {
-            BTreeSet::from([Facet(PATH_FACET.to_string())])
-        },
-        attributes: BTreeMap::from([(
-            AttributeName::new(PATH_ATTRIBUTE),
-            Attribute::Path(path.to_path_buf()),
-        )]),
-        relations: BTreeMap::new(),
-        provenance: PROVENANCE.to_string(),
-        presentation_hints: PresentationHints {
-            glyph: if is_directory {
-                DIRECTORY_GLYPH
-            } else {
-                FILE_GLYPH
-            }
-            .to_string(),
-            primary: path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned(),
-            supporting: Vec::new(),
-        },
-    }
-}
-
-fn repository_item(description: manifold_protocols::RepositoryDescription) -> Item {
-    let path = description.worktree;
-    Item {
-        identity: ItemId::from_os_str(path.as_os_str()),
-        kind: "Repository".to_string(),
-        facets: BTreeSet::from([
-            Facet(PATH_FACET.to_string()),
-            Facet(CONTAINER_FACET.to_string()),
-        ]),
-        attributes: BTreeMap::from([(
-            AttributeName::new(PATH_ATTRIBUTE),
-            Attribute::Path(path.clone()),
-        )]),
-        relations: BTreeMap::new(),
-        provenance: "repository".to_string(),
-        presentation_hints: PresentationHints {
-            glyph: "r".to_string(),
-            primary: path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned(),
-            supporting: Vec::new(),
-        },
-    }
 }
 
 fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
@@ -1354,10 +1259,7 @@ impl Provider for FilesProvider {
                     AttributeShape::Integer,
                 ),
             ],
-            relation_names: vec![
-                RelationName::new(PARENT_RELATION),
-                RelationName::new(REPOSITORY_RELATION),
-            ],
+            relation_names: Vec::new(),
         }
     }
 
@@ -2693,7 +2595,10 @@ mod tests {
         let now = std::time::UNIX_EPOCH + Duration::from_secs(2 * 60 * 60);
 
         assert_eq!(modified_line(0, now), "Modified: 2 hours ago");
-        assert_eq!(modified_line(2 * 60 * 60 + 60, now), "Modified: in 1 minute");
+        assert_eq!(
+            modified_line(2 * 60 * 60 + 60, now),
+            "Modified: in 1 minute"
+        );
     }
 
     #[test]
@@ -2735,13 +2640,6 @@ mod tests {
                 ),
             ]
         );
-        assert_eq!(
-            registrations.relation_names,
-            vec![
-                RelationName::new(PARENT_RELATION),
-                RelationName::new(REPOSITORY_RELATION)
-            ]
-        );
     }
 
     #[test]
@@ -2772,7 +2670,6 @@ mod tests {
             kind: "Directory".to_string(),
             facets: Default::default(),
             attributes: Default::default(),
-            relations: Default::default(),
             provenance: "not-files".to_string(),
             presentation_hints: PresentationHints::default(),
         };

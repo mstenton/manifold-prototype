@@ -93,7 +93,6 @@ fn item(name: &str) -> Item {
         kind: "Line".to_string(),
         facets: Default::default(),
         attributes: Default::default(),
-        relations: Default::default(),
         provenance: "test".to_string(),
         presentation_hints: PresentationHints {
             glyph: ">".to_string(),
@@ -1283,7 +1282,6 @@ fn tree_dir(id: &str) -> Item {
         kind: "Directory".to_string(),
         facets: [Facet("container".to_string())].into_iter().collect(),
         attributes: Default::default(),
-        relations: Default::default(),
         provenance: TREE_PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             glyph: "d".to_string(),
@@ -1301,7 +1299,6 @@ fn tree_file(id: &str) -> Item {
         kind: "File".to_string(),
         facets: [Facet("path".to_string())].into_iter().collect(),
         attributes: Default::default(),
-        relations: Default::default(),
         provenance: TREE_PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             glyph: "f".to_string(),

@@ -30,7 +30,6 @@ impl StdinProvider {
                 kind: "Line".to_string(),
                 facets: BTreeSet::new(),
                 attributes: BTreeMap::new(),
-                relations: BTreeMap::new(),
                 provenance: PROVENANCE.to_string(),
                 presentation_hints: PresentationHints {
                     glyph: GLYPH.to_string(),

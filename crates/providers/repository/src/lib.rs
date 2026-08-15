@@ -185,7 +185,6 @@ fn item_from_description(description: RepositoryDescription) -> Item {
             Facet(REPOSITORY_FACET.to_string()),
         ]),
         attributes,
-        relations: BTreeMap::new(),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             glyph: REPOSITORY_GLYPH.to_string(),

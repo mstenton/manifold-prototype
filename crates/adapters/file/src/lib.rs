@@ -231,7 +231,6 @@ mod tests {
                 .map(|f| Facet(f.to_string()))
                 .collect::<BTreeSet<_>>(),
             attributes: Default::default(),
-            relations: Default::default(),
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints::default(),
         }

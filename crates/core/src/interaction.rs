@@ -788,7 +788,6 @@ mod tests {
                 kind: "Line".to_string(),
                 facets: Default::default(),
                 attributes: Default::default(),
-                relations: Default::default(),
                 provenance: "test".to_string(),
                 presentation_hints: manifold_vocab::PresentationHints::default(),
             })

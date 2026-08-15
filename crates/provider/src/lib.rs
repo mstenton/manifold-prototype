@@ -3,13 +3,16 @@
 use std::sync::Arc;
 
 use manifold_vocab::{
-    CommittedToken, Control, Item, Modifier, PresentationHints, Registrations, Unavailable,
+    CommittedToken, Control, Item, Modifier, PresentationHints, Registrations, SourceRequest,
+    SourceResponse, Unavailable,
 };
 
 /// A Provider's route to domain data held by an Integrator. Core implements
 /// this contract, so a Provider can request domain data without depending on
 /// Core or any concrete Integrator (§4.2).
-pub use manifold_vocab::SourceAccess;
+pub trait SourceAccess: Send + Sync {
+    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable>;
+}
 
 /// A selectable answer to a sigil token. The vocabulary remains closed: new
 /// card kinds widen this enum with their corresponding vocabulary type.
