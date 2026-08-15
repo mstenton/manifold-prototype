@@ -23,6 +23,19 @@ pub struct RequestKind(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SubscriptionName(pub String);
 
+/// A Provider-owned section identity (§9.2). Core compares this opaque value
+/// to place sections, while the Provider uses it to assign its own cards.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SectionId(pub String);
+
+/// A named group of cards (§9.2). Placement is deliberately absent: Core
+/// resolves the sequence of sections (§10.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    pub id: SectionId,
+    pub heading: String,
+}
+
 /// A Card slot whose static fallback is live-bound (§10.5).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CardSlot {
@@ -151,6 +164,14 @@ pub struct PresentedCard {
     /// This card is a member of Core's Selection (§2), independently of
     /// `cursor` (§4.4).
     pub selected: bool,
+}
+
+/// One section after Core has placed it (§9.2, §10.6). `heading: None` is
+/// the implicit default section for cards no Provider assigned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresentedSection {
+    pub heading: Option<String>,
+    pub cards: Vec<PresentedCard>,
 }
 
 /// The Entry as Core hands it to a Frontend (§12.3): the parse state, not

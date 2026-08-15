@@ -11,7 +11,7 @@
 //! cards than it receives while retaining the Cursor's card in its viewport.
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     error::Error,
     num::NonZeroU32,
     path::PathBuf,
@@ -24,7 +24,7 @@ use cosmic_text::{
     fontdb::Source,
 };
 use manifold_core::{Core, IntentOutcome, Key, NamedKey, VisibilityReport};
-use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel};
+use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel, PresentedSection};
 use manifold_vocab::BindValue;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
@@ -80,6 +80,9 @@ struct Frame {
     ghost: Option<String>,
     panel: Option<PresentedPanel>,
     cards: Vec<PresentedCard>,
+    /// A heading is painted inside the following card's allocation, with its
+    /// own subdued treatment rather than becoming a selectable card row.
+    section_headings: BTreeMap<manifold_vocab::CardKey, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,6 +316,7 @@ impl WaylandFrontend {
             &mut self.font_system,
             self.frame.panel.as_ref(),
             &self.frame.cards,
+            &self.frame.section_headings,
             self.viewport_start,
             cursor,
         );
@@ -384,7 +388,12 @@ impl WaylandFrontend {
 /// viewport it will paint, including the cursor-preserving scroll position.
 fn present_and_report(core: &mut Core, frontend: &mut WaylandFrontend) {
     let presentation = core.render();
-    frontend.present(presentation.entry, presentation.panel, presentation.cards);
+    frontend.present(
+        presentation.entry,
+        presentation.panel,
+        presentation.cards,
+        presentation.sections,
+    );
     core.report_visibility(VisibilityReport {
         cards: frontend.visible_cards.clone(),
         context_panel: frontend.frame.panel.is_some(),
@@ -397,6 +406,7 @@ impl Frontend for WaylandFrontend {
         entry: EntryView<'_>,
         panel: Option<&PresentedPanel>,
         cards: &[PresentedCard],
+        sections: &[PresentedSection],
     ) {
         self.frame.tokens = entry
             .tokens
@@ -407,7 +417,24 @@ impl Frontend for WaylandFrontend {
         self.frame.text_cursor = entry.text_cursor;
         self.frame.ghost = entry.ghost.map(str::to_string);
         self.frame.panel = panel.cloned();
-        self.frame.cards = cards.to_vec();
+        self.frame.section_headings.clear();
+        if sections.is_empty() {
+            self.frame.cards = cards.to_vec();
+        } else {
+            self.frame.cards.clear();
+            for section in sections {
+                for (index, card) in section.cards.iter().enumerate() {
+                    if index == 0
+                        && let Some(heading) = &section.heading
+                    {
+                        self.frame
+                            .section_headings
+                            .insert(card.key.clone(), heading.clone());
+                    }
+                    self.frame.cards.push(card.clone());
+                }
+            }
+        }
         self.redraw();
     }
 }
@@ -512,12 +539,13 @@ fn layout_for_cards_with_panel(
     font_system: &mut FontSystem,
     panel: Option<&PresentedPanel>,
     cards: &[PresentedCard],
+    headings: &BTreeMap<manifold_vocab::CardKey, String>,
     current_viewport_start: usize,
     cursor: usize,
 ) -> (usize, Layout) {
     let card_heights: Vec<_> = cards
         .iter()
-        .map(|card| card_height(font_system, card))
+        .map(|card| rendered_card_height(font_system, card, headings.get(&card.key)))
         .collect();
     let start = viewport_start(current_viewport_start, card_heights.len(), cursor);
     let panel_height = panel.map(|panel| measured_height(font_system, &panel_text(panel)));
@@ -572,6 +600,17 @@ fn card_height(font_system: &mut FontSystem, card: &PresentedCard) -> u32 {
         text.push_str(line);
     }
     measured_height(font_system, &text)
+}
+
+fn rendered_card_height(
+    font_system: &mut FontSystem,
+    card: &PresentedCard,
+    heading: Option<&String>,
+) -> u32 {
+    card_height(font_system, card)
+        + heading
+            .map(|heading| measured_height(font_system, heading) - CARD_PADDING_Y * 2)
+            .unwrap_or(0)
 }
 
 fn card_primary(card: &PresentedCard) -> String {
@@ -651,11 +690,26 @@ fn paint_surface(
         .skip(layout.first_card)
         .zip(&layout.cards)
     {
+        let heading = frame.section_headings.get(&card.key);
+        let heading_height = heading
+            .map(|heading| measured_height(font_system, heading) - CARD_PADDING_Y * 2)
+            .unwrap_or(0);
+        if let Some(heading) = heading {
+            draw_text(
+                canvas,
+                card_layout.text_x,
+                card_layout.text_y,
+                heading,
+                TextColor::rgb(142, 164, 190),
+                font_system,
+                swash_cache,
+            );
+        }
         let primary = card_primary(card);
         draw_text(
             canvas,
             card_layout.text_x,
-            card_layout.text_y,
+            card_layout.text_y + heading_height as i32,
             &primary,
             TextColor::rgb(238, 238, 238),
             font_system,

@@ -20,7 +20,7 @@ use crossterm::style::{Attribute, SetAttribute};
 use crossterm::{cursor, execute, terminal};
 
 use manifold_core::{Core, IntentOutcome, VisibilityReport};
-use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel};
+use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel, PresentedSection};
 use manifold_vocab::BindValue;
 
 /// Realises `Frontend::present` by clearing the screen and reprinting
@@ -43,6 +43,7 @@ impl Frontend for RawFrontend {
         entry: EntryView<'_>,
         panel: Option<&PresentedPanel>,
         cards: &[PresentedCard],
+        sections: &[PresentedSection],
     ) {
         let mut stdout = io::stdout();
         // Redraw the whole view on every intent (task instructions) rather
@@ -101,7 +102,7 @@ impl Frontend for RawFrontend {
         for row in panel_rows(panel) {
             let _ = write!(stdout, "{row}\r\n");
         }
-        for row in card_rows(cards) {
+        for row in section_rows(cards, sections) {
             let _ = write!(stdout, "{row}\r\n");
         }
 
@@ -155,6 +156,22 @@ fn card_rows(cards: &[PresentedCard]) -> Vec<String> {
         rows.extend(card.spec.supporting.iter().map(|line| format!("   {line}")));
     }
     rows
+}
+
+fn section_rows(cards: &[PresentedCard], sections: &[PresentedSection]) -> Vec<String> {
+    if sections.is_empty() {
+        return card_rows(cards);
+    }
+    sections
+        .iter()
+        .flat_map(|section| {
+            section
+                .heading
+                .iter()
+                .cloned()
+                .chain(card_rows(&section.cards))
+        })
+        .collect()
 }
 
 /// Translates one `crossterm` key event into Core's neutral `Key` (§4:
@@ -308,7 +325,12 @@ fn present_and_report(core: &mut Core, frontend: &mut RawFrontend) {
         .iter()
         .map(|card| card.key.clone())
         .collect();
-    frontend.present(presentation.entry, presentation.panel, presentation.cards);
+    frontend.present(
+        presentation.entry,
+        presentation.panel,
+        presentation.cards,
+        presentation.sections,
+    );
     core.report_visibility(VisibilityReport {
         cards,
         context_panel: false,
@@ -404,5 +426,51 @@ mod tests {
         }];
 
         assert_eq!(card_rows(&cards), ["   f notes.txt"]);
+    }
+
+    #[test]
+    fn section_heading_precedes_its_cards() {
+        let card = PresentedCard {
+            key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str("a")),
+            spec: CardSpec {
+                glyph: ">".to_string(),
+                primary: "a".to_string(),
+                markers: Vec::new(),
+                supporting: Vec::new(),
+                bound_slots: Vec::new(),
+                bound_unavailable: Default::default(),
+            },
+            cursor: false,
+            selected: false,
+        };
+        assert_eq!(
+            section_rows(
+                &[],
+                &[PresentedSection {
+                    heading: Some("Files".to_string()),
+                    cards: vec![card]
+                }]
+            ),
+            ["Files", "   > a"]
+        );
+    }
+
+    #[test]
+    fn an_empty_section_list_preserves_the_existing_card_output() {
+        let cards = [PresentedCard {
+            key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str("a")),
+            spec: CardSpec {
+                glyph: ">".to_string(),
+                primary: "a".to_string(),
+                markers: Vec::new(),
+                supporting: vec!["detail".to_string()],
+                bound_slots: Vec::new(),
+                bound_unavailable: Default::default(),
+            },
+            cursor: true,
+            selected: false,
+        }];
+
+        assert_eq!(section_rows(&cards, &[]), card_rows(&cards));
     }
 }

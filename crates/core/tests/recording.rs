@@ -31,7 +31,8 @@ use manifold_vocab::PresentedCard;
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, CardKey, CommittedToken, CommittedTokenKind,
     ControlId, CoreEffect, Facet, Item, ItemId, Modifier, ModifierId, Outcome, Performer,
-    PresentationHints, RegistryError, RequestKind, SourceRequest, SourceResponse, Unavailable,
+    PresentationHints, RegistryError, RequestKind, Section, SectionId, SourceRequest,
+    SourceResponse, Unavailable,
 };
 
 /// A Provider whose match quality (§10.6: "a Provider's own business") is
@@ -105,6 +106,36 @@ fn item(name: &str) -> Item {
 
 fn items(names: &[&str]) -> Vec<Item> {
     names.iter().map(|name| item(name)).collect()
+}
+
+struct SectionProvider {
+    section: Section,
+    items: Vec<Item>,
+    assigned: Vec<ItemId>,
+}
+
+impl Provider for SectionProvider {
+    fn search(
+        &self,
+        _query: &str,
+        _modifiers: &[manifold_vocab::ModifierId],
+        _source: &dyn manifold_provider::SourceAccess,
+    ) -> SearchResult {
+        SearchResult {
+            items: self.items.clone(),
+            reason: None,
+        }
+    }
+
+    fn sections(&self) -> Vec<Section> {
+        vec![self.section.clone()]
+    }
+
+    fn section_for(&self, item: &Item) -> Option<SectionId> {
+        self.assigned
+            .contains(&item.identity)
+            .then(|| self.section.id.clone())
+    }
 }
 
 /// An item carrying the `path` facet, so `FileAdapter` bids on it (§4.3)
@@ -242,6 +273,87 @@ fn core_with_activatable_items(names: &[&str]) -> (Core, RecordingFrontend) {
 
 fn cursor_card(cards: &[PresentedCard]) -> Option<&PresentedCard> {
     cards.iter().find(|card| card.cursor)
+}
+
+#[test]
+fn providers_without_sections_keep_the_flat_card_presentation() {
+    let (mut core, _) = core_with_items(&["a", "b"]);
+
+    let presentation = core.render();
+
+    assert!(presentation.sections.is_empty());
+    assert_eq!(
+        presentation
+            .cards
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b"],
+        "the implicit default section must not add a heading or alter card order"
+    );
+}
+
+#[test]
+fn core_places_provider_sections_by_identity_not_provider_declaration_order() {
+    let mut core = Core::new(
+        vec![
+            Box::new(SectionProvider {
+                section: Section {
+                    id: SectionId("z-last".to_string()),
+                    heading: "Last".to_string(),
+                },
+                items: items(&["z-card"]),
+                assigned: vec![ItemId::from_str("z-card")],
+            }),
+            Box::new(SectionProvider {
+                section: Section {
+                    id: SectionId("a-first".to_string()),
+                    heading: "First".to_string(),
+                },
+                items: items(&["a-card"]),
+                assigned: vec![ItemId::from_str("a-card")],
+            }),
+        ],
+        Vec::new(),
+        Vec::new(),
+    )
+    .expect("section declarations do not need registrations");
+
+    let presentation = core.render();
+    assert_eq!(
+        presentation
+            .sections
+            .iter()
+            .map(|section| section.heading.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("First"), Some("Last")]
+    );
+}
+
+#[test]
+fn an_unassigned_card_lands_in_the_unheaded_default_section() {
+    let mut core = Core::new(
+        vec![Box::new(SectionProvider {
+            section: Section {
+                id: SectionId("declared".to_string()),
+                heading: "Declared".to_string(),
+            },
+            items: items(&["assigned", "default"]),
+            assigned: vec![ItemId::from_str("assigned")],
+        })],
+        Vec::new(),
+        Vec::new(),
+    )
+    .expect("section declarations do not need registrations");
+
+    let presentation = core.render();
+    assert_eq!(presentation.sections[0].heading, None);
+    assert_eq!(presentation.sections[0].cards[0].spec.primary, "default");
+    assert_eq!(
+        presentation.sections[1].heading.as_deref(),
+        Some("Declared")
+    );
+    assert_eq!(presentation.sections[1].cards[0].spec.primary, "assigned");
 }
 
 #[test]
@@ -3318,6 +3430,7 @@ fn activating_delete_pushes_confirmation_without_deleting() {
         presentation.entry,
         presentation.panel,
         presentation.cards,
+        presentation.sections,
     );
 
     let Some((_, prompt)) = core.top_layer().confirmation() else {

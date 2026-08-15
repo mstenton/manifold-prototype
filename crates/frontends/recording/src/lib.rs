@@ -7,7 +7,7 @@
 //! test can then read back every `present` call in order and assert on
 //! the sequence a person would have seen, not just where things ended up.
 
-use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel};
+use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel, PresentedSection};
 
 /// Records every call to `present`, in order, so a test can inspect the
 /// whole sequence of what this Frontend was told to render — not only the
@@ -18,6 +18,7 @@ use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel};
 pub struct RecordingFrontend {
     transcript: Vec<Vec<PresentedCard>>,
     panels: Vec<Option<PresentedPanel>>,
+    sections: Vec<Vec<PresentedSection>>,
 }
 
 impl RecordingFrontend {
@@ -36,10 +37,14 @@ impl RecordingFrontend {
         &self.panels
     }
 
+    pub fn sections(&self) -> &[Vec<PresentedSection>] {
+        &self.sections
+    }
+
     /// Compatibility shorthand for transcript tests that do not exercise a
     /// panel. The Frontend trait remains the complete frame boundary.
     pub fn present(&mut self, entry: EntryView<'_>, cards: &[PresentedCard]) {
-        <Self as Frontend>::present(self, entry, None, cards);
+        <Self as Frontend>::present(self, entry, None, cards, &[]);
     }
 }
 
@@ -49,9 +54,11 @@ impl Frontend for RecordingFrontend {
         _entry: EntryView<'_>,
         panel: Option<&PresentedPanel>,
         cards: &[PresentedCard],
+        sections: &[PresentedSection],
     ) {
         self.transcript.push(cards.to_vec());
         self.panels.push(panel.cloned());
+        self.sections.push(sections.to_vec());
     }
 }
 
@@ -83,12 +90,13 @@ mod tests {
             text_cursor: 0,
             ghost: None,
         };
-        Frontend::present(&mut frontend, entry(), None, &[card("a", true)]);
+        Frontend::present(&mut frontend, entry(), None, &[card("a", true)], &[]);
         Frontend::present(
             &mut frontend,
             entry(),
             None,
             &[card("a", false), card("b", true)],
+            &[],
         );
 
         let transcript = frontend.transcript();

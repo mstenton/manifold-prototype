@@ -1,7 +1,7 @@
 //! The CLI Frontend (§7.2, §10.2): the simplest possible Frontend. Prints
 //! and exits — no selection view, no key handling, no alternate screen.
 
-use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel};
+use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel, PresentedSection};
 
 /// Renders §10.2's required floor — glyph and primary on one line — as
 /// exactly that: one printed line per card. No Card type is built; the
@@ -30,12 +30,24 @@ impl Frontend for CliFrontend {
         _entry: EntryView<'_>,
         panel: Option<&PresentedPanel>,
         cards: &[PresentedCard],
+        sections: &[PresentedSection],
     ) {
         if let Some(panel) = panel {
             println!("{}", panel.spec.heading.value);
         }
-        for card in cards {
-            println!("{} {}", card.spec.glyph, card.spec.primary);
+        if sections.is_empty() {
+            for card in cards {
+                println!("{} {}", card.spec.glyph, card.spec.primary);
+            }
+        } else {
+            for section in sections {
+                if let Some(heading) = &section.heading {
+                    println!("{heading}");
+                }
+                for card in &section.cards {
+                    println!("{} {}", card.spec.glyph, card.spec.primary);
+                }
+            }
         }
     }
 }

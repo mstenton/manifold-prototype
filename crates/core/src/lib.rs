@@ -16,8 +16,8 @@ use manifold_vocab::{
     CommittedTokenKind, Control, ControlEmphasis, ControlId, CoreEffect, Disposition, EntryView,
     Item, ItemId, Lease, LeaseElement, Modifier, ModifierId, Outcome, PanelField, PanelSpec,
     PanelValue, Performer, PremiseRequest, PresentationHints, PresentedCard, PresentedPanel,
-    Registry, RegistryError, RelationName, RelationOffer, SourceRequest, SourceResponse,
-    SubscriptionName, Unavailable,
+    PresentedSection, Registry, RegistryError, RelationName, RelationOffer, Section, SectionId,
+    SourceRequest, SourceResponse, SubscriptionName, Unavailable,
 };
 
 mod bindings;
@@ -46,6 +46,11 @@ pub struct Core {
     /// presentation. The borrow prevents another Core operation before the
     /// loop owner has presented this frame (§4, §9.1).
     presented_cards: Vec<PresentedCard>,
+    presented_sections: Vec<PresentedSection>,
+    /// Parallel to `presented_cards`: a Provider assignment for scope cards,
+    /// or `None` for Core cards and the implicit default section (§9.2).
+    presented_card_sections: Vec<Option<SectionId>>,
+    declared_sections: Vec<Section>,
     presented_panel: Option<PresentedPanel>,
     presented_tokens: Vec<CommittedToken>,
     /// When construction — including registration — finished (§1.2).
@@ -134,6 +139,9 @@ pub struct Presentation<'a> {
     pub entry: EntryView<'a>,
     pub panel: Option<&'a PresentedPanel>,
     pub cards: &'a [PresentedCard],
+    /// Empty when every card belongs to the implicit default section, preserving
+    /// the flat presentation for Providers that declare no sections (§9.2).
+    pub sections: &'a [PresentedSection],
     pub timings: QueryTimings,
 }
 
@@ -217,6 +225,9 @@ impl Core {
             integrators,
             registry,
             presented_cards: Vec::new(),
+            presented_sections: Vec::new(),
+            presented_card_sections: Vec::new(),
+            declared_sections: Vec::new(),
             presented_panel: None,
             presented_tokens: Vec::new(),
             constructed_at,
@@ -1614,6 +1625,7 @@ impl Core {
     fn presentation(&mut self, timings: QueryTimings) -> Presentation<'_> {
         self.presented_panel = self.context_panel();
         self.apply_bound_values();
+        self.presented_sections = self.section_presentation();
         self.presented_tokens = self.interaction.layers.committed_tokens();
         let tail_entry = self.interaction.layers.top().tail();
         Presentation {
@@ -1627,8 +1639,61 @@ impl Core {
             },
             panel: self.presented_panel.as_ref(),
             cards: &self.presented_cards,
+            sections: &self.presented_sections,
             timings,
         }
+    }
+
+    /// Core resolves the section sequence, rather than accepting a Provider's
+    /// declaration order as placement (§10.6). The implicit default section
+    /// comes first and has no heading, so the all-default case remains flat.
+    fn section_presentation(&self) -> Vec<PresentedSection> {
+        if self.declared_sections.is_empty() {
+            return Vec::new();
+        }
+
+        let mut sections: Vec<_> = self
+            .declared_sections
+            .iter()
+            .map(|section| {
+                (
+                    section.id.clone(),
+                    Some(section.heading.clone()),
+                    Vec::new(),
+                )
+            })
+            .collect();
+        sections.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        let mut default = Vec::new();
+        for (card, assignment) in self
+            .presented_cards
+            .iter()
+            .cloned()
+            .zip(&self.presented_card_sections)
+        {
+            match assignment
+                .as_ref()
+                .and_then(|id| sections.iter_mut().find(|section| &section.0 == id))
+            {
+                Some(section) => section.2.push(card),
+                None => default.push(card),
+            }
+        }
+
+        let mut presented = Vec::new();
+        if !default.is_empty() {
+            presented.push(PresentedSection {
+                heading: None,
+                cards: default,
+            });
+        }
+        presented.extend(
+            sections
+                .into_iter()
+                .filter(|(_, _, cards)| !cards.is_empty())
+                .map(|(_, heading, cards)| PresentedSection { heading, cards }),
+        );
+        presented
     }
 
     fn apply_bound_values(&mut self) {
@@ -1704,6 +1769,8 @@ impl Core {
     }
 
     fn render_for_query_change(&mut self, query_changed: bool) -> QueryTimings {
+        self.presented_card_sections.clear();
+        self.declared_sections.clear();
         if self.sigil_controls().is_some()
             && !matches!(
                 self.interaction.layers.top().kind(),
@@ -1771,6 +1838,7 @@ impl Core {
                 }
             })
             .collect();
+        self.presented_card_sections = vec![None; self.presented_cards.len()];
         let cardspecs_built = Instant::now();
 
         QueryTimings {
@@ -1933,6 +2001,18 @@ impl Core {
                 selected: *selected,
             })
             .collect();
+        if !sigil_active {
+            self.declared_sections = self
+                .providers
+                .iter()
+                .flat_map(|provider| provider.sections())
+                .collect();
+            self.presented_card_sections.extend(
+                scope_items
+                    .iter()
+                    .map(|(item, author, _, _)| self.providers[*author].section_for(item)),
+            );
+        }
         self.presented_cards.extend(scope_cards);
         let cardspecs_built = Instant::now();
 
@@ -1986,6 +2066,7 @@ impl Core {
                 }
             })
             .collect();
+        self.presented_card_sections = vec![None; self.presented_cards.len()];
         let cardspecs_built = Instant::now();
 
         QueryTimings {
@@ -2031,6 +2112,7 @@ impl Core {
                 }
             })
             .collect();
+        self.presented_card_sections = vec![None; self.presented_cards.len()];
         let cardspecs_built = Instant::now();
 
         QueryTimings {
@@ -2129,6 +2211,7 @@ impl Core {
                 selected: false,
             })
             .collect();
+        self.presented_card_sections = vec![None; self.presented_cards.len()];
         QueryTimings {
             providers_searched,
             cardspecs_built: Instant::now(),

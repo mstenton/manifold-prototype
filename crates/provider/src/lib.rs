@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use manifold_vocab::{
     CommittedToken, Control, Item, Modifier, PanelSpec, PresentationHints, Registrations,
-    RelationName, RelationOffer, SourceRequest, SourceResponse, Unavailable,
+    RelationName, RelationOffer, Section, SectionId, SourceRequest, SourceResponse, Unavailable,
 };
 
 /// A Provider's route to domain data held by an Integrator. Core implements
@@ -67,6 +67,19 @@ pub trait Provider {
     /// register something has to say so by overriding it.
     fn registrations(&self) -> Registrations {
         Registrations::default()
+    }
+
+    /// Declares the sections this Provider may assign its cards to (§9.2).
+    /// Providers that declare none retain the unheaded default section.
+    fn sections(&self) -> Vec<Section> {
+        Vec::new()
+    }
+
+    /// Assigns one of this Provider's cards to a declared section (§9.2).
+    /// `None` leaves it in the implicit default section.
+    fn section_for(&self, item: &Item) -> Option<SectionId> {
+        let _ = item;
+        None
     }
 
     /// Offers inert named relations on any Item (§3.0). Core validates each
