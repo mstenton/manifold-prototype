@@ -34,9 +34,11 @@ exceptions were admitted in one session under real pressure, both honestly
 flagged at the time, and neither received the promised review afterward. Their
 presence is not evidence that another exception is acceptable.
 
-`Relation` is removed pending a rebuild as a bid-based mechanism. Its absence
-is deliberate, not an oversight; no deferred relation behavior remains on an
-Item until that mechanism is specified.
+Relations are bid-based: any Provider may offer a named, labelled relation on
+an Item another Provider emitted, and Core resolves that Provider's offer when
+presenting the Item. An offer is inert data; the Provider's resolver performs
+the read. Relations therefore live on the edge between Items, never as behavior
+carried by an Item.
 
 ### 3.1 An item is not a card
 
