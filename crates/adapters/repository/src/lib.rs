@@ -28,8 +28,8 @@ use std::path::{Path, PathBuf};
 use manifold_adapter::Adapter;
 use manifold_protocols::{RepositoryStateRequest, WorktreeRequest};
 use manifold_vocab::{
-    Action, ActionId, Attribute, AttributeName, Facet, InvocationRequest, Item, Performer,
-    PremiseRequest, RequestKind,
+    Action, ActionId, Attribute, AttributeName, Disposition, Facet, InvocationRequest, Item,
+    Performer, PremiseRequest, RequestKind,
 };
 
 const PATH_FACET: &str = "path";
@@ -85,6 +85,7 @@ impl Adapter for RepositoryAdapter {
             // it asks an Integrator to read the filesystem's git
             // metadata — so this touches nothing Core owns (§4).
             performer: Performer::Integrator,
+            disposition: Disposition::Stay,
             premise: Some(premise),
             // Reading state needs nothing beyond its subject (§11.3's
             // "Nothing" row) — it invokes as soon as its premise holds.

@@ -11,8 +11,9 @@ use std::collections::BTreeSet;
 use manifold_adapter::Adapter;
 use manifold_protocols::{CopyFileRequest, DeleteFileRequest, PathsExistRequest};
 use manifold_vocab::{
-    Action, ActionId, ArgumentRequirement, Attribute, AttributeName, AttributeShape, Facet,
-    FacetContract, InvocationRequest, Item, Performer, PremiseRequest, Registrations, RequestKind,
+    Action, ActionId, ArgumentRequirement, Attribute, AttributeName, AttributeShape, Disposition,
+    Facet, FacetContract, InvocationRequest, Item, Performer, PremiseRequest, Registrations,
+    RequestKind,
 };
 
 const PATH_FACET: &str = "path";
@@ -83,6 +84,7 @@ impl Adapter for FileAdapter {
                     label: "Copy".to_string(),
                     glyph: "c".to_string(),
                     performer: Performer::Integrator,
+                    disposition: Disposition::Stay,
                     // Copy has no world premise. Its source may still
                     // vanish later; that is the Integrator's invocation
                     // result, not a condition to offer copy on (§11.1).
@@ -105,6 +107,7 @@ impl Adapter for FileAdapter {
                     label: "Delete".to_string(),
                     glyph: "x".to_string(),
                     performer: Performer::Integrator,
+                    disposition: Disposition::Stay,
                     premise: Some(premise),
                     // §11.3: confirmation is a requirement like Copy's
                     // destination. Core holds this incomplete invocation

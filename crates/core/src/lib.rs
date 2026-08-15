@@ -13,10 +13,10 @@ use manifold_integrator::Integrator;
 use manifold_provider::{Provider, SourceAccess};
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, BindValue, CardKey, CardSlot, CardSpec, CommittedToken,
-    CommittedTokenKind, Control, ControlEmphasis, ControlId, CoreEffect, EntryView, Item, ItemId,
-    Lease, Modifier, ModifierId, Outcome, Performer, PremiseRequest, PresentationHints,
-    PresentedCard, Registry, RegistryError, RelationName, RelationOffer, SourceRequest,
-    SourceResponse, SubscriptionName, Unavailable,
+    CommittedTokenKind, Control, ControlEmphasis, ControlId, CoreEffect, Disposition, EntryView,
+    Item, ItemId, Lease, Modifier, ModifierId, Outcome, Performer, PremiseRequest,
+    PresentationHints, PresentedCard, Registry, RegistryError, RelationName, RelationOffer,
+    SourceRequest, SourceResponse, SubscriptionName, Unavailable,
 };
 
 mod bindings;
@@ -472,7 +472,7 @@ impl Core {
                     self.enter_container(container);
                 }
                 _ => {
-                    self.dispatch_action(&action, &subject_items);
+                    return self.dispatch_action(&action, &subject_items);
                 }
             }
             return IntentOutcome::Continue;
@@ -720,8 +720,7 @@ impl Core {
             return IntentOutcome::Continue;
         };
 
-        self.invoke_action(&pending.action, &pending.subject, Some(&argument));
-        IntentOutcome::Continue
+        self.invoke_action(&pending.action, &pending.subject, Some(&argument))
     }
 
     /// Activates `action` against `subject` (§11.3): invokes directly if
@@ -730,7 +729,7 @@ impl Core {
     /// non-`EnterContainer` fallthrough or `activate_bid_action` decides
     /// which, so an action with an argument requirement is handled
     /// identically regardless of which Layer it was activated from.
-    fn dispatch_action(&mut self, action: &Action, subject: &[Item]) {
+    fn dispatch_action(&mut self, action: &Action, subject: &[Item]) -> IntentOutcome {
         match &action.argument {
             None => self.invoke_action(action, subject, None),
             Some(requirement) => {
@@ -749,6 +748,7 @@ impl Core {
                             .push_confirmation(pending, confirmation_prompt(action, subject));
                     }
                 }
+                IntentOutcome::Continue
             }
         }
     }
@@ -871,8 +871,7 @@ impl Core {
             })
             .unwrap_or_default();
 
-        self.dispatch_action(&action, &subject_items);
-        IntentOutcome::Continue
+        self.dispatch_action(&action, &subject_items)
     }
 
     /// Carries out `action` on `subject` (§4.2, §4.3, §11): reads
@@ -909,7 +908,12 @@ impl Core {
     /// `aggregate_outcome`), so treating the whole fixed Subject as gone
     /// is correct here, not a guess. Core never learns *why* the subject
     /// is gone, only that it is.
-    fn invoke_action(&mut self, action: &Action, subject: &[Item], argument: Option<&Item>) {
+    fn invoke_action(
+        &mut self,
+        action: &Action,
+        subject: &[Item],
+        argument: Option<&Item>,
+    ) -> IntentOutcome {
         let outcomes = match action.performer {
             // No second `Performer::Core` effect exists yet (§9.1's
             // `CoreEffect` is a closed set of one variant, carried out
@@ -959,6 +963,16 @@ impl Core {
         }
 
         self.last_outcome = Some(outcome);
+        match action.disposition {
+            Disposition::Stay => IntentOutcome::Continue,
+            Disposition::Dismiss => IntentOutcome::Exited,
+            Disposition::DismissOnSuccess
+                if self.last_outcome.as_ref().is_some_and(Result::is_ok) =>
+            {
+                IntentOutcome::Exited
+            }
+            Disposition::DismissOnSuccess => IntentOutcome::Continue,
+        }
     }
 
     /// Pops every Layer pushed to construct the invocation that just
@@ -1244,8 +1258,7 @@ impl Core {
                     return IntentOutcome::Continue;
                 };
                 let pending = pending.clone();
-                self.invoke_action(&pending.action, &pending.subject, None);
-                IntentOutcome::Continue
+                self.invoke_action(&pending.action, &pending.subject, None)
             }
             Performer::Core(CoreEffect::Dismiss) => IntentOutcome::Exited,
             _ => IntentOutcome::Continue,
@@ -2527,6 +2540,119 @@ mod tests {
         }
     }
 
+    struct DispositionAdapter;
+    impl Adapter for DispositionAdapter {
+        fn actions(&self, _subject: &[Item]) -> Vec<Action> {
+            Vec::new()
+        }
+
+        fn invoke(
+            &self,
+            _action_id: &ActionId,
+            _subject: &[Item],
+            _argument: Option<&Item>,
+        ) -> Vec<manifold_vocab::InvocationRequest> {
+            vec![manifold_vocab::InvocationRequest {
+                kind: RequestKind("test.disposition".to_string()),
+                payload: Box::new(()),
+            }]
+        }
+    }
+
+    struct DispositionIntegrator(Result<Outcome, Unavailable>);
+    impl Integrator for DispositionIntegrator {
+        fn serves(&self) -> Vec<RequestKind> {
+            vec![RequestKind("test.disposition".to_string())]
+        }
+
+        fn invoke(
+            &self,
+            _request: &manifold_vocab::InvocationRequest,
+        ) -> Result<Outcome, Unavailable> {
+            self.0.clone()
+        }
+    }
+
+    fn disposition_action(disposition: Disposition) -> Action {
+        Action {
+            id: ActionId::from_str("test-disposition"),
+            label: "Test".to_string(),
+            glyph: "!".to_string(),
+            performer: Performer::Integrator,
+            disposition,
+            premise: None,
+            argument: None,
+        }
+    }
+
+    fn core_for_disposition(result: Result<Outcome, Unavailable>) -> Core {
+        Core::new(
+            Vec::new(),
+            vec![Box::new(DispositionAdapter)],
+            vec![Box::new(DispositionIntegrator(result))],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn dismiss_exits_after_both_success_and_unavailability() {
+        for result in [Ok(Outcome::Succeeded), Err(Unavailable::NotRunning)] {
+            let mut core = core_for_disposition(result.clone());
+            assert_eq!(
+                core.invoke_action(&disposition_action(Disposition::Dismiss), &[], None),
+                IntentOutcome::Exited
+            );
+            assert_eq!(core.last_outcome(), Some(&result));
+        }
+    }
+
+    #[test]
+    fn dismiss_on_success_retains_unavailability_but_exits_after_success() {
+        let mut succeeded = core_for_disposition(Ok(Outcome::Succeeded));
+        assert_eq!(
+            succeeded.invoke_action(
+                &disposition_action(Disposition::DismissOnSuccess),
+                &[],
+                None
+            ),
+            IntentOutcome::Exited
+        );
+
+        let mut failed = core_for_disposition(Err(Unavailable::NotRunning));
+        assert_eq!(
+            failed.invoke_action(
+                &disposition_action(Disposition::DismissOnSuccess),
+                &[],
+                None
+            ),
+            IntentOutcome::Continue
+        );
+        assert_eq!(failed.last_outcome(), Some(&Err(Unavailable::NotRunning)));
+    }
+
+    #[test]
+    fn stay_never_exits() {
+        for result in [Ok(Outcome::Succeeded), Err(Unavailable::NotRunning)] {
+            let mut core = core_for_disposition(result);
+            assert_eq!(
+                core.invoke_action(&disposition_action(Disposition::Stay), &[], None),
+                IntentOutcome::Continue
+            );
+        }
+    }
+
+    #[test]
+    fn successful_dismiss_unwinds_invocation_scaffolding_before_exit() {
+        let mut core = core_for_disposition(Ok(Outcome::Succeeded));
+        core.interaction.layers.push_action(Vec::new(), Vec::new());
+
+        assert_eq!(
+            core.invoke_action(&disposition_action(Disposition::Dismiss), &[], None),
+            IntentOutcome::Exited
+        );
+        assert_eq!(core.interaction.layers.depth(), 1);
+    }
+
     #[test]
     fn visibility_leases_follow_the_viewport_without_rendering() {
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -3374,6 +3500,7 @@ mod tests {
                     label: "Test".to_string(),
                     glyph: "!".to_string(),
                     performer: Performer::Integrator,
+                    disposition: Disposition::Stay,
                     premise: None,
                     argument: Some(ArgumentRequirement::Confirmation),
                 },

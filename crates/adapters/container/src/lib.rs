@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 
 use manifold_adapter::Adapter;
 use manifold_vocab::{
-    Action, ActionId, ArgumentRequirement, CoreEffect, Facet, FacetContract, Item, Performer,
-    Registrations,
+    Action, ActionId, ArgumentRequirement, CoreEffect, Disposition, Facet, FacetContract, Item,
+    Performer, Registrations,
 };
 
 const PATH_FACET: &str = "path";
@@ -64,6 +64,7 @@ impl Adapter for ContainerAdapter {
                     label: "Open".to_string(),
                     glyph: "o".to_string(),
                     performer: Performer::Core(CoreEffect::EnterContainer),
+                    disposition: Disposition::Stay,
                     premise: None,
                     // Entering a container is Core's own state change
                     // (§11.1) — nothing outside the process, so nothing
@@ -82,6 +83,7 @@ impl Adapter for ContainerAdapter {
                     label: "Copy".to_string(),
                     glyph: "c".to_string(),
                     performer: Performer::Integrator,
+                    disposition: Disposition::Stay,
                     premise: None,
                     argument: Some(copy_destination_requirement()),
                 },

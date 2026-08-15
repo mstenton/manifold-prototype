@@ -3489,6 +3489,7 @@ impl Adapter for SubjectRecordingAdapter {
             label: "Record".to_string(),
             glyph: "r".to_string(),
             performer: Performer::Integrator,
+            disposition: manifold_vocab::Disposition::Stay,
             premise: None,
             argument: None,
         }]

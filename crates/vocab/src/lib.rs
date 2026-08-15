@@ -618,6 +618,16 @@ pub enum Performer {
     Integrator,
 }
 
+/// What an Action requests after invocation completes (§11.1). This is
+/// intentionally distinct from `CoreEffect::Dismiss`, which belongs to a
+/// Control that abandons the session rather than an Action that completed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disposition {
+    Stay,
+    Dismiss,
+    DismissOnSuccess,
+}
+
 /// Which of Core's own mechanisms a `Performer::Core` action drives
 /// (§8.2, §9.1, §11.1). A closed set, on the same footing as
 /// `LayerKind` (§9.1's "Layer is a closed set" decision): only Core can
@@ -673,10 +683,10 @@ pub enum ArgumentRequirement {
 /// only, never appearance — glyph here is a semantic marker in the same
 /// sense as an Item's, not a formatting decision.
 ///
-/// Six fields. §3 also names kind, intent, exposure and disposition, but
-/// each belongs to machinery that does not exist yet (exposure); a field
-/// nothing reads would be a guess about that machinery rather than a
-/// decision about it. `performer`, `premise` and `argument` are the
+/// Seven fields. §3 also names kind, intent and exposure, but each belongs
+/// to machinery that does not exist yet (exposure); a field nothing reads
+/// would be a guess about that machinery rather than a decision about it.
+/// `performer`, `disposition`, `premise` and `argument` are the
 /// exceptions: Core already has to resolve a default action (§4.3) and
 /// decide whether it can carry that action out, and `performer` is what
 /// it reads to do so; `premise` is what the two checkpoints (§6.1) read
@@ -695,6 +705,8 @@ pub struct Action {
     pub label: String,
     pub glyph: String,
     pub performer: Performer,
+    /// Whether Core exits after this invocation completes (§11.1).
+    pub disposition: Disposition,
     /// What must be true of the world before this action may be offered
     /// or invoked (§6.1, §11.1). `None` for an action whose premise is
     /// about shape, not the world (§11.1: FileAdapter's copy and delete

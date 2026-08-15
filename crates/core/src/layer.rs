@@ -1006,6 +1006,7 @@ mod tests {
             label: "Copy".to_string(),
             glyph: ">".to_string(),
             performer: manifold_vocab::Performer::Integrator,
+            disposition: manifold_vocab::Disposition::Stay,
             premise: None,
             argument: None,
         }];
@@ -1040,6 +1041,7 @@ mod tests {
                 label: "A".to_string(),
                 glyph: ">".to_string(),
                 performer: manifold_vocab::Performer::Integrator,
+                disposition: manifold_vocab::Disposition::Stay,
                 premise: None,
                 argument: None,
             }],
@@ -1089,6 +1091,7 @@ mod tests {
                 label: "A".to_string(),
                 glyph: ">".to_string(),
                 performer: manifold_vocab::Performer::Integrator,
+                disposition: manifold_vocab::Disposition::Stay,
                 premise: None,
                 argument: None,
             }],
