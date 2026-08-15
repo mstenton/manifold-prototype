@@ -25,7 +25,7 @@ use cosmic_text::{
 };
 use manifold_core::{Core, IntentOutcome, Key, NamedKey, VisibilityReport};
 use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel, PresentedSection};
-use manifold_vocab::BindValue;
+use manifold_vocab::IntegratorEvent;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_registry,
@@ -158,7 +158,7 @@ pub struct WaylandFrontend {
     acknowledged: Option<(u32, u32)>,
     next_slot: usize,
     keys: VecDeque<Key>,
-    bind_values: VecDeque<BindValue>,
+    events: VecDeque<IntegratorEvent>,
     font_system: FontSystem,
     swash_cache: SwashCache,
     exit_after_first_frame: bool,
@@ -201,8 +201,8 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
         .insert(event_loop.handle())
         .map_err(|_| "insert Wayland source")?;
     let receiver = core
-        .take_bind_value_receiver()
-        .expect("Core installs exactly one BindValue receiver");
+        .take_event_receiver()
+        .expect("Core installs exactly one IntegratorEvent receiver");
     let (sender, channel) = calloop::channel::channel();
     std::thread::spawn(move || {
         for event in receiver {
@@ -213,15 +213,21 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
         .handle()
         .insert_source(channel, |event, _, frontend| {
             if let calloop::channel::Event::Msg(event) = event {
-                frontend.bind_values.push_back(event);
+                frontend.events.push_back(event);
             }
         })
         .map_err(|_| "insert BindValue source")?;
 
     while !frontend.closed {
-        event_loop.dispatch(None, &mut frontend)?;
-        while let Some(event) = frontend.bind_values.pop_front() {
-            if core.bind_value(event) {
+        let timeout = core
+            .next_live_rerun()
+            .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()));
+        event_loop.dispatch(timeout, &mut frontend)?;
+        if core.run_due_live_reruns() {
+            present_and_report(&mut core, &mut frontend);
+        }
+        while let Some(event) = frontend.events.pop_front() {
+            if core.handle_event(event) || core.run_due_live_reruns() {
                 present_and_report(&mut core, &mut frontend);
             }
         }
@@ -269,7 +275,7 @@ impl WaylandFrontend {
             acknowledged: None,
             next_slot: 0,
             keys: VecDeque::new(),
-            bind_values: VecDeque::new(),
+            events: VecDeque::new(),
             font_system: explicit_font_system()?,
             swash_cache: SwashCache::new(),
             exit_after_first_frame: std::env::var_os("MANIFOLD_WAYLAND_ONESHOT").is_some(),

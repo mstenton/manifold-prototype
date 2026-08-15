@@ -13,6 +13,7 @@ use std::{
     io::{self, Write},
     sync::mpsc,
     thread,
+    time::Instant,
 };
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -21,7 +22,7 @@ use crossterm::{cursor, execute, terminal};
 
 use manifold_core::{Core, IntentOutcome, VisibilityReport};
 use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel, PresentedSection};
-use manifold_vocab::BindValue;
+use manifold_vocab::IntegratorEvent;
 
 /// Realises `Frontend::present` by clearing the screen and reprinting
 /// everything (task instructions: correct and sufficient at this size, no
@@ -243,7 +244,7 @@ fn event_loop(core: &mut Core, frontend: &mut RawFrontend) -> io::Result<()> {
 
     enum LoopEvent {
         Key(crossterm::event::KeyEvent),
-        BindValue(BindValue),
+        IntegratorEvent(IntegratorEvent),
     }
     let (sender, receiver) = mpsc::channel();
     let input_sender = sender.clone();
@@ -258,22 +259,40 @@ fn event_loop(core: &mut Core, frontend: &mut RawFrontend) -> io::Result<()> {
     });
     let bind_sender = sender.clone();
     let bind_receiver = core
-        .take_bind_value_receiver()
-        .expect("Core installs exactly one BindValue receiver");
+        .take_event_receiver()
+        .expect("Core installs exactly one IntegratorEvent receiver");
     thread::spawn(move || {
         for event in bind_receiver {
-            if bind_sender.send(LoopEvent::BindValue(event)).is_err() {
+            if bind_sender.send(LoopEvent::IntegratorEvent(event)).is_err() {
                 break;
             }
         }
     });
 
-    while let Ok(event) = receiver.recv() {
+    loop {
+        let event = match core.next_live_rerun() {
+            Some(deadline) => {
+                match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(event) => event,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if core.run_due_live_reruns() {
+                            present_and_report(core, frontend);
+                        }
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            None => match receiver.recv() {
+                Ok(event) => event,
+                Err(_) => break,
+            },
+        };
         let LoopEvent::Key(key) = event else {
-            let LoopEvent::BindValue(event) = event else {
+            let LoopEvent::IntegratorEvent(event) = event else {
                 unreachable!();
             };
-            if core.bind_value(event) {
+            if core.handle_event(event) || core.run_due_live_reruns() {
                 present_and_report(core, frontend);
             }
             continue;

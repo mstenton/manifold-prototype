@@ -25,7 +25,7 @@ fn main() {
                     std::process::exit(1);
                 })) as Box<dyn Provider>,
                 "repository" => Box::new(RepositoryProvider::from_environment()),
-                "counter" => Box::new(CounterProvider),
+                "counter" => Box::new(CounterProvider::new()),
                 _ => {
                     eprintln!("unrecognised provider: {name}");
                     std::process::exit(1);

@@ -6,7 +6,7 @@ use std::sync::{
     Arc,
     mpsc::{self, Receiver},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use manifold_adapter::Adapter;
 use manifold_integrator::Integrator;
@@ -14,10 +14,11 @@ use manifold_provider::{Provider, SourceAccess};
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, BindValue, CardKey, CardSlot, CardSpec, CommittedToken,
     CommittedTokenKind, Control, ControlEmphasis, ControlId, CoreEffect, Disposition, EntryView,
-    Item, ItemId, Lease, LeaseElement, Modifier, ModifierId, Outcome, PanelField, PanelSpec,
-    PanelValue, Performer, PremiseRequest, PresentationHints, PresentedCard, PresentedPanel,
-    PresentedSection, Registry, RegistryError, RelationName, RelationOffer, Section, SectionId,
-    SourceRequest, SourceResponse, SubscriptionName, Unavailable,
+    IntegratorEvent, Item, ItemId, Lease, LeaseElement, LiveOrdering, LiveResultSet, Modifier,
+    ModifierId, Outcome, PanelField, PanelSpec, PanelValue, Performer, PremiseRequest,
+    PresentationHints, PresentedCard, PresentedPanel, PresentedSection, Registry, RegistryError,
+    RelationName, RelationOffer, Section, SectionId, SourceRequest, SourceResponse,
+    SubscriptionName, Unavailable,
 };
 
 mod bindings;
@@ -93,7 +94,12 @@ pub struct Core {
     /// a Layer or Scope. A Frontend that sends no report leaves this empty.
     leases: BTreeMap<LeaseElement, BTreeSet<SubscriptionName>>,
     bound_values: BTreeMap<(Lease, String), Result<String, Unavailable>>,
-    bind_value_receiver: Option<Receiver<BindValue>>,
+    event_receiver: Option<Receiver<IntegratorEvent>>,
+    visibility: VisibilityReport,
+    live_result_sets: Vec<(usize, LiveResultSet)>,
+    live_rerun_due: BTreeMap<Lease, Instant>,
+    live_rerun_last: BTreeMap<Lease, Instant>,
+    live_rerun_authors: BTreeSet<usize>,
     query_changed: bool,
     sigils: Vec<sigil::Sigil>,
 }
@@ -165,7 +171,7 @@ impl Core {
         integrators: Vec<Box<dyn Integrator>>,
     ) -> Result<Self, RegistryError> {
         let mut registry = Registry::new();
-        let (bind_value_sender, bind_value_receiver) = mpsc::channel();
+        let (event_sender, event_receiver) = mpsc::channel();
 
         for provider in &providers {
             let declared = provider.registrations();
@@ -206,7 +212,7 @@ impl Core {
             for name in integrator.subscriptions() {
                 registry.register_subscription_name(name);
             }
-            integrator.set_bind_value_sender(bind_value_sender.clone());
+            integrator.set_event_sender(event_sender.clone());
         }
 
         let integrators: Arc<Vec<Arc<dyn Integrator>>> =
@@ -216,6 +222,19 @@ impl Core {
         });
         for provider in &providers {
             provider.initialize(Arc::clone(&source));
+        }
+        let live_result_sets: Vec<_> = providers
+            .iter()
+            .enumerate()
+            .flat_map(|(author, provider)| {
+                provider
+                    .live_result_sets()
+                    .into_iter()
+                    .map(move |live| (author, live))
+            })
+            .collect();
+        for (_, live) in &live_result_sets {
+            registry.lookup_subscription_name(&live.subscription)?;
         }
         let constructed_at = Instant::now();
 
@@ -238,7 +257,12 @@ impl Core {
             relation_cache: BTreeMap::new(),
             leases: BTreeMap::new(),
             bound_values: BTreeMap::new(),
-            bind_value_receiver: Some(bind_value_receiver),
+            event_receiver: Some(event_receiver),
+            visibility: VisibilityReport::default(),
+            live_result_sets,
+            live_rerun_due: BTreeMap::new(),
+            live_rerun_last: BTreeMap::new(),
+            live_rerun_authors: BTreeSet::new(),
             query_changed: false,
             sigils: vec![
                 sigil::Sigil::new(
@@ -259,9 +283,14 @@ impl Core {
     /// leases (§6.2, §9.1). This deliberately neither renders nor marks the
     /// query dirty: visibility is advisory realization state, not an Intent.
     pub fn report_visibility(&mut self, report: VisibilityReport) {
+        self.visibility = report;
+        self.refresh_leases();
+    }
+
+    fn refresh_leases(&mut self) {
         let mut wanted = BTreeMap::<LeaseElement, BTreeSet<SubscriptionName>>::new();
         for card in &self.presented_cards {
-            if report.cards.contains(&card.key) {
+            if self.visibility.cards.contains(&card.key) {
                 let subscriptions = card
                     .spec
                     .bound_slots
@@ -274,7 +303,7 @@ impl Core {
             }
         }
 
-        if report.context_panel
+        if self.visibility.context_panel
             && let Some(panel) = &self.presented_panel
         {
             let subscriptions = panel
@@ -294,6 +323,18 @@ impl Core {
                 .collect::<BTreeSet<_>>();
             if !subscriptions.is_empty() {
                 wanted.insert(LeaseElement::ContextPanel, subscriptions);
+            }
+        }
+        for (_, live) in &self.live_result_sets {
+            if self
+                .presented_card_sections
+                .iter()
+                .any(|section| section.as_ref() == Some(&live.section))
+            {
+                wanted
+                    .entry(LeaseElement::Section(live.section.clone()))
+                    .or_default()
+                    .insert(live.subscription.clone());
             }
         }
         let held: BTreeSet<_> = self
@@ -342,8 +383,8 @@ impl Core {
             .retain(|(lease, _), _| desired.contains(lease));
     }
 
-    pub fn take_bind_value_receiver(&mut self) -> Option<Receiver<BindValue>> {
-        self.bind_value_receiver.take()
+    pub fn take_event_receiver(&mut self) -> Option<Receiver<IntegratorEvent>> {
+        self.event_receiver.take()
     }
 
     /// Returns false for an event already in flight after its lease released.
@@ -357,6 +398,66 @@ impl Core {
         }
         self.bound_values
             .insert((event.lease, event.field), event.value);
+        true
+    }
+
+    /// Accepts the one Integrator event vocabulary (§6.2). Invalidation is a
+    /// trigger only: Core later repeats the Provider question it already knows.
+    pub fn handle_event(&mut self, event: IntegratorEvent) -> bool {
+        match event {
+            IntegratorEvent::BindValue(value) => self.bind_value(value),
+            IntegratorEvent::Invalidate(lease) => self.invalidate(lease),
+        }
+    }
+
+    fn invalidate(&mut self, lease: Lease) -> bool {
+        if !matches!(lease.element, LeaseElement::Section(_))
+            || !self
+                .leases
+                .get(&lease.element)
+                .is_some_and(|subscriptions| subscriptions.contains(&lease.subscription))
+        {
+            return false;
+        }
+        let now = Instant::now();
+        let floor = Duration::from_millis(100);
+        let due = self
+            .live_rerun_last
+            .get(&lease)
+            .map_or(now + floor, |last| (*last + floor).max(now));
+        self.live_rerun_due.entry(lease).or_insert(due);
+        true
+    }
+
+    pub fn next_live_rerun(&self) -> Option<Instant> {
+        self.live_rerun_due.values().min().copied()
+    }
+
+    pub fn run_due_live_reruns(&mut self) -> bool {
+        let now = Instant::now();
+        let due: Vec<_> = self
+            .live_rerun_due
+            .iter()
+            .filter(|(_, due)| **due <= now)
+            .map(|(lease, _)| lease.clone())
+            .collect();
+        if due.is_empty() {
+            return false;
+        }
+        for lease in due {
+            self.live_rerun_due.remove(&lease);
+            self.live_rerun_last.insert(lease.clone(), now);
+            if let LeaseElement::Section(section) = &lease.element {
+                self.live_rerun_authors.extend(
+                    self.live_result_sets
+                        .iter()
+                        .filter(|(_, live)| {
+                            live.section == *section && live.subscription == lease.subscription
+                        })
+                        .map(|(author, _)| *author),
+                );
+            }
+        }
         true
     }
 
@@ -1616,6 +1717,7 @@ impl Core {
     /// Invisible today, because there is exactly one Provider.
     ///
     pub fn render(&mut self) -> Presentation<'_> {
+        self.run_due_live_reruns();
         let timings = self.render_for_query_change(self.query_changed);
         self.query_changed = false;
         self.refresh_pending_completion();
@@ -1626,6 +1728,7 @@ impl Core {
         self.presented_panel = self.context_panel();
         self.apply_bound_values();
         self.presented_sections = self.section_presentation();
+        self.refresh_leases();
         self.presented_tokens = self.interaction.layers.committed_tokens();
         let tail_entry = self.interaction.layers.top().tail();
         Presentation {
@@ -1870,6 +1973,7 @@ impl Core {
             return self.render_modifier_candidates(candidates, query_changed);
         }
         let needs_search = self.interaction.layers.top().needs_search(&buffer);
+        let live_authors = std::mem::take(&mut self.live_rerun_authors);
         // The search itself only borrows `self.providers` (through
         // `search_all`/`children_of`) and `self.interaction.layers`
         // (through `top().container()`) — both shared borrows, so they
@@ -1884,6 +1988,29 @@ impl Core {
                 Some(container) => self.children_of(container, &query, &modifiers),
                 None => self.search_all(&query, &modifiers),
             }
+        });
+        let live_items = (sigil_controls.is_none() && !live_authors.is_empty()).then(|| {
+            let source = SourceRouter {
+                integrators: Arc::clone(&self.integrators),
+            };
+            live_authors
+                .into_iter()
+                .map(|author| {
+                    let ordering = self
+                        .live_result_sets
+                        .iter()
+                        .find(|(candidate, _)| *candidate == author)
+                        .map(|(_, live)| live.ordering)
+                        .unwrap_or(LiveOrdering::Stable);
+                    (
+                        author,
+                        self.providers[author]
+                            .search(&query, &modifiers, &source)
+                            .items,
+                        ordering,
+                    )
+                })
+                .collect::<Vec<_>>()
         });
         let providers_searched = Instant::now();
 
@@ -1925,6 +2052,12 @@ impl Core {
                     .top_mut()
                     .refresh_authored_items(&buffer, items);
             }
+        }
+        if let Some(items) = live_items {
+            self.interaction
+                .layers
+                .top_mut()
+                .refresh_live_authored_items(&buffer, items);
         }
 
         // §2's Cursor invariant ("exactly one card, always") is enforced
@@ -2650,7 +2783,8 @@ mod tests {
     use manifold_provider::SearchResult;
     use manifold_vocab::{
         Action, ActionId, AttributeName, AttributeShape, BoundSlot, CardSlot, Facet, FacetContract,
-        Item, Lease, RequestKind, SubscriptionName,
+        IntegratorEvent, Item, Lease, LiveOrdering, LiveResultSet, RequestKind, Section, SectionId,
+        SubscriptionName,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -2741,6 +2875,156 @@ mod tests {
         fn release_lease(&self, lease: &Lease) {
             self.0.lock().unwrap().push((false, lease.clone()));
         }
+    }
+
+    struct LiveSetProvider {
+        responses: Arc<Mutex<Vec<Vec<Item>>>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    type LeaseEvents = Arc<Mutex<Vec<(bool, Lease)>>>;
+
+    impl Provider for LiveSetProvider {
+        fn search(
+            &self,
+            _: &str,
+            _: &[manifold_vocab::ModifierId],
+            _: &dyn SourceAccess,
+        ) -> SearchResult {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            SearchResult {
+                items: self.responses.lock().unwrap().remove(0),
+                reason: None,
+            }
+        }
+
+        fn sections(&self) -> Vec<Section> {
+            vec![Section {
+                id: SectionId("live".to_string()),
+                heading: "Live".to_string(),
+            }]
+        }
+
+        fn live_result_sets(&self) -> Vec<LiveResultSet> {
+            vec![LiveResultSet {
+                section: SectionId("live".to_string()),
+                subscription: SubscriptionName("test.live".to_string()),
+                ordering: LiveOrdering::Stable,
+            }]
+        }
+
+        fn section_for(&self, _: &Item) -> Option<SectionId> {
+            Some(SectionId("live".to_string()))
+        }
+    }
+
+    fn live_core(responses: Vec<Vec<Item>>) -> (Core, Arc<AtomicUsize>, LeaseEvents) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let core = Core::new(
+            vec![Box::new(LiveSetProvider {
+                responses: Arc::new(Mutex::new(responses)),
+                calls: Arc::clone(&calls),
+            })],
+            Vec::new(),
+            vec![Box::new(LeaseRecorder(Arc::clone(&events)))],
+        )
+        .unwrap();
+        (core, calls, events)
+    }
+
+    fn live_lease() -> Lease {
+        Lease {
+            element: LeaseElement::Section(SectionId("live".to_string())),
+            subscription: SubscriptionName("test.live".to_string()),
+        }
+    }
+
+    fn trigger_live(core: &mut Core) {
+        assert!(core.handle_event(IntegratorEvent::Invalidate(live_lease())));
+        std::thread::sleep(Duration::from_millis(110));
+        let _ = core.render();
+    }
+
+    fn live_item(name: &str) -> Item {
+        Item {
+            identity: ItemId::from_str(name),
+            kind: "Live".to_string(),
+            facets: BTreeSet::new(),
+            attributes: BTreeMap::new(),
+            provenance: "test".to_string(),
+            presentation_hints: PresentationHints {
+                glyph: "*".to_string(),
+                primary: name.to_string(),
+                supporting: Vec::new(),
+                bound_slots: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_live_rerun_keeps_existing_order_and_inserts_new_items_at_their_rank() {
+        let (mut core, _, _) = live_core(vec![
+            vec![live_item("a"), live_item("c")],
+            vec![live_item("a"), live_item("b"), live_item("c")],
+        ]);
+        let _ = core.render();
+        trigger_live(&mut core);
+        assert_eq!(
+            core.top_layer()
+                .items()
+                .iter()
+                .map(|item| item.presentation_hints.primary.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+    }
+
+    #[test]
+    fn a_live_rerun_reanchors_cursor_and_shrinks_selection() {
+        let (mut core, _, _) = live_core(vec![
+            vec![
+                live_item("a"),
+                live_item("b"),
+                live_item("c"),
+                live_item("d"),
+                live_item("e"),
+            ],
+            vec![live_item("a"), live_item("b"), live_item("e")],
+        ]);
+        let _ = core.render();
+        core.handle_intent(Intent::CursorDown);
+        core.handle_intent(Intent::CursorDown);
+        core.handle_intent(Intent::ToggleSelection);
+        trigger_live(&mut core);
+        assert_eq!(
+            core.cursor().current(),
+            Some(&CardKey::Item(ItemId::from_str("b")))
+        );
+        assert!(core.selection().is_empty());
+    }
+
+    #[test]
+    fn live_events_coalesce_and_an_unmounted_section_stops_rerunning() {
+        let (mut core, calls, events) = live_core(vec![vec![live_item("a")], Vec::new()]);
+        let _ = core.render();
+        for _ in 0..3 {
+            assert!(core.handle_event(IntegratorEvent::Invalidate(live_lease())));
+        }
+        std::thread::sleep(Duration::from_millis(110));
+        let _ = core.render();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(granted, _)| *granted)
+                .collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert!(!core.handle_event(IntegratorEvent::Invalidate(live_lease())));
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
     struct LivePanelProvider;

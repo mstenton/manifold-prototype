@@ -1,12 +1,49 @@
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
-    BoundSlot, CardSlot, Item, ItemId, PanelBinding, PanelField, PanelSpec, PanelValue,
-    PresentationHints, SubscriptionName,
+    BoundSlot, CardSlot, Item, ItemId, LiveOrdering, LiveResultSet, PanelBinding, PanelField,
+    PanelSpec, PanelValue, PresentationHints, Section, SectionId, SubscriptionName,
 };
 
-pub struct CounterProvider;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub struct CounterProvider {
+    searches: AtomicU64,
+}
+
+impl CounterProvider {
+    pub fn new() -> Self {
+        Self {
+            searches: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Default for CounterProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Provider for CounterProvider {
+    fn sections(&self) -> Vec<Section> {
+        vec![Section {
+            id: SectionId("system-counter".to_string()),
+            heading: "Counter".to_string(),
+        }]
+    }
+
+    fn live_result_sets(&self) -> Vec<LiveResultSet> {
+        vec![LiveResultSet {
+            section: SectionId("system-counter".to_string()),
+            subscription: SubscriptionName("system.counter".to_string()),
+            ordering: LiveOrdering::Stable,
+        }]
+    }
+
+    fn section_for(&self, _: &Item) -> Option<SectionId> {
+        Some(SectionId("system-counter".to_string()))
+    }
+
     fn context_panel(&self, _: Option<&Item>) -> Option<PanelSpec> {
         Some(PanelSpec {
             heading: PanelValue {
@@ -33,6 +70,7 @@ impl Provider for CounterProvider {
         _: &[manifold_vocab::ModifierId],
         _: &dyn SourceAccess,
     ) -> SearchResult {
+        let count = self.searches.fetch_add(1, Ordering::Relaxed);
         SearchResult {
             items: vec![Item {
                 identity: ItemId::from_str("system-counter"),
@@ -42,7 +80,7 @@ impl Provider for CounterProvider {
                 provenance: "system-counter".to_string(),
                 presentation_hints: PresentationHints {
                     glyph: "#".to_string(),
-                    primary: "0".to_string(),
+                    primary: format!("Counter {count}"),
                     supporting: Vec::new(),
                     bound_slots: vec![BoundSlot {
                         slot: CardSlot::Primary,

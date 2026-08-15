@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use manifold_vocab::{
-    CommittedToken, Control, Item, Modifier, PanelSpec, PresentationHints, Registrations,
-    RelationName, RelationOffer, Section, SectionId, SourceRequest, SourceResponse, Unavailable,
+    CommittedToken, Control, Item, LiveResultSet, Modifier, PanelSpec, PresentationHints,
+    Registrations, RelationName, RelationOffer, Section, SectionId, SourceRequest, SourceResponse,
+    Unavailable,
 };
 
 /// A Provider's route to domain data held by an Integrator. Core implements
@@ -72,6 +73,12 @@ pub trait Provider {
     /// Declares the sections this Provider may assign its cards to (§9.2).
     /// Providers that declare none retain the unheaded default section.
     fn sections(&self) -> Vec<Section> {
+        Vec::new()
+    }
+
+    /// Declares Provider result sets that re-run when their section-held
+    /// Integrator lease invalidates (§7.1). The default remains static.
+    fn live_result_sets(&self) -> Vec<LiveResultSet> {
         Vec::new()
     }
 

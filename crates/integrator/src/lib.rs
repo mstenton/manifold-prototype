@@ -7,7 +7,7 @@
 use std::{sync::mpsc::Sender, time::Duration};
 
 use manifold_vocab::{
-    BindValue, InvocationRequest, Lease, Outcome, PremiseRequest, RequestKind, SourceRequest,
+    IntegratorEvent, InvocationRequest, Lease, Outcome, PremiseRequest, RequestKind, SourceRequest,
     SourceResponse, SubscriptionName, Unavailable,
 };
 
@@ -97,7 +97,7 @@ pub trait Integrator: Send + Sync {
 
     /// Installs Core's one event channel (§6.2). The sender is the only
     /// thread-safe object an Integrator needs to retain.
-    fn set_bind_value_sender(&self, sender: Sender<BindValue>) {
+    fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
         let _ = sender;
     }
 

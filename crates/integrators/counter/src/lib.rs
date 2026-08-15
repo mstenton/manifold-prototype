@@ -7,12 +7,13 @@ use std::{
 
 use manifold_integrator::Integrator;
 use manifold_vocab::{
-    BindValue, InvocationRequest, Lease, Outcome, RequestKind, SubscriptionName, Unavailable,
+    BindValue, IntegratorEvent, InvocationRequest, Lease, LeaseElement, Outcome, RequestKind,
+    SubscriptionName, Unavailable,
 };
 
 pub struct CounterIntegrator {
     leases: Arc<Mutex<BTreeSet<Lease>>>,
-    sender: Mutex<Option<Sender<BindValue>>>,
+    sender: Mutex<Option<Sender<IntegratorEvent>>>,
 }
 
 impl CounterIntegrator {
@@ -43,7 +44,7 @@ impl Integrator for CounterIntegrator {
         vec![SubscriptionName("system.counter".to_string())]
     }
 
-    fn set_bind_value_sender(&self, sender: Sender<BindValue>) {
+    fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
         *self.sender.lock().unwrap() = Some(sender);
     }
 
@@ -61,14 +62,17 @@ impl Integrator for CounterIntegrator {
                 if !leases.lock().unwrap().contains(&lease) {
                     break;
                 }
-                if sender
-                    .send(BindValue {
-                        lease: lease.clone(),
-                        field: "count".to_string(),
-                        value: Ok(value.to_string()),
-                    })
-                    .is_err()
-                {
+                let event = match &lease.element {
+                    LeaseElement::Section(_) => IntegratorEvent::Invalidate(lease.clone()),
+                    LeaseElement::Card(_) | LeaseElement::ContextPanel => {
+                        IntegratorEvent::BindValue(BindValue {
+                            lease: lease.clone(),
+                            field: "count".to_string(),
+                            value: Ok(value.to_string()),
+                        })
+                    }
+                };
+                if sender.send(event).is_err() {
                     break;
                 }
                 thread::sleep(Duration::from_secs(1));

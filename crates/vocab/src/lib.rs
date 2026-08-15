@@ -23,6 +23,23 @@ pub struct RequestKind(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SubscriptionName(pub String);
 
+/// How a Provider permits an event-driven result set to be placed (§7.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveOrdering {
+    Stable,
+    Volatile,
+}
+
+/// A Provider's declaration that one of its sections re-runs on a named
+/// Integrator subscription (§7.1). Core validates the opaque subscription
+/// name at construction and owns the resulting section lease.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveResultSet {
+    pub section: SectionId,
+    pub subscription: SubscriptionName,
+    pub ordering: LiveOrdering,
+}
+
 /// A Provider-owned section identity (§9.2). Core compares this opaque value
 /// to place sections, while the Provider uses it to assign its own cards.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -112,13 +129,20 @@ pub struct PresentedPanel {
     pub bound_unavailable: BTreeMap<String, Unavailable>,
 }
 
-/// The one cross-thread event type (§6.2): an Integrator supplies a
-/// display-ready value, or the shared reason why the declared fallback applies.
+/// A bound display value delivered by an Integrator (§6.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindValue {
     pub lease: Lease,
     pub field: String,
     pub value: Result<String, Unavailable>,
+}
+
+/// The one cross-thread event type (§6.2). An event either updates a bound
+/// value or invalidates a section-held query; neither carries items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IntegratorEvent {
+    BindValue(BindValue),
+    Invalidate(Lease),
 }
 
 /// Presentation hints (§3.2, §9). Glyph and primary satisfy §10.2's
@@ -324,6 +348,7 @@ pub enum CardKey {
 pub enum LeaseElement {
     Card(CardKey),
     ContextPanel,
+    Section(SectionId),
 }
 
 /// One surface-owned Integrator subscription lease (§6.2), never Layer- or

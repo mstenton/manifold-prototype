@@ -26,7 +26,7 @@
 use std::collections::BTreeSet;
 
 use manifold_vocab::{
-    Action, ArgumentRequirement, CardKey, CommittedToken, Item, ItemId, PanelSpec,
+    Action, ArgumentRequirement, CardKey, CommittedToken, Item, ItemId, LiveOrdering, PanelSpec,
 };
 
 use crate::interaction::{Cursor, Entry, Selection, subject};
@@ -425,6 +425,83 @@ impl Layer {
             .collect();
         let next_ids: Vec<ItemId> = next.iter().map(|(_, item)| item.identity.clone()).collect();
         let next_keys: Vec<CardKey> = next_ids.iter().cloned().map(CardKey::Item).collect();
+        cursor.reanchor(&previous_keys, &next_keys);
+        selection.retain_survivors(&next_keys);
+        *authors = next.iter().map(|(author, _)| *author).collect();
+        *items = next.into_iter().map(|(_, item)| item).collect();
+        *searched_for = Some(buffer.to_string());
+    }
+
+    pub fn refresh_live_authored_items(
+        &mut self,
+        buffer: &str,
+        replacements: Vec<(usize, Vec<Item>, LiveOrdering)>,
+    ) {
+        let LayerKind::Scope {
+            items,
+            authors,
+            searched_for,
+            cursor,
+            selection,
+            ..
+        } = &mut self.kind
+        else {
+            return;
+        };
+        let previous: Vec<_> = authors.iter().copied().zip(items.iter().cloned()).collect();
+        let previous_keys: Vec<_> = previous
+            .iter()
+            .map(|(_, item)| CardKey::Item(item.identity.clone()))
+            .collect();
+        let mut next = previous;
+        for (author, replacement, ordering) in replacements {
+            if ordering == LiveOrdering::Volatile {
+                next.retain(|(candidate, _)| *candidate != author);
+                let insertion = next
+                    .iter()
+                    .rposition(|(candidate, _)| *candidate < author)
+                    .map_or(0, |index| index + 1);
+                next.splice(
+                    insertion..insertion,
+                    replacement.into_iter().map(|item| (author, item)),
+                );
+                continue;
+            }
+            let returned: BTreeSet<_> = replacement
+                .iter()
+                .map(|item| item.identity.clone())
+                .collect();
+            next.retain(|(candidate, item)| {
+                *candidate != author || returned.contains(&item.identity)
+            });
+            for (rank, item) in replacement.iter().cloned().enumerate() {
+                if next
+                    .iter()
+                    .any(|(_, current)| current.identity == item.identity)
+                {
+                    continue;
+                }
+                let later: BTreeSet<_> = replacement[rank + 1..]
+                    .iter()
+                    .map(|later| later.identity.clone())
+                    .collect();
+                let insertion = next
+                    .iter()
+                    .position(|(candidate, current)| {
+                        *candidate == author && later.contains(&current.identity)
+                    })
+                    .unwrap_or_else(|| {
+                        next.iter()
+                            .rposition(|(candidate, _)| *candidate == author)
+                            .map_or(next.len(), |index| index + 1)
+                    });
+                next.insert(insertion, (author, item));
+            }
+        }
+        let next_keys: Vec<_> = next
+            .iter()
+            .map(|(_, item)| CardKey::Item(item.identity.clone()))
+            .collect();
         cursor.reanchor(&previous_keys, &next_keys);
         selection.retain_survivors(&next_keys);
         *authors = next.iter().map(|(author, _)| *author).collect();
