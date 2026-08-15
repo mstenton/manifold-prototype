@@ -14,16 +14,27 @@ use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
 
 fn main() {
-    let provider: Box<dyn Provider> = match std::env::var("MANIFOLD_PROVIDER").as_deref() {
-        Ok("files") => Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
-            eprintln!("failed to read home directory: {err}");
-            std::process::exit(1);
-        })),
-        Ok("repository") => Box::new(RepositoryProvider::from_environment()),
-        _ => Box::new(StdinProvider::from_stdin().unwrap_or_else(|err| {
-            eprintln!("failed to read standard input: {err}");
-            std::process::exit(1);
-        })),
+    let providers: Vec<Box<dyn Provider>> = match std::env::var("MANIFOLD_PROVIDER") {
+        Ok(names) => names
+            .split(',')
+            .map(|name| match name {
+                "files" => Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
+                    eprintln!("failed to read home directory: {err}");
+                    std::process::exit(1);
+                })) as Box<dyn Provider>,
+                "repository" => Box::new(RepositoryProvider::from_environment()),
+                _ => {
+                    eprintln!("unrecognised provider: {name}");
+                    std::process::exit(1);
+                }
+            })
+            .collect(),
+        Err(_) => vec![Box::new(StdinProvider::from_stdin().unwrap_or_else(
+            |err| {
+                eprintln!("failed to read standard input: {err}");
+                std::process::exit(1);
+            },
+        ))],
     };
 
     let adapters: Vec<Box<dyn Adapter>> = vec![
@@ -33,7 +44,7 @@ fn main() {
     ];
     let integrators: Vec<Box<dyn Integrator>> =
         vec![Box::new(GitIntegrator), Box::new(FilesystemIntegrator)];
-    let core = Core::new(vec![provider], adapters, integrators).unwrap_or_else(|conflict| {
+    let core = Core::new(providers, adapters, integrators).unwrap_or_else(|conflict| {
         eprintln!("registration conflict at startup: {conflict:?}");
         std::process::exit(1);
     });

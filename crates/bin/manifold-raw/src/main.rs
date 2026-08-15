@@ -1,4 +1,4 @@
-//! Wiring only, same shape as `manifold-cli`'s: constructs a Provider and
+//! Wiring only, same shape as `manifold-cli`'s: constructs Providers and
 //! the two shape capabilities, builds Core around the raw Frontend, and
 //! hands control to its interactive loop. `crossterm` never appears
 //! here — `manifold-frontend-raw` is the only crate that takes it on
@@ -21,16 +21,27 @@ use manifold_provider_stdin::StdinProvider;
 fn main() {
     // Crude provider selection, not a configuration system — the same
     // one `manifold-cli` uses. Core never sees this choice.
-    let provider: Box<dyn Provider> = match std::env::var("MANIFOLD_PROVIDER").as_deref() {
-        Ok("files") => Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
-            eprintln!("failed to read home directory: {err}");
-            std::process::exit(1);
-        })),
-        Ok("repository") => Box::new(RepositoryProvider::from_environment()),
-        _ => Box::new(StdinProvider::from_stdin().unwrap_or_else(|err| {
-            eprintln!("failed to read standard input: {err}");
-            std::process::exit(1);
-        })),
+    let providers: Vec<Box<dyn Provider>> = match std::env::var("MANIFOLD_PROVIDER") {
+        Ok(names) => names
+            .split(',')
+            .map(|name| match name {
+                "files" => Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
+                    eprintln!("failed to read home directory: {err}");
+                    std::process::exit(1);
+                })) as Box<dyn Provider>,
+                "repository" => Box::new(RepositoryProvider::from_environment()),
+                _ => {
+                    eprintln!("unrecognised provider: {name}");
+                    std::process::exit(1);
+                }
+            })
+            .collect(),
+        Err(_) => vec![Box::new(StdinProvider::from_stdin().unwrap_or_else(
+            |err| {
+                eprintln!("failed to read standard input: {err}");
+                std::process::exit(1);
+            },
+        ))],
     };
 
     let adapters: Vec<Box<dyn Adapter>> = vec![
@@ -41,7 +52,7 @@ fn main() {
     let integrators: Vec<Box<dyn Integrator>> =
         vec![Box::new(GitIntegrator), Box::new(FilesystemIntegrator)];
 
-    let core = Core::new(vec![provider], adapters, integrators).unwrap_or_else(|conflict| {
+    let core = Core::new(providers, adapters, integrators).unwrap_or_else(|conflict| {
         eprintln!("registration conflict at startup: {conflict:?}");
         std::process::exit(1);
     });
