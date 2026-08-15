@@ -171,15 +171,8 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
     let second = pool.new_slot(slot_size)?;
     pool.raw_data_mut(&second).fill(0);
 
-    let mut frontend = WaylandFrontend::new(
-        &globals,
-        &qh,
-        shm,
-        layer,
-        pool,
-        [first, second],
-        slot_size,
-    )?;
+    let mut frontend =
+        WaylandFrontend::new(&globals, &qh, shm, layer, pool, [first, second], slot_size)?;
     frontend.queue = Some(qh);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
@@ -693,9 +686,8 @@ fn premultiplied_bgra([red, green, blue, alpha]: [u8; 4]) -> [u8; 4] {
 fn blend_premultiplied_bgra(destination: &mut [u8], source: [u8; 4]) {
     let inverse_alpha = u16::from(255 - source[3]);
     for component in 0..4 {
-        destination[component] = source[component].saturating_add(
-            (u16::from(destination[component]) * inverse_alpha / 255) as u8,
-        );
+        destination[component] = source[component]
+            .saturating_add((u16::from(destination[component]) * inverse_alpha / 255) as u8);
     }
 }
 
@@ -979,7 +971,11 @@ mod tests {
 
         assert_ne!(card_background, source);
         assert_eq!(card_background[3], 245);
-        assert!(card_background[..3].iter().all(|component| *component > source[0]));
+        assert!(
+            card_background[..3]
+                .iter()
+                .all(|component| *component > source[0])
+        );
 
         let before = card_background;
         blend_premultiplied_bgra(&mut card_background, [0, 0, 0, 0]);
@@ -1036,8 +1032,7 @@ mod tests {
             .collect();
         let mut font_system = FontSystem::new();
 
-        let (start, listing) =
-            layout_for_cards(&mut font_system, &cards, 0, MAX_VISIBLE_CARDS - 1);
+        let (start, listing) = layout_for_cards(&mut font_system, &cards, 0, MAX_VISIBLE_CARDS - 1);
         let (_, single) = layout_for_cards(&mut font_system, &cards[..1], 0, 0);
 
         assert_eq!(start, 0);
