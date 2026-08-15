@@ -112,9 +112,15 @@ fn card_rows(cards: &[PresentedCard]) -> Vec<String> {
         // Frontend (§4).
         let cursor_mark = if card.cursor { '>' } else { ' ' };
         let selected_mark = if card.selected { '*' } else { ' ' };
+        let markers = card.spec.markers.join("");
+        let markers = if markers.is_empty() {
+            String::new()
+        } else {
+            format!(" [{markers}]")
+        };
         rows.push(format!(
-            "{cursor_mark}{selected_mark} {} {}",
-            card.spec.glyph, card.spec.primary
+            "{cursor_mark}{selected_mark} {} {}{}",
+            card.spec.glyph, card.spec.primary, markers
         ));
         // Indentation is this Frontend's provisional supporting-line style;
         // the Provider has already supplied the complete text (§10.2, §10.3).
@@ -245,6 +251,7 @@ mod tests {
             spec: CardSpec {
                 glyph: "f".to_string(),
                 primary: "image.png".to_string(),
+                markers: Vec::new(),
                 supporting: vec![
                     "Size: 24 bytes".to_string(),
                     "Dimensions: 2 x 3 px".to_string(),
@@ -270,6 +277,7 @@ mod tests {
             spec: CardSpec {
                 glyph: "f".to_string(),
                 primary: "notes.txt".to_string(),
+                markers: Vec::new(),
                 supporting: Vec::new(),
             },
             cursor: false,

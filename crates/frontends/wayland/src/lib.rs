@@ -469,12 +469,22 @@ fn measured_height(font_system: &mut FontSystem, text: &str) -> u32 {
 }
 
 fn card_height(font_system: &mut FontSystem, card: &PresentedCard) -> u32 {
-    let mut text = format!("{} {}", card.spec.glyph, card.spec.primary);
+    let mut text = card_primary(card);
     for line in &card.spec.supporting {
         text.push('\n');
         text.push_str(line);
     }
     measured_height(font_system, &text)
+}
+
+fn card_primary(card: &PresentedCard) -> String {
+    let markers = card.spec.markers.join("");
+    let markers = if markers.is_empty() {
+        String::new()
+    } else {
+        format!(" [{markers}]")
+    };
+    format!("{} {}{}", card.spec.glyph, card.spec.primary, markers)
 }
 
 fn text_buffer(font_system: &mut FontSystem, text: &str) -> Buffer {
@@ -519,7 +529,7 @@ fn paint_surface(
         .skip(layout.first_card)
         .zip(&layout.cards)
     {
-        let primary = format!("{} {}", card.spec.glyph, card.spec.primary);
+        let primary = card_primary(card);
         draw_text(
             canvas,
             card_layout.text_x,
@@ -983,6 +993,7 @@ mod tests {
             spec: manifold_vocab::CardSpec {
                 glyph: "f".to_string(),
                 primary: "notes.txt".to_string(),
+                markers: Vec::new(),
                 supporting: Vec::new(),
             },
             cursor: false,
@@ -1012,6 +1023,7 @@ mod tests {
                 spec: manifold_vocab::CardSpec {
                     glyph: "f".to_string(),
                     primary: format!("file-{index}"),
+                    markers: Vec::new(),
                     supporting: vec![
                         "Path: /home/marcus/Downloads/file".to_string(),
                         "Size: 1024 bytes".to_string(),

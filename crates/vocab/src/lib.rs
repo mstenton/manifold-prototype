@@ -35,6 +35,9 @@ pub struct PresentationHints {
 pub struct CardSpec {
     pub glyph: String,
     pub primary: String,
+    /// Glyphs for resolved relation targets. Core derives these at presentation
+    /// time; Items remain free of relation behaviour (§3.0).
+    pub markers: Vec<String>,
     pub supporting: Vec<String>,
 }
 
@@ -250,6 +253,14 @@ impl RelationName {
     pub fn new(name: impl Into<String>) -> Self {
         Self(name.into())
     }
+}
+
+/// An inert edge a Provider offers on an Item (§3.0). Core validates the name
+/// and asks the offering Provider to resolve it only while presenting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationOffer {
+    pub name: RelationName,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

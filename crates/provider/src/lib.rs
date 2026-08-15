@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use manifold_vocab::{
-    CommittedToken, Control, Item, Modifier, PresentationHints, Registrations, SourceRequest,
-    SourceResponse, Unavailable,
+    CommittedToken, Control, Item, Modifier, PresentationHints, Registrations, RelationName,
+    RelationOffer, SourceRequest, SourceResponse, Unavailable,
 };
 
 /// A Provider's route to domain data held by an Integrator. Core implements
@@ -67,6 +67,26 @@ pub trait Provider {
     /// register something has to say so by overriding it.
     fn registrations(&self) -> Registrations {
         Registrations::default()
+    }
+
+    /// Offers inert named relations on any Item (§3.0). Core validates each
+    /// offered name against its Registry before it can be resolved.
+    fn relations(&self, item: &Item) -> Vec<RelationOffer> {
+        let _ = item;
+        Vec::new()
+    }
+
+    /// Resolves one relation offered by this Provider. `None` means the
+    /// Provider does not recognise this item/relation pair; an empty vector is
+    /// a resolved relation with no targets.
+    fn resolve_relation(
+        &self,
+        item: &Item,
+        relation: &RelationName,
+        source: &dyn SourceAccess,
+    ) -> Option<Vec<Item>> {
+        let _ = (item, relation, source);
+        None
     }
 
     /// Lists `container`'s children, filtered by `query` and opaque active

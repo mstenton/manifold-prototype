@@ -50,6 +50,7 @@ mod tests {
             spec: CardSpec {
                 glyph: ">".to_string(),
                 primary: primary.to_string(),
+                markers: Vec::new(),
                 supporting: Vec::new(),
             },
             cursor,

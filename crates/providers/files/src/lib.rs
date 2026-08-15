@@ -14,7 +14,7 @@ use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
     FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
-    SourceRequest, Unavailable, Unit,
+    RelationName, RelationOffer, SourceRequest, Unavailable, Unit,
 };
 
 const PARENT_GLYPH: &str = "..";
@@ -38,6 +38,7 @@ const FILE_MODIFIER: &str = "files:file";
 const TYPE_MODIFIER_PREFIX: &str = "files:type:";
 const MIME_DATABASE_DIR: &str = "/usr/share/mime";
 const TYPE_CANDIDATE_LIMIT: usize = 64;
+const PARENT_RELATION: &str = "parent";
 // This is intentionally only a disambiguation layer over the installed MIME
 // database: an override may name only a MIME type the database already has.
 const MIME_NAME_OVERRIDES: &[(&str, &str)] = &[];
@@ -1259,8 +1260,40 @@ impl Provider for FilesProvider {
                     AttributeShape::Integer,
                 ),
             ],
-            relation_names: Vec::new(),
+            relation_names: vec![RelationName::new(PARENT_RELATION)],
         }
+    }
+
+    fn relations(&self, item: &Item) -> Vec<RelationOffer> {
+        item.attributes
+            .contains_key(&AttributeName::new(PATH_ATTRIBUTE))
+            .then(|| RelationOffer {
+                name: RelationName::new(PARENT_RELATION),
+                label: "Parent".to_string(),
+            })
+            .into_iter()
+            .collect()
+    }
+
+    fn resolve_relation(
+        &self,
+        item: &Item,
+        relation: &RelationName,
+        _source: &dyn SourceAccess,
+    ) -> Option<Vec<Item>> {
+        if relation != &RelationName::new(PARENT_RELATION) {
+            return None;
+        }
+        let Attribute::Path(path) = item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE))?
+        else {
+            return None;
+        };
+        let parent = path.parent()?;
+        Some(vec![item_from_path(
+            parent.to_path_buf(),
+            true,
+            self.mime.as_ref(),
+        )])
     }
 
     /// Answers §8.2's "list this container's children" for a directory
@@ -2639,6 +2672,43 @@ mod tests {
                     AttributeShape::Integer
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn offers_and_resolves_parent_for_any_path_item() {
+        let dir = TempDir::new();
+        let nested = dir.path.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let item = Item {
+            identity: ItemId::from_os_str(nested.as_os_str()),
+            kind: "Directory".to_string(),
+            facets: BTreeSet::from([Facet(PATH_FACET.to_string())]),
+            attributes: BTreeMap::from([(
+                AttributeName::new(PATH_ATTRIBUTE),
+                Attribute::Path(nested),
+            )]),
+            provenance: "another-provider".to_string(),
+            presentation_hints: PresentationHints::default(),
+        };
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+
+        assert_eq!(
+            provider.relations(&item),
+            vec![RelationOffer {
+                name: RelationName::new(PARENT_RELATION),
+                label: "Parent".to_string(),
+            }]
+        );
+        let resolved = provider
+            .resolve_relation(&item, &RelationName::new(PARENT_RELATION), &NoSource)
+            .unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(
+            resolved[0]
+                .attributes
+                .get(&AttributeName::new(PATH_ATTRIBUTE)),
+            Some(&Attribute::Path(dir.path.clone()))
         );
     }
 

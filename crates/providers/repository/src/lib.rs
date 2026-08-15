@@ -12,7 +12,7 @@ use manifold_protocols::{
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId,
-    PresentationHints, Registrations, RequestKind, SourceRequest,
+    PresentationHints, Registrations, RelationName, RelationOffer, RequestKind, SourceRequest,
 };
 
 const PROVENANCE: &str = "repository";
@@ -22,6 +22,7 @@ const CONTAINER_FACET: &str = "container";
 const REPOSITORY_FACET: &str = "repository";
 const PATH_ATTRIBUTE: &str = "path";
 const BRANCH_ATTRIBUTE: &str = "branch";
+const REPOSITORY_RELATION: &str = "repository";
 
 /// A construction-time snapshot of worktrees beneath one projects root.
 pub struct RepositoryProvider {
@@ -105,8 +106,37 @@ impl Provider for RepositoryProvider {
                 (AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path),
                 (AttributeName::new(BRANCH_ATTRIBUTE), AttributeShape::Text),
             ],
-            relation_names: Vec::new(),
+            relation_names: vec![RelationName::new(REPOSITORY_RELATION)],
         }
+    }
+
+    fn relations(&self, item: &Item) -> Vec<RelationOffer> {
+        item.attributes
+            .contains_key(&AttributeName::new(PATH_ATTRIBUTE))
+            .then(|| RelationOffer {
+                name: RelationName::new(REPOSITORY_RELATION),
+                label: "Repository".to_string(),
+            })
+            .into_iter()
+            .collect()
+    }
+
+    fn resolve_relation(
+        &self,
+        item: &Item,
+        relation: &RelationName,
+        source: &dyn SourceAccess,
+    ) -> Option<Vec<Item>> {
+        if relation != &RelationName::new(REPOSITORY_RELATION) {
+            return None;
+        }
+        let Attribute::Path(path) = item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE))?
+        else {
+            return None;
+        };
+        describe_candidate(path, source)
+            .map(item_from_description)
+            .map(|item| vec![item])
     }
 
     fn children(
@@ -351,5 +381,51 @@ mod tests {
         let provider = provider_with(Arc::clone(&source));
 
         assert!(provider.search("", &[], source.as_ref()).items.is_empty());
+    }
+
+    #[test]
+    fn resolves_a_repository_for_a_path_item_emitted_by_another_provider() {
+        let file = PathBuf::from("/projects/manifold/src/lib.rs");
+        let worktree = PathBuf::from("/projects/manifold");
+        let source = FixtureSource {
+            entries: Ok(Vec::new()),
+            descriptions: BTreeMap::from([(
+                file.clone(),
+                Ok(RepositoryDescription {
+                    worktree: worktree.clone(),
+                    branch: Some("main".to_string()),
+                }),
+            )]),
+            described: Mutex::new(Vec::new()),
+        };
+        let item = Item {
+            identity: ItemId::from_os_str(file.as_os_str()),
+            kind: "File".to_string(),
+            facets: BTreeSet::from([Facet(PATH_FACET.to_string())]),
+            attributes: BTreeMap::from([(
+                AttributeName::new(PATH_ATTRIBUTE),
+                Attribute::Path(file),
+            )]),
+            provenance: "files".to_string(),
+            presentation_hints: PresentationHints::default(),
+        };
+        let provider = RepositoryProvider::from_root("/projects");
+
+        let resolved = provider
+            .resolve_relation(&item, &RelationName::new(REPOSITORY_RELATION), &source)
+            .expect("a path item is a repository relation candidate");
+
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].provenance, PROVENANCE);
+        assert_eq!(
+            resolved[0]
+                .attributes
+                .get(&AttributeName::new(PATH_ATTRIBUTE)),
+            Some(&Attribute::Path(worktree))
+        );
+        assert_eq!(
+            source.described.lock().unwrap().as_slice(),
+            &[PathBuf::from("/projects/manifold/src/lib.rs")]
+        );
     }
 }

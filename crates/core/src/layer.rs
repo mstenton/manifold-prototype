@@ -66,6 +66,9 @@ pub struct PendingArgument {
 pub enum LayerKind {
     Scope {
         items: Vec<Item>,
+        /// Core-owned author indices, parallel to `items`. Item stays a shared
+        /// vocabulary shape; its author is routing metadata, not provenance.
+        authors: Vec<usize>,
         /// The Entry buffer text `items` was last searched for, if any.
         /// `None` until the first search. Re-query is warranted exactly
         /// when the current buffer differs from this (§7's "the query
@@ -111,6 +114,7 @@ pub enum LayerKind {
     Action {
         subject: Vec<ItemId>,
         actions: Vec<Action>,
+        related: Vec<Item>,
         cursor: Cursor,
         selection: Selection,
         tail: Entry,
@@ -149,6 +153,7 @@ impl Layer {
         Self {
             kind: LayerKind::Scope {
                 items: Vec::new(),
+                authors: Vec::new(),
                 searched_for: None,
                 cursor: Cursor::new(),
                 selection: Selection::new(),
@@ -179,6 +184,7 @@ impl Layer {
         Self {
             kind: LayerKind::Scope {
                 items: Vec::new(),
+                authors: Vec::new(),
                 searched_for: None,
                 cursor: Cursor::new(),
                 selection: Selection::new(),
@@ -202,6 +208,7 @@ impl Layer {
         Self {
             kind: LayerKind::Scope {
                 items: Vec::new(),
+                authors: Vec::new(),
                 searched_for: None,
                 cursor: Cursor::new(),
                 selection: Selection::new(),
@@ -213,11 +220,12 @@ impl Layer {
         }
     }
 
-    fn action(subject: Vec<ItemId>, actions: Vec<Action>) -> Self {
+    fn action(subject: Vec<ItemId>, actions: Vec<Action>, related: Vec<Item>) -> Self {
         Self {
             kind: LayerKind::Action {
                 subject,
                 actions,
+                related,
                 cursor: Cursor::new(),
                 selection: Selection::new(),
                 tail: Entry::new(),
@@ -384,8 +392,13 @@ impl Layer {
     /// anything but a Scope layer: only Core's `render_scope` calls this,
     /// and only while the top Layer is one.
     pub fn refresh_items(&mut self, buffer: &str, next: Vec<Item>) {
+        self.refresh_authored_items(buffer, next.into_iter().map(|item| (0, item)).collect());
+    }
+
+    pub fn refresh_authored_items(&mut self, buffer: &str, next: Vec<(usize, Item)>) {
         let LayerKind::Scope {
             items,
+            authors,
             searched_for,
             cursor,
             selection,
@@ -401,11 +414,12 @@ impl Layer {
             .iter()
             .map(|item| CardKey::Item(item.identity.clone()))
             .collect();
-        let next_ids: Vec<ItemId> = next.iter().map(|item| item.identity.clone()).collect();
+        let next_ids: Vec<ItemId> = next.iter().map(|(_, item)| item.identity.clone()).collect();
         let next_keys: Vec<CardKey> = next_ids.iter().cloned().map(CardKey::Item).collect();
         cursor.reanchor(&previous_keys, &next_keys);
         selection.retain_survivors(&next_keys);
-        *items = next;
+        *authors = next.iter().map(|(author, _)| *author).collect();
+        *items = next.into_iter().map(|(_, item)| item).collect();
         *searched_for = Some(buffer.to_string());
     }
 
@@ -415,6 +429,18 @@ impl Layer {
     pub fn replace_items(&mut self, buffer: &str, next: Vec<Item>) {
         self.cursor_mut().clear();
         self.refresh_items(buffer, next);
+    }
+
+    pub fn replace_authored_items(&mut self, buffer: &str, next: Vec<(usize, Item)>) {
+        self.cursor_mut().clear();
+        self.refresh_authored_items(buffer, next);
+    }
+
+    pub(crate) fn item_authors(&self) -> &[usize] {
+        match &self.kind {
+            LayerKind::Scope { authors, .. } => authors,
+            _ => &[],
+        }
     }
 
     /// The Subject (§2, §4.4) of *this* Layer's own Cursor and
@@ -462,13 +488,20 @@ impl Layer {
     /// Core owns these cards, so it performs this small local match rather
     /// than asking a Provider to re-query them.
     pub(crate) fn cards(&self) -> Vec<ActionCard<'_>> {
-        let LayerKind::Action { actions, tail, .. } = &self.kind else {
+        let LayerKind::Action {
+            actions,
+            related,
+            tail,
+            ..
+        } = &self.kind
+        else {
             return Vec::new();
         };
         let query = tail.buffer().to_lowercase();
         let mut cards: Vec<_> = actions
             .iter()
             .map(ActionCard::Action)
+            .chain(related.iter().map(ActionCard::Item))
             .filter(|card| card.label().to_lowercase().contains(&query))
             .collect();
         cards.sort_unstable_by(|left, right| {
@@ -557,18 +590,21 @@ impl Layer {
 
 pub(crate) enum ActionCard<'a> {
     Action(&'a Action),
+    Item(&'a Item),
 }
 
 impl ActionCard<'_> {
     pub(crate) fn key(&self) -> CardKey {
         match self {
             Self::Action(action) => CardKey::Action(action.id.clone()),
+            Self::Item(item) => CardKey::Item(item.identity.clone()),
         }
     }
 
     pub(crate) fn label(&self) -> &str {
         match self {
             Self::Action(action) => &action.label,
+            Self::Item(item) => &item.presentation_hints.primary,
         }
     }
 }
@@ -624,7 +660,16 @@ impl LayerStack {
     /// this moment, from the Layer beneath (§4.4, §5.13) — never
     /// recomputed later from a Layer that may have moved on.
     pub fn push_action(&mut self, subject: Vec<ItemId>, actions: Vec<Action>) {
-        self.stack.push(Layer::action(subject, actions));
+        self.push_action_with_relations(subject, actions, Vec::new());
+    }
+
+    pub fn push_action_with_relations(
+        &mut self,
+        subject: Vec<ItemId>,
+        actions: Vec<Action>,
+        related: Vec<Item>,
+    ) {
+        self.stack.push(Layer::action(subject, actions, related));
     }
 
     /// Pushes a scope Layer bound to `container` (§8.2) — drilling in.
@@ -668,6 +713,7 @@ impl LayerStack {
         self.stack.push(Layer {
             kind: LayerKind::Scope {
                 items: Vec::new(),
+                authors: Vec::new(),
                 searched_for: None,
                 cursor: Cursor::new(),
                 selection: Selection::new(),

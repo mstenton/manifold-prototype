@@ -12,7 +12,7 @@ use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, CardKey, CardSpec, CommittedToken, CommittedTokenKind,
     Control, ControlEmphasis, ControlId, CoreEffect, EntryView, Item, ItemId, Modifier, ModifierId,
     Outcome, Performer, PremiseRequest, PresentationHints, PresentedCard, Registry, RegistryError,
-    SourceRequest, SourceResponse, Unavailable,
+    RelationName, RelationOffer, SourceRequest, SourceResponse, Unavailable,
 };
 
 mod bindings;
@@ -77,8 +77,24 @@ pub struct Core {
     /// `activate_control`) — a Layer is where a probe answer stops being
     /// likely to matter, not where it stops being valid.
     probe_cache: BTreeMap<PremiseRequest, (bool, Instant)>,
+    relation_cache: BTreeMap<RelationCacheKey, RelationResolution>,
     query_changed: bool,
     sigils: Vec<sigil::Sigil>,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct RelationCacheKey {
+    author: usize,
+    item: ItemId,
+    relation: RelationName,
+    offering: usize,
+}
+
+#[derive(Clone)]
+enum RelationResolution {
+    Unresolved,
+    Items(Vec<Item>),
+    Nothing,
 }
 
 /// What happened in response to an `Intent` that a caller needs to react
@@ -182,6 +198,7 @@ impl Core {
             bindings: Bindings::new(),
             last_outcome: None,
             probe_cache: BTreeMap::new(),
+            relation_cache: BTreeMap::new(),
             query_changed: false,
             sigils: vec![
                 sigil::Sigil::new(
@@ -670,7 +687,31 @@ impl Core {
     /// intent reached it.
     fn push_action_layer_for(&mut self, subject_ids: Vec<ItemId>, subject_items: &[Item]) {
         let actions = self.actions_for(subject_items);
-        self.interaction.layers.push_action(subject_ids, actions);
+        let authors: Vec<_> = subject_items
+            .iter()
+            .filter_map(|item| {
+                self.author_for_visible_item(item)
+                    .map(|(author, item)| (author, item.clone()))
+            })
+            .collect();
+        let related = authors
+            .iter()
+            .flat_map(|(author, item)| self.related_items_for(*author, item))
+            .collect();
+        self.interaction
+            .layers
+            .push_action_with_relations(subject_ids, actions, related);
+    }
+
+    fn author_for_visible_item(&self, item: &Item) -> Option<(usize, &Item)> {
+        self.interaction
+            .layers
+            .top()
+            .items()
+            .iter()
+            .zip(self.interaction.layers.top().item_authors())
+            .find(|(candidate, _)| candidate.identity == item.identity)
+            .map(|(item, author)| (*author, item))
     }
 
     /// The Action-layer half of `activate` (§4.2, §11): invokes whichever
@@ -806,6 +847,7 @@ impl Core {
         }
 
         if let Ok(Outcome::SubjectGone) = &outcome {
+            self.evict_relations_for(subject);
             self.pop_layers_for_vanished_subject(subject);
         }
 
@@ -1053,6 +1095,12 @@ impl Core {
     /// which Layer produced it.
     fn evict_probe_cache(&mut self) {
         self.probe_cache.clear();
+    }
+
+    fn evict_relations_for(&mut self, subject: &[Item]) {
+        let gone: BTreeSet<_> = subject.iter().map(|item| &item.identity).collect();
+        self.relation_cache
+            .retain(|key, _| !gone.contains(&key.item));
     }
 
     /// Activating the Control the Cursor is on (§3.3, §4.2, §9.1). Reads
@@ -1563,7 +1611,7 @@ impl Core {
                     ..
                 }) => items
                     .into_iter()
-                    .filter(|item| facets.is_subset(&item.facets))
+                    .filter(|(_, item)| facets.is_subset(&item.facets))
                     .collect(),
                 Some(PendingArgument {
                     requirement: ArgumentRequirement::Confirmation,
@@ -1575,12 +1623,12 @@ impl Core {
                 self.interaction
                     .layers
                     .top_mut()
-                    .replace_items(&buffer, items);
+                    .replace_authored_items(&buffer, items);
             } else {
                 self.interaction
                     .layers
                     .top_mut()
-                    .refresh_items(&buffer, items);
+                    .refresh_authored_items(&buffer, items);
             }
         }
 
@@ -1619,6 +1667,20 @@ impl Core {
         // Core owns both (§2) and this is the one place they are read
         // for presentation.
         let top = self.interaction.layers.top();
+        let scope_items: Vec<_> = top
+            .items()
+            .iter()
+            .zip(top.item_authors())
+            .map(|(item, author)| {
+                let key = CardKey::Item(item.identity.clone());
+                (
+                    item.clone(),
+                    *author,
+                    top.cursor().current() == Some(&key),
+                    top.selection().contains(&key),
+                )
+            })
+            .collect();
         let cursor = top.cursor().current();
         let selection = top.selection();
         self.presented_cards = controls
@@ -1632,20 +1694,17 @@ impl Core {
                 }
             })
             .collect();
-        self.presented_cards.extend(
-            (!sigil_active)
-                .then_some(top.items())
-                .into_iter()
-                .flatten()
-                .map(|item| {
-                    let key = CardKey::Item(item.identity.clone());
-                    PresentedCard {
-                        spec: card_spec(item),
-                        cursor: cursor == Some(&key),
-                        selected: selection.contains(&key),
-                    }
-                }),
-        );
+        let scope_cards: Vec<_> = (!sigil_active)
+            .then_some(scope_items.iter())
+            .into_iter()
+            .flatten()
+            .map(|(item, author, cursor, selected)| PresentedCard {
+                spec: card_spec(item, self.relation_markers(*author, item)),
+                cursor: *cursor,
+                selected: *selected,
+            })
+            .collect();
+        self.presented_cards.extend(scope_cards);
         let cardspecs_built = Instant::now();
 
         QueryTimings {
@@ -1690,6 +1749,7 @@ impl Core {
                 PresentedCard {
                     spec: match card {
                         layer::ActionCard::Action(action) => action_card_spec(action),
+                        layer::ActionCard::Item(item) => card_spec(item, Vec::new()),
                     },
                     cursor: cursor == Some(&key),
                     selected: selection.contains(&key),
@@ -1748,13 +1808,20 @@ impl Core {
         }
     }
 
-    fn search_all(&self, query: &str, modifiers: &[ModifierId]) -> Vec<Item> {
+    fn search_all(&self, query: &str, modifiers: &[ModifierId]) -> Vec<(usize, Item)> {
         let source = SourceRouter {
             integrators: Arc::clone(&self.integrators),
         };
         self.providers
             .iter()
-            .flat_map(|provider| provider.search(query, modifiers, &source).items)
+            .enumerate()
+            .flat_map(|(author, provider)| {
+                provider
+                    .search(query, modifiers, &source)
+                    .items
+                    .into_iter()
+                    .map(move |item| (author, item))
+            })
             .collect()
     }
 
@@ -1851,12 +1918,76 @@ impl Core {
     /// than surfacing unavailability — nothing in this slice exercises
     /// that path, and inventing a reason for it would be guessing ahead
     /// of a real case.
-    fn children_of(&self, container: &Item, query: &str, modifiers: &[ModifierId]) -> Vec<Item> {
+    fn children_of(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[ModifierId],
+    ) -> Vec<(usize, Item)> {
         self.providers
             .iter()
-            .find_map(|provider| provider.children(container, query, modifiers))
-            .map(|result| result.items)
+            .enumerate()
+            .find_map(|(author, provider)| {
+                provider
+                    .children(container, query, modifiers)
+                    .map(|result| (author, result.items))
+            })
+            .map(|(author, items)| items.into_iter().map(|item| (author, item)).collect())
             .unwrap_or_default()
+    }
+
+    fn relation_markers(&mut self, author: usize, item: &Item) -> Vec<String> {
+        self.relation_items(author, item)
+            .into_iter()
+            .flat_map(|(_, items)| items)
+            .map(|item| item.presentation_hints.glyph)
+            .collect()
+    }
+
+    fn related_items_for(&mut self, author: usize, item: &Item) -> Vec<Item> {
+        self.relation_items(author, item)
+            .into_iter()
+            .flat_map(|(_, items)| items)
+            .collect()
+    }
+
+    fn relation_items(&mut self, author: usize, item: &Item) -> Vec<(RelationOffer, Vec<Item>)> {
+        let mut offers = Vec::new();
+        for (offering, provider) in self.providers.iter().enumerate() {
+            for offer in provider.relations(item) {
+                if self.registry.lookup_relation_name(&offer.name).is_ok() {
+                    offers.push((offering, offer));
+                }
+            }
+        }
+        let source = SourceRouter {
+            integrators: Arc::clone(&self.integrators),
+        };
+        offers
+            .into_iter()
+            .filter_map(|(offering, offer)| {
+                let key = RelationCacheKey {
+                    author,
+                    item: item.identity.clone(),
+                    relation: offer.name.clone(),
+                    offering,
+                };
+                let state = self
+                    .relation_cache
+                    .entry(key)
+                    .or_insert(RelationResolution::Unresolved);
+                if matches!(state, RelationResolution::Unresolved) {
+                    *state = self.providers[offering]
+                        .resolve_relation(item, &offer.name, &source)
+                        .filter(|items| !items.is_empty())
+                        .map_or(RelationResolution::Nothing, RelationResolution::Items);
+                }
+                match state {
+                    RelationResolution::Items(items) => Some((offer, items.clone())),
+                    RelationResolution::Unresolved | RelationResolution::Nothing => None,
+                }
+            })
+            .collect()
     }
 
     /// Asks whichever Provider emitted `item` how it commits into the
@@ -2029,10 +2160,11 @@ fn completion_token_range(tail: &str, cursor: usize) -> std::ops::Range<usize> {
 /// Core's Item → CardSpec conversion (§10.2), built only from an Item's
 /// presentation hints — nothing else on Item is presentation, so nothing
 /// else is read here.
-fn card_spec(item: &Item) -> CardSpec {
+fn card_spec(item: &Item, markers: Vec<String>) -> CardSpec {
     CardSpec {
         glyph: item.presentation_hints.glyph.clone(),
         primary: item.presentation_hints.primary.clone(),
+        markers,
         supporting: item.presentation_hints.supporting.clone(),
     }
 }
@@ -2045,6 +2177,7 @@ fn action_card_spec(action: &Action) -> CardSpec {
     CardSpec {
         glyph: action.glyph.clone(),
         primary: action.label.clone(),
+        markers: Vec::new(),
         supporting: Vec::new(),
     }
 }
@@ -2058,6 +2191,7 @@ fn control_card_spec(control: &Control) -> CardSpec {
     CardSpec {
         glyph: control.glyph.clone(),
         primary: control.label.clone(),
+        markers: Vec::new(),
         supporting: Vec::new(),
     }
 }
@@ -2066,6 +2200,7 @@ fn modifier_card_spec(modifier: &Modifier) -> CardSpec {
     CardSpec {
         glyph: modifier.glyph.clone(),
         primary: modifier.label.clone(),
+        markers: Vec::new(),
         supporting: Vec::new(),
     }
 }
@@ -2136,6 +2271,7 @@ mod tests {
         Action, ActionId, AttributeName, AttributeShape, Facet, FacetContract, Item, RequestKind,
     };
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct SilentProvider;
     impl Provider for SilentProvider {
@@ -2154,6 +2290,200 @@ mod tests {
         fn actions(&self, _subject: &[Item]) -> Vec<Action> {
             Vec::new()
         }
+    }
+
+    struct RelationSubjectProvider;
+    impl Provider for RelationSubjectProvider {
+        fn search(
+            &self,
+            _query: &str,
+            _modifiers: &[manifold_vocab::ModifierId],
+            _source: &dyn SourceAccess,
+        ) -> SearchResult {
+            SearchResult {
+                items: vec![Item {
+                    identity: ItemId::from_str("subject"),
+                    kind: "File".to_string(),
+                    facets: BTreeSet::new(),
+                    attributes: BTreeMap::new(),
+                    provenance: "subject".to_string(),
+                    presentation_hints: PresentationHints {
+                        glyph: "f".to_string(),
+                        primary: "subject".to_string(),
+                        supporting: Vec::new(),
+                    },
+                }],
+                reason: None,
+            }
+        }
+    }
+
+    struct EmptyRelationProvider(Arc<AtomicUsize>);
+    impl Provider for EmptyRelationProvider {
+        fn search(
+            &self,
+            _query: &str,
+            _modifiers: &[manifold_vocab::ModifierId],
+            _source: &dyn SourceAccess,
+        ) -> SearchResult {
+            SearchResult::default()
+        }
+
+        fn registrations(&self) -> manifold_vocab::Registrations {
+            manifold_vocab::Registrations {
+                relation_names: vec![RelationName::new("empty")],
+                ..Default::default()
+            }
+        }
+
+        fn relations(&self, _item: &Item) -> Vec<RelationOffer> {
+            vec![RelationOffer {
+                name: RelationName::new("empty"),
+                label: "Empty".to_string(),
+            }]
+        }
+
+        fn resolve_relation(
+            &self,
+            _item: &Item,
+            _relation: &RelationName,
+            _source: &dyn SourceAccess,
+        ) -> Option<Vec<Item>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Some(Vec::new())
+        }
+    }
+
+    #[test]
+    fn an_empty_relation_is_resolved_once_then_cached() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut core = Core::new(
+            vec![
+                Box::new(RelationSubjectProvider),
+                Box::new(EmptyRelationProvider(Arc::clone(&calls))),
+            ],
+            vec![Box::new(SilentAdapter)],
+            Vec::new(),
+        )
+        .unwrap();
+
+        let first = core.render();
+        assert!(first.cards[0].spec.markers.is_empty());
+        let _ = core.render();
+
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    struct ResolvedRelationProvider;
+    impl Provider for ResolvedRelationProvider {
+        fn search(
+            &self,
+            _query: &str,
+            _modifiers: &[manifold_vocab::ModifierId],
+            _source: &dyn SourceAccess,
+        ) -> SearchResult {
+            SearchResult::default()
+        }
+
+        fn registrations(&self) -> manifold_vocab::Registrations {
+            manifold_vocab::Registrations {
+                relation_names: vec![RelationName::new("related")],
+                ..Default::default()
+            }
+        }
+
+        fn relations(&self, _item: &Item) -> Vec<RelationOffer> {
+            vec![RelationOffer {
+                name: RelationName::new("related"),
+                label: "Related".to_string(),
+            }]
+        }
+
+        fn resolve_relation(
+            &self,
+            _item: &Item,
+            _relation: &RelationName,
+            _source: &dyn SourceAccess,
+        ) -> Option<Vec<Item>> {
+            Some(vec![Item {
+                identity: ItemId::from_str("related"),
+                kind: "Repository".to_string(),
+                facets: BTreeSet::new(),
+                attributes: BTreeMap::new(),
+                provenance: "relation".to_string(),
+                presentation_hints: PresentationHints {
+                    glyph: "r".to_string(),
+                    primary: "related".to_string(),
+                    supporting: Vec::new(),
+                },
+            }])
+        }
+    }
+
+    #[test]
+    fn resolved_relations_mark_scope_cards_and_join_action_layer_narrowing() {
+        let mut core = Core::new(
+            vec![
+                Box::new(RelationSubjectProvider),
+                Box::new(ResolvedRelationProvider),
+            ],
+            vec![Box::new(SilentAdapter)],
+            Vec::new(),
+        )
+        .unwrap();
+
+        let scope = core.render();
+        assert_eq!(scope.cards[0].spec.markers, ["r"]);
+        core.handle_intent(Intent::ShowActions);
+        let action = core.render();
+        assert!(
+            action
+                .cards
+                .iter()
+                .any(|card| card.spec.primary == "related")
+        );
+        let narrowed = core.set_buffer("related");
+        assert_eq!(narrowed.cards.len(), 1);
+        assert_eq!(narrowed.cards[0].spec.primary, "related");
+    }
+
+    #[test]
+    #[ignore = "records cold and warm relation presentation over ten visible files"]
+    fn measure_relation_presentation_over_ten_visible_files() {
+        let root =
+            std::env::temp_dir().join(format!("manifold-relation-measure-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for index in 0..10 {
+            std::fs::write(
+                root.join(format!("visible-{index}.txt")),
+                b"relation measurement",
+            )
+            .unwrap();
+        }
+        let provider = manifold_provider_files::FilesProvider::from_dir(&root).unwrap();
+        let mut core = Core::new(
+            vec![Box::new(provider)],
+            vec![Box::new(SilentAdapter)],
+            vec![Box::new(
+                manifold_integrator_filesystem::FilesystemIntegrator,
+            )],
+        )
+        .unwrap();
+
+        let cold_started = Instant::now();
+        let cold = core.render();
+        let cold_elapsed = cold_started.elapsed();
+        assert_eq!(cold.cards.len(), 10);
+        let warm_started = Instant::now();
+        let warm = core.render();
+        let warm_elapsed = warm_started.elapsed();
+        assert_eq!(warm.cards.len(), 10);
+        eprintln!(
+            "relation presentation: cold={}us warm={}us",
+            cold_elapsed.as_micros(),
+            warm_elapsed.as_micros()
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     struct ContainerProvider;
@@ -2343,7 +2673,7 @@ mod tests {
         item.presentation_hints.supporting = vec!["Dimensions: 2 x 3 px".to_string()];
 
         assert_eq!(
-            card_spec(&item).supporting,
+            card_spec(&item, Vec::new()).supporting,
             ["Dimensions: 2 x 3 px".to_string()]
         );
     }
@@ -2473,7 +2803,7 @@ mod tests {
     #[test]
     fn card_spec_carries_the_items_glyph_and_primary() {
         let item = item_with_hints(">", "hello world");
-        let spec = card_spec(&item);
+        let spec = card_spec(&item, Vec::new());
         assert_eq!(spec.glyph, ">");
         assert_eq!(spec.primary, "hello world");
     }
