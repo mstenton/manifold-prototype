@@ -32,6 +32,7 @@ If a change requires crossing one of these lines, the change is wrong. Say so ra
 
 - **One logical change per commit.** No mixed refactor-and-feature.
 - **Stage explicitly.** Never `git add -A`, never `git add .`. Name the files.
+- **Commit completed work at the end of every task** unless the task stopped without making changes. Finished changes must not sit unreviewed across sessions.
 - **Nothing uncommitted at the end of a session.** If work is incomplete, say what is unstaged rather than leaving it discovered later.
 - **Never write drafts, scratch notes or working state into `docs/foundation/`.** It is the model, not a notebook. Exploratory writing goes in `docs/notes/` or the conversation.
 - A commit that changes a boundary states which decision it reverses and which section it updates.
