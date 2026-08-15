@@ -20,7 +20,7 @@ use crossterm::style::{Attribute, SetAttribute};
 use crossterm::{cursor, execute, terminal};
 
 use manifold_core::{Core, IntentOutcome, VisibilityReport};
-use manifold_frontend::{EntryView, Frontend, PresentedCard};
+use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel};
 use manifold_vocab::BindValue;
 
 /// Realises `Frontend::present` by clearing the screen and reprinting
@@ -38,7 +38,12 @@ impl RawFrontend {
 }
 
 impl Frontend for RawFrontend {
-    fn present(&mut self, entry: EntryView<'_>, cards: &[PresentedCard]) {
+    fn present(
+        &mut self,
+        entry: EntryView<'_>,
+        panel: Option<&PresentedPanel>,
+        cards: &[PresentedCard],
+    ) {
         let mut stdout = io::stdout();
         // Redraw the whole view on every intent (task instructions) rather
         // than tracking a diff — correct and cheap at this size.
@@ -93,6 +98,9 @@ impl Frontend for RawFrontend {
         // carriage — every line ends "\r\n" explicitly instead.
         let _ = write!(stdout, "\r\n");
 
+        for row in panel_rows(panel) {
+            let _ = write!(stdout, "{row}\r\n");
+        }
         for row in card_rows(cards) {
             let _ = write!(stdout, "{row}\r\n");
         }
@@ -105,6 +113,21 @@ impl Frontend for RawFrontend {
 
         let _ = stdout.flush();
     }
+}
+
+fn panel_rows(panel: Option<&PresentedPanel>) -> Vec<String> {
+    let Some(panel) = panel else {
+        return Vec::new();
+    };
+    std::iter::once(panel.spec.heading.value.clone())
+        .chain(
+            panel
+                .spec
+                .fields
+                .iter()
+                .map(|field| format!("{}: {}", field.label, field.value.value)),
+        )
+        .collect()
 }
 
 fn card_rows(cards: &[PresentedCard]) -> Vec<String> {
@@ -285,14 +308,55 @@ fn present_and_report(core: &mut Core, frontend: &mut RawFrontend) {
         .iter()
         .map(|card| card.key.clone())
         .collect();
-    frontend.present(presentation.entry, presentation.cards);
-    core.report_visibility(VisibilityReport { cards });
+    frontend.present(presentation.entry, presentation.panel, presentation.cards);
+    core.report_visibility(VisibilityReport {
+        cards,
+        context_panel: false,
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_vocab::CardSpec;
+    use manifold_vocab::{CardSpec, PanelField, PanelSpec, PanelValue, PresentedPanel};
+
+    #[test]
+    fn heading_alone_is_a_complete_panel_floor() {
+        let panel = PresentedPanel {
+            spec: PanelSpec {
+                heading: PanelValue {
+                    value: "Actions for notes.txt".to_string(),
+                    binding: None,
+                },
+                visual: None,
+                fields: Vec::new(),
+            },
+            bound_unavailable: Default::default(),
+        };
+        assert_eq!(panel_rows(Some(&panel)), ["Actions for notes.txt"]);
+    }
+
+    #[test]
+    fn panel_fields_follow_its_heading() {
+        let panel = PresentedPanel {
+            spec: PanelSpec {
+                heading: PanelValue {
+                    value: "Counter".to_string(),
+                    binding: None,
+                },
+                visual: None,
+                fields: vec![PanelField {
+                    label: "Value".to_string(),
+                    value: PanelValue {
+                        value: "0".to_string(),
+                        binding: None,
+                    },
+                }],
+            },
+            bound_unavailable: Default::default(),
+        };
+        assert_eq!(panel_rows(Some(&panel)), ["Counter", "Value: 0"]);
+    }
 
     #[test]
     fn supporting_lines_follow_the_primary_row() {

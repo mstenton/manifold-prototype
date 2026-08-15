@@ -3313,12 +3313,25 @@ fn activating_delete_pushes_confirmation_without_deleting() {
     move_cursor_to_bid_labelled(&mut core, "Delete");
     activate_delete(&mut core);
     let presentation = core.render();
-    frontend.present(presentation.entry, presentation.cards);
+    Frontend::present(
+        &mut frontend,
+        presentation.entry,
+        presentation.panel,
+        presentation.cards,
+    );
 
     let Some((_, prompt)) = core.top_layer().confirmation() else {
         panic!("expected the confirmation Layer to retain its prompt");
     };
-    assert_eq!(prompt, "Delete this item? This cannot be undone.");
+    assert_eq!(prompt, "Delete this item?");
+    let panel = frontend
+        .panels()
+        .last()
+        .and_then(Option::as_ref)
+        .expect("confirmation panel");
+    assert_eq!(panel.spec.heading.value, "Delete this item?");
+    assert_eq!(panel.spec.fields[0].label, "Consequence");
+    assert_eq!(panel.spec.fields[0].value.value, "This cannot be undone.");
     assert!(
         file.exists(),
         "a pending confirmation must not invoke Delete"

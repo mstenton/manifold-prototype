@@ -7,7 +7,7 @@
 //! test can then read back every `present` call in order and assert on
 //! the sequence a person would have seen, not just where things ended up.
 
-use manifold_frontend::{EntryView, Frontend, PresentedCard};
+use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel};
 
 /// Records every call to `present`, in order, so a test can inspect the
 /// whole sequence of what this Frontend was told to render — not only the
@@ -17,6 +17,7 @@ use manifold_frontend::{EntryView, Frontend, PresentedCard};
 #[derive(Debug, Default)]
 pub struct RecordingFrontend {
     transcript: Vec<Vec<PresentedCard>>,
+    panels: Vec<Option<PresentedPanel>>,
 }
 
 impl RecordingFrontend {
@@ -30,11 +31,27 @@ impl RecordingFrontend {
     pub fn transcript(&self) -> &[Vec<PresentedCard>] {
         &self.transcript
     }
+
+    pub fn panels(&self) -> &[Option<PresentedPanel>] {
+        &self.panels
+    }
+
+    /// Compatibility shorthand for transcript tests that do not exercise a
+    /// panel. The Frontend trait remains the complete frame boundary.
+    pub fn present(&mut self, entry: EntryView<'_>, cards: &[PresentedCard]) {
+        <Self as Frontend>::present(self, entry, None, cards);
+    }
 }
 
 impl Frontend for RecordingFrontend {
-    fn present(&mut self, _entry: EntryView<'_>, cards: &[PresentedCard]) {
+    fn present(
+        &mut self,
+        _entry: EntryView<'_>,
+        panel: Option<&PresentedPanel>,
+        cards: &[PresentedCard],
+    ) {
         self.transcript.push(cards.to_vec());
+        self.panels.push(panel.cloned());
     }
 }
 
@@ -66,8 +83,13 @@ mod tests {
             text_cursor: 0,
             ghost: None,
         };
-        frontend.present(entry(), &[card("a", true)]);
-        frontend.present(entry(), &[card("a", false), card("b", true)]);
+        Frontend::present(&mut frontend, entry(), None, &[card("a", true)]);
+        Frontend::present(
+            &mut frontend,
+            entry(),
+            None,
+            &[card("a", false), card("b", true)],
+        );
 
         let transcript = frontend.transcript();
         assert_eq!(transcript.len(), 2);

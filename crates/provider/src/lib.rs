@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use manifold_vocab::{
-    CommittedToken, Control, Item, Modifier, PresentationHints, Registrations, RelationName,
-    RelationOffer, SourceRequest, SourceResponse, Unavailable,
+    CommittedToken, Control, Item, Modifier, PanelSpec, PresentationHints, Registrations,
+    RelationName, RelationOffer, SourceRequest, SourceResponse, Unavailable,
 };
 
 /// A Provider's route to domain data held by an Integrator. Core implements
@@ -147,6 +147,13 @@ pub trait Provider {
     /// so the distinction costs nothing to elide here. Asked at the point
     /// the Control is authored (§9.1), never precomputed or cached.
     fn back_presentation(&self, container: Option<&Item>) -> Option<PresentationHints> {
+        let _ = container;
+        None
+    }
+
+    /// Declares this Provider-authored scope Layer's context panel (§9.4).
+    /// `None` leaves the region absent, with no space, paint, or lease.
+    fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
         let _ = container;
         None
     }

@@ -1,6 +1,6 @@
 //! The Frontend role (§4): measures, arranges, and paints. Trait only.
 
-pub use manifold_vocab::{EntryView, PresentedCard};
+pub use manifold_vocab::{EntryView, PresentedCard, PresentedPanel};
 
 /// Realises presented cards in a medium (§4). What a glyph and a primary
 /// look like is entirely this trait's business — nothing upstream of it
@@ -17,5 +17,10 @@ pub use manifold_vocab::{EntryView, PresentedCard};
 /// separator between them — is entirely this trait's business (§10.3);
 /// Core never constructs one.
 pub trait Frontend {
-    fn present(&mut self, entry: EntryView<'_>, cards: &[PresentedCard]);
+    fn present(
+        &mut self,
+        entry: EntryView<'_>,
+        panel: Option<&PresentedPanel>,
+        cards: &[PresentedCard],
+    );
 }

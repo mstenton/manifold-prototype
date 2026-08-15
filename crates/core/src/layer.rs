@@ -25,7 +25,9 @@
 
 use std::collections::BTreeSet;
 
-use manifold_vocab::{Action, ArgumentRequirement, CardKey, CommittedToken, Item, ItemId};
+use manifold_vocab::{
+    Action, ArgumentRequirement, CardKey, CommittedToken, Item, ItemId, PanelSpec,
+};
 
 use crate::interaction::{Cursor, Entry, Selection, subject};
 
@@ -115,6 +117,7 @@ pub enum LayerKind {
         subject: Vec<ItemId>,
         actions: Vec<Action>,
         related: Vec<Item>,
+        panel: PanelSpec,
         cursor: Cursor,
         selection: Selection,
         tail: Entry,
@@ -220,12 +223,18 @@ impl Layer {
         }
     }
 
-    fn action(subject: Vec<ItemId>, actions: Vec<Action>, related: Vec<Item>) -> Self {
+    fn action(
+        subject: Vec<ItemId>,
+        actions: Vec<Action>,
+        related: Vec<Item>,
+        panel: PanelSpec,
+    ) -> Self {
         Self {
             kind: LayerKind::Action {
                 subject,
                 actions,
                 related,
+                panel,
                 cursor: Cursor::new(),
                 selection: Selection::new(),
                 tail: Entry::new(),
@@ -660,7 +669,19 @@ impl LayerStack {
     /// this moment, from the Layer beneath (§4.4, §5.13) — never
     /// recomputed later from a Layer that may have moved on.
     pub fn push_action(&mut self, subject: Vec<ItemId>, actions: Vec<Action>) {
-        self.push_action_with_relations(subject, actions, Vec::new());
+        self.push_action_with_relations(
+            subject,
+            actions,
+            Vec::new(),
+            PanelSpec {
+                heading: manifold_vocab::PanelValue {
+                    value: String::new(),
+                    binding: None,
+                },
+                visual: None,
+                fields: Vec::new(),
+            },
+        );
     }
 
     pub fn push_action_with_relations(
@@ -668,8 +689,10 @@ impl LayerStack {
         subject: Vec<ItemId>,
         actions: Vec<Action>,
         related: Vec<Item>,
+        panel: PanelSpec,
     ) {
-        self.stack.push(Layer::action(subject, actions, related));
+        self.stack
+            .push(Layer::action(subject, actions, related, panel));
     }
 
     /// Pushes a scope Layer bound to `container` (§8.2) — drilling in.

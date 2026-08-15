@@ -10,7 +10,7 @@ A Layer has a source, a Selection View, a surface, and escape semantics.
 
 **Decision — the loop owner sends intents, receives renders, reports visibility, and presents them.** This reverses Core's ownership of the Frontend: a Frontend may hold mutable realization state across frames, while Core owns the session state it renders from. An intent still produces a render, but the loop owner, not `Core::handle_intent`, guarantees the render-present sequence.
 
-Visibility is a third, advisory, fire-and-forget channel from the loop owner to Core: the Card keys currently on screen. It is not an Intent, because it carries no semantic meaning and represents no user action. It never produces a render, because a report that did would make a render/report/render loop. Core acts when one arrives and never waits for one. When a context panel surface exists, the report will also carry whether that region is present; it deliberately does not before then.
+Visibility is a third, advisory, fire-and-forget channel from the loop owner to Core: the Card keys currently on screen and whether the context-panel region is present. It is not an Intent, because it carries no semantic meaning and represents no user action. It never produces a render, because a report that did would make a render/report/render loop. Core acts when one arrives and never waits for one.
 
 *Consequence:* a Frontend that never reports visibility is granted no leases, holds no subscriptions, and renders static fallbacks everywhere. Headless and CLI are correct by construction rather than by special case, on the same shape as §10.4's text-safe rule.
 

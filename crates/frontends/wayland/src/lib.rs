@@ -24,7 +24,7 @@ use cosmic_text::{
     fontdb::Source,
 };
 use manifold_core::{Core, IntentOutcome, Key, NamedKey, VisibilityReport};
-use manifold_frontend::{EntryView, Frontend, PresentedCard};
+use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel};
 use manifold_vocab::BindValue;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
@@ -78,6 +78,7 @@ struct Frame {
     tail: String,
     text_cursor: usize,
     ghost: Option<String>,
+    panel: Option<PresentedPanel>,
     cards: Vec<PresentedCard>,
 }
 
@@ -109,10 +110,18 @@ struct CardLayout {
     text_y: i32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PanelLayout {
+    rect: Rect,
+    text_x: i32,
+    text_y: i32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Layout {
     geometry: Geometry,
     entry: EntryLayout,
+    panel: Option<PanelLayout>,
     first_card: usize,
     cards: Vec<CardLayout>,
 }
@@ -300,8 +309,9 @@ impl WaylandFrontend {
             .iter()
             .position(|card| card.cursor)
             .unwrap_or(0);
-        let (viewport_start, layout) = layout_for_cards(
+        let (viewport_start, layout) = layout_for_cards_with_panel(
             &mut self.font_system,
+            self.frame.panel.as_ref(),
             &self.frame.cards,
             self.viewport_start,
             cursor,
@@ -374,14 +384,20 @@ impl WaylandFrontend {
 /// viewport it will paint, including the cursor-preserving scroll position.
 fn present_and_report(core: &mut Core, frontend: &mut WaylandFrontend) {
     let presentation = core.render();
-    frontend.present(presentation.entry, presentation.cards);
+    frontend.present(presentation.entry, presentation.panel, presentation.cards);
     core.report_visibility(VisibilityReport {
         cards: frontend.visible_cards.clone(),
+        context_panel: frontend.frame.panel.is_some(),
     });
 }
 
 impl Frontend for WaylandFrontend {
-    fn present(&mut self, entry: EntryView<'_>, cards: &[PresentedCard]) {
+    fn present(
+        &mut self,
+        entry: EntryView<'_>,
+        panel: Option<&PresentedPanel>,
+        cards: &[PresentedCard],
+    ) {
         self.frame.tokens = entry
             .tokens
             .iter()
@@ -390,6 +406,7 @@ impl Frontend for WaylandFrontend {
         self.frame.tail = entry.tail.to_string();
         self.frame.text_cursor = entry.text_cursor;
         self.frame.ghost = entry.ghost.map(str::to_string);
+        self.frame.panel = panel.cloned();
         self.frame.cards = cards.to_vec();
         self.redraw();
     }
@@ -416,7 +433,12 @@ fn explicit_font_system() -> Result<FontSystem, Box<dyn Error>> {
     Ok(FontSystem::new_with_fonts(fonts))
 }
 
+#[cfg(test)]
 fn layout(card_heights: &[u32], first_card: usize) -> Layout {
+    layout_with_panel(card_heights, first_card, None)
+}
+
+fn layout_with_panel(card_heights: &[u32], first_card: usize, panel_height: Option<u32>) -> Layout {
     let first_card = first_card.min(card_heights.len());
     let card_heights =
         &card_heights[first_card..card_heights.len().min(first_card + MAX_VISIBLE_CARDS)];
@@ -432,11 +454,23 @@ fn layout(card_heights: &[u32], first_card: usize) -> Layout {
         text_y: entry_y + 8,
         cursor_y: entry_y + 5,
     };
+    let panel = panel_height.map(|height| PanelLayout {
+        rect: Rect {
+            x: 0,
+            y: entry.rect.y + entry.rect.height as i32 + CARD_GAP as i32,
+            width: WIDTH,
+            height,
+        },
+        text_x: CARD_PADDING_X,
+        text_y: entry.rect.y + entry.rect.height as i32 + CARD_GAP as i32 + CARD_PADDING_Y as i32,
+    });
     let geometry = Geometry {
-        height: layout_height(card_heights),
+        height: layout_height_with_panel(card_heights, panel_height),
     };
     let mut cards = Vec::with_capacity(card_heights.len());
-    let mut y = entry.rect.y + entry.rect.height as i32 + BOTTOM_CHROME as i32;
+    let mut y = panel
+        .map(|panel| panel.rect.y + panel.rect.height as i32 + CARD_GAP as i32)
+        .unwrap_or(entry.rect.y + entry.rect.height as i32 + BOTTOM_CHROME as i32);
     for height in card_heights {
         cards.push(CardLayout {
             rect: Rect {
@@ -453,11 +487,13 @@ fn layout(card_heights: &[u32], first_card: usize) -> Layout {
     Layout {
         geometry,
         entry,
+        panel,
         first_card,
         cards,
     }
 }
 
+#[cfg(test)]
 fn layout_for_cards(
     font_system: &mut FontSystem,
     cards: &[PresentedCard],
@@ -470,6 +506,22 @@ fn layout_for_cards(
         .collect();
     let start = viewport_start(current_viewport_start, card_heights.len(), cursor);
     (start, layout(&card_heights, start))
+}
+
+fn layout_for_cards_with_panel(
+    font_system: &mut FontSystem,
+    panel: Option<&PresentedPanel>,
+    cards: &[PresentedCard],
+    current_viewport_start: usize,
+    cursor: usize,
+) -> (usize, Layout) {
+    let card_heights: Vec<_> = cards
+        .iter()
+        .map(|card| card_height(font_system, card))
+        .collect();
+    let start = viewport_start(current_viewport_start, card_heights.len(), cursor);
+    let panel_height = panel.map(|panel| measured_height(font_system, &panel_text(panel)));
+    (start, layout_with_panel(&card_heights, start, panel_height))
 }
 
 fn viewport_start(current: usize, card_count: usize, cursor: usize) -> usize {
@@ -489,6 +541,13 @@ fn stacked_height(card_heights: &[u32]) -> u32 {
 
 fn layout_height(card_heights: &[u32]) -> u32 {
     TOP_CHROME + ENTRY_HEIGHT + BOTTOM_CHROME + stacked_height(card_heights)
+}
+
+fn layout_height_with_panel(card_heights: &[u32], panel_height: Option<u32>) -> u32 {
+    layout_height(card_heights)
+        + panel_height
+            .map(|height| height + CARD_GAP * 2)
+            .unwrap_or(0)
 }
 
 fn slot_size(height: u32) -> usize {
@@ -525,6 +584,25 @@ fn card_primary(card: &PresentedCard) -> String {
     format!("{} {}{}", card.spec.glyph, card.spec.primary, markers)
 }
 
+fn panel_text(panel: &PresentedPanel) -> String {
+    let visual = panel
+        .spec
+        .visual
+        .as_ref()
+        .map(|visual| format!("{} ", visual.glyph))
+        .unwrap_or_default();
+    std::iter::once(format!("{visual}{}", panel.spec.heading.value))
+        .chain(
+            panel
+                .spec
+                .fields
+                .iter()
+                .map(|field| format!("{}: {}", field.label, field.value.value)),
+        )
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn text_buffer(font_system: &mut FontSystem, text: &str) -> Buffer {
     let mut buffer = Buffer::new(font_system, Metrics::new(TEXT_SIZE, LINE_HEIGHT));
     buffer.set_size(Some((WIDTH - 2 * CARD_PADDING_X as u32) as f32), None);
@@ -555,6 +633,12 @@ fn paint_surface(
             .zip(&layout.cards)
         {
             card_background(&mut pixmap, card_layout.rect, card);
+        }
+        if let (Some(panel), Some(panel_layout)) = (&frame.panel, layout.panel) {
+            let mut paint = Paint::default();
+            paint.set_color(Color::from_rgba8(28, 28, 28, 235));
+            fill_rect(&mut pixmap, panel_layout.rect, &paint);
+            let _ = panel;
         }
         let mut paint = Paint::default();
         paint.set_color(Color::from_rgba8(34, 34, 34, 245));
@@ -593,6 +677,17 @@ fn paint_surface(
             );
             y += measured_height(font_system, line) as i32 - (CARD_PADDING_Y * 2) as i32;
         }
+    }
+    if let (Some(panel), Some(panel_layout)) = (&frame.panel, layout.panel) {
+        draw_text(
+            canvas,
+            panel_layout.text_x,
+            panel_layout.text_y,
+            &panel_text(panel),
+            TextColor::rgb(210, 210, 210),
+            font_system,
+            swash_cache,
+        );
     }
     draw_entry(canvas, layout.entry, frame, font_system, swash_cache);
 }
@@ -989,6 +1084,16 @@ mod tests {
             assert_eq!(painted_y, TOP_CHROME as i32);
             assert_eq!(SURFACE_MARGIN + painted_y, ENTRY_SCREEN_Y);
         }
+    }
+
+    #[test]
+    fn context_panel_growth_leaves_the_entry_anchor_fixed() {
+        let absent = layout_with_panel(&[38], 0, None);
+        let present = layout_with_panel(&[38], 0, Some(90));
+        assert_eq!(absent.anchor(), ENTRY_SCREEN_Y);
+        assert_eq!(present.anchor(), ENTRY_SCREEN_Y);
+        assert_eq!(absent.entry, present.entry);
+        assert!(present.cards[0].rect.y > absent.cards[0].rect.y);
     }
 
     #[test]

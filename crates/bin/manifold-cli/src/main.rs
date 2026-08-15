@@ -82,7 +82,7 @@ fn main() {
     let presentation = core.set_buffer(&query);
     let frontend_render_started = Instant::now();
     let mut frontend = CliFrontend;
-    frontend.present(presentation.entry, presentation.cards);
+    frontend.present(presentation.entry, presentation.panel, presentation.cards);
     let frontend_finished = Instant::now();
 
     // Collected always, reported only when asked (§1.2): the four

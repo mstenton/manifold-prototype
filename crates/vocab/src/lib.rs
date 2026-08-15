@@ -43,6 +43,62 @@ pub struct BoundSlot {
     pub field: String,
 }
 
+/// A named prominence for a panel visual (§10.3). The Frontend decides the
+/// actual geometry; authors never provide a size or fraction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisualProminence {
+    Accessory,
+    Prominent,
+    Dominant,
+}
+
+/// One display value in a context panel. `value` is always the text-safe
+/// fallback; the optional binding may replace it while its region holds a
+/// lease (§6.2, §10.4, §10.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelValue {
+    pub value: String,
+    pub binding: Option<PanelBinding>,
+}
+
+/// An Integrator-owned live value used by a panel field.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PanelBinding {
+    pub subscription: SubscriptionName,
+    pub field: String,
+}
+
+/// Optional text-safe visual enrichment for a context panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelVisual {
+    pub glyph: String,
+    pub prominence: VisualProminence,
+}
+
+/// One labeled context-panel field. There is no panel layout or subdivision;
+/// fields are an ordered semantic list (§9.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelField {
+    pub label: String,
+    pub value: PanelValue,
+}
+
+/// A context panel declaration (§9.4). Its heading is the complete required
+/// floor; visual and fields are optional enrichment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelSpec {
+    pub heading: PanelValue,
+    pub visual: Option<PanelVisual>,
+    pub fields: Vec<PanelField>,
+}
+
+/// A context panel after Core has applied any visible live values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresentedPanel {
+    pub spec: PanelSpec,
+    pub bound_unavailable: BTreeMap<String, Unavailable>,
+}
+
 /// The one cross-thread event type (§6.2): an Integrator supplies a
 /// display-ready value, or the shared reason why the declared fallback applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,11 +297,19 @@ pub enum CardKey {
     Modifier(ModifierId),
 }
 
-/// One card-owned Integrator subscription lease (§6.2), never Layer- or
+/// The surface element that owns an Integrator subscription lease (§6.2).
+/// The context panel is a region, deliberately distinct from selectable cards.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LeaseElement {
+    Card(CardKey),
+    ContextPanel,
+}
+
+/// One surface-owned Integrator subscription lease (§6.2), never Layer- or
 /// Scope-owned.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Lease {
-    pub card: CardKey,
+    pub element: LeaseElement,
     pub subscription: SubscriptionName,
 }
 

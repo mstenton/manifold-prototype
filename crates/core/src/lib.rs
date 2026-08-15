@@ -14,9 +14,10 @@ use manifold_provider::{Provider, SourceAccess};
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, BindValue, CardKey, CardSlot, CardSpec, CommittedToken,
     CommittedTokenKind, Control, ControlEmphasis, ControlId, CoreEffect, Disposition, EntryView,
-    Item, ItemId, Lease, Modifier, ModifierId, Outcome, Performer, PremiseRequest,
-    PresentationHints, PresentedCard, Registry, RegistryError, RelationName, RelationOffer,
-    SourceRequest, SourceResponse, SubscriptionName, Unavailable,
+    Item, ItemId, Lease, LeaseElement, Modifier, ModifierId, Outcome, PanelField, PanelSpec,
+    PanelValue, Performer, PremiseRequest, PresentationHints, PresentedCard, PresentedPanel,
+    Registry, RegistryError, RelationName, RelationOffer, SourceRequest, SourceResponse,
+    SubscriptionName, Unavailable,
 };
 
 mod bindings;
@@ -45,6 +46,7 @@ pub struct Core {
     /// presentation. The borrow prevents another Core operation before the
     /// loop owner has presented this frame (§4, §9.1).
     presented_cards: Vec<PresentedCard>,
+    presented_panel: Option<PresentedPanel>,
     presented_tokens: Vec<CommittedToken>,
     /// When construction — including registration — finished (§1.2).
     /// Recorded because Core owns this phase of the query lifecycle, not
@@ -84,7 +86,7 @@ pub struct Core {
     relation_cache: BTreeMap<RelationCacheKey, RelationResolution>,
     /// Subscriptions held by their declaring surface element (§6.2), never by
     /// a Layer or Scope. A Frontend that sends no report leaves this empty.
-    leases: BTreeMap<CardKey, BTreeSet<SubscriptionName>>,
+    leases: BTreeMap<LeaseElement, BTreeSet<SubscriptionName>>,
     bound_values: BTreeMap<(Lease, String), Result<String, Unavailable>>,
     bind_value_receiver: Option<Receiver<BindValue>>,
     query_changed: bool,
@@ -130,6 +132,7 @@ pub struct QueryTimings {
 /// before it may next mutate Core (§4, §9.1).
 pub struct Presentation<'a> {
     pub entry: EntryView<'a>,
+    pub panel: Option<&'a PresentedPanel>,
     pub cards: &'a [PresentedCard],
     pub timings: QueryTimings,
 }
@@ -139,6 +142,7 @@ pub struct Presentation<'a> {
 #[derive(Debug, Clone, Default)]
 pub struct VisibilityReport {
     pub cards: BTreeSet<CardKey>,
+    pub context_panel: bool,
 }
 
 impl Core {
@@ -213,6 +217,7 @@ impl Core {
             integrators,
             registry,
             presented_cards: Vec::new(),
+            presented_panel: None,
             presented_tokens: Vec::new(),
             constructed_at,
             interaction: Interaction::new(),
@@ -243,7 +248,7 @@ impl Core {
     /// leases (§6.2, §9.1). This deliberately neither renders nor marks the
     /// query dirty: visibility is advisory realization state, not an Intent.
     pub fn report_visibility(&mut self, report: VisibilityReport) {
-        let mut wanted = BTreeMap::<CardKey, BTreeSet<SubscriptionName>>::new();
+        let mut wanted = BTreeMap::<LeaseElement, BTreeSet<SubscriptionName>>::new();
         for card in &self.presented_cards {
             if report.cards.contains(&card.key) {
                 let subscriptions = card
@@ -253,26 +258,48 @@ impl Core {
                     .map(|slot| slot.subscription.clone())
                     .collect::<BTreeSet<_>>();
                 if !subscriptions.is_empty() {
-                    wanted.insert(card.key.clone(), subscriptions);
+                    wanted.insert(LeaseElement::Card(card.key.clone()), subscriptions);
                 }
             }
         }
 
+        if report.context_panel
+            && let Some(panel) = &self.presented_panel
+        {
+            let subscriptions = panel
+                .spec
+                .fields
+                .iter()
+                .filter_map(|field| field.value.binding.as_ref())
+                .map(|binding| binding.subscription.clone())
+                .chain(
+                    panel
+                        .spec
+                        .heading
+                        .binding
+                        .as_ref()
+                        .map(|binding| binding.subscription.clone()),
+                )
+                .collect::<BTreeSet<_>>();
+            if !subscriptions.is_empty() {
+                wanted.insert(LeaseElement::ContextPanel, subscriptions);
+            }
+        }
         let held: BTreeSet<_> = self
             .leases
             .iter()
-            .flat_map(|(card, subscriptions)| {
+            .flat_map(|(element, subscriptions)| {
                 subscriptions.iter().cloned().map(|subscription| Lease {
-                    card: card.clone(),
+                    element: element.clone(),
                     subscription,
                 })
             })
             .collect();
         let desired: BTreeSet<_> = wanted
             .iter()
-            .flat_map(|(card, subscriptions)| {
+            .flat_map(|(element, subscriptions)| {
                 subscriptions.iter().cloned().map(|subscription| Lease {
-                    card: card.clone(),
+                    element: element.clone(),
                     subscription,
                 })
             })
@@ -312,7 +339,7 @@ impl Core {
     pub fn bind_value(&mut self, event: BindValue) -> bool {
         if !self
             .leases
-            .get(&event.lease.card)
+            .get(&event.lease.element)
             .is_some_and(|subscriptions| subscriptions.contains(&event.lease.subscription))
         {
             return false;
@@ -805,9 +832,12 @@ impl Core {
             .iter()
             .flat_map(|(author, item)| self.related_items_for(*author, item))
             .collect();
-        self.interaction
-            .layers
-            .push_action_with_relations(subject_ids, actions, related);
+        self.interaction.layers.push_action_with_relations(
+            subject_ids,
+            actions,
+            related,
+            action_panel(subject_items),
+        );
     }
 
     fn author_for_visible_item(&self, item: &Item) -> Option<(usize, &Item)> {
@@ -1582,6 +1612,7 @@ impl Core {
     }
 
     fn presentation(&mut self, timings: QueryTimings) -> Presentation<'_> {
+        self.presented_panel = self.context_panel();
         self.apply_bound_values();
         self.presented_tokens = self.interaction.layers.committed_tokens();
         let tail_entry = self.interaction.layers.top().tail();
@@ -1594,6 +1625,7 @@ impl Core {
                     .pending_completion()
                     .map(PendingCompletion::remainder),
             },
+            panel: self.presented_panel.as_ref(),
             cards: &self.presented_cards,
             timings,
         }
@@ -1603,7 +1635,7 @@ impl Core {
         for card in &mut self.presented_cards {
             for bound in card.spec.bound_slots.clone() {
                 let lease = Lease {
-                    card: card.key.clone(),
+                    element: LeaseElement::Card(card.key.clone()),
                     subscription: bound.subscription.clone(),
                 };
                 let Some(value) = self.bound_values.get(&(lease, bound.field.clone())) else {
@@ -1622,6 +1654,53 @@ impl Core {
                 }
             }
         }
+        if let Some(panel) = &mut self.presented_panel {
+            let mut unavailable = BTreeMap::new();
+            apply_panel_binding(
+                &mut panel.spec.heading,
+                "heading",
+                &self.bound_values,
+                &mut unavailable,
+            );
+            for field in &mut panel.spec.fields {
+                apply_panel_binding(
+                    &mut field.value,
+                    &field.label,
+                    &self.bound_values,
+                    &mut unavailable,
+                );
+            }
+            panel.bound_unavailable = unavailable;
+        }
+    }
+
+    fn context_panel(&self) -> Option<PresentedPanel> {
+        let spec = match self.interaction.layers.top().kind() {
+            LayerKind::Scope { container, .. } => self
+                .providers
+                .iter()
+                .find_map(|provider| provider.context_panel(container.as_ref())),
+            LayerKind::Action { panel, .. } => Some(panel.clone()),
+            LayerKind::Confirmation { prompt, .. } => Some(PanelSpec {
+                heading: PanelValue {
+                    value: prompt.clone(),
+                    binding: None,
+                },
+                visual: None,
+                fields: vec![PanelField {
+                    label: "Consequence".to_string(),
+                    value: PanelValue {
+                        value: "This cannot be undone.".to_string(),
+                        binding: None,
+                    },
+                }],
+            }),
+            LayerKind::Inspection { .. } => None,
+        }?;
+        Some(PresentedPanel {
+            spec,
+            bound_unavailable: BTreeMap::new(),
+        })
     }
 
     fn render_for_query_change(&mut self, query_changed: bool) -> QueryTimings {
@@ -2383,16 +2462,57 @@ fn modifier_card_spec(modifier: &Modifier) -> CardSpec {
     }
 }
 
-/// The temporary Layer-owned confirmation content (§11.4). It is derived
-/// only from the action's declaration, never its id; when §9.4's context
-/// panel exists this string moves there while the two Controls stay put.
+/// Confirmation's prompt is derived only from the action's declaration,
+/// never its id; its consequence is authored separately in the panel (§11.4).
 fn confirmation_prompt(action: &Action, subject: &[Item]) -> String {
     let noun = if subject.len() == 1 {
         "this item"
     } else {
         "these items"
     };
-    format!("{} {noun}? This cannot be undone.", action.label)
+    format!("{} {noun}?", action.label)
+}
+
+fn action_panel(subject: &[Item]) -> PanelSpec {
+    let subject = if subject.len() == 1 {
+        subject[0].presentation_hints.primary.clone()
+    } else {
+        format!("{} items", subject.len())
+    };
+    PanelSpec {
+        heading: PanelValue {
+            value: format!("Actions for {subject}"),
+            binding: None,
+        },
+        visual: None,
+        fields: Vec::new(),
+    }
+}
+
+fn apply_panel_binding(
+    value: &mut PanelValue,
+    name: &str,
+    values: &BTreeMap<(Lease, String), Result<String, Unavailable>>,
+    unavailable: &mut BTreeMap<String, Unavailable>,
+) {
+    let Some(binding) = &value.binding else {
+        return;
+    };
+    let lease = Lease {
+        element: LeaseElement::ContextPanel,
+        subscription: binding.subscription.clone(),
+    };
+    let Some(result) = values.get(&(lease, binding.field.clone())) else {
+        return;
+    };
+    match result {
+        Ok(current) => {
+            value.value.clone_from(current);
+        }
+        Err(reason) => {
+            unavailable.insert(name.to_string(), reason.clone());
+        }
+    }
 }
 
 /// Back's id (§3.3, §4.2): fixed, because exactly one Control exists
@@ -2540,6 +2660,70 @@ mod tests {
         }
     }
 
+    struct LivePanelProvider;
+    impl Provider for LivePanelProvider {
+        fn search(
+            &self,
+            _query: &str,
+            _modifiers: &[manifold_vocab::ModifierId],
+            _source: &dyn SourceAccess,
+        ) -> SearchResult {
+            SearchResult::default()
+        }
+
+        fn context_panel(&self, _container: Option<&Item>) -> Option<PanelSpec> {
+            Some(PanelSpec {
+                heading: PanelValue {
+                    value: "Live panel".to_string(),
+                    binding: None,
+                },
+                visual: None,
+                fields: vec![PanelField {
+                    label: "Value".to_string(),
+                    value: PanelValue {
+                        value: "static fallback".to_string(),
+                        binding: Some(manifold_vocab::PanelBinding {
+                            subscription: SubscriptionName("test.live".to_string()),
+                            field: "value".to_string(),
+                        }),
+                    },
+                }],
+            })
+        }
+    }
+
+    struct PanelThenNoneProvider;
+    impl Provider for PanelThenNoneProvider {
+        fn search(
+            &self,
+            _query: &str,
+            _modifiers: &[manifold_vocab::ModifierId],
+            _source: &dyn SourceAccess,
+        ) -> SearchResult {
+            SearchResult::default()
+        }
+
+        fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
+            container.is_none().then(|| PanelSpec {
+                heading: PanelValue {
+                    value: "Live panel".to_string(),
+                    binding: None,
+                },
+                visual: None,
+                fields: vec![PanelField {
+                    label: "Value".to_string(),
+                    value: PanelValue {
+                        value: "static fallback".to_string(),
+                        binding: Some(manifold_vocab::PanelBinding {
+                            subscription: SubscriptionName("test.live".to_string()),
+                            field: "value".to_string(),
+                        }),
+                    },
+                }],
+            })
+        }
+    }
+
     struct DispositionAdapter;
     impl Adapter for DispositionAdapter {
         fn actions(&self, _subject: &[Item]) -> Vec<Action> {
@@ -2673,6 +2857,7 @@ mod tests {
             cards: [CardKey::Item(ItemId::from_str("live"))]
                 .into_iter()
                 .collect(),
+            context_panel: false,
         };
         core.report_visibility(visible.clone());
         assert_eq!(core.presented_cards, presented);
@@ -2692,6 +2877,123 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_lease_survives_a_layer_change_with_the_same_subscription() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut core = Core::new(
+            vec![Box::new(LivePanelProvider)],
+            Vec::new(),
+            vec![Box::new(LeaseRecorder(Arc::clone(&events)))],
+        )
+        .unwrap();
+        core.render();
+        core.report_visibility(VisibilityReport {
+            cards: BTreeSet::new(),
+            context_panel: true,
+        });
+
+        core.interaction.layers.push_scope(
+            Item {
+                identity: ItemId::from_str("next"),
+                kind: "Scope".to_string(),
+                facets: BTreeSet::new(),
+                attributes: BTreeMap::new(),
+                provenance: "test".to_string(),
+                presentation_hints: PresentationHints::default(),
+            },
+            None,
+            None,
+        );
+        core.render();
+        core.report_visibility(VisibilityReport {
+            cards: BTreeSet::new(),
+            context_panel: true,
+        });
+
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(granted, _)| *granted)
+                .collect::<Vec<_>>(),
+            [true]
+        );
+    }
+
+    #[test]
+    fn a_panel_lease_releases_when_the_next_layer_declares_no_panel() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut core = Core::new(
+            vec![Box::new(PanelThenNoneProvider)],
+            Vec::new(),
+            vec![Box::new(LeaseRecorder(Arc::clone(&events)))],
+        )
+        .unwrap();
+        core.render();
+        core.report_visibility(VisibilityReport {
+            cards: BTreeSet::new(),
+            context_panel: true,
+        });
+        core.interaction.layers.push_scope(
+            Item {
+                identity: ItemId::from_str("next"),
+                kind: "Scope".to_string(),
+                facets: BTreeSet::new(),
+                attributes: BTreeMap::new(),
+                provenance: "test".to_string(),
+                presentation_hints: PresentationHints::default(),
+            },
+            None,
+            None,
+        );
+        core.render();
+        core.report_visibility(VisibilityReport {
+            cards: BTreeSet::new(),
+            context_panel: false,
+        });
+
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(granted, _)| *granted)
+                .collect::<Vec<_>>(),
+            [true, false]
+        );
+    }
+
+    #[test]
+    fn confirmation_panel_contains_its_prompt_and_consequence() {
+        let mut core = Core::new(vec![Box::new(SilentProvider)], Vec::new(), Vec::new()).unwrap();
+        let action = Action {
+            id: ActionId::from_str("delete"),
+            label: "Delete".to_string(),
+            glyph: "!".to_string(),
+            performer: Performer::Integrator,
+            disposition: Disposition::Stay,
+            premise: None,
+            argument: Some(ArgumentRequirement::Confirmation),
+        };
+        core.interaction.layers.push_confirmation(
+            PendingArgument {
+                action: action.clone(),
+                subject: Vec::new(),
+                requirement: ArgumentRequirement::Confirmation,
+            },
+            confirmation_prompt(&action, &[]),
+        );
+        let panel = core
+            .render()
+            .panel
+            .cloned()
+            .expect("confirmation has a panel");
+        assert_eq!(panel.spec.heading.value, "Delete these items?");
+        assert_eq!(panel.spec.fields[0].label, "Consequence");
+        assert_eq!(panel.spec.fields[0].value.value, "This cannot be undone.");
+    }
+
+    #[test]
     fn a_bound_event_updates_every_matching_field_but_not_other_fields() {
         let mut core = Core::new(
             vec![Box::new(LiveCardProvider)],
@@ -2701,11 +3003,14 @@ mod tests {
         .unwrap();
         core.render();
         let lease = Lease {
-            card: CardKey::Item(ItemId::from_str("live")),
+            element: LeaseElement::Card(CardKey::Item(ItemId::from_str("live"))),
             subscription: SubscriptionName("test.live".to_string()),
         };
         core.report_visibility(VisibilityReport {
-            cards: [lease.card.clone()].into_iter().collect(),
+            cards: [CardKey::Item(ItemId::from_str("live"))]
+                .into_iter()
+                .collect(),
+            context_panel: false,
         });
 
         assert!(core.bind_value(BindValue {
@@ -2729,11 +3034,14 @@ mod tests {
         .unwrap();
         core.render();
         let lease = Lease {
-            card: CardKey::Item(ItemId::from_str("live")),
+            element: LeaseElement::Card(CardKey::Item(ItemId::from_str("live"))),
             subscription: SubscriptionName("test.live".to_string()),
         };
         core.report_visibility(VisibilityReport {
-            cards: [lease.card.clone()].into_iter().collect(),
+            cards: [CardKey::Item(ItemId::from_str("live"))]
+                .into_iter()
+                .collect(),
+            context_panel: false,
         });
         core.report_visibility(VisibilityReport::default());
 
@@ -2757,7 +3065,7 @@ mod tests {
 
         assert!(!core.bind_value(BindValue {
             lease: Lease {
-                card: CardKey::Item(ItemId::from_str("live")),
+                element: LeaseElement::Card(CardKey::Item(ItemId::from_str("live"))),
                 subscription: SubscriptionName("test.live".to_string()),
             },
             field: "value".to_string(),
@@ -2775,11 +3083,14 @@ mod tests {
         .unwrap();
         core.render();
         let lease = Lease {
-            card: CardKey::Item(ItemId::from_str("live")),
+            element: LeaseElement::Card(CardKey::Item(ItemId::from_str("live"))),
             subscription: SubscriptionName("test.live".to_string()),
         };
         core.report_visibility(VisibilityReport {
-            cards: [lease.card.clone()].into_iter().collect(),
+            cards: [CardKey::Item(ItemId::from_str("live"))]
+                .into_iter()
+                .collect(),
+            context_panel: false,
         });
         core.bind_value(BindValue {
             lease,
