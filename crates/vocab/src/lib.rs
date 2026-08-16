@@ -770,6 +770,17 @@ pub enum Disposition {
     DismissOnSuccess,
 }
 
+/// Where an Adapter-declared action may be offered (§11.2). This is closed,
+/// with no default, for the same reason as `Disposition`: every action author
+/// must state its semantic choice instead of inheriting one accidentally.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exposure {
+    /// Offer after Core opens an action Layer for the action's Item subject.
+    ActionLayer,
+    /// Also offer directly in this declared Selection View section.
+    SelectionViewSection(SectionId),
+}
+
 /// Which of Core's own mechanisms a `Performer::Core` action drives
 /// (§8.2, §9.1, §11.1). A closed set, on the same footing as
 /// `LayerKind` (§9.1's "Layer is a closed set" decision): only Core can
@@ -825,7 +836,7 @@ pub enum ArgumentRequirement {
 /// only, never appearance — glyph here is a semantic marker in the same
 /// sense as an Item's, not a formatting decision.
 ///
-/// `performer`, `disposition`, `premise` and `argument` are the
+/// `performer`, `disposition`, `exposure`, `premise` and `argument` are the
 /// exceptions: Core already has to resolve a default action (§4.3) and
 /// decide whether it can carry that action out, and `performer` is what
 /// it reads to do so; `premise` is what the two checkpoints (§6.1) read
@@ -846,6 +857,9 @@ pub struct Action {
     pub performer: Performer,
     /// Whether Core exits after this invocation completes (§11.1).
     pub disposition: Disposition,
+    /// Whether this action remains in its action Layer or is also surfaced
+    /// directly in a Selection View section (§11.2).
+    pub exposure: Exposure,
     /// What must be true of the world before this action may be offered
     /// or invoked (§6.1, §11.1). `None` for an action whose premise is
     /// about shape, not the world (§11.1: FileAdapter's copy and delete

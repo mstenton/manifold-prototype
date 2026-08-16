@@ -28,8 +28,8 @@ use std::path::{Path, PathBuf};
 use manifold_adapter::Adapter;
 use manifold_protocols::{RepositoryStateRequest, WorktreeRequest};
 use manifold_vocab::{
-    Action, ActionId, Attribute, AttributeName, Disposition, Facet, InvocationRequest, Item,
-    Performer, PremiseFailure, PremiseRequest, RequestKind,
+    Action, ActionId, Attribute, AttributeName, Disposition, Exposure, Facet, InvocationRequest,
+    Item, Performer, PremiseFailure, PremiseRequest, RequestKind,
 };
 
 const PATH_FACET: &str = "path";
@@ -86,6 +86,7 @@ impl Adapter for RepositoryAdapter {
             // metadata — so this touches nothing Core owns (§4).
             performer: Performer::Integrator,
             disposition: Disposition::Stay,
+            exposure: Exposure::ActionLayer,
             premise: Some(premise),
             unavailable: None,
             // Reading state needs nothing beyond its subject (§11.3's

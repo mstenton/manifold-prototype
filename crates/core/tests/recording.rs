@@ -12,7 +12,9 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use manifold_adapter::Adapter;
 use manifold_adapter_container::ContainerAdapter;
@@ -30,7 +32,7 @@ use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::PresentedCard;
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, CardKey, CommittedToken, CommittedTokenKind,
-    ControlId, CoreEffect, Facet, Item, ItemId, Modifier, ModifierId, Outcome, Performer,
+    ControlId, CoreEffect, Exposure, Facet, Item, ItemId, Modifier, ModifierId, Outcome, Performer,
     PremiseFailure, PremiseRequest, PresentationHints, RegistryError, RequestKind, Section,
     SectionId, SourceRequest, SourceResponse, Unavailable,
 };
@@ -3004,6 +3006,7 @@ impl Adapter for PremiseAdapter {
             glyph: "?".to_string(),
             performer: Performer::Integrator,
             disposition: manifold_vocab::Disposition::Stay,
+            exposure: Exposure::ActionLayer,
             premise: Some(PremiseRequest::new(
                 RequestKind("test-premise".into()),
                 self.failure,
@@ -3063,6 +3066,145 @@ fn an_unavailable_premise_failure_presents_the_action_with_its_reason() {
     let actions = core.actions_for(&[item("subject")]);
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].unavailable, Some(Unavailable::NotRunning));
+}
+
+struct PromotedActionAdapter {
+    invoked_subject: Rc<RefCell<Option<ItemId>>>,
+}
+
+impl Adapter for PromotedActionAdapter {
+    fn actions(&self, subject: &[Item]) -> Vec<Action> {
+        let Some(subject) = subject.first() else {
+            return Vec::new();
+        };
+        if subject.identity != ItemId::from_str("player") {
+            return Vec::new();
+        }
+        vec![
+            Action {
+                id: ActionId::from_str("ordinary-action"),
+                label: "Ordinary".to_string(),
+                glyph: "o".to_string(),
+                performer: Performer::Integrator,
+                disposition: manifold_vocab::Disposition::Stay,
+                exposure: Exposure::ActionLayer,
+                premise: None,
+                unavailable: None,
+                argument: None,
+            },
+            Action {
+                id: ActionId::from_str("promoted-action"),
+                label: "Promoted".to_string(),
+                glyph: "p".to_string(),
+                performer: Performer::Integrator,
+                disposition: manifold_vocab::Disposition::Stay,
+                exposure: Exposure::SelectionViewSection(SectionId("playback".to_string())),
+                premise: Some(PremiseRequest::new(
+                    RequestKind("counted-premise".into()),
+                    PremiseFailure::Unavailable,
+                    (),
+                )),
+                unavailable: None,
+                argument: None,
+            },
+        ]
+    }
+
+    fn invoke(
+        &self,
+        action_id: &ActionId,
+        subject: &[Item],
+        _argument: Option<&Item>,
+    ) -> Vec<manifold_vocab::InvocationRequest> {
+        if action_id == &ActionId::from_str("promoted-action") {
+            *self.invoked_subject.borrow_mut() = subject.first().map(|item| item.identity.clone());
+        }
+        Vec::new()
+    }
+}
+
+struct CountingPremiseIntegrator(Arc<AtomicUsize>);
+
+impl manifold_integrator::Integrator for CountingPremiseIntegrator {
+    fn serves(&self) -> Vec<RequestKind> {
+        Vec::new()
+    }
+
+    fn invoke(&self, _request: &manifold_vocab::InvocationRequest) -> Result<Outcome, Unavailable> {
+        Ok(Outcome::Succeeded)
+    }
+
+    fn probes(&self) -> Vec<RequestKind> {
+        vec![RequestKind("counted-premise".into())]
+    }
+
+    fn probe(&self, _request: &PremiseRequest) -> Result<bool, Unavailable> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(true)
+    }
+
+    fn probe_freshness(&self, _kind: RequestKind) -> Duration {
+        Duration::from_secs(1)
+    }
+}
+
+#[test]
+fn promoted_actions_surface_and_invoke_their_own_subject_without_cursor_probes() {
+    let invoked_subject = Rc::new(RefCell::new(None));
+    let premise_checks = Arc::new(AtomicUsize::new(0));
+    let mut core = Core::new(
+        vec![Box::new(SectionProvider {
+            section: Section {
+                id: SectionId("playback".to_string()),
+                heading: "Playback".to_string(),
+            },
+            items: vec![item("player"), item("queue-a"), item("queue-b")],
+            assigned: vec![ItemId::from_str("player")],
+        })],
+        vec![Box::new(PromotedActionAdapter {
+            invoked_subject: Rc::clone(&invoked_subject),
+        })],
+        vec![Box::new(CountingPremiseIntegrator(Arc::clone(
+            &premise_checks,
+        )))],
+    )
+    .unwrap();
+
+    let presentation = core.render();
+    let playback = presentation
+        .sections
+        .iter()
+        .find(|section| section.heading.as_deref() == Some("Playback"))
+        .expect("the promoted action declares the playback section");
+    assert_eq!(
+        playback
+            .cards
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
+        ["player", "Promoted"]
+    );
+    assert!(
+        presentation
+            .cards
+            .iter()
+            .all(|card| card.spec.primary != "Ordinary"),
+        "an action-layer-only declaration must not leak into a Scope section"
+    );
+    assert_eq!(premise_checks.load(Ordering::Relaxed), 1);
+
+    for _ in 0..3 {
+        core.handle_intent(Intent::CursorDown);
+        let _ = core.render();
+    }
+    assert_eq!(
+        premise_checks.load(Ordering::Relaxed),
+        1,
+        "cursor renders must not re-check a promoted action's premise"
+    );
+
+    core.handle_intent(Intent::Activate);
+    assert_eq!(*invoked_subject.borrow(), Some(ItemId::from_str("player")));
 }
 
 /// A fake Integrator that always answers the worktree premise `true` but
@@ -3691,6 +3833,7 @@ impl Adapter for SubjectRecordingAdapter {
             glyph: "r".to_string(),
             performer: Performer::Integrator,
             disposition: manifold_vocab::Disposition::Stay,
+            exposure: Exposure::ActionLayer,
             premise: None,
             unavailable: None,
             argument: None,
