@@ -4307,12 +4307,10 @@ mod tests {
         let mut ids: Vec<_> = actions.iter().map(|action| action.id.clone()).collect();
         ids.sort();
 
-        // copy (file), delete (file), open (container) — copy is also
-        // offered by the container capability and remains a distinct offer.
+        // Copy and Delete require a path; Open requires only a container.
         assert_eq!(
             ids,
             [
-                ActionId::from_str("copy"),
                 ActionId::from_str("copy"),
                 ActionId::from_str("delete"),
                 ActionId::from_str("open")
@@ -4321,7 +4319,7 @@ mod tests {
     }
 
     #[test]
-    fn an_action_id_offered_by_both_capabilities_retains_both_authors() {
+    fn actions_requiring_a_path_are_not_offered_by_the_container_capability() {
         let mut core = core_with_both_capabilities();
         let dir_item = item_with_facets(&["path", "container"]);
 
@@ -4333,8 +4331,8 @@ mod tests {
 
         assert_eq!(
             copy_bids.len(),
-            2,
-            "expected one copy offer from each Adapter, got {copy_bids:?}"
+            1,
+            "expected Copy only from the path capability, got {copy_bids:?}"
         );
     }
 

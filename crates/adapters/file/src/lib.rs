@@ -288,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn does_not_bid_on_an_item_without_the_path_facet() {
+    fn offers_nothing_on_a_container_without_a_path() {
         let item = item_with_facets(&["container"]);
         let actions = FileAdapter.actions(&[item]);
         assert!(actions.is_empty());
