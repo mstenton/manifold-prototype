@@ -24,9 +24,13 @@ This is separate from disposition (§3): disposition says whether an action dism
 
 An action producing something navigable — a search result that is itself a place to browse — reports it as an outcome rather than reaching into the Layer stack itself. An Integrator never manipulates navigation; only Core does, and only in response to what an action's outcome says happened.
 
-### 11.2 No action promotion
+### 11.2 Action promotion
 
-Actions are offered in their action Layer. Promotion into a Selection View section was removed: its only use was music transport, which now acts on the player Item (§4.4). Retaining a separate exposure mechanism without a user would invite subjectless actions and redundant premise checks over unrelated visible Items.
+An Adapter may declare an action promoted into a Selection View section, in addition to offering it in its action Layer. Promotion surfaces an action that already has an Item subject; it is not a mechanism for subjectless actions, and an action without an Item subject is not promotable (§4.4). The player Item makes transport a proper use: its actions can appear directly in Playback while the player remains available to open its action Layer.
+
+Promotion must not move premise resolution into the per-visible-item path. Candidate generation runs for every item on every keystroke and therefore uses only free context (§6). A promoted action's premise resolves once for its own subject, after that subject's action has been selected for promotion, never once for every visible item.
+
+This reverses the removal in `dd55980`/`4e9f1b7`/`c47bc82`. The removed implementation promoted subjectless transport actions, retaining an arbitrary visible Item solely to make activation possible; that put premise resolution in the per-item, per-render path. The player Item fixed that defect, not promotion itself.
 
 ### 11.3 Requirement resolution
 
