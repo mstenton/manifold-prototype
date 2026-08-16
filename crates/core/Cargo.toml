@@ -20,3 +20,4 @@ manifold-provider-files = { path = "../providers/files" }
 manifold-frontend = { path = "../frontend" }
 manifold-frontend-recording = { path = "../frontends/recording" }
 manifold-protocols = { path = "../protocols" }
+manifold-provider-music = { path = "../providers/music" }

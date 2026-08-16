@@ -163,6 +163,25 @@ impl Integrator for MpdIntegrator {
         let Some(library) = request.payload.downcast_ref::<MusicLibraryRequest>() else {
             return Err(Unavailable::Failed);
         };
+        if let MusicLibraryRequest::Search { query } = library {
+            return self.command(|stream| {
+                let artists = parse_queue(search_command("artist", query, stream)?)
+                    .into_iter()
+                    .filter_map(|track| track.artist)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                let albums = parse_queue(search_command("album", query, stream)?);
+                let tracks = parse_queue(search_command("title", query, stream)?);
+                Ok(SourceResponse {
+                    payload: Box::new(MusicLibraryResult::Search {
+                        artists,
+                        albums,
+                        tracks,
+                    }),
+                })
+            });
+        }
         self.command(|stream| {
             let command = library_command(library);
             write_command(stream, &command)?;
@@ -174,6 +193,7 @@ impl Integrator for MpdIntegrator {
                 MusicLibraryRequest::Playlists => {
                     MusicLibraryResult::Names(tag_values(lines, "playlist"))
                 }
+                MusicLibraryRequest::Search { .. } => unreachable!("search returns above"),
                 MusicLibraryRequest::Albums
                 | MusicLibraryRequest::Tracks
                 | MusicLibraryRequest::Artist { .. }
@@ -550,6 +570,7 @@ fn track_from_fields(fields: &BTreeMap<String, String>) -> Option<MusicTrack> {
 
 fn library_command(request: &MusicLibraryRequest) -> String {
     match request {
+        MusicLibraryRequest::Search { .. } => unreachable!("search is issued as three MPD calls"),
         MusicLibraryRequest::Artists => "list Artist".to_string(),
         MusicLibraryRequest::Albums | MusicLibraryRequest::Tracks => "listallinfo".to_string(),
         MusicLibraryRequest::Playlists => "listplaylists".to_string(),
@@ -562,6 +583,15 @@ fn library_command(request: &MusicLibraryRequest) -> String {
             format!("listplaylistinfo {}", quote(playlist))
         }
     }
+}
+
+fn search_command(
+    tag: &str,
+    query: &str,
+    stream: &mut TcpStream,
+) -> Result<Vec<String>, Unavailable> {
+    write_command(stream, &format!("search {tag} {}", quote(query)))?;
+    read_response(stream)
 }
 
 fn quote(value: &str) -> String {

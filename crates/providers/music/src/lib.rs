@@ -24,6 +24,7 @@ const MEDIA_FACET: &str = "media";
 const AUDIO_FACET: &str = "audio";
 const QUEUE_ENTRY_FACET: &str = "queue-entry";
 const CONTAINER_FACET: &str = "container";
+const SEARCH_RESULT_FACET: &str = "music-search-result";
 const CONTAINER_ATTRIBUTE: &str = "music-container";
 const LIBRARY_REQUEST: &str = "music-library";
 
@@ -70,6 +71,12 @@ impl MusicProvider {
             .map(|result| *result)
             .map_err(|_| Unavailable::Failed)
     }
+
+    fn library_search(&self, query: &str) -> Result<MusicLibraryResult, Unavailable> {
+        self.library(MusicLibraryRequest::Search {
+            query: query.to_string(),
+        })
+    }
 }
 
 impl Default for MusicProvider {
@@ -90,6 +97,7 @@ impl Provider for MusicProvider {
                 (Facet(AUDIO_FACET.to_string()), FacetContract::None),
                 (Facet(QUEUE_ENTRY_FACET.to_string()), FacetContract::None),
                 (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
+                (Facet(SEARCH_RESULT_FACET.to_string()), FacetContract::None),
             ],
             attribute_names: vec![(
                 AttributeName::new(CONTAINER_ATTRIBUTE),
@@ -132,7 +140,12 @@ impl Provider for MusicProvider {
     }
 
     fn section_for(&self, item: &Item) -> Option<SectionId> {
-        if item.facets.contains(&Facet(MEDIA_FACET.to_string())) {
+        if item
+            .facets
+            .contains(&Facet(SEARCH_RESULT_FACET.to_string()))
+        {
+            None
+        } else if item.facets.contains(&Facet(MEDIA_FACET.to_string())) {
             Some(SectionId(PLAYBACK_SECTION.to_string()))
         } else if item.facets.contains(&Facet(CONTAINER_FACET.to_string())) {
             Some(SectionId(LIBRARY_SECTION.to_string()))
@@ -181,6 +194,30 @@ impl Provider for MusicProvider {
         _: &[manifold_vocab::ModifierId],
         source: &dyn SourceAccess,
     ) -> SearchResult {
+        if !query.is_empty() {
+            return match self.library_search(query) {
+                Ok(MusicLibraryResult::Search {
+                    artists,
+                    albums,
+                    tracks,
+                }) => SearchResult {
+                    items: artists
+                        .into_iter()
+                        .map(|artist| {
+                            search_result(container_item(LibraryContainer::Artist { artist }))
+                        })
+                        .chain(album_items(albums).into_iter().map(search_result))
+                        .chain(
+                            tracks
+                                .into_iter()
+                                .map(|track| search_result(item_for_track(track, "search"))),
+                        )
+                        .collect(),
+                    reason: None,
+                },
+                Ok(_) | Err(_) => failed(),
+            };
+        }
         let queue = source.source(&SourceRequest {
             kind: manifold_vocab::RequestKind("music-queue".to_string()),
             payload: Box::new(MusicQueueRequest),
@@ -227,10 +264,10 @@ impl Provider for MusicProvider {
             return None;
         }
         let binding = container_binding(container)?;
-        if !query.is_empty() || !modifiers.is_empty() {
+        if !modifiers.is_empty() {
             return Some(SearchResult::default());
         }
-        Some(match binding {
+        let result = match binding {
             LibraryContainer::Artists => match self.library(MusicLibraryRequest::Artists) {
                 Ok(MusicLibraryResult::Names(names)) => {
                     items(names, |artist| LibraryContainer::Artist { artist })
@@ -271,7 +308,32 @@ impl Provider for MusicProvider {
                 Ok(MusicLibraryResult::Tracks(tracks)) => track_items(tracks),
                 Ok(_) | Err(_) => failed(),
             },
-        })
+        };
+        Some(filter_result(result, query))
+    }
+
+    fn weight(&self, item: &Item, query: &str) -> i64 {
+        let kind = match item.kind.as_str() {
+            "Track" => 1,
+            "Directory"
+                if matches!(
+                    container_binding(item),
+                    Some(LibraryContainer::Album { .. })
+                ) =>
+            {
+                2
+            }
+            "Directory"
+                if matches!(
+                    container_binding(item),
+                    Some(LibraryContainer::Artist { .. })
+                ) =>
+            {
+                3
+            }
+            _ => return 0,
+        };
+        match_quality(match_field(item), query) * 10 + kind
     }
 
     fn commit(&self, item: &Item) -> Option<CommittedToken> {
@@ -308,17 +370,21 @@ fn items(names: Vec<String>, binding: impl Fn(String) -> LibraryContainer) -> Se
 }
 
 fn albums(tracks: Vec<MusicTrack>) -> SearchResult {
+    SearchResult {
+        items: album_items(tracks),
+        reason: None,
+    }
+}
+
+fn album_items(tracks: Vec<MusicTrack>) -> Vec<Item> {
     let albums = tracks
         .into_iter()
         .filter_map(|track| track.album.map(|album| (track.artist, album)))
         .collect::<BTreeSet<_>>();
-    SearchResult {
-        items: albums
-            .into_iter()
-            .map(|(artist, album)| container_item(LibraryContainer::Album { artist, album }))
-            .collect(),
-        reason: None,
-    }
+    albums
+        .into_iter()
+        .map(|(artist, album)| container_item(LibraryContainer::Album { artist, album }))
+        .collect()
 }
 
 fn track_items(tracks: Vec<MusicTrack>) -> SearchResult {
@@ -336,6 +402,51 @@ fn failed() -> SearchResult {
         items: Vec::new(),
         reason: Some(Unavailable::Failed),
     }
+}
+
+fn filter_result(mut result: SearchResult, query: &str) -> SearchResult {
+    if query.is_empty() {
+        return result;
+    }
+    result.items.retain(|item| matches_query(item, query));
+    result
+}
+
+fn match_quality(value: &str, query: &str) -> i64 {
+    if value.to_lowercase().starts_with(&query.to_lowercase()) {
+        2
+    } else {
+        1
+    }
+}
+
+fn match_field(item: &Item) -> &str {
+    if item.kind == "Track" {
+        item.presentation_hints
+            .primary
+            .rsplit_once(" - ")
+            .map_or(&item.presentation_hints.primary, |(_, title)| title)
+    } else {
+        &item.presentation_hints.primary
+    }
+}
+
+fn search_result(mut item: Item) -> Item {
+    item.facets.insert(Facet(SEARCH_RESULT_FACET.to_string()));
+    item
+}
+
+fn matches_query(item: &Item, query: &str) -> bool {
+    let query = query.to_lowercase();
+    item.presentation_hints
+        .primary
+        .to_lowercase()
+        .contains(&query)
+        || item
+            .presentation_hints
+            .supporting
+            .iter()
+            .any(|value| value.to_lowercase().contains(&query))
 }
 
 fn container_item(binding: LibraryContainer) -> Item {
@@ -525,6 +636,11 @@ mod tests {
                 duration_seconds: Some(180),
             };
             let result = match request {
+                MusicLibraryRequest::Search { .. } => MusicLibraryResult::Search {
+                    artists: vec!["Aurora".to_string()],
+                    albums: vec![track()],
+                    tracks: vec![track()],
+                },
                 MusicLibraryRequest::Artists => {
                     MusicLibraryResult::Names(vec!["Aurora".to_string()])
                 }
@@ -660,6 +776,21 @@ mod tests {
                 Facet(MEDIA_FACET.to_string()),
                 Facet(AUDIO_FACET.to_string()),
             ])
+        );
+    }
+
+    #[test]
+    fn a_query_inside_a_container_filters_that_containers_existing_children() {
+        let provider = provider();
+        let root = provider.search("", &[], &LibrarySource);
+        let tracks = item_named(&root.items, "Tracks");
+
+        let narrowed = provider.children(tracks, "sun", &[]).unwrap();
+
+        assert_eq!(narrowed.items.len(), 1);
+        assert_eq!(
+            narrowed.items[0].presentation_hints.primary,
+            "Aurora - Sunset"
         );
     }
 }

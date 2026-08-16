@@ -1429,6 +1429,7 @@ dependencies = [
  "manifold-protocols",
  "manifold-provider",
  "manifold-provider-files",
+ "manifold-provider-music",
  "manifold-vocab",
 ]
 

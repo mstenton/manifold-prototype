@@ -53,6 +53,13 @@ pub trait Provider {
         source: &dyn SourceAccess,
     ) -> SearchResult;
 
+    /// Supplies the domain-specific rank for an emitted item. Core resolves
+    /// the final sequence across these weights (§10.6).
+    fn weight(&self, item: &Item, query: &str) -> i64 {
+        let _ = (item, query);
+        0
+    }
+
     /// Answers a request sigil from this Provider's own domain (§4.2). This
     /// is on demand: a Provider proposes names for the partial token it was
     /// given rather than registering a static vocabulary ahead of time.

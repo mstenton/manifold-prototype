@@ -1743,14 +1743,8 @@ impl Core {
     /// redraw from what that Layer already holds, without consulting a
     /// Provider again.
     ///
-    /// Two gaps, marked rather than hidden. Sectioning and capability
-    /// bidding — §7's other two stages — do not happen here: there is
-    /// one unlabelled result set, and no Adapter is ever asked to bid
-    /// except at `Activate`. Nor does §10.6's actual ranking exist yet:
-    /// with more than one Provider, Core would need to merge and order
-    /// their results (§10.6: "Core owns final ordering and placement"),
-    /// and right now it just concatenates them in provider order.
-    /// Invisible today, because there is exactly one Provider.
+    /// Capability bidding — §7's remaining stage — does not happen here:
+    /// no Adapter is asked to bid except at `Activate`.
     ///
     pub fn render(&mut self) -> Presentation<'_> {
         self.run_due_live_reruns();
@@ -2399,7 +2393,8 @@ impl Core {
             integrators: Arc::clone(&self.integrators),
         };
         self.search_unavailable.clear();
-        self.providers
+        let mut items: Vec<_> = self
+            .providers
             .iter()
             .enumerate()
             .flat_map(|(author, provider)| {
@@ -2413,8 +2408,18 @@ impl Core {
                         reason,
                     ));
                 }
-                result.items.into_iter().map(move |item| (author, item))
+                result
+                    .items
+                    .into_iter()
+                    .map(move |item| (author, provider.weight(&item, query), item))
             })
+            .collect();
+        // Stable sorting keeps a Provider's deterministic fallback intact when
+        // weights tie, while Core remains the owner of the final sequence.
+        items.sort_by_key(|item| std::cmp::Reverse(item.1));
+        items
+            .into_iter()
+            .map(|(author, _, item)| (author, item))
             .collect()
     }
 

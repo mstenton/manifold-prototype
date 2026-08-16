@@ -7,6 +7,9 @@ pub struct MusicQueueRequest;
 /// data while the Integrator translates it to its concrete protocol (§4.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MusicLibraryRequest {
+    Search {
+        query: String,
+    },
     Artists,
     Albums,
     Playlists,
@@ -26,6 +29,11 @@ pub enum MusicLibraryRequest {
 /// The answer to a music library read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MusicLibraryResult {
+    Search {
+        artists: Vec<String>,
+        albums: Vec<MusicTrack>,
+        tracks: Vec<MusicTrack>,
+    },
     Names(Vec<String>),
     Tracks(Vec<MusicTrack>),
 }
