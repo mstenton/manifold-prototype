@@ -868,7 +868,7 @@ pub struct Action {
     /// itself performs) — such an action is offered unconditionally by
     /// this checkpoint's own logic, never by a premise that always
     /// answers true.
-    pub premise: Option<PremiseRequest>,
+    pub premises: Vec<PremiseRequest>,
     /// The first premise checkpoint's result (§6.1), attached by Core.
     pub unavailable: Option<Unavailable>,
     /// What this action needs before it may be invoked, beyond its

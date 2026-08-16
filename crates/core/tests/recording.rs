@@ -3066,11 +3066,11 @@ impl Adapter for PremiseAdapter {
             performer: Performer::Integrator,
             disposition: manifold_vocab::Disposition::Stay,
             exposure: Exposure::ActionLayer,
-            premise: Some(PremiseRequest::new(
+            premises: vec![PremiseRequest::new(
                 RequestKind("test-premise".into()),
                 self.failure,
                 (),
-            )),
+            )],
             unavailable: None,
             argument: None,
         }]
@@ -3147,7 +3147,7 @@ impl Adapter for PromotedActionAdapter {
                 performer: Performer::Integrator,
                 disposition: manifold_vocab::Disposition::Stay,
                 exposure: Exposure::ActionLayer,
-                premise: None,
+                premises: Vec::new(),
                 unavailable: None,
                 argument: None,
             },
@@ -3158,11 +3158,11 @@ impl Adapter for PromotedActionAdapter {
                 performer: Performer::Integrator,
                 disposition: manifold_vocab::Disposition::Stay,
                 exposure: Exposure::SelectionViewSection(SectionId("playback".to_string())),
-                premise: Some(PremiseRequest::new(
+                premises: vec![PremiseRequest::new(
                     RequestKind("counted-premise".into()),
                     PremiseFailure::Unavailable,
                     (),
-                )),
+                )],
                 unavailable: None,
                 argument: None,
             },
@@ -3893,7 +3893,7 @@ impl Adapter for SubjectRecordingAdapter {
             performer: Performer::Integrator,
             disposition: manifold_vocab::Disposition::Stay,
             exposure: Exposure::ActionLayer,
-            premise: None,
+            premises: Vec::new(),
             unavailable: None,
             argument: None,
         }]

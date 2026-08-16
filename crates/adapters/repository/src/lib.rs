@@ -87,7 +87,7 @@ impl Adapter for RepositoryAdapter {
             performer: Performer::Integrator,
             disposition: Disposition::Stay,
             exposure: Exposure::ActionLayer,
-            premise: Some(premise),
+            premises: vec![premise],
             unavailable: None,
             // Reading state needs nothing beyond its subject (§11.3's
             // "Nothing" row) — it invokes as soon as its premise holds.
@@ -289,7 +289,7 @@ mod tests {
     fn the_bid_carries_a_worktree_premise() {
         let item = item_with_path("/home/marcus/notes.md");
         let actions = RepositoryAdapter.actions(&[item]);
-        let premise = actions[0].premise.as_ref().expect("expected a premise");
+        let premise = actions[0].premises.first().expect("expected a premise");
         assert_eq!(premise.kind, RequestKind("worktree".into()));
         assert_eq!(premise.failure, PremiseFailure::NotRelevant);
         assert_eq!(
@@ -320,7 +320,7 @@ mod tests {
             presentation_hints: manifold_vocab::PresentationHints::default(),
         };
         let actions = RepositoryAdapter.actions(&[item]);
-        let premise = actions[0].premise.as_ref().expect("expected a premise");
+        let premise = actions[0].premises.first().expect("expected a premise");
         assert_eq!(
             premise.payload.downcast_ref::<WorktreeRequest>(),
             Some(&WorktreeRequest {

@@ -90,7 +90,7 @@ impl Adapter for FileAdapter {
                     // Copy has no world premise. Its source may still
                     // vanish later; that is the Integrator's invocation
                     // result, not a condition to offer copy on (§11.1).
-                    premise: None,
+                    premises: Vec::new(),
                     unavailable: None,
                     // §11.3: copy needs a destination before it can
                     // invoke — Core resolves it by pushing a scope Layer
@@ -112,7 +112,7 @@ impl Adapter for FileAdapter {
                     performer: Performer::Integrator,
                     disposition: Disposition::Stay,
                     exposure: Exposure::ActionLayer,
-                    premise: Some(premise),
+                    premises: vec![premise],
                     unavailable: None,
                     // §11.3: confirmation is a requirement like Copy's
                     // destination. Core holds this incomplete invocation
@@ -406,7 +406,7 @@ mod tests {
             .expect("a path item with its required attribute affords Delete");
 
         assert_eq!(delete.argument, Some(ArgumentRequirement::Confirmation));
-        let premise = delete.premise.as_ref().expect("delete must have a premise");
+        let premise = delete.premises.first().expect("delete must have a premise");
         assert_eq!(premise.kind, RequestKind("paths-exist".into()));
         assert_eq!(
             premise.payload.downcast_ref::<PathsExistRequest>(),

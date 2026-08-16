@@ -1086,7 +1086,7 @@ impl Core {
             // since `performer` is a value this function receives, not
             // one it controls.
             Performer::Core(_) => vec![Err(Unavailable::NotApplicable)],
-            Performer::Integrator => match self.premise_holds(action) {
+            Performer::Integrator => match self.premises_hold(action) {
                 true => self.invoke_via_integrator(&action.id, subject, argument),
                 false => vec![Err(Unavailable::NotApplicable)],
             },
@@ -1324,15 +1324,21 @@ impl Core {
     /// the caller — this action is not available — even though `probe`
     /// itself keeps the two distinguishable via `Result` for whoever
     /// wants the reason.
-    fn premise_holds(&mut self, action: &Action) -> bool {
-        matches!(self.check_premise(action), Ok(true))
+    fn premises_hold(&mut self, action: &Action) -> bool {
+        self.check_premises(action)
+            .iter()
+            .all(|(_, result)| matches!(result, Ok(true)))
     }
 
-    fn check_premise(&mut self, action: &Action) -> Result<bool, Unavailable> {
-        match &action.premise {
-            None => Ok(true),
-            Some(request) => self.probe(request),
-        }
+    fn check_premises(
+        &mut self,
+        action: &Action,
+    ) -> Vec<(PremiseFailure, Result<bool, Unavailable>)> {
+        action
+            .premises
+            .iter()
+            .map(|request| (request.failure, self.probe(request)))
+            .collect()
     }
 
     /// Answers `request` (§6.1, §6.2): a cached answer, if one exists and
@@ -2625,32 +2631,24 @@ impl Core {
 
         merged
             .into_iter()
-            .filter_map(|mut action| match self.check_premise(&action) {
-                Ok(true) => Some(action),
-                Ok(false)
-                    if action
-                        .premise
-                        .as_ref()
-                        .is_some_and(|premise| premise.failure == PremiseFailure::NotRelevant) =>
-                {
-                    None
-                }
-                Ok(false) => {
-                    action.unavailable = Some(Unavailable::NotApplicable);
-                    Some(action)
-                }
-                Err(_)
-                    if action
-                        .premise
-                        .as_ref()
-                        .is_some_and(|premise| premise.failure == PremiseFailure::NotRelevant) =>
-                {
-                    None
-                }
-                Err(reason) => {
+            .filter_map(|mut action| {
+                let premises = self.check_premises(&action);
+                if let Some(reason) = premises.iter().find_map(|(failure, result)| {
+                    (*failure == PremiseFailure::Unavailable)
+                        .then(|| {
+                            result.clone().err().or_else(|| {
+                                matches!(result, Ok(false)).then_some(Unavailable::NotApplicable)
+                            })
+                        })
+                        .flatten()
+                }) {
                     action.unavailable = Some(reason);
-                    Some(action)
+                    return Some(action);
                 }
+                premises
+                    .iter()
+                    .all(|(_, result)| matches!(result, Ok(true)))
+                    .then_some(action)
             })
             .collect()
     }
@@ -3329,7 +3327,7 @@ mod tests {
             performer: Performer::Integrator,
             disposition,
             exposure: Exposure::ActionLayer,
-            premise: None,
+            premises: Vec::new(),
             unavailable: None,
             argument: None,
         }
@@ -3539,7 +3537,7 @@ mod tests {
             performer: Performer::Integrator,
             disposition: Disposition::Stay,
             exposure: Exposure::ActionLayer,
-            premise: None,
+            premises: Vec::new(),
             unavailable: None,
             argument: Some(ArgumentRequirement::Confirmation),
         };
@@ -4381,7 +4379,7 @@ mod tests {
                     performer: Performer::Integrator,
                     disposition: Disposition::Stay,
                     exposure: Exposure::ActionLayer,
-                    premise: None,
+                    premises: Vec::new(),
                     unavailable: None,
                     argument: Some(ArgumentRequirement::Confirmation),
                 },

@@ -49,11 +49,11 @@ impl Adapter for MediaAdapter {
             performer: Performer::Integrator,
             disposition: Disposition::Stay,
             exposure: Exposure::SelectionViewSection(SectionId("playback".to_string())),
-            premise: Some(PremiseRequest::new(
+            premises: vec![PremiseRequest::new(
                 RequestKind(AVAILABILITY_REQUEST.into()),
                 PremiseFailure::Unavailable,
                 PlaybackAvailabilityRequest,
-            )),
+            )],
             unavailable: None,
             argument: None,
         })
@@ -122,7 +122,7 @@ mod tests {
         );
         assert!(actions.iter().all(|action| {
             action.exposure == Exposure::SelectionViewSection(SectionId("playback".to_string())) && matches!(
-                action.premise.as_ref(),
+                action.premises.first(),
                 Some(premise)
                     if premise.kind == RequestKind(AVAILABILITY_REQUEST.into())
                         && premise.failure == PremiseFailure::Unavailable

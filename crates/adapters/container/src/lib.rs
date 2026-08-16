@@ -66,7 +66,7 @@ impl Adapter for ContainerAdapter {
                     performer: Performer::Core(CoreEffect::EnterContainer),
                     disposition: Disposition::Stay,
                     exposure: Exposure::ActionLayer,
-                    premise: None,
+                    premises: Vec::new(),
                     unavailable: None,
                     // Entering a container is Core's own state change
                     // (§11.1) — nothing outside the process, so nothing
@@ -87,7 +87,7 @@ impl Adapter for ContainerAdapter {
                     performer: Performer::Integrator,
                     disposition: Disposition::Stay,
                     exposure: Exposure::ActionLayer,
-                    premise: None,
+                    premises: Vec::new(),
                     unavailable: None,
                     argument: Some(copy_destination_requirement()),
                 },
