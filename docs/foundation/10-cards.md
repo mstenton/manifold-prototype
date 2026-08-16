@@ -74,7 +74,7 @@ Ordering is split, because the signal and its interpretation belong to different
 
 **A Provider supplies weight.** Match quality is its own business — fuzzy scoring, field priority, whatever suits the domain — and it may add historical weight on top. A Provider may cache whatever it needs to do this; a cache file is not a daemon and does not conflict with short-lived operation.
 
-**Core owns final ordering and placement** — how weights resolve into a sequence, and how sections sit relative to one another.
+**Core owns final ordering and placement** — how weights resolve into a sequence, and how sections sit relative to one another. A Provider's section declaration order is a placement signal only within that Provider's own sections (§9.2); Core preserves it there and chooses the deterministic cross-Provider fallback.
 
 **Placement and survival are separate properties.** Placement is where a card sits, already Core's to decide from Provider-supplied weight. Survival is whether a card remains when the query narrows. They usually travel together — a Back Control is placed first and survives all filtering — but they are not the same property, and a card may want one without the other.
 

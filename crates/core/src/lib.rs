@@ -51,7 +51,10 @@ pub struct Core {
     /// Parallel to `presented_cards`: a Provider assignment for scope cards,
     /// or `None` for Core cards and the implicit default section (§9.2).
     presented_card_sections: Vec<Option<SectionId>>,
-    declared_sections: Vec<Section>,
+    /// Provider index and declaration, preserving the only section order a
+    /// Provider can author (§9.2). Provider construction order resolves the
+    /// otherwise-unspecified cross-Provider case (§10.6).
+    declared_sections: Vec<(usize, Section)>,
     presented_panel: Option<PresentedPanel>,
     presented_tokens: Vec<CommittedToken>,
     /// When construction — including registration — finished (§1.2).
@@ -1774,9 +1777,10 @@ impl Core {
         }
     }
 
-    /// Core resolves the section sequence, rather than accepting a Provider's
-    /// declaration order as placement (§10.6). The implicit default section
-    /// comes first and has no heading, so the all-default case remains flat.
+    /// Core preserves each Provider's section declaration order (§9.2). The
+    /// provider list order is the stable fallback across Providers (§10.6).
+    /// The implicit default section comes first and has no heading, so the
+    /// all-default case remains flat.
     fn section_presentation(&self) -> Vec<PresentedSection> {
         if self.declared_sections.is_empty() {
             return Vec::new();
@@ -1785,7 +1789,7 @@ impl Core {
         let mut sections: Vec<_> = self
             .declared_sections
             .iter()
-            .map(|section| {
+            .map(|(_, section)| {
                 (
                     section.id.clone(),
                     Some(section.heading.clone()),
@@ -1797,7 +1801,6 @@ impl Core {
                 )
             })
             .collect();
-        sections.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         let mut default = Vec::new();
         for (card, assignment) in self
             .presented_cards
@@ -2196,7 +2199,13 @@ impl Core {
             self.declared_sections = self
                 .providers
                 .iter()
-                .flat_map(|provider| provider.sections())
+                .enumerate()
+                .flat_map(|(author, provider)| {
+                    provider
+                        .sections()
+                        .into_iter()
+                        .map(move |section| (author, section))
+                })
                 .collect();
             self.presented_card_sections.extend(
                 scope_items

@@ -296,7 +296,7 @@ fn providers_without_sections_keep_the_flat_card_presentation() {
 }
 
 #[test]
-fn core_places_provider_sections_by_identity_not_provider_declaration_order() {
+fn core_uses_provider_construction_order_for_cross_provider_sections() {
     let mut core = Core::new(
         vec![
             Box::new(SectionProvider {
@@ -328,7 +328,66 @@ fn core_places_provider_sections_by_identity_not_provider_declaration_order() {
             .iter()
             .map(|section| section.heading.as_deref())
             .collect::<Vec<_>>(),
-        [Some("First"), Some("Last")]
+        [Some("Last"), Some("First")]
+    );
+}
+
+struct OrderedSectionsProvider;
+
+impl Provider for OrderedSectionsProvider {
+    fn search(
+        &self,
+        _: &str,
+        _: &[manifold_vocab::ModifierId],
+        _: &dyn manifold_provider::SourceAccess,
+    ) -> SearchResult {
+        SearchResult {
+            items: items(&["z-card", "a-card"]),
+            reason: None,
+        }
+    }
+
+    fn sections(&self) -> Vec<Section> {
+        vec![
+            Section {
+                id: SectionId("z-last".to_string()),
+                heading: "Last".to_string(),
+            },
+            Section {
+                id: SectionId("a-first".to_string()),
+                heading: "First".to_string(),
+            },
+        ]
+    }
+
+    fn section_for(&self, item: &Item) -> Option<SectionId> {
+        if item.identity == ItemId::from_str("z-card") {
+            Some(SectionId("z-last".to_string()))
+        } else if item.identity == ItemId::from_str("a-card") {
+            Some(SectionId("a-first".to_string()))
+        } else {
+            None
+        }
+    }
+}
+
+#[test]
+fn core_preserves_a_providers_section_declaration_order() {
+    let mut core = Core::new(
+        vec![Box::new(OrderedSectionsProvider)],
+        Vec::new(),
+        Vec::new(),
+    )
+    .expect("section declarations do not need registrations");
+
+    let presentation = core.render();
+    assert_eq!(
+        presentation
+            .sections
+            .iter()
+            .map(|section| section.heading.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("Last"), Some("First")]
     );
 }
 

@@ -35,6 +35,8 @@ One flag distinguishes them, and it composes with Composition — a dmenu invoca
 
 Sections group cards and carry a heading, query policy, counts, persistence and their own notice. There is one layout — a vertical sequence of cards — so a section is a grouping and policy boundary rather than a geometric one.
 
+A Provider declares its own sections in order, and Core preserves that order among that Provider's sections. A Provider has no authority to place its sections relative to another Provider's, so cross-Provider ordering remains Core's deterministic fallback until a concrete case supplies the signal it needs.
+
 ### 9.3 Composition and the anchor
 
 Every surface region is optional. Absent means no layout space, no painting, no subscription, no work performed. Regions: system panel, entry, context panel, selection view, auxiliary pane, hint bar. Where a region is available but conditionally useful it carries a visibility policy of Hidden, Auto or Visible.
