@@ -588,7 +588,7 @@ impl Core {
             else {
                 return IntentOutcome::Continue;
             };
-            return self.dispatch_action(&promoted.action, &[promoted.subject]);
+            return self.dispatch_action(&promoted.action, promoted.adapter, &[promoted.subject]);
         }
 
         // §11.3, §1.1: on a Layer pushed to resolve a pending action's
@@ -609,7 +609,7 @@ impl Core {
             return IntentOutcome::Continue;
         };
 
-        if let Some(action) = self.default_action_for(&subject_items) {
+        if let Some((adapter, action)) = self.default_action_for(&subject_items) {
             // Core reads `performer`, never `action.id` (§4.3, §11.1): an
             // Adapter that wants Core to enter a container says so via
             // `CoreEffect::EnterContainer`, and this is the one place
@@ -633,7 +633,7 @@ impl Core {
                     self.enter_container(container);
                 }
                 _ => {
-                    return self.dispatch_action(&action, &subject_items);
+                    return self.dispatch_action(&action, adapter, &subject_items);
                 }
             }
             return IntentOutcome::Continue;
@@ -696,7 +696,7 @@ impl Core {
             return IntentOutcome::Continue;
         };
 
-        if let Some(action) = self.default_action_for(&subject_items) {
+        if let Some((_, action)) = self.default_action_for(&subject_items) {
             if let (Performer::Core(CoreEffect::EnterContainer), [container]) =
                 (action.performer, subject_items.as_slice())
             {
@@ -881,7 +881,12 @@ impl Core {
             return IntentOutcome::Continue;
         };
 
-        self.invoke_action(&pending.action, &pending.subject, Some(&argument))
+        self.invoke_action(
+            &pending.action,
+            pending.adapter,
+            &pending.subject,
+            Some(&argument),
+        )
     }
 
     /// Activates `action` against `subject` (§11.3): invokes directly if
@@ -890,12 +895,18 @@ impl Core {
     /// non-`EnterContainer` fallthrough or `activate_bid_action` decides
     /// which, so an action with an argument requirement is handled
     /// identically regardless of which Layer it was activated from.
-    fn dispatch_action(&mut self, action: &Action, subject: &[Item]) -> IntentOutcome {
+    fn dispatch_action(
+        &mut self,
+        action: &Action,
+        adapter: usize,
+        subject: &[Item],
+    ) -> IntentOutcome {
         match &action.argument {
-            None => self.invoke_action(action, subject, None),
+            None => self.invoke_action(action, adapter, subject, None),
             Some(requirement) => {
                 let pending = PendingArgument {
                     action: action.clone(),
+                    adapter,
                     subject: subject.to_vec(),
                     requirement: requirement.clone(),
                 };
@@ -954,7 +965,12 @@ impl Core {
     /// an action Layer has exactly one implementation regardless of which
     /// intent reached it.
     fn push_action_layer_for(&mut self, subject_ids: Vec<ItemId>, subject_items: &[Item]) {
-        let actions = self.actions_for(subject_items);
+        let offered = self.offered_actions_for(subject_items);
+        let action_authors = offered
+            .iter()
+            .map(|(adapter, action)| (action.id.clone(), *adapter))
+            .collect();
+        let actions = offered.into_iter().map(|(_, action)| action).collect();
         let authors: Vec<_> = subject_items
             .iter()
             .filter_map(|item| {
@@ -969,6 +985,7 @@ impl Core {
         self.interaction.layers.push_action_with_relations(
             subject_ids,
             actions,
+            action_authors,
             related,
             action_panel(subject_items),
         );
@@ -995,6 +1012,7 @@ impl Core {
         let LayerKind::Action {
             subject,
             actions,
+            action_authors,
             cursor,
             ..
         } = self.interaction.layers.top().kind()
@@ -1015,6 +1033,9 @@ impl Core {
             return IntentOutcome::Continue;
         };
         let subject_ids = subject.clone();
+        let Some(adapter) = action_authors.get(&action.id).copied() else {
+            return IntentOutcome::Continue;
+        };
 
         // The fixed subject is a set of `ItemId`s (§4.4, §5.13); the
         // `Item`s themselves live on the Scope layer beneath, which is
@@ -1035,7 +1056,7 @@ impl Core {
             })
             .unwrap_or_default();
 
-        self.dispatch_action(&action, &subject_items)
+        self.dispatch_action(&action, adapter, &subject_items)
     }
 
     /// Carries out `action` on `subject` (§4.2, §4.3, §11): reads
@@ -1075,6 +1096,7 @@ impl Core {
     fn invoke_action(
         &mut self,
         action: &Action,
+        adapter: usize,
         subject: &[Item],
         argument: Option<&Item>,
     ) -> IntentOutcome {
@@ -1087,7 +1109,7 @@ impl Core {
             // one it controls.
             Performer::Core(_) => vec![Err(Unavailable::NotApplicable)],
             Performer::Integrator => match self.premises_hold(action) {
-                true => self.invoke_via_integrator(&action.id, subject, argument),
+                true => self.invoke_via_integrator(adapter, &action.id, subject, argument),
                 false => vec![Err(Unavailable::NotApplicable)],
             },
         };
@@ -1283,16 +1305,17 @@ impl Core {
     /// request was ever produced.
     fn invoke_via_integrator(
         &self,
+        adapter: usize,
         action_id: &ActionId,
         subject: &[Item],
         argument: Option<&Item>,
     ) -> Vec<Result<Outcome, Unavailable>> {
-        let requests = self.adapters.iter().find_map(|adapter| {
-            let requests = adapter.invoke(action_id, subject, argument);
-            (!requests.is_empty()).then_some(requests)
-        });
+        let requests = self
+            .adapters
+            .get(adapter)
+            .map(|adapter| adapter.invoke(action_id, subject, argument));
 
-        let Some(requests) = requests else {
+        let Some(requests) = requests.filter(|requests| !requests.is_empty()) else {
             return vec![Err(Unavailable::NotApplicable)];
         };
 
@@ -1436,7 +1459,7 @@ impl Core {
                     return IntentOutcome::Continue;
                 };
                 let pending = pending.clone();
-                self.invoke_action(&pending.action, &pending.subject, None)
+                self.invoke_action(&pending.action, pending.adapter, &pending.subject, None)
             }
             Performer::Core(CoreEffect::Dismiss) => IntentOutcome::Exited,
             _ => IntentOutcome::Continue,
@@ -1624,7 +1647,7 @@ impl Core {
     /// rather than re-deriving the Action from the claiming Adapter
     /// directly: the default must be an action actually offered on this
     /// Subject, not merely one some Adapter would offer in isolation.
-    fn default_action_for(&mut self, subject: &[Item]) -> Option<Action> {
+    fn default_action_for(&mut self, subject: &[Item]) -> Option<(usize, Action)> {
         let mut kinds = subject.iter().map(|item| item.kind.as_str());
         let first_kind = kinds.next()?;
         if kinds.any(|kind| kind != first_kind) {
@@ -1636,9 +1659,9 @@ impl Core {
         // `self` across the `&mut self` call below, which premise
         // checking inside `actions_for` now needs (§6.1).
         let default_id = self.registry.lookup_default_action(first_kind)?.clone();
-        self.actions_for(subject)
+        self.offered_actions_for(subject)
             .into_iter()
-            .find(|action| action.id == default_id)
+            .find(|(_, action)| action.id == default_id)
     }
 
     /// What the last invocation reported (§11's last paragraph, §11.5) —
@@ -2629,20 +2652,27 @@ impl Core {
     /// that check may probe an Integrator and cache the answer (§6.2) —
     /// bidding itself stays a pure, read-only fan-out.
     pub fn actions_for(&mut self, subject: &[Item]) -> Vec<Action> {
+        self.offered_actions_for(subject)
+            .into_iter()
+            .map(|(_, action)| action)
+            .collect()
+    }
+
+    fn offered_actions_for(&mut self, subject: &[Item]) -> Vec<(usize, Action)> {
         let mut seen_ids = std::collections::BTreeSet::new();
         let mut merged = Vec::new();
 
-        for adapter in &self.adapters {
-            for action in adapter.actions(subject) {
+        for (adapter, adapter_impl) in self.adapters.iter().enumerate() {
+            for action in adapter_impl.actions(subject) {
                 if seen_ids.insert(action.id.clone()) {
-                    merged.push(action);
+                    merged.push((adapter, action));
                 }
             }
         }
 
         merged
             .into_iter()
-            .filter_map(|mut action| {
+            .filter_map(|(adapter, mut action)| {
                 let premises = self.check_premises(&action);
                 if let Some(reason) = premises.iter().find_map(|(failure, result)| {
                     (*failure == PremiseFailure::Unavailable)
@@ -2654,12 +2684,12 @@ impl Core {
                         .flatten()
                 }) {
                     action.unavailable = Some(reason);
-                    return Some(action);
+                    return Some((adapter, action));
                 }
                 premises
                     .iter()
                     .all(|(_, result)| matches!(result, Ok(true)))
-                    .then_some(action)
+                    .then_some((adapter, action))
             })
             .collect()
     }
@@ -2683,13 +2713,14 @@ impl Core {
             if promoted_ids.is_empty() {
                 continue;
             }
-            for action in self.actions_for(std::slice::from_ref(&item)) {
+            for (adapter, action) in self.offered_actions_for(std::slice::from_ref(&item)) {
                 if promoted_ids.contains(&action.id)
                     && let Exposure::SelectionViewSection(section) = action.exposure.clone()
                     && ids.insert(action.id.clone())
                 {
                     promoted.push(layer::PromotedAction {
                         action,
+                        adapter,
                         subject: item.clone(),
                         section,
                     });
@@ -3358,7 +3389,7 @@ mod tests {
         for result in [Ok(Outcome::Succeeded), Err(Unavailable::NotRunning)] {
             let mut core = core_for_disposition(result.clone());
             assert_eq!(
-                core.invoke_action(&disposition_action(Disposition::Dismiss), &[], None),
+                core.invoke_action(&disposition_action(Disposition::Dismiss), 0, &[], None),
                 IntentOutcome::Exited
             );
             assert_eq!(core.last_outcome(), Some(&result));
@@ -3371,6 +3402,7 @@ mod tests {
         assert_eq!(
             succeeded.invoke_action(
                 &disposition_action(Disposition::DismissOnSuccess),
+                0,
                 &[],
                 None
             ),
@@ -3381,6 +3413,7 @@ mod tests {
         assert_eq!(
             failed.invoke_action(
                 &disposition_action(Disposition::DismissOnSuccess),
+                0,
                 &[],
                 None
             ),
@@ -3394,7 +3427,7 @@ mod tests {
         for result in [Ok(Outcome::Succeeded), Err(Unavailable::NotRunning)] {
             let mut core = core_for_disposition(result);
             assert_eq!(
-                core.invoke_action(&disposition_action(Disposition::Stay), &[], None),
+                core.invoke_action(&disposition_action(Disposition::Stay), 0, &[], None),
                 IntentOutcome::Continue
             );
         }
@@ -3406,7 +3439,7 @@ mod tests {
         core.interaction.layers.push_action(Vec::new(), Vec::new());
 
         assert_eq!(
-            core.invoke_action(&disposition_action(Disposition::Dismiss), &[], None),
+            core.invoke_action(&disposition_action(Disposition::Dismiss), 0, &[], None),
             IntentOutcome::Exited
         );
         assert_eq!(core.interaction.layers.depth(), 1);
@@ -3555,6 +3588,7 @@ mod tests {
         core.interaction.layers.push_confirmation(
             PendingArgument {
                 action: action.clone(),
+                adapter: 0,
                 subject: Vec::new(),
                 requirement: ArgumentRequirement::Confirmation,
             },
@@ -4394,6 +4428,7 @@ mod tests {
                     unavailable: None,
                     argument: Some(ArgumentRequirement::Confirmation),
                 },
+                adapter: 0,
                 subject: Vec::new(),
                 requirement: ArgumentRequirement::Confirmation,
             },

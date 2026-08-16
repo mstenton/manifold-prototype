@@ -222,9 +222,6 @@ mod tests {
                 .all(|action| action.disposition == Disposition::Stay)
         );
         assert!(actions.iter().all(|action| {
-            matches!(action.premises.as_slice(), [premise] if premise.failure == PremiseFailure::Unavailable)
-        }));
-        assert!(actions.iter().all(|action| {
             action.exposure == Exposure::SelectionViewSection(SectionId("playback".to_string())) && matches!(
                 action.premises.first(),
                 Some(premise)

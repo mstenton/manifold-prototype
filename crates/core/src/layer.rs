@@ -23,11 +23,11 @@
 //! shape; what still varies by kind, per §9.1, is only the *source* —
 //! a Scope layer queries Providers, an Action layer holds bids.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use manifold_vocab::{
-    Action, ArgumentRequirement, CardKey, CommittedToken, Item, ItemId, LiveOrdering, PanelSpec,
-    SectionId,
+    Action, ActionId, ArgumentRequirement, CardKey, CommittedToken, Item, ItemId, LiveOrdering,
+    PanelSpec, SectionId,
 };
 
 use crate::interaction::{Cursor, Entry, Selection, subject};
@@ -47,6 +47,9 @@ use crate::interaction::{Cursor, Entry, Selection, subject};
 #[derive(Debug, Clone)]
 pub struct PendingArgument {
     pub action: Action,
+    /// The Adapter that authored this offer. This is Core routing metadata,
+    /// retained across argument resolution so invocation never guesses (§4.3).
+    pub adapter: usize,
     pub subject: Vec<Item>,
     pub requirement: ArgumentRequirement,
 }
@@ -56,6 +59,7 @@ pub struct PendingArgument {
 #[derive(Debug, Clone)]
 pub struct PromotedAction {
     pub action: Action,
+    pub adapter: usize,
     pub subject: Item,
     pub section: SectionId,
 }
@@ -130,6 +134,7 @@ pub enum LayerKind {
     Action {
         subject: Vec<ItemId>,
         actions: Vec<Action>,
+        action_authors: BTreeMap<ActionId, usize>,
         related: Vec<Item>,
         panel: PanelSpec,
         cursor: Cursor,
@@ -246,6 +251,7 @@ impl Layer {
     fn action(
         subject: Vec<ItemId>,
         actions: Vec<Action>,
+        action_authors: BTreeMap<ActionId, usize>,
         related: Vec<Item>,
         panel: PanelSpec,
     ) -> Self {
@@ -253,6 +259,7 @@ impl Layer {
             kind: LayerKind::Action {
                 subject,
                 actions,
+                action_authors,
                 related,
                 panel,
                 cursor: Cursor::new(),
@@ -801,6 +808,7 @@ impl LayerStack {
         self.push_action_with_relations(
             subject,
             actions,
+            BTreeMap::new(),
             Vec::new(),
             PanelSpec {
                 heading: manifold_vocab::PanelValue {
@@ -817,11 +825,17 @@ impl LayerStack {
         &mut self,
         subject: Vec<ItemId>,
         actions: Vec<Action>,
+        action_authors: BTreeMap<ActionId, usize>,
         related: Vec<Item>,
         panel: PanelSpec,
     ) {
-        self.stack
-            .push(Layer::action(subject, actions, related, panel));
+        self.stack.push(Layer::action(
+            subject,
+            actions,
+            action_authors,
+            related,
+            panel,
+        ));
     }
 
     /// Pushes a scope Layer bound to `container` (§8.2) — drilling in.
