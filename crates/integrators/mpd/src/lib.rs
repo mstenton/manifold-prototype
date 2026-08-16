@@ -4,7 +4,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Write},
     net::TcpStream,
     sync::{
         Arc, Mutex,
@@ -35,7 +35,7 @@ const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
 
 pub struct MpdIntegrator {
     address: String,
-    command: Arc<Mutex<Option<TcpStream>>>,
+    command: Arc<Mutex<Option<BufReader<TcpStream>>>>,
     failed: Arc<AtomicBool>,
     leases: Arc<Mutex<BTreeSet<Lease>>>,
     sender: Mutex<Option<Sender<IntegratorEvent>>>,
@@ -64,7 +64,7 @@ impl MpdIntegrator {
 
     fn command<T>(
         &self,
-        operation: impl FnOnce(&mut TcpStream) -> Result<T, Unavailable>,
+        operation: impl FnOnce(&mut BufReader<TcpStream>) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
         if self.failed.load(Ordering::Relaxed) {
             return Err(Unavailable::NotRunning);
@@ -311,8 +311,12 @@ impl Integrator for MpdIntegrator {
     }
 }
 
-fn connect(address: &str) -> Result<TcpStream, Unavailable> {
-    let mut stream = TcpStream::connect(address).map_err(|_| Unavailable::NotRunning)?;
+fn connect(address: &str) -> Result<BufReader<TcpStream>, Unavailable> {
+    let stream = TcpStream::connect(address).map_err(|_| Unavailable::NotRunning)?;
+    stream
+        .set_nodelay(true)
+        .map_err(|_| Unavailable::NotRunning)?;
+    let mut stream = BufReader::new(stream);
     let greeting = read_line(&mut stream).map_err(|_| Unavailable::NotRunning)?;
     if greeting.starts_with("OK MPD ") {
         Ok(stream)
@@ -323,7 +327,7 @@ fn connect(address: &str) -> Result<TcpStream, Unavailable> {
 
 fn idle_loop(
     address: String,
-    command: Arc<Mutex<Option<TcpStream>>>,
+    command: Arc<Mutex<Option<BufReader<TcpStream>>>>,
     failed: Arc<AtomicBool>,
     leases: Arc<Mutex<BTreeSet<Lease>>>,
     sender: Option<Sender<IntegratorEvent>>,
@@ -351,7 +355,9 @@ fn idle_loop(
         if let Some(status) = playback.as_ref() {
             send_playback(&sender, &leases, status);
         }
-        let _ = idle.set_read_timeout(Some(Duration::from_secs(1)));
+        let _ = idle
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(1)));
         loop {
             match read_line(&mut idle) {
                 Ok(line) if line == "OK" => break,
@@ -392,7 +398,9 @@ fn idle_loop(
     }
 }
 
-fn command_playback(command: &Mutex<Option<TcpStream>>) -> Result<Playback, Unavailable> {
+fn command_playback(
+    command: &Mutex<Option<BufReader<TcpStream>>>,
+) -> Result<Playback, Unavailable> {
     let mut command = command.lock().unwrap();
     let stream = command.as_mut().ok_or(Unavailable::NotRunning)?;
     write_command(stream, "status")?;
@@ -517,11 +525,18 @@ fn send_unavailable(
     }
 }
 
-fn write_command(stream: &mut TcpStream, command: &str) -> Result<(), Unavailable> {
+fn write_command(stream: &mut BufReader<TcpStream>, command: &str) -> Result<(), Unavailable> {
+    let command = command_bytes(command);
     stream
-        .write_all(command.as_bytes())
-        .and_then(|_| stream.write_all(b"\n"))
+        .get_mut()
+        .write_all(&command)
         .map_err(|_| Unavailable::NotRunning)
+}
+
+fn command_bytes(command: &str) -> Vec<u8> {
+    let mut bytes = command.as_bytes().to_vec();
+    bytes.push(b'\n');
+    bytes
 }
 
 fn transport_command(transport: PlaybackTransport) -> &'static str {
@@ -533,7 +548,7 @@ fn transport_command(transport: PlaybackTransport) -> &'static str {
     }
 }
 
-fn read_response(stream: &mut TcpStream) -> Result<Vec<String>, Unavailable> {
+fn read_response(stream: &mut BufReader<TcpStream>) -> Result<Vec<String>, Unavailable> {
     let mut lines = Vec::new();
     loop {
         let line = read_line(stream).map_err(|_| Unavailable::NotRunning)?;
@@ -547,17 +562,14 @@ fn read_response(stream: &mut TcpStream) -> Result<Vec<String>, Unavailable> {
     }
 }
 
-fn read_line(stream: &mut TcpStream) -> io::Result<String> {
+fn read_line(stream: &mut BufReader<TcpStream>) -> io::Result<String> {
     let mut bytes = Vec::new();
-    loop {
-        let mut byte = [0_u8; 1];
-        stream.read_exact(&mut byte)?;
-        if byte[0] == b'\n' {
-            break;
-        }
-        if byte[0] != b'\r' {
-            bytes.push(byte[0]);
-        }
+    stream.read_until(b'\n', &mut bytes)?;
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -629,7 +641,7 @@ fn library_command(request: &MusicLibraryRequest) -> String {
 }
 
 fn find_tracks(
-    stream: &mut TcpStream,
+    stream: &mut BufReader<TcpStream>,
     request: &MusicLibraryRequest,
 ) -> Result<Vec<MusicTrack>, Unavailable> {
     write_command(stream, &library_command(request))?;
@@ -639,7 +651,7 @@ fn find_tracks(
 fn search_command(
     tag: &str,
     query: &str,
-    stream: &mut TcpStream,
+    stream: &mut BufReader<TcpStream>,
 ) -> Result<Vec<String>, Unavailable> {
     write_command(stream, &format!("search {tag} {}", quote(query)))?;
     read_response(stream)
@@ -666,6 +678,7 @@ fn format_duration(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{net::TcpListener, thread};
 
     #[test]
     fn absent_mpd_is_not_running() {
@@ -752,5 +765,25 @@ mod tests {
         assert_eq!(transport_command(PlaybackTransport::Pause), "pause 1");
         assert_eq!(transport_command(PlaybackTransport::Next), "next");
         assert_eq!(transport_command(PlaybackTransport::Previous), "previous");
+    }
+
+    #[test]
+    fn commands_are_sent_as_one_terminated_payload() {
+        assert_eq!(command_bytes("status"), b"status\n");
+    }
+
+    #[test]
+    fn command_connections_disable_nagle() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"OK MPD 0.24.0\n").unwrap();
+        });
+
+        let stream = connect(&address.to_string()).unwrap();
+
+        assert!(stream.get_ref().nodelay().unwrap());
+        server.join().unwrap();
     }
 }
