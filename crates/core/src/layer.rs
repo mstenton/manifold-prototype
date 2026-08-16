@@ -492,7 +492,7 @@ impl Layer {
             display_order,
             authors,
             searched_for,
-            cursor,
+            cursor: _,
             selection,
             ..
         } = &mut self.kind
@@ -500,10 +500,6 @@ impl Layer {
             return;
         };
         let previous: Vec<_> = authors.iter().copied().zip(items.iter().cloned()).collect();
-        let previous_keys: Vec<_> = previous
-            .iter()
-            .map(|(_, item)| CardKey::Item(item.identity.clone()))
-            .collect();
         let mut next = previous;
         for (author, replacement, ordering) in replacements {
             if ordering == LiveOrdering::Volatile {
@@ -553,7 +549,6 @@ impl Layer {
             .iter()
             .map(|(_, item)| CardKey::Item(item.identity.clone()))
             .collect();
-        cursor.reanchor(&previous_keys, &next_keys);
         selection.retain_survivors(&next_keys);
         *authors = next.iter().map(|(author, _)| *author).collect();
         *items = next.into_iter().map(|(_, item)| item).collect();
@@ -562,6 +557,11 @@ impl Layer {
             .map(|item| CardKey::Item(item.identity.clone()))
             .collect();
         *searched_for = Some(buffer.to_string());
+    }
+
+    pub(crate) fn reanchor_cursor(&mut self, previous: &[CardKey]) {
+        let next = self.own_keys();
+        self.cursor_mut().reanchor(previous, &next);
     }
 
     /// Replaces this Layer's result set after its query changed (§7.1).

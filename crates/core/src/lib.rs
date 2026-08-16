@@ -2076,6 +2076,9 @@ impl Core {
                 })
                 .collect::<Vec<_>>()
         });
+        let live_previous_keys = live_items
+            .as_ref()
+            .map(|_| self.interaction.layers.top().own_keys());
         let providers_searched = Instant::now();
 
         if let Some(items) = searched_items {
@@ -2129,6 +2132,9 @@ impl Core {
             .layers
             .top_mut()
             .replace_promoted_actions(promoted_actions);
+        if let Some(previous) = live_previous_keys {
+            self.interaction.layers.top_mut().reanchor_cursor(&previous);
+        }
 
         let sigil_active = sigil_controls.is_some();
         if sigil_active && query_changed {
