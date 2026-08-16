@@ -17,8 +17,9 @@ use std::{
 
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    MusicLibraryRequest, MusicLibraryResult, MusicQueue, MusicQueueRequest, MusicTrack,
-    PlaybackAvailabilityRequest, PlaybackStateRequest, PlaybackTransport, PlaybackTransportRequest,
+    MusicLibraryRequest, MusicLibraryResult, MusicPlaybackOperation, MusicPlaybackRequest,
+    MusicPlaybackTarget, MusicQueue, MusicQueueRequest, MusicTrack, PlaybackAvailabilityRequest,
+    PlaybackStateRequest, PlaybackTransport, PlaybackTransportRequest,
 };
 use manifold_vocab::{
     BindValue, IntegratorEvent, InvocationRequest, Lease, LeaseElement, Outcome, RequestKind,
@@ -30,6 +31,7 @@ const LIBRARY_REQUEST: &str = "music-library";
 const PLAYBACK_AVAILABILITY_REQUEST: &str = "playback-available";
 const PLAYBACK_STATE_REQUEST: &str = "playback-state";
 const PLAYBACK_TRANSPORT_REQUEST: &str = "playback-transport";
+const LIBRARY_PLAYBACK_REQUEST: &str = "music-library-playback";
 const PLAYLIST_SUBSCRIPTION: &str = "music.mpd.playlist";
 const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
 
@@ -131,18 +133,22 @@ impl Integrator for MpdIntegrator {
             RequestKind(QUEUE_REQUEST.to_string()),
             RequestKind(LIBRARY_REQUEST.to_string()),
             RequestKind(PLAYBACK_TRANSPORT_REQUEST.to_string()),
+            RequestKind(LIBRARY_PLAYBACK_REQUEST.to_string()),
         ]
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
-        let Some(request) = request.payload.downcast_ref::<PlaybackTransportRequest>() else {
+        if let Some(request) = request.payload.downcast_ref::<PlaybackTransportRequest>() {
+            return self.command(|stream| {
+                write_command(stream, transport_command(request.transport))?;
+                read_response(stream)?;
+                Ok(Outcome::Succeeded)
+            });
+        }
+        let Some(request) = request.payload.downcast_ref::<MusicPlaybackRequest>() else {
             return Err(Unavailable::Failed);
         };
-        self.command(|stream| {
-            write_command(stream, transport_command(request.transport))?;
-            read_response(stream)?;
-            Ok(Outcome::Succeeded)
-        })
+        self.command(|stream| invoke_library_playback(stream, request))
     }
 
     fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
@@ -548,6 +554,77 @@ fn transport_command(transport: PlaybackTransport) -> &'static str {
     }
 }
 
+fn invoke_library_playback(
+    stream: &mut BufReader<TcpStream>,
+    request: &MusicPlaybackRequest,
+) -> Result<Outcome, Unavailable> {
+    match request.operation {
+        MusicPlaybackOperation::Play => {
+            write_command(stream, "clear")?;
+            read_response(stream)?;
+            add_targets(stream, &request.targets)?;
+            write_command(stream, "play")?;
+            read_response(stream)?;
+        }
+        MusicPlaybackOperation::Queue => add_targets(stream, &request.targets)?,
+        MusicPlaybackOperation::PlayNext => {
+            let before = queue_position(stream)?;
+            add_targets(stream, &request.targets)?;
+            let after = queue_position(stream)?;
+            let to = before.current.map_or(0, |current| current + 1);
+            for offset in 0..after.length.saturating_sub(before.length) {
+                write_command(
+                    stream,
+                    &format!("move {} {}", before.length + offset, to + offset),
+                )?;
+                read_response(stream)?;
+            }
+        }
+    }
+    Ok(Outcome::Succeeded)
+}
+
+fn add_targets(
+    stream: &mut BufReader<TcpStream>,
+    targets: &[MusicPlaybackTarget],
+) -> Result<(), Unavailable> {
+    for target in targets {
+        write_command(stream, &library_playback_command(target))?;
+        read_response(stream)?;
+    }
+    Ok(())
+}
+
+fn library_playback_command(target: &MusicPlaybackTarget) -> String {
+    match target {
+        MusicPlaybackTarget::Track { path } => format!("add {}", quote(path)),
+        // MPD resolves these containers itself in one command. The Adapter
+        // never expands them into tracks (§4.2).
+        MusicPlaybackTarget::Album { artist, album } => match artist {
+            Some(artist) => format!("findadd artist {} album {}", quote(artist), quote(album)),
+            None => format!("findadd album {}", quote(album)),
+        },
+        MusicPlaybackTarget::Artist { artist } => format!("findadd artist {}", quote(artist)),
+    }
+}
+
+struct QueuePosition {
+    current: Option<usize>,
+    length: usize,
+}
+
+fn queue_position(stream: &mut BufReader<TcpStream>) -> Result<QueuePosition, Unavailable> {
+    write_command(stream, "status")?;
+    let fields = response_fields(read_response(stream)?);
+    Ok(QueuePosition {
+        current: fields.get("song").and_then(|value| value.parse().ok()),
+        length: fields
+            .get("playlistlength")
+            .and_then(|value| value.parse().ok())
+            .ok_or(Unavailable::Failed)?,
+    })
+}
+
 fn read_response(stream: &mut BufReader<TcpStream>) -> Result<Vec<String>, Unavailable> {
     let mut lines = Vec::new();
     loop {
@@ -750,6 +827,11 @@ mod tests {
         );
         assert!(
             integrator
+                .serves()
+                .contains(&RequestKind(LIBRARY_PLAYBACK_REQUEST.to_string()))
+        );
+        assert!(
+            integrator
                 .probes()
                 .contains(&RequestKind(PLAYBACK_AVAILABILITY_REQUEST.to_string()))
         );
@@ -765,6 +847,23 @@ mod tests {
         assert_eq!(transport_command(PlaybackTransport::Pause), "pause 1");
         assert_eq!(transport_command(PlaybackTransport::Next), "next");
         assert_eq!(transport_command(PlaybackTransport::Previous), "previous");
+    }
+
+    #[test]
+    fn library_playback_uses_findadd_for_album_and_artist_targets() {
+        assert_eq!(
+            library_playback_command(&MusicPlaybackTarget::Album {
+                artist: Some("Aurora".to_string()),
+                album: "Dawn".to_string(),
+            }),
+            "findadd artist \"Aurora\" album \"Dawn\""
+        );
+        assert_eq!(
+            library_playback_command(&MusicPlaybackTarget::Artist {
+                artist: "Aurora".to_string(),
+            }),
+            "findadd artist \"Aurora\""
+        );
     }
 
     #[test]

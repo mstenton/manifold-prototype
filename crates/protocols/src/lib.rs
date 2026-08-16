@@ -15,7 +15,9 @@ pub use copy_file::CopyFileRequest;
 pub use delete_file::DeleteFileRequest;
 pub use filesystem_enumeration::{FilesystemEntry, FilesystemEnumerationRequest};
 pub use music::{
-    MusicLibraryRequest, MusicLibraryResult, MusicQueue, MusicQueueRequest, MusicTrack,
+    MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicLibraryRequest, MusicLibraryResult,
+    MusicPlaybackOperation, MusicPlaybackRequest, MusicPlaybackTarget, MusicQueue,
+    MusicQueueRequest, MusicTrack,
 };
 pub use paths_exist::PathsExistRequest;
 pub use playback::{

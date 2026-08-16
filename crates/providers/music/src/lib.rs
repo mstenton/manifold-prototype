@@ -4,7 +4,8 @@ use std::{
 };
 
 use manifold_protocols::{
-    MusicLibraryRequest, MusicLibraryResult, MusicQueue, MusicQueueRequest, MusicTrack,
+    MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicLibraryRequest, MusicLibraryResult, MusicPlaybackTarget,
+    MusicQueue, MusicQueueRequest, MusicTrack,
 };
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
@@ -29,6 +30,7 @@ const CONTAINER_CHILD_FACET: &str = "music-container-child";
 const SEARCH_DESCENDANT_FACET: &str = "music-search-descendant";
 const CONTAINER_ATTRIBUTE: &str = "music-container";
 const LIBRARY_REQUEST: &str = "music-library";
+const LIBRARY_PLAYABLE_FACET: &str = "music-library-playable";
 
 pub struct MusicProvider {
     source: Mutex<Option<Arc<dyn SourceAccess>>>,
@@ -108,11 +110,21 @@ impl Provider for MusicProvider {
                     Facet(CONTAINER_CHILD_FACET.to_string()),
                     FacetContract::None,
                 ),
+                (
+                    Facet(LIBRARY_PLAYABLE_FACET.to_string()),
+                    FacetContract::None,
+                ),
             ],
-            attribute_names: vec![(
-                AttributeName::new(CONTAINER_ATTRIBUTE),
-                AttributeShape::Text,
-            )],
+            attribute_names: vec![
+                (
+                    AttributeName::new(CONTAINER_ATTRIBUTE),
+                    AttributeShape::Text,
+                ),
+                (
+                    AttributeName::new(MUSIC_LIBRARY_TARGET_ATTRIBUTE),
+                    AttributeShape::Text,
+                ),
+            ],
             relation_names: Vec::new(),
         }
     }
@@ -524,16 +536,35 @@ fn container_item(binding: LibraryContainer) -> Item {
         LibraryContainer::Playlist { playlist } => ("\u{f03a}", playlist.clone(), Vec::new()),
         LibraryContainer::Tracks => ("\u{f001}", "Tracks".to_string(), Vec::new()),
     };
+    let playback_target = match &binding {
+        LibraryContainer::Artist { artist } => Some(MusicPlaybackTarget::Artist {
+            artist: artist.clone(),
+        }),
+        LibraryContainer::Album { artist, album } => Some(MusicPlaybackTarget::Album {
+            artist: artist.clone(),
+            album: album.clone(),
+        }),
+        _ => None,
+    };
+    let mut facets = BTreeSet::from([Facet(CONTAINER_FACET.to_string())]);
+    let mut attributes = BTreeMap::from([(
+        AttributeName::new(CONTAINER_ATTRIBUTE),
+        Attribute::Text(encoded.clone()),
+    )]);
+    if let Some(target) = playback_target {
+        facets.insert(Facet(LIBRARY_PLAYABLE_FACET.to_string()));
+        attributes.insert(
+            AttributeName::new(MUSIC_LIBRARY_TARGET_ATTRIBUTE),
+            Attribute::Text(target.encode()),
+        );
+    }
     Item {
         identity: ItemId::from_str(&format!("music-container:{encoded}")),
         // The existing container Adapter declares Open as the default for this
         // kind. The binding attribute carries music's finer container state.
         kind: "Directory".to_string(),
-        facets: BTreeSet::from([Facet(CONTAINER_FACET.to_string())]),
-        attributes: BTreeMap::from([(
-            AttributeName::new(CONTAINER_ATTRIBUTE),
-            Attribute::Text(encoded),
-        )]),
+        facets,
+        attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             glyph: glyph.to_string(),
@@ -629,11 +660,26 @@ fn item_for_track(track: MusicTrack, source: &str) -> Item {
     if let Some(seconds) = track.duration_seconds {
         supporting.push(format_duration(seconds));
     }
+    let library_track = source != "queue";
+    let mut facets = BTreeSet::from([Facet(QUEUE_ENTRY_FACET.to_string())]);
+    let mut attributes = BTreeMap::new();
+    if library_track {
+        facets.insert(Facet(LIBRARY_PLAYABLE_FACET.to_string()));
+        attributes.insert(
+            AttributeName::new(MUSIC_LIBRARY_TARGET_ATTRIBUTE),
+            Attribute::Text(
+                MusicPlaybackTarget::Track {
+                    path: track.id.clone(),
+                }
+                .encode(),
+            ),
+        );
+    }
     Item {
         identity: ItemId::from_str(&format!("mpd-{source}:{}", track.id)),
         kind: "Track".to_string(),
-        facets: BTreeSet::from([Facet(QUEUE_ENTRY_FACET.to_string())]),
-        attributes: Default::default(),
+        facets,
+        attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             glyph: "\u{f001}".to_string(),
@@ -828,6 +874,7 @@ mod tests {
             all_tracks.items[0].facets,
             BTreeSet::from([
                 Facet(CONTAINER_CHILD_FACET.to_string()),
+                Facet(LIBRARY_PLAYABLE_FACET.to_string()),
                 Facet(QUEUE_ENTRY_FACET.to_string()),
             ])
         );

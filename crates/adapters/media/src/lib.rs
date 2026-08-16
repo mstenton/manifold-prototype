@@ -2,11 +2,13 @@
 
 use manifold_adapter::Adapter;
 use manifold_protocols::{
-    PlaybackAvailabilityRequest, PlaybackStateRequest, PlaybackTransport, PlaybackTransportRequest,
+    MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicPlaybackOperation, MusicPlaybackRequest,
+    MusicPlaybackTarget, PlaybackAvailabilityRequest, PlaybackStateRequest, PlaybackTransport,
+    PlaybackTransportRequest,
 };
 use manifold_vocab::{
-    Action, ActionId, Disposition, Exposure, Facet, InvocationRequest, Item, Performer,
-    PremiseFailure, PremiseRequest, RequestKind, SectionId,
+    Action, ActionId, Attribute, AttributeName, Disposition, Exposure, Facet, InvocationRequest,
+    Item, Performer, PremiseFailure, PremiseRequest, RequestKind, SectionId,
 };
 
 const MEDIA_FACET: &str = "media";
@@ -14,6 +16,8 @@ const AUDIO_FACET: &str = "audio";
 const AVAILABILITY_REQUEST: &str = "playback-available";
 const STATE_REQUEST: &str = "playback-state";
 const TRANSPORT_REQUEST: &str = "playback-transport";
+const LIBRARY_PLAYBACK_REQUEST: &str = "music-library-playback";
+const LIBRARY_PLAYABLE_FACET: &str = "music-library-playable";
 
 /// What an audio-media player affords (§4.3). The premise is a world question at both
 /// checkpoints (§6.1); this declaration has no subscription or lease state.
@@ -92,6 +96,95 @@ impl Adapter for MediaAdapter {
     }
 }
 
+/// What a playable music-library target affords (§4.3). This remains separate
+/// from player transport: it bids on library items, while transport bids only
+/// on the player Item and is therefore withheld for a library multi-selection.
+pub struct MusicLibraryAdapter;
+
+impl Adapter for MusicLibraryAdapter {
+    fn actions(&self, subject: &[Item]) -> Vec<Action> {
+        if targets(subject).is_none() {
+            return Vec::new();
+        }
+        [
+            ("play", "Play", "\u{f04b}", MusicPlaybackOperation::Play),
+            ("queue", "Queue", "\u{f0ca}", MusicPlaybackOperation::Queue),
+            (
+                "play-next",
+                "Play next",
+                "\u{f051}",
+                MusicPlaybackOperation::PlayNext,
+            ),
+        ]
+        .into_iter()
+        .map(|(id, label, glyph, _)| Action {
+            id: ActionId::from_str(id),
+            label: label.to_string(),
+            glyph: glyph.to_string(),
+            performer: Performer::Integrator,
+            disposition: Disposition::Stay,
+            exposure: Exposure::ActionLayer,
+            premises: vec![PremiseRequest::new(
+                RequestKind(AVAILABILITY_REQUEST.into()),
+                PremiseFailure::Unavailable,
+                PlaybackAvailabilityRequest,
+            )],
+            unavailable: None,
+            argument: None,
+        })
+        .collect()
+    }
+
+    fn invoke(
+        &self,
+        action_id: &ActionId,
+        subject: &[Item],
+        _argument: Option<&Item>,
+    ) -> Vec<InvocationRequest> {
+        let operation = [
+            ("play", MusicPlaybackOperation::Play),
+            ("queue", MusicPlaybackOperation::Queue),
+            ("play-next", MusicPlaybackOperation::PlayNext),
+        ]
+        .into_iter()
+        .find_map(|(id, operation)| (action_id == &ActionId::from_str(id)).then_some(operation));
+        let (Some(operation), Some(targets)) = (operation, targets(subject)) else {
+            return Vec::new();
+        };
+        vec![InvocationRequest {
+            kind: RequestKind(LIBRARY_PLAYBACK_REQUEST.into()),
+            // A multi-item Subject is one ordered queue operation, not one
+            // unrelated request per track (§4.4).
+            payload: Box::new(MusicPlaybackRequest { operation, targets }),
+        }]
+    }
+
+    fn default_for_kinds(&self) -> Vec<(String, ActionId)> {
+        // Directory is claimed by ContainerAdapter, so only leaf tracks make
+        // Play the default (§4.3, §11.1).
+        vec![("Track".to_string(), ActionId::from_str("play"))]
+    }
+}
+
+fn targets(subject: &[Item]) -> Option<Vec<MusicPlaybackTarget>> {
+    let playable = Facet(LIBRARY_PLAYABLE_FACET.to_string());
+    subject
+        .iter()
+        .map(|item| {
+            if !item.facets.contains(&playable) {
+                return None;
+            }
+            let Attribute::Text(target) = item
+                .attributes
+                .get(&AttributeName::new(MUSIC_LIBRARY_TARGET_ATTRIBUTE))?
+            else {
+                return None;
+            };
+            MusicPlaybackTarget::decode(target)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +222,9 @@ mod tests {
                 .all(|action| action.disposition == Disposition::Stay)
         );
         assert!(actions.iter().all(|action| {
+            matches!(action.premises.as_slice(), [premise] if premise.failure == PremiseFailure::Unavailable)
+        }));
+        assert!(actions.iter().all(|action| {
             action.exposure == Exposure::SelectionViewSection(SectionId("playback".to_string())) && matches!(
                 action.premises.first(),
                 Some(premise)
@@ -151,6 +247,77 @@ mod tests {
                 .downcast_ref::<PlaybackTransportRequest>(),
             Some(&PlaybackTransportRequest {
                 transport: PlaybackTransport::Next,
+            })
+        );
+    }
+
+    fn library_item(kind: &str, target: MusicPlaybackTarget) -> Item {
+        Item {
+            identity: manifold_vocab::ItemId::from_str(kind),
+            kind: kind.to_string(),
+            facets: BTreeSet::from([Facet(LIBRARY_PLAYABLE_FACET.to_string())]),
+            attributes: std::collections::BTreeMap::from([(
+                AttributeName::new(MUSIC_LIBRARY_TARGET_ATTRIBUTE),
+                Attribute::Text(target.encode()),
+            )]),
+            provenance: "test".to_string(),
+            presentation_hints: Default::default(),
+        }
+    }
+
+    #[test]
+    fn library_actions_stay_and_play_is_default_only_for_tracks() {
+        let track = library_item(
+            "Track",
+            MusicPlaybackTarget::Track {
+                path: "song.flac".to_string(),
+            },
+        );
+        let album = library_item(
+            "Directory",
+            MusicPlaybackTarget::Album {
+                artist: Some("Aria".to_string()),
+                album: "Dawn".to_string(),
+            },
+        );
+        let actions = MusicLibraryAdapter.actions(&[track]);
+        assert_eq!(actions.len(), 3);
+        assert!(
+            actions
+                .iter()
+                .all(|action| action.disposition == Disposition::Stay)
+        );
+        assert_eq!(
+            MusicLibraryAdapter.default_for_kinds(),
+            vec![("Track".to_string(), ActionId::from_str("play"))]
+        );
+        assert_eq!(MusicLibraryAdapter.actions(&[album]).len(), 3);
+    }
+
+    #[test]
+    fn multi_track_play_is_one_ordered_queue_replacement_request() {
+        let tracks = ["one.flac", "two.flac"].map(|path| {
+            library_item(
+                "Track",
+                MusicPlaybackTarget::Track {
+                    path: path.to_string(),
+                },
+            )
+        });
+        let requests = MusicLibraryAdapter.invoke(&ActionId::from_str("play"), &tracks, None);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].payload.downcast_ref::<MusicPlaybackRequest>(),
+            Some(&MusicPlaybackRequest {
+                operation: MusicPlaybackOperation::Play,
+                targets: vec![
+                    MusicPlaybackTarget::Track {
+                        path: "one.flac".to_string()
+                    },
+                    MusicPlaybackTarget::Track {
+                        path: "two.flac".to_string()
+                    },
+                ],
             })
         );
     }

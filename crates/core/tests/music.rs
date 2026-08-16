@@ -3,15 +3,20 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use manifold_adapter::Adapter;
 use manifold_adapter_container::ContainerAdapter;
+use manifold_adapter_media::{MediaAdapter, MusicLibraryAdapter};
 use manifold_core::{Core, Intent, VisibilityReport};
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    MusicLibraryRequest, MusicLibraryResult, MusicQueue, MusicQueueRequest, MusicTrack,
+    MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicLibraryRequest, MusicLibraryResult, MusicPlaybackRequest,
+    MusicQueue, MusicQueueRequest, MusicTrack, PlaybackAvailabilityRequest,
 };
+use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_provider_music::MusicProvider;
 use manifold_vocab::{
-    InvocationRequest, Lease, LeaseElement, Outcome, RequestKind, SectionId, SourceRequest,
+    ActionId, Attribute, AttributeName, Facet, InvocationRequest, Item, ItemId, Lease,
+    LeaseElement, Outcome, PresentationHints, RequestKind, SectionId, SourceRequest,
     SourceResponse, SubscriptionName, Unavailable,
 };
 
@@ -212,5 +217,208 @@ fn root_search_replaces_sections_ranks_the_merged_list_and_preserves_the_panel_l
             .count(),
         2,
         "the queue lease releases on typing and re-acquires when the query clears"
+    );
+}
+
+struct LibraryActionProvider;
+
+impl Provider for LibraryActionProvider {
+    fn search(
+        &self,
+        _: &str,
+        _: &[manifold_vocab::ModifierId],
+        _: &dyn SourceAccess,
+    ) -> SearchResult {
+        SearchResult {
+            items: vec![
+                library_item("one", "Track", "track|8:one.flac"),
+                library_item("two", "Track", "track|8:two.flac"),
+                library_item("album", "Directory", "album|4:Aria|4:Dawn"),
+                library_item("artist", "Directory", "artist|4:Aria"),
+                player_item(),
+            ],
+            reason: None,
+        }
+    }
+
+    fn children(
+        &self,
+        item: &Item,
+        _: &str,
+        _: &[manifold_vocab::ModifierId],
+    ) -> Option<SearchResult> {
+        (item.kind == "Directory").then_some(SearchResult::default())
+    }
+}
+
+fn library_item(identity: &str, kind: &str, target: &str) -> Item {
+    Item {
+        identity: ItemId::from_str(identity),
+        kind: kind.to_string(),
+        facets: BTreeSet::from([Facet("music-library-playable".to_string())]),
+        attributes: std::collections::BTreeMap::from([(
+            AttributeName::new(MUSIC_LIBRARY_TARGET_ATTRIBUTE),
+            Attribute::Text(target.to_string()),
+        )]),
+        provenance: "test".to_string(),
+        presentation_hints: PresentationHints {
+            glyph: String::new(),
+            primary: identity.to_string(),
+            supporting: Vec::new(),
+            bound_slots: Vec::new(),
+        },
+    }
+}
+
+fn player_item() -> Item {
+    Item {
+        identity: ItemId::from_str("player"),
+        kind: "Player".to_string(),
+        facets: BTreeSet::from([Facet("media".to_string()), Facet("audio".to_string())]),
+        attributes: Default::default(),
+        provenance: "test".to_string(),
+        presentation_hints: PresentationHints::default(),
+    }
+}
+
+struct LibraryActionIntegrator {
+    available: bool,
+    invoked: Arc<Mutex<Vec<MusicPlaybackRequest>>>,
+}
+
+impl Integrator for LibraryActionIntegrator {
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![RequestKind("music-library-playback".to_string())]
+    }
+
+    fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        let request = request
+            .payload
+            .downcast_ref::<MusicPlaybackRequest>()
+            .ok_or(Unavailable::Failed)?;
+        self.invoked.lock().unwrap().push(request.clone());
+        Ok(Outcome::Succeeded)
+    }
+
+    fn probes(&self) -> Vec<RequestKind> {
+        vec![RequestKind("playback-available".to_string())]
+    }
+
+    fn probe(&self, request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
+        if request
+            .payload
+            .downcast_ref::<PlaybackAvailabilityRequest>()
+            .is_none()
+        {
+            return Err(Unavailable::Failed);
+        }
+        self.available
+            .then_some(true)
+            .ok_or(Unavailable::NotRunning)
+    }
+}
+
+fn library_core(
+    available: bool,
+    with_transport: bool,
+    invoked: Arc<Mutex<Vec<MusicPlaybackRequest>>>,
+) -> Core {
+    let mut adapters: Vec<Box<dyn Adapter>> =
+        vec![Box::new(ContainerAdapter), Box::new(MusicLibraryAdapter)];
+    if with_transport {
+        adapters.push(Box::new(MediaAdapter));
+    }
+    Core::new(
+        vec![Box::new(LibraryActionProvider)],
+        adapters,
+        vec![Box::new(LibraryActionIntegrator { available, invoked })],
+    )
+    .unwrap()
+}
+
+#[test]
+fn track_play_is_default_while_album_and_artist_keep_container_enter_default() {
+    let invoked = Arc::new(Mutex::new(Vec::new()));
+    let mut track_core = library_core(true, false, Arc::clone(&invoked));
+    track_core.render();
+    track_core.handle_intent(Intent::Activate);
+    assert_eq!(
+        invoked.lock().unwrap().len(),
+        1,
+        "Enter on a track plays it"
+    );
+
+    for cursor_down in [2, 3] {
+        let invoked = Arc::new(Mutex::new(Vec::new()));
+        let mut core = library_core(true, false, Arc::clone(&invoked));
+        core.render();
+        for _ in 0..cursor_down {
+            core.handle_intent(Intent::CursorDown);
+        }
+        core.handle_intent(Intent::Activate);
+        assert!(
+            invoked.lock().unwrap().is_empty(),
+            "Enter on a container must enter, not play"
+        );
+    }
+
+    let default_declarations = [
+        ContainerAdapter.default_for_kinds(),
+        MusicLibraryAdapter.default_for_kinds(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|(kind, _)| kind == "Directory")
+    .count();
+    assert_eq!(default_declarations, 1, "an album has one declared default");
+}
+
+#[test]
+fn two_selected_tracks_offer_library_actions_and_withhold_transport() {
+    let invoked = Arc::new(Mutex::new(Vec::new()));
+    let mut core = library_core(true, true, invoked);
+    core.render();
+    core.handle_intent(Intent::ToggleSelection);
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::ToggleSelection);
+    core.handle_intent(Intent::ShowActions);
+    let labels = core
+        .render()
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.as_str())
+        .collect::<Vec<_>>();
+    assert!(labels.contains(&"Play"));
+    assert!(labels.contains(&"Queue"));
+    assert!(!labels.contains(&"Pause"));
+    assert!(!labels.contains(&"Next"));
+}
+
+#[test]
+fn unreachable_library_actions_remain_offered_with_a_reason() {
+    let invoked = Arc::new(Mutex::new(Vec::new()));
+    let mut core = library_core(false, false, invoked);
+    let track = library_item("one", "Track", "track|8:one.flac");
+    let actions = core.actions_for(&[track]);
+    assert_eq!(actions.len(), 3);
+    assert!(
+        actions
+            .iter()
+            .all(|action| action.unavailable == Some(Unavailable::NotRunning))
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|action| action.id == ActionId::from_str("play"))
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|action| action.id == ActionId::from_str("queue"))
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|action| action.id == ActionId::from_str("play-next"))
     );
 }
