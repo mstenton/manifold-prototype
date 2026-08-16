@@ -25,6 +25,7 @@ const AUDIO_FACET: &str = "audio";
 const QUEUE_ENTRY_FACET: &str = "queue-entry";
 const CONTAINER_FACET: &str = "container";
 const SEARCH_RESULT_FACET: &str = "music-search-result";
+const CONTAINER_CHILD_FACET: &str = "music-container-child";
 const CONTAINER_ATTRIBUTE: &str = "music-container";
 const LIBRARY_REQUEST: &str = "music-library";
 
@@ -98,6 +99,10 @@ impl Provider for MusicProvider {
                 (Facet(QUEUE_ENTRY_FACET.to_string()), FacetContract::None),
                 (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
                 (Facet(SEARCH_RESULT_FACET.to_string()), FacetContract::None),
+                (
+                    Facet(CONTAINER_CHILD_FACET.to_string()),
+                    FacetContract::None,
+                ),
             ],
             attribute_names: vec![(
                 AttributeName::new(CONTAINER_ATTRIBUTE),
@@ -143,6 +148,9 @@ impl Provider for MusicProvider {
         if item
             .facets
             .contains(&Facet(SEARCH_RESULT_FACET.to_string()))
+            || item
+                .facets
+                .contains(&Facet(CONTAINER_CHILD_FACET.to_string()))
         {
             None
         } else if item.facets.contains(&Facet(MEDIA_FACET.to_string())) {
@@ -309,7 +317,7 @@ impl Provider for MusicProvider {
                 Ok(_) | Err(_) => failed(),
             },
         };
-        Some(filter_result(result, query))
+        Some(container_children(filter_result(result, query)))
     }
 
     fn weight(&self, item: &Item, query: &str) -> i64 {
@@ -434,6 +442,13 @@ fn match_field(item: &Item) -> &str {
 fn search_result(mut item: Item) -> Item {
     item.facets.insert(Facet(SEARCH_RESULT_FACET.to_string()));
     item
+}
+
+fn container_children(mut result: SearchResult) -> SearchResult {
+    for item in &mut result.items {
+        item.facets.insert(Facet(CONTAINER_CHILD_FACET.to_string()));
+    }
+    result
 }
 
 fn matches_query(item: &Item, query: &str) -> bool {
@@ -717,7 +732,10 @@ mod tests {
         assert_eq!(playlist_tracks.items[0].kind, "Track");
         assert_eq!(
             all_tracks.items[0].facets,
-            BTreeSet::from([Facet(QUEUE_ENTRY_FACET.to_string())])
+            BTreeSet::from([
+                Facet(CONTAINER_CHILD_FACET.to_string()),
+                Facet(QUEUE_ENTRY_FACET.to_string()),
+            ])
         );
     }
 
@@ -791,6 +809,23 @@ mod tests {
         assert_eq!(
             narrowed.items[0].presentation_hints.primary,
             "Aurora - Sunset"
+        );
+    }
+
+    #[test]
+    fn drilled_in_children_are_not_assigned_a_root_section() {
+        let provider = provider();
+        let root = provider.search("", &[], &LibrarySource);
+        let artists = item_named(&root.items, "Artists");
+        let artists_listing = provider.children(artists, "", &[]).unwrap();
+        let artist = item_named(&artists_listing.items, "Aurora");
+        let albums_listing = provider.children(artist, "", &[]).unwrap();
+
+        assert!(
+            albums_listing
+                .items
+                .iter()
+                .all(|item| provider.section_for(item).is_none())
         );
     }
 }

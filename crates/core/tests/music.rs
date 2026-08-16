@@ -3,7 +3,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use manifold_core::{Core, VisibilityReport};
+use manifold_adapter_container::ContainerAdapter;
+use manifold_core::{Core, Intent, VisibilityReport};
 use manifold_integrator::Integrator;
 use manifold_protocols::{
     MusicLibraryRequest, MusicLibraryResult, MusicQueue, MusicQueueRequest, MusicTrack,
@@ -45,17 +46,27 @@ impl Integrator for MusicSource {
                 }),
             });
         }
-        let Some(MusicLibraryRequest::Search { .. }) =
-            request.payload.downcast_ref::<MusicLibraryRequest>()
-        else {
+        let Some(request) = request.payload.downcast_ref::<MusicLibraryRequest>() else {
             return Err(Unavailable::Failed);
         };
-        Ok(SourceResponse {
-            payload: Box::new(MusicLibraryResult::Search {
+        let result = match request {
+            MusicLibraryRequest::Search { .. } => MusicLibraryResult::Search {
                 artists: vec!["Aria".to_string()],
                 albums: vec![track("album", "BAria", "Album match")],
                 tracks: vec![track("track", "Aria", "Aria Song")],
-            }),
+            },
+            MusicLibraryRequest::Artists => MusicLibraryResult::Names(vec!["Aria".to_string()]),
+            MusicLibraryRequest::Artist { .. }
+            | MusicLibraryRequest::Album { .. }
+            | MusicLibraryRequest::Albums
+            | MusicLibraryRequest::Tracks
+            | MusicLibraryRequest::Playlist { .. } => {
+                MusicLibraryResult::Tracks(vec![track("library", "Album", "Library track")])
+            }
+            MusicLibraryRequest::Playlists => MusicLibraryResult::Names(Vec::new()),
+        };
+        Ok(SourceResponse {
+            payload: Box::new(result),
         })
     }
 
@@ -73,6 +84,44 @@ impl Integrator for MusicSource {
     fn release_lease(&self, lease: &Lease) {
         self.leases.lock().unwrap().push((false, lease.clone()));
     }
+}
+
+#[test]
+fn drilled_in_music_listing_has_no_section_heading() {
+    let leases = Arc::new(Mutex::new(Vec::new()));
+    let mut core = Core::new(
+        vec![Box::new(MusicProvider::new())],
+        vec![Box::new(ContainerAdapter)],
+        vec![Box::new(MusicSource { leases })],
+    )
+    .unwrap();
+
+    let root = core.render();
+    assert_eq!(
+        root.cards
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Aria - Queued track",
+            "MPD",
+            "Artists",
+            "Albums",
+            "Playlists",
+            "Tracks"
+        ]
+    );
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::Activate);
+
+    let listing = core.render();
+    assert!(
+        listing
+            .sections
+            .iter()
+            .all(|section| section.heading.is_none())
+    );
 }
 
 fn track(id: &str, album: &str, title: &str) -> MusicTrack {
