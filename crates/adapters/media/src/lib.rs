@@ -36,7 +36,12 @@ impl Adapter for MediaAdapter {
         }
 
         [
-            ("play", "Play", "\u{f04b}", PlaybackTransport::Play),
+            (
+                "transport-play",
+                "Play",
+                "\u{f04b}",
+                PlaybackTransport::Play,
+            ),
             ("pause", "Pause", "\u{f04c}", PlaybackTransport::Pause),
             ("next", "Next", "\u{f051}", PlaybackTransport::Next),
             (
@@ -88,7 +93,7 @@ impl Adapter for MediaAdapter {
             return Vec::new();
         }
         let transport = [
-            ("play", PlaybackTransport::Play),
+            ("transport-play", PlaybackTransport::Play),
             ("pause", PlaybackTransport::Pause),
             ("next", PlaybackTransport::Next),
             ("previous", PlaybackTransport::Previous),
@@ -124,6 +129,12 @@ impl Adapter for MusicLibraryAdapter {
                 "\u{f051}",
                 MusicPlaybackOperation::PlayNext,
             ),
+            (
+                "replace-queue",
+                "Replace queue",
+                "\u{f00d}",
+                MusicPlaybackOperation::ReplaceQueue,
+            ),
         ]
         .into_iter()
         .map(|(id, label, glyph, _)| Action {
@@ -154,6 +165,7 @@ impl Adapter for MusicLibraryAdapter {
             ("play", MusicPlaybackOperation::Play),
             ("queue", MusicPlaybackOperation::Queue),
             ("play-next", MusicPlaybackOperation::PlayNext),
+            ("replace-queue", MusicPlaybackOperation::ReplaceQueue),
         ]
         .into_iter()
         .find_map(|(id, operation)| (action_id == &ActionId::from_str(id)).then_some(operation));
@@ -261,7 +273,11 @@ mod tests {
     fn transport_invocation_rejects_a_non_player_subject() {
         assert!(
             MediaAdapter
-                .invoke(&ActionId::from_str("play"), &[queue_entry()], None)
+                .invoke(
+                    &ActionId::from_str("transport-play"),
+                    &[queue_entry()],
+                    None
+                )
                 .is_empty()
         );
     }
@@ -296,7 +312,7 @@ mod tests {
             },
         );
         let actions = MusicLibraryAdapter.actions(&[track]);
-        assert_eq!(actions.len(), 3);
+        assert_eq!(actions.len(), 4);
         assert!(
             actions
                 .iter()
@@ -306,7 +322,7 @@ mod tests {
             MusicLibraryAdapter.default_for_kinds(),
             vec![("Track".to_string(), ActionId::from_str("play"))]
         );
-        assert_eq!(MusicLibraryAdapter.actions(&[album]).len(), 3);
+        assert_eq!(MusicLibraryAdapter.actions(&[album]).len(), 4);
     }
 
     #[test]
@@ -333,6 +349,27 @@ mod tests {
                         path: "two.flac".to_string()
                     },
                 ],
+            })
+        );
+    }
+
+    #[test]
+    fn replace_queue_declares_its_own_operation() {
+        let track = library_item(
+            "Track",
+            MusicPlaybackTarget::Track {
+                path: "song.flac".to_string(),
+            },
+        );
+        let request =
+            MusicLibraryAdapter.invoke(&ActionId::from_str("replace-queue"), &[track], None);
+        assert_eq!(
+            request[0].payload.downcast_ref::<MusicPlaybackRequest>(),
+            Some(&MusicPlaybackRequest {
+                operation: MusicPlaybackOperation::ReplaceQueue,
+                targets: vec![MusicPlaybackTarget::Track {
+                    path: "song.flac".to_string()
+                }],
             })
         );
     }

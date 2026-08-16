@@ -560,10 +560,16 @@ fn invoke_library_playback(
 ) -> Result<Outcome, Unavailable> {
     match request.operation {
         MusicPlaybackOperation::Play => {
-            write_command(stream, "clear")?;
-            read_response(stream)?;
+            let before = queue_position(stream)?;
             add_targets(stream, &request.targets)?;
-            write_command(stream, "play")?;
+            for offset in 0..request.targets.len() {
+                write_command(
+                    stream,
+                    &format!("move {} {}", before.length + offset, offset),
+                )?;
+                read_response(stream)?;
+            }
+            write_command(stream, "play 0")?;
             read_response(stream)?;
         }
         MusicPlaybackOperation::Queue => add_targets(stream, &request.targets)?,
@@ -580,8 +586,21 @@ fn invoke_library_playback(
                 read_response(stream)?;
             }
         }
+        MusicPlaybackOperation::ReplaceQueue => {
+            for command in replace_queue_commands(&request.targets) {
+                write_command(stream, &command)?;
+            }
+            read_response(stream)?;
+        }
     }
     Ok(Outcome::Succeeded)
+}
+
+fn replace_queue_commands(targets: &[MusicPlaybackTarget]) -> Vec<String> {
+    let mut commands = vec!["command_list_begin".to_string(), "clear".to_string()];
+    commands.extend(targets.iter().map(library_playback_command));
+    commands.extend(["play".to_string(), "command_list_end".to_string()]);
+    commands
 }
 
 fn add_targets(
@@ -863,6 +882,22 @@ mod tests {
                 artist: "Aurora".to_string(),
             }),
             "findadd artist \"Aurora\""
+        );
+    }
+
+    #[test]
+    fn replace_queue_sends_clear_add_and_play_in_one_command_list() {
+        assert_eq!(
+            replace_queue_commands(&[MusicPlaybackTarget::Track {
+                path: "song.flac".to_string(),
+            }]),
+            [
+                "command_list_begin",
+                "clear",
+                "add \"song.flac\"",
+                "play",
+                "command_list_end",
+            ]
         );
     }
 
