@@ -2650,8 +2650,9 @@ impl Core {
     /// `subject.iter().all(...)`) — and Core does not order Adapters,
     /// does not prioritise one over another, and does not let one
     /// Adapter's result influence another's; it only merges what came
-    /// back, deduplicating by `Action::id` and keeping the first Action
-    /// seen for a given id.
+    /// back, deduplicating only repeated bids from the same Adapter for the
+    /// same id. An id is an Adapter-declared action identity, not a global
+    /// identity across independent capability offers (§4.3).
     ///
     /// The default action (§4.3: derived from a uniform kind) is not
     /// implemented here. Kind is still a placeholder string in the files
@@ -2673,12 +2674,12 @@ impl Core {
     }
 
     fn offered_actions_for(&mut self, subject: &[Item]) -> Vec<(usize, Action)> {
-        let mut seen_ids = std::collections::BTreeSet::new();
+        let mut seen_offers = std::collections::BTreeSet::new();
         let mut merged = Vec::new();
 
         for (adapter, adapter_impl) in self.adapters.iter().enumerate() {
             for action in adapter_impl.actions(subject) {
-                if seen_ids.insert(action.id.clone()) {
+                if seen_offers.insert((adapter, action.id.clone())) {
                     merged.push((adapter, action));
                 }
             }
@@ -4307,10 +4308,11 @@ mod tests {
         ids.sort();
 
         // copy (file), delete (file), open (container) — copy is also
-        // offered by the container capability, and must appear once.
+        // offered by the container capability and remains a distinct offer.
         assert_eq!(
             ids,
             [
+                ActionId::from_str("copy"),
                 ActionId::from_str("copy"),
                 ActionId::from_str("delete"),
                 ActionId::from_str("open")
@@ -4319,7 +4321,7 @@ mod tests {
     }
 
     #[test]
-    fn an_action_id_offered_by_both_capabilities_appears_exactly_once() {
+    fn an_action_id_offered_by_both_capabilities_retains_both_authors() {
         let mut core = core_with_both_capabilities();
         let dir_item = item_with_facets(&["path", "container"]);
 
@@ -4331,8 +4333,8 @@ mod tests {
 
         assert_eq!(
             copy_bids.len(),
-            1,
-            "expected exactly one copy action, got {copy_bids:?}"
+            2,
+            "expected one copy offer from each Adapter, got {copy_bids:?}"
         );
     }
 

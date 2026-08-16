@@ -187,6 +187,26 @@ fn identical_action_ids_invoke_the_adapter_that_offered_each_subject() {
 }
 
 #[test]
+fn same_action_id_from_two_adapters_survives_one_subjects_offer_set() {
+    let mut core = Core::new(
+        vec![Box::new(Items)],
+        vec![Box::new(ShapeAdapter("red")), Box::new(ShapeAdapter("red"))],
+        Vec::new(),
+    )
+    .unwrap();
+
+    let actions = core.actions_for(&[item("red")]);
+
+    assert_eq!(
+        actions
+            .iter()
+            .map(|action| action.id.clone())
+            .collect::<Vec<_>>(),
+        [ActionId::from_str("play"), ActionId::from_str("play")]
+    );
+}
+
+#[test]
 fn failed_default_action_is_presented_on_its_scope_item() {
     let mut core = Core::new(
         vec![Box::new(DefaultItem)],

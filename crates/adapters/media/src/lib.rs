@@ -36,12 +36,7 @@ impl Adapter for MediaAdapter {
         }
 
         [
-            (
-                "transport-play",
-                "Play",
-                "\u{f04b}",
-                PlaybackTransport::Play,
-            ),
+            ("play", "Play", "\u{f04b}", PlaybackTransport::Play),
             ("pause", "Pause", "\u{f04c}", PlaybackTransport::Pause),
             ("next", "Next", "\u{f051}", PlaybackTransport::Next),
             (
@@ -93,7 +88,7 @@ impl Adapter for MediaAdapter {
             return Vec::new();
         }
         let transport = [
-            ("transport-play", PlaybackTransport::Play),
+            ("play", PlaybackTransport::Play),
             ("pause", PlaybackTransport::Pause),
             ("next", PlaybackTransport::Next),
             ("previous", PlaybackTransport::Previous),
@@ -273,11 +268,7 @@ mod tests {
     fn transport_invocation_rejects_a_non_player_subject() {
         assert!(
             MediaAdapter
-                .invoke(
-                    &ActionId::from_str("transport-play"),
-                    &[queue_entry()],
-                    None
-                )
+                .invoke(&ActionId::from_str("play"), &[queue_entry()], None)
                 .is_empty()
         );
     }

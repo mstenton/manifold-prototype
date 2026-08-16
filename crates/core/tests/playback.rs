@@ -224,7 +224,7 @@ fn cursor_traverses_cards_in_their_section_render_order() {
 
     let expected = [
         CardKey::Item(ItemId::from_str("player")),
-        CardKey::Action(ActionId::from_str("transport-play")),
+        CardKey::Action(ActionId::from_str("play")),
         CardKey::Action(ActionId::from_str("pause")),
         CardKey::Action(ActionId::from_str("next")),
         CardKey::Action(ActionId::from_str("previous")),

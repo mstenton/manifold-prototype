@@ -837,7 +837,7 @@ fn an_action_layers_tail_narrows_its_cards_and_tab_activates_the_match() {
             .iter()
             .map(|card| card.spec.primary.as_str())
             .collect::<Vec<_>>(),
-        ["Open", "Copy"],
+        ["Open", "Copy", "Copy"],
         "a prefix match must precede a case-insensitive mid-string match"
     );
     assert!(presentation.cards[0].cursor, "the Cursor must land on Open");
@@ -863,7 +863,7 @@ fn an_action_layers_tail_narrows_its_cards_and_tab_activates_the_match() {
         .map(|card| card.spec.primary.as_str())
         .collect();
     restored.sort_unstable();
-    assert_eq!(restored, ["Copy", "Delete", "Open"]);
+    assert_eq!(restored, ["Copy", "Copy", "Delete", "Open"]);
     frontend.present(presentation.entry, presentation.cards);
 
     let _ = core.set_buffer("Op");
@@ -1184,7 +1184,7 @@ fn show_actions_on_a_card_with_a_default_opens_the_action_layer_instead_of_runni
     labels.sort();
     assert_eq!(
         labels,
-        ["Copy", "Delete", "Open"],
+        ["Copy", "Copy", "Delete", "Open"],
         "every action bid on \"a\" must be offered, default included"
     );
 }
