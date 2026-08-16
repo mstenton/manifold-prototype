@@ -1,27 +1,74 @@
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
 
-use manifold_protocols::{MusicQueue, MusicQueueRequest, MusicTrack};
+use manifold_protocols::{
+    MusicLibraryRequest, MusicLibraryResult, MusicQueue, MusicQueueRequest, MusicTrack,
+};
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
-    Facet, FacetContract, Item, ItemId, LiveOrdering, LiveResultSet, PanelBinding, PanelField,
-    PanelSpec, PanelValue, PresentationHints, Registrations, Section, SectionId, SourceRequest,
+    Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
+    FacetContract, Item, ItemId, LiveOrdering, LiveResultSet, PanelBinding, PanelField, PanelSpec,
+    PanelValue, PresentationHints, Registrations, Section, SectionId, SourceRequest,
     SubscriptionName, Unavailable,
 };
 
 const PROVENANCE: &str = "music";
 const PLAYBACK_SECTION: &str = "playback";
 const QUEUE_SECTION: &str = "music-queue";
+const LIBRARY_SECTION: &str = "music-library";
 const PLAYLIST_SUBSCRIPTION: &str = "music.mpd.playlist";
 const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
 const MEDIA_FACET: &str = "media";
 const AUDIO_FACET: &str = "audio";
 const QUEUE_ENTRY_FACET: &str = "queue-entry";
+const CONTAINER_FACET: &str = "container";
+const CONTAINER_ATTRIBUTE: &str = "music-container";
+const LIBRARY_REQUEST: &str = "music-library";
 
-pub struct MusicProvider;
+pub struct MusicProvider {
+    source: Mutex<Option<Arc<dyn SourceAccess>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LibraryContainer {
+    Artists,
+    Artist {
+        artist: String,
+    },
+    Albums,
+    Album {
+        artist: Option<String>,
+        album: String,
+    },
+    Playlists,
+    Playlist {
+        playlist: String,
+    },
+    Tracks,
+}
 
 impl MusicProvider {
     pub fn new() -> Self {
-        Self
+        Self {
+            source: Mutex::new(None),
+        }
+    }
+
+    fn library(&self, request: MusicLibraryRequest) -> Result<MusicLibraryResult, Unavailable> {
+        let Some(source) = self.source.lock().unwrap().clone() else {
+            return Err(Unavailable::Failed);
+        };
+        let response = source.source(&SourceRequest {
+            kind: manifold_vocab::RequestKind(LIBRARY_REQUEST.to_string()),
+            payload: Box::new(request),
+        })?;
+        response
+            .payload
+            .downcast::<MusicLibraryResult>()
+            .map(|result| *result)
+            .map_err(|_| Unavailable::Failed)
     }
 }
 
@@ -32,14 +79,23 @@ impl Default for MusicProvider {
 }
 
 impl Provider for MusicProvider {
+    fn initialize(&self, source: Arc<dyn SourceAccess>) {
+        *self.source.lock().unwrap() = Some(source);
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: vec![
                 (Facet(MEDIA_FACET.to_string()), FacetContract::None),
                 (Facet(AUDIO_FACET.to_string()), FacetContract::None),
                 (Facet(QUEUE_ENTRY_FACET.to_string()), FacetContract::None),
+                (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
             ],
-            ..Registrations::default()
+            attribute_names: vec![(
+                AttributeName::new(CONTAINER_ATTRIBUTE),
+                AttributeShape::Text,
+            )],
+            relation_names: Vec::new(),
         }
     }
 
@@ -52,6 +108,10 @@ impl Provider for MusicProvider {
             Section {
                 id: SectionId(QUEUE_SECTION.to_string()),
                 heading: "Queue".to_string(),
+            },
+            Section {
+                id: SectionId(LIBRARY_SECTION.to_string()),
+                heading: "Library".to_string(),
             },
         ]
     }
@@ -74,6 +134,8 @@ impl Provider for MusicProvider {
     fn section_for(&self, item: &Item) -> Option<SectionId> {
         if item.facets.contains(&Facet(MEDIA_FACET.to_string())) {
             Some(SectionId(PLAYBACK_SECTION.to_string()))
+        } else if item.facets.contains(&Facet(CONTAINER_FACET.to_string())) {
+            Some(SectionId(LIBRARY_SECTION.to_string()))
         } else {
             Some(SectionId(QUEUE_SECTION.to_string()))
         }
@@ -115,7 +177,7 @@ impl Provider for MusicProvider {
 
     fn search(
         &self,
-        _: &str,
+        query: &str,
         _: &[manifold_vocab::ModifierId],
         source: &dyn SourceAccess,
     ) -> SearchResult {
@@ -143,14 +205,246 @@ impl Provider for MusicProvider {
 
         SearchResult {
             items: std::iter::once(item_for_player())
-                .chain(queue.tracks.into_iter().map(item_for_track))
+                .chain(
+                    queue
+                        .tracks
+                        .into_iter()
+                        .map(|track| item_for_track(track, "queue")),
+                )
+                .chain(query.is_empty().then(library_roots).into_iter().flatten())
                 .collect(),
             reason: None,
         }
     }
+
+    fn children(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+    ) -> Option<SearchResult> {
+        if container.provenance != PROVENANCE {
+            return None;
+        }
+        let binding = container_binding(container)?;
+        if !query.is_empty() || !modifiers.is_empty() {
+            return Some(SearchResult::default());
+        }
+        Some(match binding {
+            LibraryContainer::Artists => match self.library(MusicLibraryRequest::Artists) {
+                Ok(MusicLibraryResult::Names(names)) => {
+                    items(names, |artist| LibraryContainer::Artist { artist })
+                }
+                Ok(_) | Err(_) => failed(),
+            },
+            LibraryContainer::Artist { artist } => {
+                match self.library(MusicLibraryRequest::Artist {
+                    artist: artist.clone(),
+                }) {
+                    Ok(MusicLibraryResult::Tracks(tracks)) => albums(tracks),
+                    Ok(_) | Err(_) => failed(),
+                }
+            }
+            LibraryContainer::Albums => match self.library(MusicLibraryRequest::Albums) {
+                Ok(MusicLibraryResult::Tracks(tracks)) => albums(tracks),
+                Ok(_) | Err(_) => failed(),
+            },
+            LibraryContainer::Album { artist, album } => {
+                match self.library(MusicLibraryRequest::Album { artist, album }) {
+                    Ok(MusicLibraryResult::Tracks(tracks)) => track_items(tracks),
+                    Ok(_) | Err(_) => failed(),
+                }
+            }
+            LibraryContainer::Playlists => match self.library(MusicLibraryRequest::Playlists) {
+                Ok(MusicLibraryResult::Names(names)) => {
+                    items(names, |playlist| LibraryContainer::Playlist { playlist })
+                }
+                Ok(_) | Err(_) => failed(),
+            },
+            LibraryContainer::Playlist { playlist } => {
+                match self.library(MusicLibraryRequest::Playlist { playlist }) {
+                    Ok(MusicLibraryResult::Tracks(tracks)) => track_items(tracks),
+                    Ok(_) | Err(_) => failed(),
+                }
+            }
+            LibraryContainer::Tracks => match self.library(MusicLibraryRequest::Tracks) {
+                Ok(MusicLibraryResult::Tracks(tracks)) => track_items(tracks),
+                Ok(_) | Err(_) => failed(),
+            },
+        })
+    }
+
+    fn commit(&self, item: &Item) -> Option<CommittedToken> {
+        let _ = container_binding(item)?;
+        Some(CommittedToken {
+            key: CardKey::Item(item.identity.clone()),
+            label: item.presentation_hints.primary.clone(),
+            glyph: item.presentation_hints.glyph.clone(),
+            kind: CommittedTokenKind::Container,
+        })
+    }
 }
 
-fn item_for_track(track: MusicTrack) -> Item {
+fn library_roots() -> Vec<Item> {
+    [
+        LibraryContainer::Artists,
+        LibraryContainer::Albums,
+        LibraryContainer::Playlists,
+        LibraryContainer::Tracks,
+    ]
+    .into_iter()
+    .map(container_item)
+    .collect()
+}
+
+fn items(names: Vec<String>, binding: impl Fn(String) -> LibraryContainer) -> SearchResult {
+    SearchResult {
+        items: names
+            .into_iter()
+            .map(|name| container_item(binding(name)))
+            .collect(),
+        reason: None,
+    }
+}
+
+fn albums(tracks: Vec<MusicTrack>) -> SearchResult {
+    let albums = tracks
+        .into_iter()
+        .filter_map(|track| track.album.map(|album| (track.artist, album)))
+        .collect::<BTreeSet<_>>();
+    SearchResult {
+        items: albums
+            .into_iter()
+            .map(|(artist, album)| container_item(LibraryContainer::Album { artist, album }))
+            .collect(),
+        reason: None,
+    }
+}
+
+fn track_items(tracks: Vec<MusicTrack>) -> SearchResult {
+    SearchResult {
+        items: tracks
+            .into_iter()
+            .map(|track| item_for_track(track, "library"))
+            .collect(),
+        reason: None,
+    }
+}
+
+fn failed() -> SearchResult {
+    SearchResult {
+        items: Vec::new(),
+        reason: Some(Unavailable::Failed),
+    }
+}
+
+fn container_item(binding: LibraryContainer) -> Item {
+    let encoded = encode_binding(&binding);
+    let (primary, supporting) = match &binding {
+        LibraryContainer::Artists => ("Artists".to_string(), Vec::new()),
+        LibraryContainer::Artist { artist } => (artist.clone(), Vec::new()),
+        LibraryContainer::Albums => ("Albums".to_string(), Vec::new()),
+        LibraryContainer::Album { artist, album } => {
+            (album.clone(), artist.clone().into_iter().collect())
+        }
+        LibraryContainer::Playlists => ("Playlists".to_string(), Vec::new()),
+        LibraryContainer::Playlist { playlist } => (playlist.clone(), Vec::new()),
+        LibraryContainer::Tracks => ("Tracks".to_string(), Vec::new()),
+    };
+    Item {
+        identity: ItemId::from_str(&format!("music-container:{encoded}")),
+        // The existing container Adapter declares Open as the default for this
+        // kind. The binding attribute carries music's finer container state.
+        kind: "Directory".to_string(),
+        facets: BTreeSet::from([Facet(CONTAINER_FACET.to_string())]),
+        attributes: BTreeMap::from([(
+            AttributeName::new(CONTAINER_ATTRIBUTE),
+            Attribute::Text(encoded),
+        )]),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            glyph: "\u{f07b}".to_string(),
+            primary,
+            supporting,
+            bound_slots: Vec::new(),
+        },
+    }
+}
+
+fn encode_binding(binding: &LibraryContainer) -> String {
+    match binding {
+        LibraryContainer::Artists => "artists".to_string(),
+        LibraryContainer::Artist { artist } => format!("artist|{}", encode_part(artist)),
+        LibraryContainer::Albums => "albums".to_string(),
+        LibraryContainer::Album { artist, album } => match artist {
+            Some(artist) => format!("album|artist|{}{}", encode_part(artist), encode_part(album)),
+            None => format!("album|none|{}", encode_part(album)),
+        },
+        LibraryContainer::Playlists => "playlists".to_string(),
+        LibraryContainer::Playlist { playlist } => format!("playlist|{}", encode_part(playlist)),
+        LibraryContainer::Tracks => "tracks".to_string(),
+    }
+}
+
+fn encode_part(value: &str) -> String {
+    format!("{}:{value}", value.len())
+}
+
+fn container_binding(item: &Item) -> Option<LibraryContainer> {
+    if item.provenance != PROVENANCE {
+        return None;
+    }
+    let Attribute::Text(encoded) = item
+        .attributes
+        .get(&AttributeName::new(CONTAINER_ATTRIBUTE))?
+    else {
+        return None;
+    };
+    match encoded.as_str() {
+        "artists" => Some(LibraryContainer::Artists),
+        "albums" => Some(LibraryContainer::Albums),
+        "playlists" => Some(LibraryContainer::Playlists),
+        "tracks" => Some(LibraryContainer::Tracks),
+        _ => {
+            let (kind, tail) = encoded.split_once('|')?;
+            match kind {
+                "artist" => Some(LibraryContainer::Artist {
+                    artist: decode_part(tail)?.0,
+                }),
+                "playlist" => Some(LibraryContainer::Playlist {
+                    playlist: decode_part(tail)?.0,
+                }),
+                "album" => {
+                    let (artist, tail) = tail.split_once('|')?;
+                    let (artist, album, rest) = match artist {
+                        "artist" => {
+                            let (artist, tail) = decode_part(tail)?;
+                            let (album, rest) = decode_part(tail)?;
+                            (Some(artist), album, rest)
+                        }
+                        "none" => {
+                            let (album, rest) = decode_part(tail)?;
+                            (None, album, rest)
+                        }
+                        _ => return None,
+                    };
+                    rest.is_empty()
+                        .then_some(LibraryContainer::Album { artist, album })
+                }
+                _ => None,
+            }
+        }
+    }
+}
+
+fn decode_part(value: &str) -> Option<(String, &str)> {
+    let (length, tail) = value.split_once(':')?;
+    let length = length.parse::<usize>().ok()?;
+    let part = tail.get(..length)?;
+    Some((part.to_string(), &tail[length..]))
+}
+
+fn item_for_track(track: MusicTrack, source: &str) -> Item {
     let primary = match &track.artist {
         Some(artist) => format!("{artist} - {}", track.title),
         None => track.title.clone(),
@@ -163,7 +457,7 @@ fn item_for_track(track: MusicTrack) -> Item {
         supporting.push(format_duration(seconds));
     }
     Item {
-        identity: ItemId::from_str(&format!("mpd-queue:{}", track.id)),
+        identity: ItemId::from_str(&format!("mpd-{source}:{}", track.id)),
         kind: "Track".to_string(),
         facets: BTreeSet::from([Facet(QUEUE_ENTRY_FACET.to_string())]),
         attributes: Default::default(),
@@ -204,28 +498,161 @@ fn format_duration(seconds: u64) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn player_carries_transport_facets_while_queue_entries_do_not() {
-        let provider = MusicProvider;
-        let registrations = provider.registrations();
-        let names: BTreeSet<_> = registrations
-            .facets
-            .into_iter()
-            .map(|(facet, _)| facet)
-            .collect();
-        assert_eq!(names.len(), 3);
-        assert!(!names.contains(&Facet("path".to_string())));
+    struct LibrarySource;
 
-        let queue_entry = item_for_track(MusicTrack {
-            id: "12".to_string(),
-            title: "Track".to_string(),
-            artist: None,
-            album: None,
-            duration_seconds: None,
-        });
+    impl SourceAccess for LibrarySource {
+        fn source(
+            &self,
+            request: &SourceRequest,
+        ) -> Result<manifold_vocab::SourceResponse, Unavailable> {
+            if request
+                .payload
+                .downcast_ref::<MusicQueueRequest>()
+                .is_some()
+            {
+                return Ok(manifold_vocab::SourceResponse {
+                    payload: Box::new(MusicQueue { tracks: Vec::new() }),
+                });
+            }
+            let Some(request) = request.payload.downcast_ref::<MusicLibraryRequest>() else {
+                return Err(Unavailable::Failed);
+            };
+            let track = || MusicTrack {
+                id: "library/sunset.flac".to_string(),
+                title: "Sunset".to_string(),
+                artist: Some("Aurora".to_string()),
+                album: Some("Dawn".to_string()),
+                duration_seconds: Some(180),
+            };
+            let result = match request {
+                MusicLibraryRequest::Artists => {
+                    MusicLibraryResult::Names(vec!["Aurora".to_string()])
+                }
+                MusicLibraryRequest::Playlists => {
+                    MusicLibraryResult::Names(vec!["Favourites".to_string()])
+                }
+                MusicLibraryRequest::Albums
+                | MusicLibraryRequest::Tracks
+                | MusicLibraryRequest::Artist { .. }
+                | MusicLibraryRequest::Album { .. }
+                | MusicLibraryRequest::Playlist { .. } => MusicLibraryResult::Tracks(vec![track()]),
+            };
+            Ok(manifold_vocab::SourceResponse {
+                payload: Box::new(result),
+            })
+        }
+    }
+
+    fn item_named<'a>(items: &'a [Item], name: &str) -> &'a Item {
+        items
+            .iter()
+            .find(|item| item.presentation_hints.primary == name)
+            .unwrap_or_else(|| panic!("no item named {name}"))
+    }
+
+    fn provider() -> MusicProvider {
+        let provider = MusicProvider::new();
+        provider.initialize(Arc::new(LibrarySource));
+        provider
+    }
+
+    #[test]
+    fn artist_album_tracks_drill_in_keeps_each_container_level_distinct() {
+        let provider = provider();
+        let root = provider.search("", &[], &LibrarySource);
+        let artists = item_named(&root.items, "Artists");
+        let artists_listing = provider.children(artists, "", &[]).unwrap();
+        let artist = item_named(&artists_listing.items, "Aurora");
+        let albums_listing = provider.children(artist, "", &[]).unwrap();
+        let album = item_named(&albums_listing.items, "Dawn");
+        let tracks = provider.children(album, "", &[]).unwrap();
+
+        assert_eq!(
+            tracks.items[0].presentation_hints.primary,
+            "Aurora - Sunset"
+        );
+        assert_ne!(container_binding(artists), container_binding(artist));
+        assert_eq!(
+            container_binding(artist),
+            Some(LibraryContainer::Artist {
+                artist: "Aurora".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn all_library_roots_and_playlist_drill_in_return_their_expected_items() {
+        let provider = provider();
+        let root = provider.search("", &[], &LibrarySource);
+        let albums = provider
+            .children(item_named(&root.items, "Albums"), "", &[])
+            .unwrap();
+        let playlists = provider
+            .children(item_named(&root.items, "Playlists"), "", &[])
+            .unwrap();
+        let playlist_tracks = provider
+            .children(item_named(&playlists.items, "Favourites"), "", &[])
+            .unwrap();
+        let all_tracks = provider
+            .children(item_named(&root.items, "Tracks"), "", &[])
+            .unwrap();
+
+        assert_eq!(albums.items[0].presentation_hints.primary, "Dawn");
+        assert_eq!(playlist_tracks.items[0].kind, "Track");
+        assert_eq!(
+            all_tracks.items[0].facets,
+            BTreeSet::from([Facet(QUEUE_ENTRY_FACET.to_string())])
+        );
+    }
+
+    #[test]
+    fn returning_to_an_artist_binding_relists_its_albums_not_root_artists() {
+        let provider = provider();
+        let root = provider.search("", &[], &LibrarySource);
+        let artists = item_named(&root.items, "Artists");
+        let artists_listing = provider.children(artists, "", &[]).unwrap();
+        let artist = item_named(&artists_listing.items, "Aurora");
+        let albums_listing = provider.children(artist, "", &[]).unwrap();
+        let album = item_named(&albums_listing.items, "Dawn");
+        let _tracks = provider.children(album, "", &[]).unwrap();
+
+        // Back gives Core the destination Layer's binding (§9.1); reusing the
+        // artist binding therefore reproduces that Layer's album listing.
+        let returned = provider.children(artist, "", &[]).unwrap();
+        assert_eq!(returned.items[0].presentation_hints.primary, "Dawn");
+    }
+
+    #[test]
+    fn player_carries_transport_facets_while_tracks_and_containers_do_not() {
+        let registrations = MusicProvider::new().registrations();
+        assert!(
+            registrations
+                .facets
+                .contains(&(Facet(CONTAINER_FACET.to_string()), FacetContract::None))
+        );
+
+        let queue_entry = item_for_track(
+            MusicTrack {
+                id: "12".to_string(),
+                title: "Track".to_string(),
+                artist: None,
+                album: None,
+                duration_seconds: None,
+            },
+            "queue",
+        );
         assert_eq!(
             queue_entry.facets,
             BTreeSet::from([Facet(QUEUE_ENTRY_FACET.to_string())])
+        );
+        assert_eq!(container_item(LibraryContainer::Artists).kind, "Directory");
+        assert_eq!(
+            MusicProvider::new()
+                .sections()
+                .into_iter()
+                .map(|section| section.heading)
+                .collect::<Vec<_>>(),
+            ["MPD", "Queue", "Library"]
         );
         assert_eq!(
             item_for_player().facets,
@@ -233,15 +660,6 @@ mod tests {
                 Facet(MEDIA_FACET.to_string()),
                 Facet(AUDIO_FACET.to_string()),
             ])
-        );
-    }
-
-    #[test]
-    fn declares_the_static_mpd_section() {
-        assert_eq!(
-            MusicProvider.sections()[0].heading,
-            "MPD",
-            "one MPD player has one static Provider-declared section"
         );
     }
 }

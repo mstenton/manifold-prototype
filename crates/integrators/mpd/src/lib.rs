@@ -17,8 +17,8 @@ use std::{
 
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    MusicQueue, MusicQueueRequest, MusicTrack, PlaybackAvailabilityRequest, PlaybackStateRequest,
-    PlaybackTransport, PlaybackTransportRequest,
+    MusicLibraryRequest, MusicLibraryResult, MusicQueue, MusicQueueRequest, MusicTrack,
+    PlaybackAvailabilityRequest, PlaybackStateRequest, PlaybackTransport, PlaybackTransportRequest,
 };
 use manifold_vocab::{
     BindValue, IntegratorEvent, InvocationRequest, Lease, LeaseElement, Outcome, RequestKind,
@@ -26,6 +26,7 @@ use manifold_vocab::{
 };
 
 const QUEUE_REQUEST: &str = "music-queue";
+const LIBRARY_REQUEST: &str = "music-library";
 const PLAYBACK_AVAILABILITY_REQUEST: &str = "playback-available";
 const PLAYBACK_STATE_REQUEST: &str = "playback-state";
 const PLAYBACK_TRANSPORT_REQUEST: &str = "playback-transport";
@@ -128,6 +129,7 @@ impl Integrator for MpdIntegrator {
     fn serves(&self) -> Vec<RequestKind> {
         vec![
             RequestKind(QUEUE_REQUEST.to_string()),
+            RequestKind(LIBRARY_REQUEST.to_string()),
             RequestKind(PLAYBACK_TRANSPORT_REQUEST.to_string()),
         ]
     }
@@ -147,16 +149,41 @@ impl Integrator for MpdIntegrator {
         if request
             .payload
             .downcast_ref::<MusicQueueRequest>()
-            .is_none()
+            .is_some()
         {
-            return Err(Unavailable::Failed);
+            return self.command(|stream| {
+                write_command(stream, "playlistinfo")?;
+                Ok(SourceResponse {
+                    payload: Box::new(MusicQueue {
+                        tracks: parse_queue(read_response(stream)?),
+                    }),
+                })
+            });
         }
+        let Some(library) = request.payload.downcast_ref::<MusicLibraryRequest>() else {
+            return Err(Unavailable::Failed);
+        };
         self.command(|stream| {
-            write_command(stream, "playlistinfo")?;
+            let command = library_command(library);
+            write_command(stream, &command)?;
+            let lines = read_response(stream)?;
+            let result = match library {
+                MusicLibraryRequest::Artists => {
+                    MusicLibraryResult::Names(tag_values(lines, "Artist"))
+                }
+                MusicLibraryRequest::Playlists => {
+                    MusicLibraryResult::Names(tag_values(lines, "playlist"))
+                }
+                MusicLibraryRequest::Albums
+                | MusicLibraryRequest::Tracks
+                | MusicLibraryRequest::Artist { .. }
+                | MusicLibraryRequest::Album { .. }
+                | MusicLibraryRequest::Playlist { .. } => {
+                    MusicLibraryResult::Tracks(parse_queue(lines))
+                }
+            };
             Ok(SourceResponse {
-                payload: Box::new(MusicQueue {
-                    tracks: parse_queue(read_response(stream)?),
-                }),
+                payload: Box::new(result),
             })
         })
     }
@@ -504,7 +531,7 @@ fn parse_queue(lines: Vec<String>) -> Vec<MusicTrack> {
 }
 
 fn track_from_fields(fields: &BTreeMap<String, String>) -> Option<MusicTrack> {
-    let id = fields.get("Id")?.clone();
+    let id = fields.get("Id").or_else(|| fields.get("file"))?.clone();
     let title = fields
         .get("Title")
         .cloned()
@@ -519,6 +546,36 @@ fn track_from_fields(fields: &BTreeMap<String, String>) -> Option<MusicTrack> {
             .or_else(|| fields.get("Time"))
             .and_then(|value| value.parse().ok()),
     })
+}
+
+fn library_command(request: &MusicLibraryRequest) -> String {
+    match request {
+        MusicLibraryRequest::Artists => "list Artist".to_string(),
+        MusicLibraryRequest::Albums | MusicLibraryRequest::Tracks => "listallinfo".to_string(),
+        MusicLibraryRequest::Playlists => "listplaylists".to_string(),
+        MusicLibraryRequest::Artist { artist } => format!("find artist {}", quote(artist)),
+        MusicLibraryRequest::Album { artist, album } => match artist {
+            Some(artist) => format!("find artist {} album {}", quote(artist), quote(album)),
+            None => format!("find album {}", quote(album)),
+        },
+        MusicLibraryRequest::Playlist { playlist } => {
+            format!("listplaylistinfo {}", quote(playlist))
+        }
+    }
+}
+
+fn quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('\"', "\\\""))
+}
+
+fn tag_values(lines: Vec<String>, tag: &str) -> Vec<String> {
+    let prefix = format!("{tag}: ");
+    lines
+        .into_iter()
+        .filter_map(|line| line.strip_prefix(&prefix).map(str::to_string))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 fn format_duration(seconds: u64) -> String {
@@ -551,6 +608,42 @@ mod tests {
         assert_eq!(queue[0].title, "One");
         assert_eq!(queue[1].title, "two.flac");
         assert_eq!(queue[1].id, "8");
+    }
+
+    #[test]
+    fn library_commands_preserve_the_provider_request_without_exposing_mpd_to_it() {
+        assert_eq!(
+            library_command(&MusicLibraryRequest::Artists),
+            "list Artist"
+        );
+        assert_eq!(
+            library_command(&MusicLibraryRequest::Artist {
+                artist: "A \"Quote\"".to_string()
+            }),
+            "find artist \"A \\\"Quote\\\"\""
+        );
+        assert_eq!(
+            library_command(&MusicLibraryRequest::Album {
+                artist: Some("Aurora".to_string()),
+                album: "Sunset".to_string(),
+            }),
+            "find artist \"Aurora\" album \"Sunset\""
+        );
+        assert_eq!(
+            library_command(&MusicLibraryRequest::Playlist {
+                playlist: "Favourites".to_string(),
+            }),
+            "listplaylistinfo \"Favourites\""
+        );
+    }
+
+    #[test]
+    fn library_tracks_use_file_identity_when_mpd_has_no_queue_id() {
+        let tracks = parse_queue(vec![
+            "file: library/song.flac".to_string(),
+            "Title: Song".to_string(),
+        ]);
+        assert_eq!(tracks[0].id, "library/song.flac");
     }
 
     #[test]

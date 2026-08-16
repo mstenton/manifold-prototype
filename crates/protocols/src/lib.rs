@@ -14,7 +14,9 @@ mod worktree;
 pub use copy_file::CopyFileRequest;
 pub use delete_file::DeleteFileRequest;
 pub use filesystem_enumeration::{FilesystemEntry, FilesystemEnumerationRequest};
-pub use music::{MusicQueue, MusicQueueRequest, MusicTrack};
+pub use music::{
+    MusicLibraryRequest, MusicLibraryResult, MusicQueue, MusicQueueRequest, MusicTrack,
+};
 pub use paths_exist::PathsExistRequest;
 pub use playback::{
     PlaybackAvailabilityRequest, PlaybackStateRequest, PlaybackTransport, PlaybackTransportRequest,
