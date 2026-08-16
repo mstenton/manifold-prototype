@@ -511,16 +511,18 @@ fn matches_query(item: &Item, query: &str) -> bool {
 
 fn container_item(binding: LibraryContainer) -> Item {
     let encoded = encode_binding(&binding);
-    let (primary, supporting) = match &binding {
-        LibraryContainer::Artists => ("Artists".to_string(), Vec::new()),
-        LibraryContainer::Artist { artist } => (artist.clone(), Vec::new()),
-        LibraryContainer::Albums => ("Albums".to_string(), Vec::new()),
-        LibraryContainer::Album { artist, album } => {
-            (album.clone(), artist.clone().into_iter().collect())
-        }
-        LibraryContainer::Playlists => ("Playlists".to_string(), Vec::new()),
-        LibraryContainer::Playlist { playlist } => (playlist.clone(), Vec::new()),
-        LibraryContainer::Tracks => ("Tracks".to_string(), Vec::new()),
+    let (glyph, primary, supporting) = match &binding {
+        LibraryContainer::Artists => ("\u{f2bd}", "Artists".to_string(), Vec::new()),
+        LibraryContainer::Artist { artist } => ("\u{f2bd}", artist.clone(), Vec::new()),
+        LibraryContainer::Albums => ("\u{f03d}", "Albums".to_string(), Vec::new()),
+        LibraryContainer::Album { artist, album } => (
+            "\u{f03d}",
+            album.clone(),
+            artist.clone().into_iter().collect(),
+        ),
+        LibraryContainer::Playlists => ("\u{f03a}", "Playlists".to_string(), Vec::new()),
+        LibraryContainer::Playlist { playlist } => ("\u{f03a}", playlist.clone(), Vec::new()),
+        LibraryContainer::Tracks => ("\u{f001}", "Tracks".to_string(), Vec::new()),
     };
     Item {
         identity: ItemId::from_str(&format!("music-container:{encoded}")),
@@ -534,7 +536,7 @@ fn container_item(binding: LibraryContainer) -> Item {
         )]),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
-            glyph: "\u{f07b}".to_string(),
+            glyph: glyph.to_string(),
             primary,
             supporting,
             bound_slots: Vec::new(),
@@ -962,5 +964,41 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Tide", "Maphra - First song", "Maphra - Second song"]
         );
+    }
+
+    #[test]
+    fn library_kinds_have_distinct_glyphs() {
+        let glyphs = [
+            container_item(LibraryContainer::Artist {
+                artist: "Maphra".to_string(),
+            })
+            .presentation_hints
+            .glyph,
+            container_item(LibraryContainer::Album {
+                artist: Some("Maphra".to_string()),
+                album: "Tide".to_string(),
+            })
+            .presentation_hints
+            .glyph,
+            container_item(LibraryContainer::Playlist {
+                playlist: "Favourites".to_string(),
+            })
+            .presentation_hints
+            .glyph,
+            item_for_track(
+                MusicTrack {
+                    id: "track".to_string(),
+                    title: "Song".to_string(),
+                    artist: None,
+                    album: None,
+                    duration_seconds: None,
+                },
+                "library",
+            )
+            .presentation_hints
+            .glyph,
+        ];
+
+        assert_eq!(glyphs.iter().collect::<BTreeSet<_>>().len(), glyphs.len());
     }
 }
