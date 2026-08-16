@@ -400,7 +400,7 @@ fn unreachable_library_actions_remain_offered_with_a_reason() {
     let mut core = library_core(false, false, invoked);
     let track = library_item("one", "Track", "track|8:one.flac");
     let actions = core.actions_for(&[track]);
-    assert_eq!(actions.len(), 4);
+    assert_eq!(actions.len(), 3);
     assert!(
         actions
             .iter()

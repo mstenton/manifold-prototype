@@ -117,19 +117,13 @@ impl Adapter for MusicLibraryAdapter {
         }
         [
             ("play", "Play", "\u{f04b}", MusicPlaybackOperation::Play),
-            ("queue", "Queue", "\u{f0ca}", MusicPlaybackOperation::Queue),
             (
                 "play-next",
                 "Play next",
                 "\u{f051}",
                 MusicPlaybackOperation::PlayNext,
             ),
-            (
-                "replace-queue",
-                "Replace queue",
-                "\u{f00d}",
-                MusicPlaybackOperation::ReplaceQueue,
-            ),
+            ("queue", "Queue", "\u{f0ca}", MusicPlaybackOperation::Queue),
         ]
         .into_iter()
         .map(|(id, label, glyph, _)| Action {
@@ -158,9 +152,8 @@ impl Adapter for MusicLibraryAdapter {
     ) -> Vec<InvocationRequest> {
         let operation = [
             ("play", MusicPlaybackOperation::Play),
-            ("queue", MusicPlaybackOperation::Queue),
             ("play-next", MusicPlaybackOperation::PlayNext),
-            ("replace-queue", MusicPlaybackOperation::ReplaceQueue),
+            ("queue", MusicPlaybackOperation::Queue),
         ]
         .into_iter()
         .find_map(|(id, operation)| (action_id == &ActionId::from_str(id)).then_some(operation));
@@ -303,7 +296,7 @@ mod tests {
             },
         );
         let actions = MusicLibraryAdapter.actions(&[track]);
-        assert_eq!(actions.len(), 4);
+        assert_eq!(actions.len(), 3);
         assert!(
             actions
                 .iter()
@@ -313,7 +306,7 @@ mod tests {
             MusicLibraryAdapter.default_for_kinds(),
             vec![("Track".to_string(), ActionId::from_str("play"))]
         );
-        assert_eq!(MusicLibraryAdapter.actions(&[album]).len(), 4);
+        assert_eq!(MusicLibraryAdapter.actions(&[album]).len(), 3);
     }
 
     #[test]
@@ -340,27 +333,6 @@ mod tests {
                         path: "two.flac".to_string()
                     },
                 ],
-            })
-        );
-    }
-
-    #[test]
-    fn replace_queue_declares_its_own_operation() {
-        let track = library_item(
-            "Track",
-            MusicPlaybackTarget::Track {
-                path: "song.flac".to_string(),
-            },
-        );
-        let request =
-            MusicLibraryAdapter.invoke(&ActionId::from_str("replace-queue"), &[track], None);
-        assert_eq!(
-            request[0].payload.downcast_ref::<MusicPlaybackRequest>(),
-            Some(&MusicPlaybackRequest {
-                operation: MusicPlaybackOperation::ReplaceQueue,
-                targets: vec![MusicPlaybackTarget::Track {
-                    path: "song.flac".to_string()
-                }],
             })
         );
     }

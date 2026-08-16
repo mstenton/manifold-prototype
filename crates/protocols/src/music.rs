@@ -135,7 +135,6 @@ pub enum MusicPlaybackOperation {
     Play,
     Queue,
     PlayNext,
-    ReplaceQueue,
 }
 
 /// A single library playback operation. A multi-item Subject stays one request:

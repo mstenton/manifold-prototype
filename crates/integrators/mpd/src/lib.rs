@@ -560,47 +560,39 @@ fn invoke_library_playback(
 ) -> Result<Outcome, Unavailable> {
     match request.operation {
         MusicPlaybackOperation::Play => {
-            let before = queue_position(stream)?;
-            add_targets(stream, &request.targets)?;
-            for offset in 0..request.targets.len() {
-                write_command(
-                    stream,
-                    &format!("move {} {}", before.length + offset, offset),
-                )?;
-                read_response(stream)?;
+            for command in play_commands(&request.targets) {
+                write_command(stream, &command)?;
             }
-            write_command(stream, "play 0")?;
             read_response(stream)?;
         }
         MusicPlaybackOperation::Queue => add_targets(stream, &request.targets)?,
         MusicPlaybackOperation::PlayNext => {
-            let before = queue_position(stream)?;
-            add_targets(stream, &request.targets)?;
-            let after = queue_position(stream)?;
-            let to = before.current.map_or(0, |current| current + 1);
-            for offset in 0..after.length.saturating_sub(before.length) {
-                write_command(
-                    stream,
-                    &format!("move {} {}", before.length + offset, to + offset),
-                )?;
+            for command in play_next_commands(&request.targets) {
+                write_command(stream, &command)?;
                 read_response(stream)?;
             }
-        }
-        MusicPlaybackOperation::ReplaceQueue => {
-            for command in replace_queue_commands(&request.targets) {
-                write_command(stream, &command)?;
-            }
-            read_response(stream)?;
         }
     }
     Ok(Outcome::Succeeded)
 }
 
-fn replace_queue_commands(targets: &[MusicPlaybackTarget]) -> Vec<String> {
+fn play_commands(targets: &[MusicPlaybackTarget]) -> Vec<String> {
     let mut commands = vec!["command_list_begin".to_string(), "clear".to_string()];
-    commands.extend(targets.iter().map(library_playback_command));
+    commands.extend(
+        targets
+            .iter()
+            .map(|target| library_playback_command(target, None)),
+    );
     commands.extend(["play".to_string(), "command_list_end".to_string()]);
     commands
+}
+
+fn play_next_commands(targets: &[MusicPlaybackTarget]) -> Vec<String> {
+    targets
+        .iter()
+        .enumerate()
+        .map(|(offset, target)| library_playback_command(target, Some(&format!("+{offset}"))))
+        .collect()
 }
 
 fn add_targets(
@@ -608,40 +600,51 @@ fn add_targets(
     targets: &[MusicPlaybackTarget],
 ) -> Result<(), Unavailable> {
     for target in targets {
-        write_command(stream, &library_playback_command(target))?;
+        write_command(stream, &library_playback_command(target, None))?;
         read_response(stream)?;
     }
     Ok(())
 }
 
-fn library_playback_command(target: &MusicPlaybackTarget) -> String {
+fn library_playback_command(target: &MusicPlaybackTarget, position: Option<&str>) -> String {
+    let position = position.unwrap_or_default();
     match target {
-        MusicPlaybackTarget::Track { path } => format!("add {}", quote(path)),
+        MusicPlaybackTarget::Track { path } => {
+            format!("add {}{}", quote(path), position_suffix(position, false))
+        }
         // MPD resolves these containers itself in one command. The Adapter
         // never expands them into tracks (§4.2).
         MusicPlaybackTarget::Album { artist, album } => match artist {
-            Some(artist) => format!("findadd artist {} album {}", quote(artist), quote(album)),
-            None => format!("findadd album {}", quote(album)),
+            Some(artist) => format!(
+                "findadd artist {} album {}{}",
+                quote(artist),
+                quote(album),
+                position_suffix(position, true)
+            ),
+            None => format!(
+                "findadd album {}{}",
+                quote(album),
+                position_suffix(position, true)
+            ),
         },
-        MusicPlaybackTarget::Artist { artist } => format!("findadd artist {}", quote(artist)),
+        MusicPlaybackTarget::Artist { artist } => {
+            format!(
+                "findadd artist {}{}",
+                quote(artist),
+                position_suffix(position, true)
+            )
+        }
     }
 }
 
-struct QueuePosition {
-    current: Option<usize>,
-    length: usize,
-}
-
-fn queue_position(stream: &mut BufReader<TcpStream>) -> Result<QueuePosition, Unavailable> {
-    write_command(stream, "status")?;
-    let fields = response_fields(read_response(stream)?);
-    Ok(QueuePosition {
-        current: fields.get("song").and_then(|value| value.parse().ok()),
-        length: fields
-            .get("playlistlength")
-            .and_then(|value| value.parse().ok())
-            .ok_or(Unavailable::Failed)?,
-    })
+fn position_suffix(position: &str, named: bool) -> String {
+    if position.is_empty() {
+        String::new()
+    } else if named {
+        format!(" position {position}")
+    } else {
+        format!(" {position}")
+    }
 }
 
 fn read_response(stream: &mut BufReader<TcpStream>) -> Result<Vec<String>, Unavailable> {
@@ -871,24 +874,30 @@ mod tests {
     #[test]
     fn library_playback_uses_findadd_for_album_and_artist_targets() {
         assert_eq!(
-            library_playback_command(&MusicPlaybackTarget::Album {
-                artist: Some("Aurora".to_string()),
-                album: "Dawn".to_string(),
-            }),
+            library_playback_command(
+                &MusicPlaybackTarget::Album {
+                    artist: Some("Aurora".to_string()),
+                    album: "Dawn".to_string(),
+                },
+                None
+            ),
             "findadd artist \"Aurora\" album \"Dawn\""
         );
         assert_eq!(
-            library_playback_command(&MusicPlaybackTarget::Artist {
-                artist: "Aurora".to_string(),
-            }),
+            library_playback_command(
+                &MusicPlaybackTarget::Artist {
+                    artist: "Aurora".to_string(),
+                },
+                None
+            ),
             "findadd artist \"Aurora\""
         );
     }
 
     #[test]
-    fn replace_queue_sends_clear_add_and_play_in_one_command_list() {
+    fn play_sends_clear_add_and_play_in_one_command_list() {
         assert_eq!(
-            replace_queue_commands(&[MusicPlaybackTarget::Track {
+            play_commands(&[MusicPlaybackTarget::Track {
                 path: "song.flac".to_string(),
             }]),
             [
@@ -898,6 +907,18 @@ mod tests {
                 "play",
                 "command_list_end",
             ]
+        );
+    }
+
+    #[test]
+    fn play_next_inserts_after_the_current_song_when_playback_is_partway_through_the_queue() {
+        // With the current song at queue position 2 of a longer queue, `+0`
+        // is relative to that song, not absolute queue position zero.
+        assert_eq!(
+            play_next_commands(&[MusicPlaybackTarget::Track {
+                path: "next.flac".to_string(),
+            }]),
+            ["add \"next.flac\" +0"]
         );
     }
 
