@@ -31,13 +31,13 @@ impl Adapter for MediaAdapter {
         }
 
         [
-            ("play", "Play", "play", PlaybackTransport::Play),
-            ("pause", "Pause", "pause", PlaybackTransport::Pause),
-            ("next", "Next", "next", PlaybackTransport::Next),
+            ("play", "Play", "\u{f04b}", PlaybackTransport::Play),
+            ("pause", "Pause", "\u{f04c}", PlaybackTransport::Pause),
+            ("next", "Next", "\u{f051}", PlaybackTransport::Next),
             (
                 "previous",
                 "Previous",
-                "previous",
+                "\u{f048}",
                 PlaybackTransport::Previous,
             ),
         ]

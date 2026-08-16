@@ -2687,7 +2687,7 @@ fn backs_presentation_comes_from_the_destination_layers_owner_when_it_has_one() 
         .find(|card| card.spec.primary == "..")
         .expect("the files Provider's own idiom, \"..\", must be Back's label");
     assert_eq!(
-        back.spec.glyph, "..",
+        back.spec.glyph, "\u{f060}",
         "the files Provider's idiom applies to the glyph too"
     );
 

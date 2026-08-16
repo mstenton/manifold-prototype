@@ -162,7 +162,7 @@ fn item_for_track(track: MusicTrack) -> Item {
         attributes: Default::default(),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
-            glyph: "music".to_string(),
+            glyph: "\u{f001}".to_string(),
             primary,
             supporting,
             bound_slots: Vec::new(),
@@ -181,7 +181,7 @@ fn item_for_player() -> Item {
         attributes: Default::default(),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
-            glyph: "music".to_string(),
+            glyph: "\u{f001}".to_string(),
             primary: "MPD".to_string(),
             supporting: Vec::new(),
             bound_slots: Vec::new(),

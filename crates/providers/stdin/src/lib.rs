@@ -9,7 +9,7 @@ use manifold_provider::{Provider, SearchResult};
 use manifold_vocab::{Item, ItemId, PresentationHints};
 
 const PROVENANCE: &str = "stdin";
-const GLYPH: &str = ">";
+const GLYPH: &str = "\u{f105}";
 
 /// Reads every line to end of input, once, at construction. §7.2: a pipe
 /// left open with lines still arriving would be a live result set with a

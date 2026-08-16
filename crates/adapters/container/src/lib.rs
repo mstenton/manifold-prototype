@@ -62,7 +62,7 @@ impl Adapter for ContainerAdapter {
                 Action {
                     id: ActionId::from_str("open"),
                     label: "Open".to_string(),
-                    glyph: "o".to_string(),
+                    glyph: "\u{f07c}".to_string(),
                     performer: Performer::Core(CoreEffect::EnterContainer),
                     disposition: Disposition::Stay,
                     exposure: Exposure::ActionLayer,
@@ -83,7 +83,7 @@ impl Adapter for ContainerAdapter {
                 Action {
                     id: ActionId::from_str("copy"),
                     label: "Copy".to_string(),
-                    glyph: "c".to_string(),
+                    glyph: "\u{f0c5}".to_string(),
                     performer: Performer::Integrator,
                     disposition: Disposition::Stay,
                     exposure: Exposure::ActionLayer,

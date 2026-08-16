@@ -16,7 +16,7 @@ use manifold_vocab::{
 };
 
 const PROVENANCE: &str = "repository";
-const REPOSITORY_GLYPH: &str = "r";
+const REPOSITORY_GLYPH: &str = "\u{e702}";
 const PATH_FACET: &str = "path";
 const CONTAINER_FACET: &str = "container";
 const REPOSITORY_FACET: &str = "repository";

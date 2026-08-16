@@ -83,7 +83,7 @@ impl Adapter for FileAdapter {
                 Action {
                     id: ActionId::from_str(COPY_ACTION),
                     label: "Copy".to_string(),
-                    glyph: "c".to_string(),
+                    glyph: "\u{f0c5}".to_string(),
                     performer: Performer::Integrator,
                     disposition: Disposition::Stay,
                     exposure: Exposure::ActionLayer,
@@ -108,7 +108,7 @@ impl Adapter for FileAdapter {
                 actions.push(Action {
                     id: ActionId::from_str(DELETE_ACTION),
                     label: "Delete".to_string(),
-                    glyph: "x".to_string(),
+                    glyph: "\u{f1f8}".to_string(),
                     performer: Performer::Integrator,
                     disposition: Disposition::Stay,
                     exposure: Exposure::ActionLayer,

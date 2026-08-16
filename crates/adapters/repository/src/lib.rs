@@ -80,7 +80,7 @@ impl Adapter for RepositoryAdapter {
         vec![Action {
             id: ActionId::from_str(REPOSITORY_STATE_ACTION),
             label: "Repository state".to_string(),
-            glyph: "%".to_string(),
+            glyph: "\u{e702}".to_string(),
             // Reading repository state reaches outside the process —
             // it asks an Integrator to read the filesystem's git
             // metadata — so this touches nothing Core owns (§4).

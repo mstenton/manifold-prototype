@@ -40,7 +40,7 @@ fn timing_unset_leaves_stderr_empty_and_stdout_unchanged() {
         "stderr should be empty with MANIFOLD_TIMING unset, got: {:?}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "> alpha\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "\u{f105} alpha\n");
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn timing_set_reports_one_line_with_the_expected_fields() {
     let output = run(true);
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "> alpha\n",
+        "\u{f105} alpha\n",
         "MANIFOLD_TIMING must not change stdout"
     );
 

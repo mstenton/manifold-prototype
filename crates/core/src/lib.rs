@@ -1458,7 +1458,7 @@ impl Core {
                 Control {
                     id: cancel_control_id(),
                     label: "Cancel".to_string(),
-                    glyph: "<".to_string(),
+                    glyph: "\u{f060}".to_string(),
                     performer: Performer::Core(CoreEffect::PopLayer),
                     emphasis: ControlEmphasis::Normal,
                     default_cursor_eligible: true,
@@ -1467,7 +1467,7 @@ impl Core {
                 Control {
                     id: confirm_control_id(),
                     label: "Confirm".to_string(),
-                    glyph: "!".to_string(),
+                    glyph: "\u{f071}".to_string(),
                     performer: Performer::Core(CoreEffect::InvokePending),
                     emphasis: ControlEmphasis::Destructive,
                     default_cursor_eligible: false,
@@ -2945,7 +2945,7 @@ fn core_control_candidates(partial: &str) -> Vec<manifold_provider::SigilCandida
     let control = Control {
         id: quit_control_id(),
         label: ":quit".to_string(),
-        glyph: "!".to_string(),
+        glyph: "\u{f011}".to_string(),
         performer: Performer::Core(CoreEffect::Dismiss),
         emphasis: ControlEmphasis::Normal,
         default_cursor_eligible: true,
@@ -2971,7 +2971,7 @@ fn confirm_control_id() -> ControlId {
 /// Core's own Back presentation (§9.1) — used whenever the destination
 /// Layer has no single owner to ask, or that owner declines. Plain and
 /// unthemed on purpose (§10.3 is a Frontend's business, not Core's).
-const DEFAULT_BACK_GLYPH: &str = "<";
+const DEFAULT_BACK_GLYPH: &str = "\u{f060}";
 const DEFAULT_BACK_LABEL: &str = "Back";
 
 #[cfg(test)]

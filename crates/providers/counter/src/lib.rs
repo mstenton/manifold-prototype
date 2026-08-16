@@ -79,7 +79,7 @@ impl Provider for CounterProvider {
                 attributes: Default::default(),
                 provenance: "system-counter".to_string(),
                 presentation_hints: PresentationHints {
-                    glyph: "#".to_string(),
+                    glyph: "\u{f201}".to_string(),
                     primary: format!("Counter {count}"),
                     supporting: Vec::new(),
                     bound_slots: vec![BoundSlot {

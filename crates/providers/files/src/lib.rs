@@ -17,12 +17,12 @@ use manifold_vocab::{
     RelationName, RelationOffer, SourceRequest, Unavailable, Unit,
 };
 
-const PARENT_GLYPH: &str = "..";
+const PARENT_GLYPH: &str = "\u{f060}";
 const PARENT_LABEL: &str = "..";
 
 const PROVENANCE: &str = "files";
-const DIRECTORY_GLYPH: &str = "d";
-const FILE_GLYPH: &str = "f";
+const DIRECTORY_GLYPH: &str = "\u{f07b}";
+const FILE_GLYPH: &str = "\u{f15b}";
 
 const PATH_ATTRIBUTE: &str = "path";
 const SIZE_ATTRIBUTE: &str = "size";
@@ -1071,9 +1071,9 @@ impl Provider for FilesProvider {
 
     fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
         let mut candidates: Vec<_> = [
-            (HIDDEN_MODIFIER, "#hidden", "."),
-            (DIR_MODIFIER, "#dir", "d"),
-            (FILE_MODIFIER, "#file", "f"),
+            (HIDDEN_MODIFIER, "#hidden", "\u{f070}"),
+            (DIR_MODIFIER, "#dir", "\u{f07b}"),
+            (FILE_MODIFIER, "#file", "\u{f15b}"),
         ]
         .into_iter()
         .filter(|(_, label, _)| label[1..].starts_with(partial))
@@ -1108,7 +1108,7 @@ impl Provider for FilesProvider {
                 manifold_provider::SigilCandidate::Modifier(Modifier {
                     id: ModifierId::from_str(&format!("{TYPE_MODIFIER_PREFIX}{name}")),
                     label: format!("#{name}"),
-                    glyph: "t".to_string(),
+                    glyph: "\u{f02b}".to_string(),
                 })
             }));
         }
