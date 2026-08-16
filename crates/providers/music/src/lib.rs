@@ -514,9 +514,9 @@ fn container_item(binding: LibraryContainer) -> Item {
     let (glyph, primary, supporting) = match &binding {
         LibraryContainer::Artists => ("\u{f2bd}", "Artists".to_string(), Vec::new()),
         LibraryContainer::Artist { artist } => ("\u{f2bd}", artist.clone(), Vec::new()),
-        LibraryContainer::Albums => ("\u{f03d}", "Albums".to_string(), Vec::new()),
+        LibraryContainer::Albums => ("\u{f51f}", "Albums".to_string(), Vec::new()),
         LibraryContainer::Album { artist, album } => (
-            "\u{f03d}",
+            "\u{f51f}",
             album.clone(),
             artist.clone().into_iter().collect(),
         ),
