@@ -47,7 +47,7 @@ impl Provider for MusicProvider {
         vec![
             Section {
                 id: SectionId(PLAYBACK_SECTION.to_string()),
-                heading: "Playback".to_string(),
+                heading: "MPD".to_string(),
             },
             Section {
                 id: SectionId(QUEUE_SECTION.to_string()),
@@ -226,6 +226,15 @@ mod tests {
                 Facet(MEDIA_FACET.to_string()),
                 Facet(AUDIO_FACET.to_string()),
             ])
+        );
+    }
+
+    #[test]
+    fn declares_the_static_mpd_section() {
+        assert_eq!(
+            MusicProvider.sections()[0].heading,
+            "MPD",
+            "one MPD player has one static Provider-declared section"
         );
     }
 }
