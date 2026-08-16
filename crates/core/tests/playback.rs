@@ -10,8 +10,8 @@ use manifold_integrator::Integrator;
 use manifold_protocols::{PlaybackAvailabilityRequest, PlaybackTransportRequest};
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
-    Item, ItemId, Outcome, PremiseRequest, PresentationHints, RequestKind, Section, SectionId,
-    Unavailable,
+    ActionId, CardKey, Item, ItemId, Outcome, PremiseRequest, PresentationHints, RequestKind,
+    Section, SectionId, Unavailable,
 };
 
 const AVAILABILITY_REQUEST: &str = "playback-available";
@@ -167,4 +167,38 @@ fn transport_is_routed_by_serves_and_rechecked_before_invocation() {
         !*invoked.lock().unwrap(),
         "the failed second checkpoint must not invoke transport"
     );
+}
+
+#[test]
+fn cursor_traverses_cards_in_their_section_render_order() {
+    let mut core = Core::new(
+        vec![Box::new(PlaybackProvider)],
+        vec![Box::new(MediaAdapter)],
+        vec![Box::new(FlakyPlaybackIntegrator {
+            available: Arc::new(Mutex::new(true)),
+            invoked: Arc::new(Mutex::new(false)),
+        })],
+    )
+    .unwrap();
+
+    let expected = [
+        CardKey::Item(ItemId::from_str("player")),
+        CardKey::Action(ActionId::from_str("play")),
+        CardKey::Action(ActionId::from_str("pause")),
+        CardKey::Action(ActionId::from_str("next")),
+        CardKey::Action(ActionId::from_str("previous")),
+        CardKey::Item(ItemId::from_str("queue-entry")),
+    ];
+
+    for expected in expected {
+        let presentation = core.render();
+        let cursor = presentation
+            .sections
+            .iter()
+            .flat_map(|section| &section.cards)
+            .find(|card| card.cursor)
+            .map(|card| card.key.clone());
+        assert_eq!(cursor, Some(expected));
+        core.handle_intent(Intent::CursorDown);
+    }
 }

@@ -1802,12 +1802,9 @@ impl Core {
             })
             .collect();
         let mut default = Vec::new();
-        for (card, assignment) in self
-            .presented_cards
-            .iter()
-            .cloned()
-            .zip(&self.presented_card_sections)
-        {
+        for index in self.ordered_card_indices() {
+            let card = self.presented_cards[index].clone();
+            let assignment = &self.presented_card_sections[index];
             match assignment
                 .as_ref()
                 .and_then(|id| sections.iter_mut().find(|section| &section.0 == id))
@@ -1840,6 +1837,23 @@ impl Core {
                 }),
         );
         presented
+    }
+
+    /// Section assembly is also the Scope cursor's traversal order. Keeping
+    /// the grouping here prevents rendered and addressable order drifting.
+    fn ordered_card_indices(&self) -> Vec<usize> {
+        let mut indices: Vec<_> = (0..self.presented_cards.len()).collect();
+        indices.sort_by_key(|index| {
+            self.presented_card_sections[*index]
+                .as_ref()
+                .and_then(|id| {
+                    self.declared_sections
+                        .iter()
+                        .position(|(_, section)| section.id == *id)
+                })
+                .map_or(0, |position| position + 1)
+        });
+        indices
     }
 
     fn apply_bound_values(&mut self) {
@@ -2110,11 +2124,6 @@ impl Core {
             .top_mut()
             .replace_promoted_actions(promoted_actions);
 
-        // §2's Cursor invariant ("exactly one card, always") is enforced
-        // here rather than left to whichever `Intent` first happens to
-        // move it — established before completion is read (next), so
-        // ghost text always has a settled Cursor to read rather than the
-        // gap `replace_items` may just have left.
         let sigil_active = sigil_controls.is_some();
         if sigil_active && query_changed {
             self.interaction.layers.top_mut().cursor_mut().clear();
@@ -2129,16 +2138,6 @@ impl Core {
             .filter(|control| !control.default_cursor_eligible)
             .map(|control| CardKey::Control(control.id.clone()))
             .collect();
-        let mut all_keys = leading_keys;
-        if !sigil_active {
-            all_keys.extend(self.interaction.layers.top().own_keys());
-        }
-        self.interaction
-            .layers
-            .top_mut()
-            .cursor_mut()
-            .establish(&all_keys, &ineligible_keys);
-
         // Cursor and Selection are computed here, by identity, and handed
         // across as bools rather than requiring the Frontend to do the
         // same comparison itself (see `PresentedCard`'s doc comment) —
@@ -2235,6 +2234,38 @@ impl Core {
                         }),
                     }
                 }));
+        }
+        let display_order = self
+            .ordered_card_indices()
+            .into_iter()
+            .filter_map(|index| match &self.presented_cards[index].key {
+                CardKey::Item(_) | CardKey::Action(_) => {
+                    Some(self.presented_cards[index].key.clone())
+                }
+                CardKey::Control(_) | CardKey::Modifier(_) => None,
+            })
+            .collect();
+        self.interaction
+            .layers
+            .top_mut()
+            .replace_display_order(display_order);
+        // §2's Cursor invariant is established from the same section order
+        // that assembled the cards above, rather than a second item/action
+        // sequence. Core Controls remain leading cards of their default section.
+        let mut all_keys = leading_keys;
+        if !sigil_active {
+            all_keys.extend(self.interaction.layers.top().own_keys());
+        }
+        self.interaction
+            .layers
+            .top_mut()
+            .cursor_mut()
+            .establish(&all_keys, &ineligible_keys);
+        let cursor = self.interaction.layers.top().cursor().current().cloned();
+        let selection = self.interaction.layers.top().selection().clone();
+        for card in &mut self.presented_cards {
+            card.cursor = cursor.as_ref() == Some(&card.key);
+            card.selected = selection.contains(&card.key);
         }
         let cardspecs_built = Instant::now();
 

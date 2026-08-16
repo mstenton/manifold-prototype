@@ -79,6 +79,9 @@ pub enum LayerKind {
     Scope {
         items: Vec<Item>,
         promoted_actions: Vec<PromotedAction>,
+        /// The rendered order of this Scope layer's non-Control cards. Core
+        /// derives it from section assembly, then Cursor movement reuses it.
+        display_order: Vec<CardKey>,
         /// Core-owned author indices, parallel to `items`. Item stays a shared
         /// vocabulary shape; its author is routing metadata, not provenance.
         authors: Vec<usize>,
@@ -168,6 +171,7 @@ impl Layer {
             kind: LayerKind::Scope {
                 items: Vec::new(),
                 promoted_actions: Vec::new(),
+                display_order: Vec::new(),
                 authors: Vec::new(),
                 searched_for: None,
                 cursor: Cursor::new(),
@@ -200,6 +204,7 @@ impl Layer {
             kind: LayerKind::Scope {
                 items: Vec::new(),
                 promoted_actions: Vec::new(),
+                display_order: Vec::new(),
                 authors: Vec::new(),
                 searched_for: None,
                 cursor: Cursor::new(),
@@ -225,6 +230,7 @@ impl Layer {
             kind: LayerKind::Scope {
                 items: Vec::new(),
                 promoted_actions: Vec::new(),
+                display_order: Vec::new(),
                 authors: Vec::new(),
                 searched_for: None,
                 cursor: Cursor::new(),
@@ -422,6 +428,7 @@ impl Layer {
         let LayerKind::Scope {
             items,
             promoted_actions: _,
+            display_order,
             authors,
             searched_for,
             cursor,
@@ -444,6 +451,10 @@ impl Layer {
         selection.retain_survivors(&next_keys);
         *authors = next.iter().map(|(author, _)| *author).collect();
         *items = next.into_iter().map(|(_, item)| item).collect();
+        *display_order = items
+            .iter()
+            .map(|item| CardKey::Item(item.identity.clone()))
+            .collect();
         *searched_for = Some(buffer.to_string());
     }
 
@@ -453,6 +464,12 @@ impl Layer {
         } = &mut self.kind
         {
             *promoted_actions = actions;
+        }
+    }
+
+    pub(crate) fn replace_display_order(&mut self, keys: Vec<CardKey>) {
+        if let LayerKind::Scope { display_order, .. } = &mut self.kind {
+            *display_order = keys;
         }
     }
 
@@ -472,6 +489,7 @@ impl Layer {
     ) {
         let LayerKind::Scope {
             items,
+            display_order,
             authors,
             searched_for,
             cursor,
@@ -539,6 +557,10 @@ impl Layer {
         selection.retain_survivors(&next_keys);
         *authors = next.iter().map(|(author, _)| *author).collect();
         *items = next.into_iter().map(|(_, item)| item).collect();
+        *display_order = items
+            .iter()
+            .map(|item| CardKey::Item(item.identity.clone()))
+            .collect();
         *searched_for = Some(buffer.to_string());
     }
 
@@ -594,19 +616,7 @@ impl Layer {
     /// Cursor (§2, §7.1) over the same combined list.
     pub(crate) fn own_keys(&self) -> Vec<CardKey> {
         match &self.kind {
-            LayerKind::Scope {
-                items,
-                promoted_actions,
-                ..
-            } => items
-                .iter()
-                .map(|item| CardKey::Item(item.identity.clone()))
-                .chain(
-                    promoted_actions
-                        .iter()
-                        .map(|promoted| CardKey::Action(promoted.action.id.clone())),
-                )
-                .collect(),
+            LayerKind::Scope { display_order, .. } => display_order.clone(),
             LayerKind::Action { .. } => self.cards().into_iter().map(|card| card.key()).collect(),
             LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => Vec::new(),
         }
@@ -856,6 +866,7 @@ impl LayerStack {
             kind: LayerKind::Scope {
                 items: Vec::new(),
                 promoted_actions: Vec::new(),
+                display_order: Vec::new(),
                 authors: Vec::new(),
                 searched_for: None,
                 cursor: Cursor::new(),
