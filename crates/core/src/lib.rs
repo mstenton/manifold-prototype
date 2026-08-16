@@ -612,33 +612,7 @@ impl Core {
         };
 
         if let Some((adapter, action)) = self.default_action_for(&subject_items) {
-            // Core reads `performer`, never `action.id` (§4.3, §11.1): an
-            // Adapter that wants Core to enter a container says so via
-            // `CoreEffect::EnterContainer`, and this is the one place
-            // that effect is carried out — not because Core recognises
-            // "open", but because this is what that effect means.
-            //
-            // Bound to exactly one subject item: §4.4 says nothing
-            // branches on the Subject's size, but entering two
-            // containers at once has no defined meaning here, so a
-            // multi-item Subject falls through to the `_` arm and is
-            // reported unavailable rather than guessing (e.g. entering
-            // only the first).
-            match (action.performer, subject_items.as_slice()) {
-                // §11.3: this arm is never reached while a destination
-                // resolution is in progress on this Layer — the pending
-                // check above returns first, so Enter picks rather than
-                // drills here. Right drills on a pending Layer instead
-                // (`advance`), sharing this same push through
-                // `enter_container`.
-                (Performer::Core(CoreEffect::EnterContainer), [container]) => {
-                    self.enter_container(container);
-                }
-                _ => {
-                    return self.dispatch_action(&action, adapter, &subject_items);
-                }
-            }
-            return IntentOutcome::Continue;
+            return self.dispatch_action(&action, adapter, &subject_items);
         }
 
         self.push_action_layer_for(subject_ids, &subject_items);
@@ -903,6 +877,9 @@ impl Core {
         adapter: usize,
         subject: &[Item],
     ) -> IntentOutcome {
+        if let Performer::Core(effect) = action.performer {
+            return self.dispatch_core_effect(effect, action, adapter, subject);
+        }
         match &action.argument {
             None => self.invoke_action(action, adapter, subject, None),
             Some(requirement) => {
@@ -923,6 +900,40 @@ impl Core {
                     }
                 }
                 IntentOutcome::Continue
+            }
+        }
+    }
+
+    /// Carries out an Action's declared Core effect (§11.1). Both a scope
+    /// default and an action-layer card reach this one dispatch; Core reads
+    /// the declaration, never the action id.
+    fn dispatch_core_effect(
+        &mut self,
+        effect: CoreEffect,
+        action: &Action,
+        adapter: usize,
+        subject: &[Item],
+    ) -> IntentOutcome {
+        match (effect, subject) {
+            (CoreEffect::EnterContainer, [container]) => {
+                self.enter_container(container);
+                IntentOutcome::Continue
+            }
+            (CoreEffect::EnterContainer, _) => self.invoke_action(action, adapter, subject, None),
+            (CoreEffect::PopLayer, _) => match self.interaction.layers.pop() {
+                PopOutcome::Popped => {
+                    self.evict_probe_cache();
+                    IntentOutcome::Continue
+                }
+                PopOutcome::ExitedAtRoot => IntentOutcome::Exited,
+            },
+            (CoreEffect::Dismiss, _) => IntentOutcome::Exited,
+            (CoreEffect::InvokePending, _) => {
+                let Some((pending, _)) = self.interaction.layers.top().confirmation() else {
+                    return self.invoke_action(action, adapter, subject, None);
+                };
+                let pending = pending.clone();
+                self.invoke_action(&pending.action, pending.adapter, &pending.subject, None)
             }
         }
     }

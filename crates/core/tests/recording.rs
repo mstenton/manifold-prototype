@@ -869,10 +869,9 @@ fn an_action_layers_tail_narrows_its_cards_and_tab_activates_the_match() {
     let _ = core.set_buffer("Op");
     core.handle_intent(Intent::Complete);
     let _ = core.render();
-    assert_eq!(
-        core.last_outcome(),
-        Some(&Err(Unavailable::NotApplicable)),
-        "Tab on the narrowed Open card must dispatch it"
+    assert!(
+        core.top_layer().container().is_some(),
+        "Tab on the narrowed Open card must enter its container"
     );
 }
 
@@ -1064,6 +1063,23 @@ fn activating_a_directory_resolves_its_default_action_instead_of_opening_the_act
     assert!(
         matches!(core.top_layer().kind(), LayerKind::Scope { .. }),
         "a resolved default must not push an action Layer"
+    );
+}
+
+#[test]
+fn selecting_open_from_an_action_layer_enters_a_directory() {
+    let (mut core, _frontend) = core_with_both_default_capabilities(vec![directory_item("a")]);
+    core.render();
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::ShowActions);
+    let _ = core.set_buffer("Open");
+
+    core.handle_intent(Intent::Activate);
+
+    assert!(matches!(core.top_layer().kind(), LayerKind::Scope { .. }));
+    assert_eq!(
+        core.top_layer().container().map(|item| &item.identity),
+        Some(&ItemId::from_str("a"))
     );
 }
 

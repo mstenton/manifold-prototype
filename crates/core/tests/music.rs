@@ -255,7 +255,9 @@ fn library_item(identity: &str, kind: &str, target: &str) -> Item {
     Item {
         identity: ItemId::from_str(identity),
         kind: kind.to_string(),
-        facets: BTreeSet::from([Facet("music-library-playable".to_string())]),
+        facets: std::iter::once(Facet("music-library-playable".to_string()))
+            .chain((kind == "Directory").then(|| Facet("container".to_string())))
+            .collect(),
         attributes: std::collections::BTreeMap::from([(
             AttributeName::new(MUSIC_LIBRARY_TARGET_ATTRIBUTE),
             Attribute::Text(target.to_string()),
@@ -371,6 +373,24 @@ fn track_play_is_default_while_album_and_artist_keep_container_enter_default() {
     .filter(|(kind, _)| kind == "Directory")
     .count();
     assert_eq!(default_declarations, 1, "an album has one declared default");
+}
+
+#[test]
+fn selecting_open_from_an_action_layer_enters_a_music_album() {
+    let invoked = Arc::new(Mutex::new(Vec::new()));
+    let mut core = library_core(true, false, invoked);
+    core.render();
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::ShowActions);
+    let _ = core.set_buffer("Open");
+
+    core.handle_intent(Intent::Activate);
+
+    assert_eq!(
+        core.top_layer().container().map(|item| &item.identity),
+        Some(&ItemId::from_str("album"))
+    );
 }
 
 #[test]
