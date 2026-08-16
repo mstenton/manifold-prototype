@@ -161,6 +161,10 @@ impl Adapter for FileAdapter {
         subject: &[Item],
         argument: Option<&Item>,
     ) -> Vec<InvocationRequest> {
+        let path_facet = Facet(PATH_FACET.to_string());
+        if subject.is_empty() || !subject.iter().all(|item| item.facets.contains(&path_facet)) {
+            return Vec::new();
+        }
         let path_attribute = AttributeName::new(PATH_ATTRIBUTE);
 
         if action_id == &ActionId::from_str(DELETE_ACTION) {

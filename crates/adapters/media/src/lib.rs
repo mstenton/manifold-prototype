@@ -75,9 +75,18 @@ impl Adapter for MediaAdapter {
     fn invoke(
         &self,
         action_id: &ActionId,
-        _subject: &[Item],
+        subject: &[Item],
         _argument: Option<&Item>,
     ) -> Vec<InvocationRequest> {
+        let media = Facet(MEDIA_FACET.to_string());
+        let audio = Facet(AUDIO_FACET.to_string());
+        if subject.is_empty()
+            || !subject
+                .iter()
+                .all(|item| item.facets.contains(&media) && item.facets.contains(&audio))
+        {
+            return Vec::new();
+        }
         let transport = [
             ("play", PlaybackTransport::Play),
             ("pause", PlaybackTransport::Pause),
@@ -245,6 +254,15 @@ mod tests {
             Some(&PlaybackTransportRequest {
                 transport: PlaybackTransport::Next,
             })
+        );
+    }
+
+    #[test]
+    fn transport_invocation_rejects_a_non_player_subject() {
+        assert!(
+            MediaAdapter
+                .invoke(&ActionId::from_str("play"), &[queue_entry()], None)
+                .is_empty()
         );
     }
 
