@@ -165,19 +165,62 @@ impl Integrator for MpdIntegrator {
         };
         if let MusicLibraryRequest::Search { query } = library {
             return self.command(|stream| {
+                let mut calls = 0;
                 let artists = parse_queue(search_command("artist", query, stream)?)
                     .into_iter()
                     .filter_map(|track| track.artist)
                     .collect::<BTreeSet<_>>()
                     .into_iter()
-                    .collect();
+                    .collect::<Vec<_>>();
+                calls += 1;
                 let albums = parse_queue(search_command("album", query, stream)?);
+                calls += 1;
                 let tracks = parse_queue(search_command("title", query, stream)?);
+                calls += 1;
+                let artist_descendants = artists
+                    .iter()
+                    .map(|artist| {
+                        calls += 1;
+                        find_tracks(
+                            stream,
+                            &MusicLibraryRequest::Artist {
+                                artist: artist.clone(),
+                            },
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                let album_matches = albums
+                    .iter()
+                    .filter_map(|track| {
+                        track
+                            .album
+                            .as_ref()
+                            .map(|album| (track.artist.clone(), album.clone()))
+                    })
+                    .collect::<BTreeSet<_>>();
+                let album_descendants = album_matches
+                    .into_iter()
+                    .map(|(artist, album)| {
+                        calls += 1;
+                        find_tracks(stream, &MusicLibraryRequest::Album { artist, album })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                if std::env::var_os("MANIFOLD_TIMING").is_some() {
+                    eprintln!("manifold_mpd_search_calls={calls}");
+                }
                 Ok(SourceResponse {
                     payload: Box::new(MusicLibraryResult::Search {
                         artists,
                         albums,
                         tracks,
+                        artist_descendants,
+                        album_descendants,
                     }),
                 })
             });
@@ -583,6 +626,14 @@ fn library_command(request: &MusicLibraryRequest) -> String {
             format!("listplaylistinfo {}", quote(playlist))
         }
     }
+}
+
+fn find_tracks(
+    stream: &mut TcpStream,
+    request: &MusicLibraryRequest,
+) -> Result<Vec<MusicTrack>, Unavailable> {
+    write_command(stream, &library_command(request))?;
+    Ok(parse_queue(read_response(stream)?))
 }
 
 fn search_command(

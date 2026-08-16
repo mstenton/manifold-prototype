@@ -33,6 +33,8 @@ pub enum MusicLibraryResult {
         artists: Vec<String>,
         albums: Vec<MusicTrack>,
         tracks: Vec<MusicTrack>,
+        artist_descendants: Vec<MusicTrack>,
+        album_descendants: Vec<MusicTrack>,
     },
     Names(Vec<String>),
     Tracks(Vec<MusicTrack>),

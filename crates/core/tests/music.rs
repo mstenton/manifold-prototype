@@ -54,6 +54,8 @@ impl Integrator for MusicSource {
                 artists: vec!["Aria".to_string()],
                 albums: vec![track("album", "BAria", "Album match")],
                 tracks: vec![track("track", "Aria", "Aria Song")],
+                artist_descendants: vec![track("artist-descendant", "Artist album", "Descendant")],
+                album_descendants: Vec::new(),
             },
             MusicLibraryRequest::Artists => MusicLibraryResult::Names(vec!["Aria".to_string()]),
             MusicLibraryRequest::Artist { .. }
@@ -170,8 +172,14 @@ fn root_search_replaces_sections_ranks_the_merged_list_and_preserves_the_panel_l
                 .iter()
                 .map(|card| card.spec.primary.as_str())
                 .collect::<Vec<_>>(),
-            ["Aria", "Aria - Aria Song", "BAria"],
-            "the prefix artist and track outrank the substring album; artist wins their equal-quality tie"
+            [
+                "Aria",
+                "Aria - Aria Song",
+                "BAria",
+                "Artist album",
+                "Aria - Descendant",
+            ],
+            "direct matches rank above descendants; prefix artist and track outrank the substring album"
         );
     }
 

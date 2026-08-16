@@ -26,6 +26,7 @@ const QUEUE_ENTRY_FACET: &str = "queue-entry";
 const CONTAINER_FACET: &str = "container";
 const SEARCH_RESULT_FACET: &str = "music-search-result";
 const CONTAINER_CHILD_FACET: &str = "music-container-child";
+const SEARCH_DESCENDANT_FACET: &str = "music-search-descendant";
 const CONTAINER_ATTRIBUTE: &str = "music-container";
 const LIBRARY_REQUEST: &str = "music-library";
 
@@ -99,6 +100,10 @@ impl Provider for MusicProvider {
                 (Facet(QUEUE_ENTRY_FACET.to_string()), FacetContract::None),
                 (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
                 (Facet(SEARCH_RESULT_FACET.to_string()), FacetContract::None),
+                (
+                    Facet(SEARCH_DESCENDANT_FACET.to_string()),
+                    FacetContract::None,
+                ),
                 (
                     Facet(CONTAINER_CHILD_FACET.to_string()),
                     FacetContract::None,
@@ -208,8 +213,10 @@ impl Provider for MusicProvider {
                     artists,
                     albums,
                     tracks,
-                }) => SearchResult {
-                    items: artists
+                    artist_descendants,
+                    album_descendants,
+                }) => {
+                    let direct = artists
                         .into_iter()
                         .map(|artist| {
                             search_result(container_item(LibraryContainer::Artist { artist }))
@@ -220,9 +227,34 @@ impl Provider for MusicProvider {
                                 .into_iter()
                                 .map(|track| search_result(item_for_track(track, "search"))),
                         )
-                        .collect(),
-                    reason: None,
-                },
+                        .collect::<Vec<_>>();
+                    let descendants = album_items(artist_descendants.clone())
+                        .into_iter()
+                        .chain(
+                            artist_descendants
+                                .into_iter()
+                                .map(|track| item_for_track(track, "search")),
+                        )
+                        .chain(
+                            album_descendants
+                                .into_iter()
+                                .map(|track| item_for_track(track, "search")),
+                        )
+                        .map(search_descendant);
+                    let mut identities = direct
+                        .iter()
+                        .map(|item| item.identity.clone())
+                        .collect::<BTreeSet<_>>();
+                    SearchResult {
+                        items: direct
+                            .into_iter()
+                            .chain(
+                                descendants.filter(|item| identities.insert(item.identity.clone())),
+                            )
+                            .collect(),
+                        reason: None,
+                    }
+                }
                 Ok(_) | Err(_) => failed(),
             };
         }
@@ -321,6 +353,12 @@ impl Provider for MusicProvider {
     }
 
     fn weight(&self, item: &Item, query: &str) -> i64 {
+        if item
+            .facets
+            .contains(&Facet(SEARCH_DESCENDANT_FACET.to_string()))
+        {
+            return 0;
+        }
         let kind = match item.kind.as_str() {
             "Track" => 1,
             "Directory"
@@ -441,6 +479,13 @@ fn match_field(item: &Item) -> &str {
 
 fn search_result(mut item: Item) -> Item {
     item.facets.insert(Facet(SEARCH_RESULT_FACET.to_string()));
+    item
+}
+
+fn search_descendant(mut item: Item) -> Item {
+    item.facets.insert(Facet(SEARCH_RESULT_FACET.to_string()));
+    item.facets
+        .insert(Facet(SEARCH_DESCENDANT_FACET.to_string()));
     item
 }
 
@@ -626,6 +671,8 @@ mod tests {
 
     struct LibrarySource;
 
+    struct TransitiveSearchSource;
+
     impl SourceAccess for LibrarySource {
         fn source(
             &self,
@@ -655,6 +702,8 @@ mod tests {
                     artists: vec!["Aurora".to_string()],
                     albums: vec![track()],
                     tracks: vec![track()],
+                    artist_descendants: vec![track()],
+                    album_descendants: vec![track()],
                 },
                 MusicLibraryRequest::Artists => {
                     MusicLibraryResult::Names(vec!["Aurora".to_string()])
@@ -667,6 +716,49 @@ mod tests {
                 | MusicLibraryRequest::Artist { .. }
                 | MusicLibraryRequest::Album { .. }
                 | MusicLibraryRequest::Playlist { .. } => MusicLibraryResult::Tracks(vec![track()]),
+            };
+            Ok(manifold_vocab::SourceResponse {
+                payload: Box::new(result),
+            })
+        }
+    }
+
+    impl SourceAccess for TransitiveSearchSource {
+        fn source(
+            &self,
+            request: &SourceRequest,
+        ) -> Result<manifold_vocab::SourceResponse, Unavailable> {
+            let Some(MusicLibraryRequest::Search { query }) =
+                request.payload.downcast_ref::<MusicLibraryRequest>()
+            else {
+                return Err(Unavailable::Failed);
+            };
+            let track = |id: &str, album: &str, title: &str| MusicTrack {
+                id: id.to_string(),
+                title: title.to_string(),
+                artist: Some("Maphra".to_string()),
+                album: Some(album.to_string()),
+                duration_seconds: None,
+            };
+            let result = match query.as_str() {
+                "maphra" => MusicLibraryResult::Search {
+                    artists: vec!["Maphra".to_string()],
+                    albums: Vec::new(),
+                    tracks: vec![track("direct", "Direct", "Maphra song")],
+                    artist_descendants: vec![track("descendant", "Tide", "Other song")],
+                    album_descendants: Vec::new(),
+                },
+                "tide" => MusicLibraryResult::Search {
+                    artists: Vec::new(),
+                    albums: vec![track("album-match", "Tide", "Other song")],
+                    tracks: Vec::new(),
+                    artist_descendants: Vec::new(),
+                    album_descendants: vec![
+                        track("album-track-one", "Tide", "First song"),
+                        track("album-track-two", "Tide", "Second song"),
+                    ],
+                },
+                _ => return Err(Unavailable::Failed),
             };
             Ok(manifold_vocab::SourceResponse {
                 payload: Box::new(result),
@@ -826,6 +918,49 @@ mod tests {
                 .items
                 .iter()
                 .all(|item| provider.section_for(item).is_none())
+        );
+    }
+
+    #[test]
+    fn artist_match_surfaces_its_albums_and_tracks_after_direct_matches() {
+        let provider = MusicProvider::new();
+        provider.initialize(Arc::new(TransitiveSearchSource));
+
+        let result = provider.search("maphra", &[], &TransitiveSearchSource);
+
+        assert_eq!(
+            result
+                .items
+                .iter()
+                .map(|item| item.presentation_hints.primary.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Maphra",
+                "Maphra - Maphra song",
+                "Tide",
+                "Maphra - Other song"
+            ]
+        );
+        assert!(
+            provider.weight(&result.items[1], "maphra")
+                > provider.weight(&result.items[3], "maphra")
+        );
+    }
+
+    #[test]
+    fn album_match_surfaces_its_tracks() {
+        let provider = MusicProvider::new();
+        provider.initialize(Arc::new(TransitiveSearchSource));
+
+        let result = provider.search("tide", &[], &TransitiveSearchSource);
+
+        assert_eq!(
+            result
+                .items
+                .iter()
+                .map(|item| item.presentation_hints.primary.as_str())
+                .collect::<Vec<_>>(),
+            ["Tide", "Maphra - First song", "Maphra - Second song"]
         );
     }
 }
