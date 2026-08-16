@@ -57,11 +57,18 @@ impl Provider for MusicProvider {
     }
 
     fn live_result_sets(&self) -> Vec<LiveResultSet> {
-        vec![LiveResultSet {
-            section: SectionId(QUEUE_SECTION.to_string()),
-            subscription: SubscriptionName(PLAYLIST_SUBSCRIPTION.to_string()),
-            ordering: LiveOrdering::Stable,
-        }]
+        vec![
+            LiveResultSet {
+                section: SectionId(PLAYBACK_SECTION.to_string()),
+                subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
+                ordering: LiveOrdering::Stable,
+            },
+            LiveResultSet {
+                section: SectionId(QUEUE_SECTION.to_string()),
+                subscription: SubscriptionName(PLAYLIST_SUBSCRIPTION.to_string()),
+                ordering: LiveOrdering::Stable,
+            },
+        ]
     }
 
     fn section_for(&self, item: &Item) -> Option<SectionId> {

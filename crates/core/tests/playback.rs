@@ -7,7 +7,9 @@ use std::{
 use manifold_adapter_media::MediaAdapter;
 use manifold_core::{Core, Intent};
 use manifold_integrator::Integrator;
-use manifold_protocols::{PlaybackAvailabilityRequest, PlaybackTransportRequest};
+use manifold_protocols::{
+    PlaybackAvailabilityRequest, PlaybackStateRequest, PlaybackTransportRequest,
+};
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     ActionId, CardKey, Item, ItemId, Outcome, PremiseRequest, PresentationHints, RequestKind,
@@ -15,6 +17,7 @@ use manifold_vocab::{
 };
 
 const AVAILABILITY_REQUEST: &str = "playback-available";
+const STATE_REQUEST: &str = "playback-state";
 const TRANSPORT_REQUEST: &str = "playback-transport";
 
 struct PlaybackProvider;
@@ -105,7 +108,10 @@ impl Integrator for FlakyPlaybackIntegrator {
     }
 
     fn probes(&self) -> Vec<RequestKind> {
-        vec![RequestKind(AVAILABILITY_REQUEST.to_string())]
+        vec![
+            RequestKind(AVAILABILITY_REQUEST.to_string()),
+            RequestKind(STATE_REQUEST.to_string()),
+        ]
     }
 
     fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
@@ -113,6 +119,10 @@ impl Integrator for FlakyPlaybackIntegrator {
             .payload
             .downcast_ref::<PlaybackAvailabilityRequest>()
             .is_none()
+            && request
+                .payload
+                .downcast_ref::<PlaybackStateRequest>()
+                .is_none()
         {
             return Err(Unavailable::Failed);
         }

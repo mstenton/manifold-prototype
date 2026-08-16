@@ -2,7 +2,7 @@
 
 use manifold_adapter::Adapter;
 use manifold_protocols::{
-    PlaybackAvailabilityRequest, PlaybackTransport, PlaybackTransportRequest,
+    PlaybackAvailabilityRequest, PlaybackStateRequest, PlaybackTransport, PlaybackTransportRequest,
 };
 use manifold_vocab::{
     Action, ActionId, Disposition, Exposure, Facet, InvocationRequest, Item, Performer,
@@ -12,6 +12,7 @@ use manifold_vocab::{
 const MEDIA_FACET: &str = "media";
 const AUDIO_FACET: &str = "audio";
 const AVAILABILITY_REQUEST: &str = "playback-available";
+const STATE_REQUEST: &str = "playback-state";
 const TRANSPORT_REQUEST: &str = "playback-transport";
 
 /// What an audio-media player affords (§4.3). The premise is a world question at both
@@ -42,18 +43,25 @@ impl Adapter for MediaAdapter {
             ),
         ]
         .into_iter()
-        .map(|(id, label, glyph, _)| Action {
+        .map(|(id, label, glyph, transport)| Action {
             id: ActionId::from_str(id),
             label: label.to_string(),
             glyph: glyph.to_string(),
             performer: Performer::Integrator,
             disposition: Disposition::Stay,
             exposure: Exposure::SelectionViewSection(SectionId("playback".to_string())),
-            premises: vec![PremiseRequest::new(
-                RequestKind(AVAILABILITY_REQUEST.into()),
-                PremiseFailure::Unavailable,
-                PlaybackAvailabilityRequest,
-            )],
+            premises: vec![
+                PremiseRequest::new(
+                    RequestKind(AVAILABILITY_REQUEST.into()),
+                    PremiseFailure::Unavailable,
+                    PlaybackAvailabilityRequest,
+                ),
+                PremiseRequest::new(
+                    RequestKind(STATE_REQUEST.into()),
+                    PremiseFailure::NotRelevant,
+                    PlaybackStateRequest { transport },
+                ),
+            ],
             unavailable: None,
             argument: None,
         })

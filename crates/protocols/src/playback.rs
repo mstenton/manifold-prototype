@@ -2,8 +2,13 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PlaybackAvailabilityRequest;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PlaybackStateRequest {
+    pub transport: PlaybackTransport,
+}
+
 /// A transport operation in playback domain terms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PlaybackTransport {
     Play,
     Pause,

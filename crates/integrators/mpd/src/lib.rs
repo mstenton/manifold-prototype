@@ -17,8 +17,8 @@ use std::{
 
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    MusicQueue, MusicQueueRequest, MusicTrack, PlaybackAvailabilityRequest, PlaybackTransport,
-    PlaybackTransportRequest,
+    MusicQueue, MusicQueueRequest, MusicTrack, PlaybackAvailabilityRequest, PlaybackStateRequest,
+    PlaybackTransport, PlaybackTransportRequest,
 };
 use manifold_vocab::{
     BindValue, IntegratorEvent, InvocationRequest, Lease, LeaseElement, Outcome, RequestKind,
@@ -27,6 +27,7 @@ use manifold_vocab::{
 
 const QUEUE_REQUEST: &str = "music-queue";
 const PLAYBACK_AVAILABILITY_REQUEST: &str = "playback-available";
+const PLAYBACK_STATE_REQUEST: &str = "playback-state";
 const PLAYBACK_TRANSPORT_REQUEST: &str = "playback-transport";
 const PLAYLIST_SUBSCRIPTION: &str = "music.mpd.playlist";
 const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
@@ -38,6 +39,7 @@ pub struct MpdIntegrator {
     leases: Arc<Mutex<BTreeSet<Lease>>>,
     sender: Mutex<Option<Sender<IntegratorEvent>>>,
     idle_started: Mutex<bool>,
+    playback_status: Mutex<Option<(PlaybackStatus, Instant)>>,
 }
 
 impl MpdIntegrator {
@@ -55,6 +57,7 @@ impl MpdIntegrator {
             leases: Arc::new(Mutex::new(BTreeSet::new())),
             sender: Mutex::new(None),
             idle_started: Mutex::new(false),
+            playback_status: Mutex::new(None),
         }
     }
 
@@ -95,6 +98,23 @@ impl MpdIntegrator {
         let leases = Arc::clone(&self.leases);
         let sender = self.sender.lock().unwrap().clone();
         thread::spawn(move || idle_loop(address, command, failed, leases, sender));
+    }
+
+    fn playback_status(&self) -> Result<PlaybackStatus, Unavailable> {
+        const FRESHNESS: Duration = Duration::from_millis(100);
+        if let Some((status, checked)) = self.playback_status.lock().unwrap().as_ref()
+            && checked.elapsed() < FRESHNESS
+        {
+            return Ok(*status);
+        }
+        let status = self.command(|stream| {
+            write_command(stream, "status")?;
+            Ok(playback_status_from_fields(&response_fields(
+                read_response(stream)?,
+            )))
+        })?;
+        *self.playback_status.lock().unwrap() = Some((status, Instant::now()));
+        Ok(status)
     }
 }
 
@@ -142,21 +162,30 @@ impl Integrator for MpdIntegrator {
     }
 
     fn probes(&self) -> Vec<RequestKind> {
-        vec![RequestKind(PLAYBACK_AVAILABILITY_REQUEST.to_string())]
+        vec![
+            RequestKind(PLAYBACK_AVAILABILITY_REQUEST.to_string()),
+            RequestKind(PLAYBACK_STATE_REQUEST.to_string()),
+        ]
     }
 
     fn probe(&self, request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
         if request
             .payload
             .downcast_ref::<PlaybackAvailabilityRequest>()
-            .is_none()
+            .is_some()
         {
-            return Err(Unavailable::Failed);
+            self.playback_status()?;
+            return Ok(true);
         }
-        self.command(|stream| {
-            write_command(stream, "status")?;
-            read_response(stream)?;
-            Ok(true)
+        let Some(request) = request.payload.downcast_ref::<PlaybackStateRequest>() else {
+            return Err(Unavailable::Failed);
+        };
+        let status = self.playback_status()?;
+        Ok(match request.transport {
+            PlaybackTransport::Play => !status.playing,
+            PlaybackTransport::Pause => status.playing,
+            PlaybackTransport::Next => status.has_next,
+            PlaybackTransport::Previous => status.has_previous,
         })
     }
 
@@ -237,6 +266,8 @@ fn idle_loop(
                 Ok(line) if line.starts_with("changed: ") => {
                     if line == "changed: playlist" {
                         invalidate_playlist(&sender, &leases);
+                    } else if line == "changed: player" {
+                        invalidate_player(&sender, &leases);
                     }
                 }
                 Ok(_) => continue,
@@ -305,6 +336,24 @@ struct Playback {
     now_playing: String,
 }
 
+#[derive(Clone, Copy)]
+struct PlaybackStatus {
+    playing: bool,
+    has_next: bool,
+    has_previous: bool,
+}
+
+fn playback_status_from_fields(fields: &BTreeMap<String, String>) -> PlaybackStatus {
+    PlaybackStatus {
+        playing: fields.get("state").is_some_and(|state| state == "play"),
+        has_next: fields.contains_key("nextsongid"),
+        has_previous: fields
+            .get("song")
+            .and_then(|song| song.parse::<u64>().ok())
+            .is_some_and(|song| song > 0),
+    }
+}
+
 struct Elapsed {
     seconds: f64,
     sampled_at: Instant,
@@ -343,6 +392,15 @@ fn send_playback(
 fn invalidate_playlist(sender: &Sender<IntegratorEvent>, leases: &Mutex<BTreeSet<Lease>>) {
     for lease in leases.lock().unwrap().iter().filter(|lease| {
         lease.subscription == SubscriptionName(PLAYLIST_SUBSCRIPTION.to_string())
+            && matches!(lease.element, LeaseElement::Section(_))
+    }) {
+        let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
+    }
+}
+
+fn invalidate_player(sender: &Sender<IntegratorEvent>, leases: &Mutex<BTreeSet<Lease>>) {
+    for lease in leases.lock().unwrap().iter().filter(|lease| {
+        lease.subscription == SubscriptionName(PLAYER_SUBSCRIPTION.to_string())
             && matches!(lease.element, LeaseElement::Section(_))
     }) {
         let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));

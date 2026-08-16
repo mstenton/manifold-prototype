@@ -16,7 +16,9 @@ pub use delete_file::DeleteFileRequest;
 pub use filesystem_enumeration::{FilesystemEntry, FilesystemEnumerationRequest};
 pub use music::{MusicQueue, MusicQueueRequest, MusicTrack};
 pub use paths_exist::PathsExistRequest;
-pub use playback::{PlaybackAvailabilityRequest, PlaybackTransport, PlaybackTransportRequest};
+pub use playback::{
+    PlaybackAvailabilityRequest, PlaybackStateRequest, PlaybackTransport, PlaybackTransportRequest,
+};
 pub use repository_description::RepositoryDescription;
 pub use repository_description_request::RepositoryDescriptionRequest;
 pub use repository_state::RepositoryStateRequest;
