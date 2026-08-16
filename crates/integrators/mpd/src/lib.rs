@@ -192,6 +192,8 @@ impl Integrator for MpdIntegrator {
     fn probe_freshness(&self, kind: RequestKind) -> Duration {
         if kind == RequestKind(PLAYBACK_AVAILABILITY_REQUEST.to_string()) {
             Duration::from_secs(1)
+        } else if kind == RequestKind(PLAYBACK_STATE_REQUEST.to_string()) {
+            Duration::from_millis(100)
         } else {
             Duration::ZERO
         }

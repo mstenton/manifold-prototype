@@ -1,7 +1,10 @@
 use std::{
     collections::BTreeSet,
     fs,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use manifold_adapter_media::MediaAdapter;
@@ -87,6 +90,7 @@ fn queue_entry() -> Item {
 
 struct FlakyPlaybackIntegrator {
     available: Arc<Mutex<bool>>,
+    probes: Arc<AtomicUsize>,
     invoked: Arc<Mutex<bool>>,
 }
 
@@ -115,6 +119,7 @@ impl Integrator for FlakyPlaybackIntegrator {
     }
 
     fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
+        self.probes.fetch_add(1, Ordering::Relaxed);
         if request
             .payload
             .downcast_ref::<PlaybackAvailabilityRequest>()
@@ -127,6 +132,14 @@ impl Integrator for FlakyPlaybackIntegrator {
             return Err(Unavailable::Failed);
         }
         Ok(*self.available.lock().unwrap())
+    }
+
+    fn probe_freshness(&self, kind: RequestKind) -> std::time::Duration {
+        if kind == RequestKind(STATE_REQUEST.to_string()) {
+            std::time::Duration::from_millis(100)
+        } else {
+            std::time::Duration::from_secs(1)
+        }
     }
 }
 
@@ -149,6 +162,7 @@ fn transport_is_routed_by_serves_and_rechecked_before_invocation() {
         vec![Box::new(MediaAdapter)],
         vec![Box::new(FlakyPlaybackIntegrator {
             available: Arc::clone(&available),
+            probes: Arc::new(AtomicUsize::new(0)),
             invoked: Arc::clone(&invoked),
         })],
     )
@@ -171,6 +185,7 @@ fn transport_is_routed_by_serves_and_rechecked_before_invocation() {
     core.handle_intent(Intent::Activate);
     core.render();
     *available.lock().unwrap() = false;
+    std::thread::sleep(std::time::Duration::from_secs(1));
     core.handle_intent(Intent::Activate);
     assert_eq!(core.last_outcome(), Some(&Err(Unavailable::NotApplicable)));
     assert!(
@@ -181,11 +196,13 @@ fn transport_is_routed_by_serves_and_rechecked_before_invocation() {
 
 #[test]
 fn cursor_traverses_cards_in_their_section_render_order() {
+    let probes = Arc::new(AtomicUsize::new(0));
     let mut core = Core::new(
         vec![Box::new(PlaybackProvider)],
         vec![Box::new(MediaAdapter)],
         vec![Box::new(FlakyPlaybackIntegrator {
             available: Arc::new(Mutex::new(true)),
+            probes: Arc::clone(&probes),
             invoked: Arc::new(Mutex::new(false)),
         })],
     )
@@ -200,7 +217,8 @@ fn cursor_traverses_cards_in_their_section_render_order() {
         CardKey::Item(ItemId::from_str("queue-entry")),
     ];
 
-    for expected in expected {
+    for (index, expected) in expected.into_iter().enumerate() {
+        let before = probes.load(Ordering::Relaxed);
         let presentation = core.render();
         let cursor = presentation
             .sections
@@ -209,6 +227,13 @@ fn cursor_traverses_cards_in_their_section_render_order() {
             .find(|card| card.cursor)
             .map(|card| card.key.clone());
         assert_eq!(cursor, Some(expected));
+        if index > 0 {
+            assert_eq!(
+                probes.load(Ordering::Relaxed),
+                before,
+                "cursor-only render adds no probes"
+            );
+        }
         core.handle_intent(Intent::CursorDown);
     }
 }
