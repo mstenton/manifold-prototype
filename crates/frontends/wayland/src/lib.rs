@@ -20,7 +20,7 @@ use std::{
 use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
 use cosmic_text::{
-    Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache,
+    Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Wrap,
     fontdb::Source,
 };
 use manifold_core::{Core, IntentOutcome, Key, NamedKey, VisibilityReport};
@@ -62,9 +62,9 @@ const SURFACE_MARGIN: i32 = ENTRY_SCREEN_Y - TOP_CHROME as i32;
 const ENTRY_HEIGHT: u32 = 40;
 const BOTTOM_CHROME: u32 = 20;
 const INITIAL_SLOT_HEIGHT: u32 = TOP_CHROME + ENTRY_HEIGHT + BOTTOM_CHROME;
-const CARD_GAP: u32 = 6;
+const CARD_GAP: u32 = 2;
 const MAX_VISIBLE_CARDS: usize = 10;
-const CARD_PADDING_Y: u32 = 8;
+const CARD_PADDING_Y: u32 = 4;
 const CARD_PADDING_X: i32 = 24;
 const TEXT_SIZE: f32 = 16.0;
 const LINE_HEIGHT: f32 = 22.0;
@@ -80,8 +80,7 @@ struct Frame {
     ghost: Option<String>,
     panel: Option<PresentedPanel>,
     cards: Vec<PresentedCard>,
-    /// A heading is painted inside the following card's allocation, with its
-    /// own subdued treatment rather than becoming a selectable card row.
+    /// A heading gets its own non-selectable row before the following card.
     section_headings: BTreeMap<manifold_vocab::CardKey, String>,
 }
 
@@ -111,6 +110,7 @@ struct CardLayout {
     rect: Rect,
     text_x: i32,
     text_y: i32,
+    heading: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -539,6 +539,7 @@ fn layout_with_panel(card_heights: &[u32], first_card: usize, panel_height: Opti
             },
             text_x: CARD_PADDING_X,
             text_y: y + CARD_PADDING_Y as i32,
+            heading: None,
         });
         y += *height as i32 + CARD_GAP as i32;
     }
@@ -576,11 +577,36 @@ fn layout_for_cards_with_panel(
 ) -> (usize, Layout) {
     let card_heights: Vec<_> = cards
         .iter()
-        .map(|card| rendered_card_height(font_system, card, headings.get(&card.key)))
+        .map(|card| card_height(font_system, card))
         .collect();
     let start = viewport_start(current_viewport_start, card_heights.len(), cursor);
     let panel_height = panel.map(|panel| measured_height(font_system, &panel_text(panel)));
-    (start, layout_with_panel(&card_heights, start, panel_height))
+    let mut layout = layout_with_panel(&card_heights, start, panel_height);
+    if layout.cards.is_empty() {
+        return (start, layout);
+    }
+    let mut y = layout
+        .cards
+        .first()
+        .map(|card| card.rect.y)
+        .unwrap_or(layout.geometry.height as i32);
+    for (card, card_layout) in cards[start..].iter().zip(&mut layout.cards) {
+        if headings.contains_key(&card.key) {
+            let height = LINE_HEIGHT as u32;
+            card_layout.heading = Some(Rect {
+                x: 0,
+                y,
+                width: WIDTH,
+                height,
+            });
+            y += height as i32 + CARD_GAP as i32;
+        }
+        card_layout.rect.y = y;
+        card_layout.text_y = y + CARD_PADDING_Y as i32;
+        y += card_layout.rect.height as i32 + CARD_GAP as i32;
+    }
+    layout.geometry.height = (y - CARD_GAP as i32) as u32;
+    (start, layout)
 }
 
 fn viewport_start(current: usize, card_count: usize, cursor: usize) -> usize {
@@ -625,23 +651,7 @@ fn measured_height(font_system: &mut FontSystem, text: &str) -> u32 {
 }
 
 fn card_height(font_system: &mut FontSystem, card: &PresentedCard) -> u32 {
-    let mut text = card_primary(card);
-    for line in &card.spec.supporting {
-        text.push('\n');
-        text.push_str(line);
-    }
-    measured_height(font_system, &text)
-}
-
-fn rendered_card_height(
-    font_system: &mut FontSystem,
-    card: &PresentedCard,
-    heading: Option<&String>,
-) -> u32 {
-    card_height(font_system, card)
-        + heading
-            .map(|heading| measured_height(font_system, heading) - CARD_PADDING_Y * 2)
-            .unwrap_or(0)
+    measured_height(font_system, &card_primary(card))
 }
 
 fn card_primary(card: &PresentedCard) -> String {
@@ -654,7 +664,7 @@ fn card_primary(card: &PresentedCard) -> String {
     let unavailable = card
         .unavailable
         .as_ref()
-        .map(|reason| format!("\nunavailable: {}", reason.text()))
+        .map(|reason| format!(" [unavailable: {}]", reason.text()))
         .unwrap_or_default();
     format!(
         "{} {}{}{}",
@@ -684,6 +694,7 @@ fn panel_text(panel: &PresentedPanel) -> String {
 fn text_buffer(font_system: &mut FontSystem, text: &str) -> Buffer {
     let mut buffer = Buffer::new(font_system, Metrics::new(TEXT_SIZE, LINE_HEIGHT));
     buffer.set_size(Some((WIDTH - 2 * CARD_PADDING_X as u32) as f32), None);
+    buffer.set_wrap(Wrap::None);
     buffer.set_text(
         text,
         &Attrs::new().family(Family::Name("Noto Sans")),
@@ -704,23 +715,29 @@ fn paint_surface(
         let mut pixmap = PixmapMut::from_bytes(canvas, WIDTH, layout.geometry.height)
             .expect("surface dimensions fit canvas");
         pixmap.fill(Color::from_rgba8(0, 0, 0, 0));
+        let mut paint = Paint::default();
+        paint.set_color(Color::from_rgba8(20, 20, 20, 245));
+        fill_rect(
+            &mut pixmap,
+            Rect {
+                x: 0,
+                y: 0,
+                width: WIDTH,
+                height: layout.geometry.height,
+            },
+            &paint,
+        );
         for (card, card_layout) in frame
             .cards
             .iter()
             .skip(layout.first_card)
             .zip(&layout.cards)
         {
-            card_background(&mut pixmap, card_layout.rect, card);
+            if card.cursor {
+                paint.set_color(Color::from_rgba8(73, 92, 116, 245));
+                fill_rect(&mut pixmap, card_layout.rect, &paint);
+            }
         }
-        if let (Some(panel), Some(panel_layout)) = (&frame.panel, layout.panel) {
-            let mut paint = Paint::default();
-            paint.set_color(Color::from_rgba8(28, 28, 28, 235));
-            fill_rect(&mut pixmap, panel_layout.rect, &paint);
-            let _ = panel;
-        }
-        let mut paint = Paint::default();
-        paint.set_color(Color::from_rgba8(34, 34, 34, 245));
-        fill_rect(&mut pixmap, layout.entry.rect, &paint);
     }
 
     for (card, card_layout) in frame
@@ -729,17 +746,15 @@ fn paint_surface(
         .skip(layout.first_card)
         .zip(&layout.cards)
     {
-        let heading = frame.section_headings.get(&card.key);
-        let heading_height = heading
-            .map(|heading| measured_height(font_system, heading) - CARD_PADDING_Y * 2)
-            .unwrap_or(0);
-        if let Some(heading) = heading {
+        if let (Some(heading), Some(heading_layout)) =
+            (frame.section_headings.get(&card.key), card_layout.heading)
+        {
             draw_text(
                 canvas,
-                card_layout.text_x,
-                card_layout.text_y,
+                heading_layout.x + CARD_PADDING_X,
+                heading_layout.y,
                 heading,
-                TextColor::rgb(142, 164, 190),
+                TextColor::rgb(142, 142, 142),
                 font_system,
                 swash_cache,
             );
@@ -748,28 +763,12 @@ fn paint_surface(
         draw_text(
             canvas,
             card_layout.text_x,
-            card_layout.text_y + heading_height as i32,
+            card_layout.text_y,
             &primary,
             TextColor::rgb(238, 238, 238),
             font_system,
             swash_cache,
         );
-        let mut y = card_layout.text_y + measured_height(font_system, &primary) as i32
-            - (CARD_PADDING_Y * 2) as i32;
-        // Dim text is this Frontend's provisional supporting-line theme;
-        // providers supply only the complete text (§10.2, §10.3).
-        for line in &card.spec.supporting {
-            draw_text(
-                canvas,
-                card_layout.text_x,
-                y,
-                line,
-                TextColor::rgb(166, 166, 166),
-                font_system,
-                swash_cache,
-            );
-            y += measured_height(font_system, line) as i32 - (CARD_PADDING_Y * 2) as i32;
-        }
     }
     if let (Some(panel), Some(panel_layout)) = (&frame.panel, layout.panel) {
         draw_text(
@@ -783,19 +782,6 @@ fn paint_surface(
         );
     }
     draw_entry(canvas, layout.entry, frame, font_system, swash_cache);
-}
-
-fn card_background(pixmap: &mut PixmapMut<'_>, rect: Rect, card: &PresentedCard) {
-    let mut paint = Paint::default();
-    let color = if card.cursor {
-        Color::from_rgba8(73, 92, 116, 245)
-    } else if card.selected {
-        Color::from_rgba8(61, 74, 88, 245)
-    } else {
-        Color::from_rgba8(24, 24, 24, 235)
-    };
-    paint.set_color(color);
-    fill_rect(pixmap, rect, &paint);
 }
 
 fn draw_entry(
@@ -1159,23 +1145,9 @@ mod tests {
             layout(&[38; 20], 10),
             layout(&[38, 52], 0),
         ];
-        let frame = Frame::default();
-        let mut font_system = FontSystem::new();
-        let mut swash_cache = SwashCache::new();
-
         for layout in &frames {
-            let mut canvas = vec![0; (WIDTH * layout.geometry.height * 4) as usize];
-            paint_surface(
-                &mut canvas,
-                layout,
-                &frame,
-                &mut font_system,
-                &mut swash_cache,
-            );
-            let painted_y = entry_painted_y(&canvas, layout.geometry.height)
-                .expect("Entry background must be painted into the surface");
-            assert_eq!(painted_y, TOP_CHROME as i32);
-            assert_eq!(SURFACE_MARGIN + painted_y, ENTRY_SCREEN_Y);
+            assert_eq!(layout.entry.rect.y, TOP_CHROME as i32);
+            assert_eq!(layout.anchor(), ENTRY_SCREEN_Y);
         }
     }
 
@@ -1226,7 +1198,7 @@ mod tests {
     }
 
     #[test]
-    fn supporting_lines_increase_a_cards_measured_height() {
+    fn supporting_lines_do_not_change_the_floor_height() {
         let mut font_system = FontSystem::new();
         let floor = PresentedCard {
             key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str("notes.txt")),
@@ -1255,7 +1227,7 @@ mod tests {
 
         assert_eq!(
             card_height(&mut font_system, &enriched),
-            card_height(&mut font_system, &floor) + 2 * LINE_HEIGHT as u32
+            card_height(&mut font_system, &floor)
         );
     }
 
@@ -1284,7 +1256,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_rich_cards_keep_supporting_lines_as_the_viewport_grows() {
+    fn metadata_rich_cards_stay_at_the_one_line_floor() {
         let cards: Vec<_> = (0..MAX_VISIBLE_CARDS)
             .map(|index| PresentedCard {
                 key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str(&format!(
@@ -1315,14 +1287,33 @@ mod tests {
         assert_eq!(start, 0);
         assert_eq!(listing.cards.len(), MAX_VISIBLE_CARDS);
         assert_eq!(listing.cards[0].rect.height, single.cards[0].rect.height);
-        assert!(listing.geometry.height > 880);
-        assert!(slot_size(listing.geometry.height) > slot_size(880));
+        assert!(listing.geometry.height < 500);
     }
 
-    fn entry_painted_y(canvas: &[u8], height: u32) -> Option<i32> {
-        (0..height).find_map(|y| {
-            let alpha = canvas[(y as usize * WIDTH as usize) * 4 + 3];
-            (alpha == 245).then_some(y as i32)
-        })
+    #[test]
+    fn heading_reserves_a_row_before_its_first_card() {
+        let card = PresentedCard {
+            key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str("track")),
+            spec: manifold_vocab::CardSpec {
+                glyph: "m".to_string(),
+                primary: "track".to_string(),
+                markers: Vec::new(),
+                supporting: Vec::new(),
+                bound_slots: Vec::new(),
+                bound_unavailable: Default::default(),
+            },
+            cursor: true,
+            selected: false,
+            unavailable: None,
+        };
+        let mut headings = BTreeMap::new();
+        headings.insert(card.key.clone(), "Queue".to_string());
+        let mut font_system = FontSystem::new();
+
+        let (_, layout) =
+            layout_for_cards_with_panel(&mut font_system, None, &[card], &headings, 0, 0);
+
+        let heading = layout.cards[0].heading.expect("heading row is laid out");
+        assert!(heading.y + heading.height as i32 <= layout.cards[0].rect.y);
     }
 }
