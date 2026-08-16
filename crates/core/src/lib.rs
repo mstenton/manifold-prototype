@@ -2132,9 +2132,6 @@ impl Core {
             .layers
             .top_mut()
             .replace_promoted_actions(promoted_actions);
-        if let Some(previous) = live_previous_keys {
-            self.interaction.layers.top_mut().reanchor_cursor(&previous);
-        }
 
         let sigil_active = sigil_controls.is_some();
         if sigil_active && query_changed {
@@ -2261,6 +2258,9 @@ impl Core {
             .layers
             .top_mut()
             .replace_display_order(display_order);
+        if let Some(previous) = live_previous_keys {
+            self.interaction.layers.top_mut().reanchor_cursor(&previous);
+        }
         // §2's Cursor invariant is established from the same section order
         // that assembled the cards above, rather than a second item/action
         // sequence. Core Controls remain leading cards of their default section.

@@ -15,13 +15,15 @@ use manifold_protocols::{
 };
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
-    ActionId, CardKey, Item, ItemId, Outcome, PremiseRequest, PresentationHints, RequestKind,
-    Section, SectionId, Unavailable,
+    ActionId, CardKey, IntegratorEvent, Item, ItemId, Lease, LeaseElement, LiveOrdering,
+    LiveResultSet, Outcome, PremiseRequest, PresentationHints, RequestKind, Section, SectionId,
+    SubscriptionName, Unavailable,
 };
 
 const AVAILABILITY_REQUEST: &str = "playback-available";
 const STATE_REQUEST: &str = "playback-state";
 const TRANSPORT_REQUEST: &str = "playback-transport";
+const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
 
 struct PlaybackProvider;
 
@@ -60,6 +62,14 @@ impl Provider for PlaybackProvider {
         } else {
             Some(SectionId("queue".to_string()))
         }
+    }
+
+    fn live_result_sets(&self) -> Vec<LiveResultSet> {
+        vec![LiveResultSet {
+            section: SectionId("playback".to_string()),
+            subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
+            ordering: LiveOrdering::Stable,
+        }]
     }
 }
 
@@ -116,6 +126,10 @@ impl Integrator for FlakyPlaybackIntegrator {
             RequestKind(AVAILABILITY_REQUEST.to_string()),
             RequestKind(STATE_REQUEST.to_string()),
         ]
+    }
+
+    fn subscriptions(&self) -> Vec<SubscriptionName> {
+        vec![SubscriptionName(PLAYER_SUBSCRIPTION.to_string())]
     }
 
     fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
@@ -236,4 +250,35 @@ fn cursor_traverses_cards_in_their_section_render_order() {
         }
         core.handle_intent(Intent::CursorDown);
     }
+}
+
+#[test]
+fn player_invalidation_keeps_the_cursor_on_a_promoted_action() {
+    let mut core = Core::new(
+        vec![Box::new(PlaybackProvider)],
+        vec![Box::new(MediaAdapter)],
+        vec![Box::new(FlakyPlaybackIntegrator {
+            available: Arc::new(Mutex::new(true)),
+            probes: Arc::new(AtomicUsize::new(0)),
+            invoked: Arc::new(Mutex::new(false)),
+        })],
+    )
+    .unwrap();
+    core.render();
+    for _ in 0..4 {
+        core.handle_intent(Intent::CursorDown);
+    }
+    assert!(core.handle_event(IntegratorEvent::Invalidate(Lease {
+        element: LeaseElement::Section(SectionId("playback".to_string())),
+        subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
+    })));
+    std::thread::sleep(std::time::Duration::from_millis(110));
+    let presentation = core.render();
+    assert!(
+        presentation
+            .sections
+            .iter()
+            .flat_map(|section| &section.cards)
+            .any(|card| card.cursor && card.key == CardKey::Action(ActionId::from_str("previous")))
+    );
 }
