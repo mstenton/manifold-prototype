@@ -81,7 +81,8 @@ pub struct Core {
     /// string, no notify call (§13.2: where this is shown is undecided,
     /// and a string built now would be replaced rather than extended).
     last_outcome: Option<Result<Outcome, Unavailable>>,
-    invocation_unavailable: BTreeMap<ActionId, Unavailable>,
+    invocation_unavailable: BTreeMap<(usize, ActionId), Unavailable>,
+    invocation_subject_unavailable: BTreeMap<ItemId, Unavailable>,
     search_unavailable: Vec<(Option<SectionId>, Unavailable)>,
     /// Answered premises (§6.1, §6.2), keyed by the exact `PremiseRequest`
     /// an Adapter produced — not by Layer, not by item identity, so two
@@ -259,6 +260,7 @@ impl Core {
             bindings: Bindings::new(),
             last_outcome: None,
             invocation_unavailable: BTreeMap::new(),
+            invocation_subject_unavailable: BTreeMap::new(),
             search_unavailable: Vec::new(),
             probe_cache: BTreeMap::new(),
             relation_cache: BTreeMap::new(),
@@ -1151,7 +1153,11 @@ impl Core {
         self.last_outcome = Some(outcome);
         if let Some(Err(reason)) = &self.last_outcome {
             self.invocation_unavailable
-                .insert(action.id.clone(), reason.clone());
+                .insert((adapter, action.id.clone()), reason.clone());
+            for item in subject {
+                self.invocation_subject_unavailable
+                    .insert(item.identity.clone(), reason.clone());
+            }
         }
         match action.disposition {
             Disposition::Stay => IntentOutcome::Continue,
@@ -2217,7 +2223,10 @@ impl Core {
                 spec: card_spec(item, self.relation_markers(*author, item)),
                 cursor: *cursor,
                 selected: *selected,
-                unavailable: None,
+                unavailable: self
+                    .invocation_subject_unavailable
+                    .get(&item.identity)
+                    .cloned(),
             })
             .collect();
         if !sigil_active {
@@ -2255,7 +2264,7 @@ impl Core {
                         selected: selection.contains(&key),
                         unavailable: promoted.action.unavailable.clone().or_else(|| {
                             self.invocation_unavailable
-                                .get(&promoted.action.id)
+                                .get(&(promoted.adapter, promoted.action.id.clone()))
                                 .cloned()
                         }),
                     }
@@ -2346,10 +2355,15 @@ impl Core {
                     cursor: cursor == Some(&key),
                     selected: selection.contains(&key),
                     unavailable: match card {
-                        layer::ActionCard::Action(action) => action
-                            .unavailable
-                            .clone()
-                            .or_else(|| self.invocation_unavailable.get(&action.id).cloned()),
+                        layer::ActionCard::Action(action) => {
+                            action.unavailable.clone().or_else(|| {
+                                top.action_author(&action.id).and_then(|adapter| {
+                                    self.invocation_unavailable
+                                        .get(&(adapter, action.id.clone()))
+                                        .cloned()
+                                })
+                            })
+                        }
                         layer::ActionCard::Item(_) => None,
                     },
                 }

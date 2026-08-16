@@ -591,6 +591,13 @@ impl Layer {
         }
     }
 
+    pub(crate) fn action_author(&self, action: &ActionId) -> Option<usize> {
+        match &self.kind {
+            LayerKind::Action { action_authors, .. } => action_authors.get(action).copied(),
+            _ => None,
+        }
+    }
+
     /// The Subject (§2, §4.4) of *this* Layer's own Cursor and
     /// Selection, narrowed to items: §4.4's Subject is what an action
     /// targets, and only Items are ever targeted, so this filters

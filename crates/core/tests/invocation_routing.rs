@@ -84,6 +84,69 @@ impl Integrator for Recorder {
     }
 }
 
+struct DefaultAdapter;
+
+impl Adapter for DefaultAdapter {
+    fn actions(&self, subject: &[Item]) -> Vec<Action> {
+        if subject.len() != 1 || subject[0].kind != "Default" {
+            return Vec::new();
+        }
+        vec![Action {
+            id: ActionId::from_str("fail"),
+            label: "Fail".to_string(),
+            glyph: "!".to_string(),
+            performer: Performer::Integrator,
+            disposition: Disposition::Stay,
+            exposure: Exposure::ActionLayer,
+            premises: Vec::new(),
+            unavailable: None,
+            argument: None,
+        }]
+    }
+
+    fn invoke(&self, _: &ActionId, _: &[Item], _: Option<&Item>) -> Vec<InvocationRequest> {
+        vec![InvocationRequest {
+            kind: RequestKind("fail".to_string()),
+            payload: Box::new(()),
+        }]
+    }
+
+    fn default_for_kinds(&self) -> Vec<(String, ActionId)> {
+        vec![("Default".to_string(), ActionId::from_str("fail"))]
+    }
+}
+
+struct Failing;
+
+impl Integrator for Failing {
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![RequestKind("fail".to_string())]
+    }
+
+    fn invoke(&self, _: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        Err(Unavailable::NotRunning)
+    }
+}
+
+struct DefaultItem;
+
+impl Provider for DefaultItem {
+    fn search(
+        &self,
+        _: &str,
+        _: &[manifold_vocab::ModifierId],
+        _: &dyn SourceAccess,
+    ) -> SearchResult {
+        SearchResult {
+            items: vec![Item {
+                kind: "Default".to_string(),
+                ..item("default")
+            }],
+            reason: None,
+        }
+    }
+}
+
 fn item(shape: &str) -> Item {
     Item {
         identity: ItemId::from_str(shape),
@@ -121,4 +184,23 @@ fn identical_action_ids_invoke_the_adapter_that_offered_each_subject() {
     core.handle_intent(Intent::Activate);
 
     assert_eq!(*invoked.lock().unwrap(), ["red", "blue"]);
+}
+
+#[test]
+fn failed_default_action_is_presented_on_its_scope_item() {
+    let mut core = Core::new(
+        vec![Box::new(DefaultItem)],
+        vec![Box::new(DefaultAdapter)],
+        vec![Box::new(Failing)],
+    )
+    .unwrap();
+
+    core.render();
+    core.handle_intent(Intent::Activate);
+    assert_eq!(core.last_outcome(), Some(&Err(Unavailable::NotRunning)));
+    let presentation = core.render();
+    assert_eq!(
+        presentation.cards[0].unavailable,
+        Some(Unavailable::NotRunning)
+    );
 }
