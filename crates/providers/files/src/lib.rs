@@ -2340,6 +2340,9 @@ mod tests {
                 manifold_provider::SigilCandidate::Control(_) => {
                     unreachable!("files offers no controls")
                 }
+                manifold_provider::SigilCandidate::Scope(_) => {
+                    unreachable!("files offers no scopes")
+                }
             })
             .collect();
         labels.sort();

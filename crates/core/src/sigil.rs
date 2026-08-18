@@ -8,6 +8,7 @@ pub(crate) type SigilAnswerer = fn(&str) -> Vec<SigilCandidate>;
 pub(crate) enum SigilAuthority {
     Core(SigilAnswerer),
     Providers,
+    Scopes,
 }
 
 pub(crate) struct Sigil {

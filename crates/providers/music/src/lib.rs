@@ -1137,6 +1137,9 @@ mod tests {
                 manifold_provider::SigilCandidate::Control(_) => {
                     unreachable!("music offers no controls")
                 }
+                manifold_provider::SigilCandidate::Scope(_) => {
+                    unreachable!("music offers no scopes")
+                }
             })
             .collect::<Vec<_>>();
         labels.sort();

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use manifold_vocab::{
     CommittedToken, Control, Item, LiveResultSet, Modifier, PanelSpec, PresentationHints,
-    Registrations, RelationName, RelationOffer, Section, SectionId, SourceRequest, SourceResponse,
-    Unavailable,
+    Registrations, RelationName, RelationOffer, ScopeName, Section, SectionId, SourceRequest,
+    SourceResponse, Unavailable,
 };
 
 /// A Provider's route to domain data held by an Integrator. Core implements
@@ -21,6 +21,7 @@ pub trait SourceAccess: Send + Sync {
 pub enum SigilCandidate {
     Control(Control),
     Modifier(Modifier),
+    Scope(ScopeName),
 }
 
 /// The answer to one search (§6.2, §7). A search has one answer, not a

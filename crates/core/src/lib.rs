@@ -108,6 +108,9 @@ pub struct Core {
     live_rerun_authors: BTreeSet<usize>,
     query_changed: bool,
     sigils: Vec<sigil::Sigil>,
+    /// Core-authored Provider-selection Modifiers (§4.2, §9.1, §10.1).
+    /// The index is Core routing metadata and never reaches Provider search.
+    scope_modifiers: Vec<(usize, Modifier)>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -194,6 +197,23 @@ impl Core {
                 registry.register_scope_name(scope)?;
             }
         }
+
+        let scope_modifiers = providers
+            .iter()
+            .enumerate()
+            .filter_map(|(author, provider)| {
+                provider.registrations().scope.map(|scope| {
+                    (
+                        author,
+                        Modifier {
+                            id: ModifierId::from_str(&format!("core:scope:{}", scope.0)),
+                            label: format!("@{}", scope.0),
+                            glyph: "@".to_string(),
+                        },
+                    )
+                })
+            })
+            .collect();
 
         for adapter in &adapters {
             let declared = adapter.registrations();
@@ -282,7 +302,9 @@ impl Core {
                     vec![sigil::SigilAuthority::Core(core_control_candidates)],
                 ),
                 sigil::Sigil::new('#', vec![sigil::SigilAuthority::Providers]),
+                sigil::Sigil::new('@', vec![sigil::SigilAuthority::Scopes]),
             ],
+            scope_modifiers,
         })
     }
 
@@ -741,7 +763,9 @@ impl Core {
     /// §1.1 gives it text-cursor movement before its tail-boundary
     /// behavior, while Tab's one meaning is completion.
     fn complete(&mut self) -> IntentOutcome {
-        let modifier = self.current_modifier_candidate();
+        let modifier = self
+            .current_modifier_candidate()
+            .or_else(|| self.current_scope_candidate());
         let tail_before = self.interaction.layers.top().tail().buffer().to_string();
         let depth_before = self.interaction.layers.depth();
         self.interaction
@@ -1566,7 +1590,7 @@ impl Core {
             return None;
         }
         let token = sigil::tokens(tail).last()?;
-        if token.starts_with('#') {
+        if token.starts_with('#') || token.starts_with('@') {
             return None;
         }
         let (partial, answerers) = sigil::lex(token, &self.sigils)?;
@@ -1580,10 +1604,12 @@ impl Core {
                         .iter()
                         .flat_map(|provider| provider.modifier_candidates(partial))
                         .collect(),
+                    sigil::SigilAuthority::Scopes => self.scope_sigil_candidates(partial),
                 })
                 .filter_map(|candidate| match candidate {
                     manifold_provider::SigilCandidate::Control(control) => Some(control),
-                    manifold_provider::SigilCandidate::Modifier(_) => None,
+                    manifold_provider::SigilCandidate::Modifier(_)
+                    | manifold_provider::SigilCandidate::Scope(_) => None,
                 })
                 .collect(),
         )
@@ -1604,10 +1630,54 @@ impl Core {
                         .iter()
                         .flat_map(|provider| provider.modifier_candidates(partial))
                         .collect(),
+                    sigil::SigilAuthority::Scopes => self.scope_sigil_candidates(partial),
                 })
                 .filter_map(|candidate| match candidate {
                     manifold_provider::SigilCandidate::Modifier(modifier) => Some(modifier),
-                    manifold_provider::SigilCandidate::Control(_) => None,
+                    manifold_provider::SigilCandidate::Control(_)
+                    | manifold_provider::SigilCandidate::Scope(_) => None,
+                })
+                .collect(),
+        )
+    }
+
+    fn scope_sigil_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
+        self.scope_modifiers
+            .iter()
+            .filter(|(_, modifier)| modifier.label[1..].starts_with(partial))
+            .map(|(_, modifier)| {
+                manifold_provider::SigilCandidate::Scope(manifold_vocab::ScopeName(
+                    modifier.label[1..].to_string(),
+                ))
+            })
+            .collect()
+    }
+
+    fn scope_candidates(&self, token: &str) -> Option<Vec<Modifier>> {
+        let (partial, answerers) = sigil::lex(token, &self.sigils)?;
+        if !token.starts_with('@') {
+            return None;
+        }
+        Some(
+            answerers
+                .iter()
+                .flat_map(|answerer| match answerer {
+                    sigil::SigilAuthority::Scopes => self.scope_sigil_candidates(partial),
+                    sigil::SigilAuthority::Core(answer) => answer(partial),
+                    sigil::SigilAuthority::Providers => self
+                        .providers
+                        .iter()
+                        .flat_map(|provider| provider.modifier_candidates(partial))
+                        .collect(),
+                })
+                .filter_map(|candidate| match candidate {
+                    manifold_provider::SigilCandidate::Scope(scope) => self
+                        .scope_modifiers
+                        .iter()
+                        .find(|(_, modifier)| modifier.label == format!("@{}", scope.0))
+                        .map(|(_, modifier)| modifier.clone()),
+                    manifold_provider::SigilCandidate::Control(_)
+                    | manifold_provider::SigilCandidate::Modifier(_) => None,
                 })
                 .collect(),
         )
@@ -2076,9 +2146,14 @@ impl Core {
         let buffer = self.interaction.layers.top().tail().buffer().to_string();
         let (query, mut modifiers) = self.modifier_request(&buffer);
         modifiers.extend(self.interaction.layers.committed_modifiers());
-        if let Some(candidates) = self.open_modifier_candidates(&buffer) {
+        if let Some(candidates) = self
+            .open_modifier_candidates(&buffer)
+            .or_else(|| self.open_scope_candidates(&buffer))
+        {
             return self.render_modifier_candidates(candidates, query_changed);
         }
+        let scope_authors = self.scope_authors(&modifiers);
+        modifiers.retain(|modifier| !self.is_scope_modifier(modifier));
         let needs_search = self.interaction.layers.top().needs_search(&buffer);
         let live_authors = std::mem::take(&mut self.live_rerun_authors);
         // The search itself only borrows `self.providers` (through
@@ -2093,7 +2168,7 @@ impl Core {
         let searched_items = (sigil_controls.is_none() && needs_search).then(|| {
             match self.interaction.layers.top().container() {
                 Some(container) => self.children_of(container, &query, &modifiers),
-                None => self.search_all(&query, &modifiers),
+                None => self.search_all(&query, &modifiers, &scope_authors),
             }
         });
         let live_items = (sigil_controls.is_none() && !live_authors.is_empty()).then(|| {
@@ -2102,6 +2177,7 @@ impl Core {
             };
             live_authors
                 .into_iter()
+                .filter(|author| scope_authors.iter().all(|scope| scope == author))
                 .map(|author| {
                     let ordering = self
                         .live_result_sets
@@ -2445,7 +2521,12 @@ impl Core {
         }
     }
 
-    fn search_all(&mut self, query: &str, modifiers: &[ModifierId]) -> Vec<(usize, Item)> {
+    fn search_all(
+        &mut self,
+        query: &str,
+        modifiers: &[ModifierId],
+        scope_authors: &[usize],
+    ) -> Vec<(usize, Item)> {
         let source = SourceRouter {
             integrators: Arc::clone(&self.integrators),
         };
@@ -2454,6 +2535,7 @@ impl Core {
             .providers
             .iter()
             .enumerate()
+            .filter(|(author, _)| scope_authors.iter().all(|scope| scope == author))
             .flat_map(|(author, provider)| {
                 let result = provider.search(query, modifiers, &source);
                 if let Some(reason) = result.reason {
@@ -2518,11 +2600,46 @@ impl Core {
             })
     }
 
+    fn current_scope_candidate(&self) -> Option<Modifier> {
+        let tail = self.interaction.layers.top().tail().buffer();
+        let token = sigil::tokens(tail).last()?;
+        let candidates = self.scope_candidates(token)?;
+        candidates
+            .iter()
+            .find(|candidate| candidate.label == token)
+            .cloned()
+            .or_else(|| {
+                candidates
+                    .into_iter()
+                    .find(|candidate| candidate.label != token)
+            })
+    }
+
     fn open_modifier_candidates(&self, tail: &str) -> Option<Vec<Modifier>> {
         let cursor = self.interaction.layers.top().tail().text_cursor();
         let (_, token) = sigil::token_ranges(tail)
             .find(|(range, _)| range.contains(&cursor) || range.end == cursor)?;
         self.modifier_candidates(token)
+    }
+
+    fn open_scope_candidates(&self, tail: &str) -> Option<Vec<Modifier>> {
+        let cursor = self.interaction.layers.top().tail().text_cursor();
+        let (_, token) = sigil::token_ranges(tail)
+            .find(|(range, _)| range.contains(&cursor) || range.end == cursor)?;
+        self.scope_candidates(token)
+    }
+
+    fn is_scope_modifier(&self, modifier: &ModifierId) -> bool {
+        self.scope_modifiers
+            .iter()
+            .any(|(_, candidate)| candidate.id == *modifier)
+    }
+
+    fn scope_authors(&self, modifiers: &[ModifierId]) -> Vec<usize> {
+        self.scope_modifiers
+            .iter()
+            .filter_map(|(author, candidate)| modifiers.contains(&candidate.id).then_some(*author))
+            .collect()
     }
 
     fn render_modifier_candidates(
@@ -4340,6 +4457,38 @@ mod tests {
         assert_eq!(core.top_layer().tail().buffer(), "");
         assert_eq!(core.committed_tokens().len(), 1);
         assert_eq!(core.interaction.layers.depth(), 2);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn tab_on_a_scope_candidate_uses_the_modifier_scope_push() {
+        let directory =
+            std::env::temp_dir().join(format!("manifold-scope-tab-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let provider = manifold_provider_files::FilesProvider::from_dir(&directory).unwrap();
+        let mut core = Core::new(vec![Box::new(provider)], Vec::new(), Vec::new()).unwrap();
+
+        core.set_buffer("@files");
+        core.handle_intent(Intent::Complete);
+
+        assert_eq!(core.interaction.layers.depth(), 2);
+        assert!(matches!(
+            core.top_layer().kind(),
+            LayerKind::Scope {
+                container: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            core.committed_tokens().as_slice(),
+            [CommittedToken {
+                kind: CommittedTokenKind::Modifier,
+                ..
+            }]
+        ));
+
+        core.handle_intent(Intent::Back);
+        assert_eq!(core.entry().buffer(), "@files");
         let _ = std::fs::remove_dir_all(directory);
     }
 

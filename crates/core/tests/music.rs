@@ -8,11 +8,13 @@ use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_media::{MediaAdapter, MusicLibraryAdapter};
 use manifold_core::{Core, Intent, VisibilityReport};
 use manifold_integrator::Integrator;
+use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_protocols::{
     MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicLibraryRequest, MusicLibraryResult, MusicPlaybackRequest,
     MusicQueue, MusicQueueRequest, MusicTrack, PlaybackAvailabilityRequest,
 };
 use manifold_provider::{Provider, SearchResult, SourceAccess};
+use manifold_provider_files::FilesProvider;
 use manifold_provider_music::MusicProvider;
 use manifold_vocab::{
     ActionId, Attribute, AttributeName, Facet, InvocationRequest, Item, ItemId, Lease,
@@ -22,6 +24,78 @@ use manifold_vocab::{
 
 const PLAYER: &str = "music.mpd.player";
 const PLAYLIST: &str = "music.mpd.playlist";
+
+#[test]
+fn music_scope_narrows_a_global_files_and_music_listing_and_escape_restores_it() {
+    let directory =
+        std::env::temp_dir().join(format!("manifold-music-scope-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("only-files.txt"), b"files").unwrap();
+    let leases = Arc::new(Mutex::new(Vec::new()));
+    let mut core = Core::new(
+        vec![
+            Box::new(FilesProvider::from_dir(&directory).unwrap()),
+            Box::new(MusicProvider::new()),
+        ],
+        Vec::new(),
+        vec![
+            Box::new(FilesystemIntegrator),
+            Box::new(MusicSource { leases }),
+        ],
+    )
+    .unwrap();
+
+    let global = core.render();
+    assert!(
+        global
+            .cards
+            .iter()
+            .any(|card| card.spec.primary == "only-files.txt"),
+        "the unbound root must retain global Provider fan-out"
+    );
+
+    let candidates = core.set_buffer("@");
+    assert_eq!(
+        candidates
+            .cards
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
+        ["@files", "@music"],
+        "a bare scope sigil lists every loaded Provider scope"
+    );
+
+    let _ = core.set_buffer("@music");
+    core.handle_intent(Intent::Complete);
+    let scoped = core.render();
+    assert!(
+        scoped.cards.iter().any(|card| card.spec.primary == "MPD"),
+        "the selected Provider still contributes its own idle state"
+    );
+    assert!(
+        scoped
+            .cards
+            .iter()
+            .all(|card| card.spec.primary != "only-files.txt"),
+        "Core must not call the files Provider for an active @music scope"
+    );
+
+    core.handle_intent(Intent::Back);
+    assert_eq!(core.entry().buffer(), "@music");
+    assert_eq!(core.committed_tokens().len(), 0);
+    for _ in "@music".chars() {
+        core.handle_intent(Intent::DeleteBackward);
+    }
+    let restored = core.render();
+    assert!(
+        restored
+            .cards
+            .iter()
+            .any(|card| card.spec.primary == "only-files.txt"),
+        "clearing the uncommitted scope token restores global Provider fan-out"
+    );
+    let _ = std::fs::remove_dir_all(directory);
+}
 
 struct MusicSource {
     leases: Arc<Mutex<Vec<(bool, Lease)>>>,
