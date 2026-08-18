@@ -49,7 +49,7 @@ Compositions — launcher, dmenu, switcher, picker, dashboard — are named defa
 
 **System panel** — top, Core-owned, genuinely persistent status. Clock, session context.
 
-**Context panel** — owned by whoever authors the Layer. A scope Layer's panel comes from its Provider; an action Layer's panel comes from Core, built from the subject's Provider-supplied description. This is where "Actions for image.jpg" lives, alongside a thumbnail and whatever metadata is worth showing. It is always contextual and never a status bar.
+**Context panel** — owned by whoever authors the Layer. A scope Layer's panel comes from its Provider only where that Provider is the sole author of the Layer. Where several Providers contribute to one listing, there is no single owner and Core's default applies; today that means no panel, because Core authors panels only for action and confirmation Layers. This is the same ownership rule already used for Back routing (§9.1), applied to a region that predates multi-Provider Layers. Drilling into a container bound to one Provider restores that Provider's panel because the Layer has an owner again. An action Layer's panel comes from Core, built from the subject's Provider-supplied description. This is where "Actions for image.jpg" lives, alongside a thumbnail and whatever metadata is worth showing. It is always contextual and never a status bar.
 
 ### 9.5 Suggested bindings
 
