@@ -2193,6 +2193,34 @@ impl Core {
         let searched_items = (sigil_controls.is_none() && needs_search).then(|| {
             match self.interaction.layers.top().container() {
                 Some(container) => self.children_of(container, &query, &modifiers),
+                // Global is a prompt, not a landing page: at more than
+                // one loaded Provider, the unbound, unscoped root has no
+                // container to list and no Provider whose idle state is
+                // more entitled to the surface than another's ("no
+                // Provider's idle state is more entitled to the surface
+                // than another's" only has force once there is more than
+                // one), so a bare empty query shows nothing rather than
+                // fanning out to every Provider's own idle state stacked
+                // together. `scope_authors` is empty exactly when no `@`
+                // Modifier is active; `modifiers` empty exactly when no
+                // request Modifier (`#file`, say) is active either — a
+                // Modifier already narrows the request on its own terms
+                // (§10.1), so its presence, even with no query text, is
+                // not the bare case this guards. A pending-argument
+                // picker (§11.3) is excluded too: it is an unbound Layer
+                // with no container of its own, but its very purpose is
+                // presenting candidates to pick from, not a browsing
+                // session someone opened blank — `committed_modifiers`
+                // already draws this Layer's own boundary (modifiers
+                // below it do not narrow it either).
+                None if self.providers.len() > 1
+                    && query.is_empty()
+                    && scope_authors.is_empty()
+                    && modifiers.is_empty()
+                    && self.interaction.layers.top().pending_argument().is_none() =>
+                {
+                    Vec::new()
+                }
                 None => self.search_all(&query, &modifiers, &scope_authors),
             }
         });
@@ -3397,7 +3425,10 @@ mod tests {
             vec![live_item("a"), live_item("c")],
             vec![live_item("a"), live_item("b"), live_item("c")],
         ]);
-        let _ = core.render();
+        // Commit 3: a non-empty query keeps this unscoped root fanning
+        // out; `LiveSetProvider::search` ignores its `query` argument, so
+        // any non-empty text reaches the same fixed responses.
+        let _ = core.set_buffer("x");
         trigger_live(&mut core);
         assert_eq!(
             core.top_layer()
@@ -3421,7 +3452,8 @@ mod tests {
             ],
             vec![live_item("a"), live_item("b"), live_item("e")],
         ]);
-        let _ = core.render();
+        // Commit 3: see the comment on the previous test.
+        let _ = core.set_buffer("x");
         core.handle_intent(Intent::CursorDown);
         core.handle_intent(Intent::CursorDown);
         core.handle_intent(Intent::ToggleSelection);
@@ -3436,7 +3468,8 @@ mod tests {
     #[test]
     fn live_events_coalesce_and_an_unmounted_section_stops_rerunning() {
         let (mut core, calls, events) = live_core(vec![vec![live_item("a")], Vec::new()]);
-        let _ = core.render();
+        // Commit 3: see the comment on `a_live_rerun_keeps_existing_order_and_inserts_new_items_at_their_rank`.
+        let _ = core.set_buffer("x");
         for _ in 0..3 {
             assert!(core.handle_event(IntegratorEvent::Invalidate(live_lease())));
         }
@@ -3719,7 +3752,8 @@ mod tests {
             vec![Box::new(LeaseRecorder(Arc::clone(&events)))],
         )
         .unwrap();
-        core.render();
+        // Commit 3: see the comment on `a_bound_event_updates_every_matching_field_but_not_other_fields`.
+        let _ = core.set_buffer("x");
         let presented = core.presented_cards.clone();
 
         // No report is no lease: headless and CLI remain static by construction.
@@ -3870,7 +3904,11 @@ mod tests {
         )
         .unwrap();
 
-        let presentation = core.render();
+        // Commit 3: a non-empty query keeps this unscoped root fanning
+        // out to both Providers; `PanelProvider::search` ignores its
+        // `query` argument, so any non-empty text reaches the same fixed
+        // cards.
+        let presentation = core.set_buffer("x");
         assert!(presentation.panel.is_none());
         assert_eq!(presentation.cards.len(), 2, "both Providers contribute");
         core.report_visibility(VisibilityReport {
@@ -3899,7 +3937,8 @@ mod tests {
         )
         .unwrap();
 
-        assert!(core.render().panel.is_none());
+        // Commit 3: see the comment on `a_multi_provider_scope_shows_no_provider_panel_or_panel_lease`.
+        assert!(core.set_buffer("x").panel.is_none());
         core.handle_intent(Intent::Activate);
 
         assert_eq!(core.render().panel.unwrap().spec.heading.value, "one panel");
@@ -4005,7 +4044,11 @@ mod tests {
             vec![Box::new(LeaseRecorder(Arc::new(Mutex::new(Vec::new()))))],
         )
         .unwrap();
-        core.render();
+        // Commit 3: an unscoped, empty-query root shows no cards, so a
+        // non-empty query is what still fans out to this single Provider
+        // here — `LiveCardProvider::search` ignores its `query` argument,
+        // so any non-empty text reaches the same fixed card.
+        let _ = core.set_buffer("x");
         let lease = Lease {
             element: LeaseElement::Card(CardKey::Item(ItemId::from_str("live"))),
             subscription: SubscriptionName("test.live".to_string()),
@@ -4036,7 +4079,8 @@ mod tests {
             vec![Box::new(LeaseRecorder(Arc::new(Mutex::new(Vec::new()))))],
         )
         .unwrap();
-        core.render();
+        // Commit 3: see the comment on the previous test.
+        let _ = core.set_buffer("x");
         let lease = Lease {
             element: LeaseElement::Card(CardKey::Item(ItemId::from_str("live"))),
             subscription: SubscriptionName("test.live".to_string()),
@@ -4085,7 +4129,8 @@ mod tests {
             vec![Box::new(LeaseRecorder(Arc::new(Mutex::new(Vec::new()))))],
         )
         .unwrap();
-        core.render();
+        // Commit 3: see the comment on `a_bound_event_updates_every_matching_field_but_not_other_fields`.
+        let _ = core.set_buffer("x");
         let lease = Lease {
             element: LeaseElement::Card(CardKey::Item(ItemId::from_str("live"))),
             subscription: SubscriptionName("test.live".to_string()),
@@ -4189,7 +4234,10 @@ mod tests {
         )
         .unwrap();
 
-        let first = core.render();
+        // Commit 3: a non-empty query keeps this unscoped root fanning
+        // out; `RelationSubjectProvider::search` ignores its `query`
+        // argument, so any non-empty text reaches the same fixed card.
+        let first = core.set_buffer("x");
         assert!(first.cards[0].spec.markers.is_empty());
         let _ = core.render();
 
@@ -4255,7 +4303,8 @@ mod tests {
         )
         .unwrap();
 
-        let scope = core.render();
+        // Commit 3: see the comment on `an_empty_relation_is_resolved_once_then_cached`.
+        let scope = core.set_buffer("x");
         assert_eq!(scope.cards[0].spec.markers, ["r"]);
         core.handle_intent(Intent::ShowActions);
         let action = core.render();

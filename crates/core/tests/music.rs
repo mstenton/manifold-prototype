@@ -47,11 +47,17 @@ fn music_scope_narrows_a_global_files_and_music_listing_and_escape_restores_it()
 
     let global = core.render();
     assert!(
-        global
+        global.cards.is_empty(),
+        "an unscoped, empty query at global shows no cards (Commit 3)"
+    );
+
+    let fanned_out = core.set_buffer("only");
+    assert!(
+        fanned_out
             .cards
             .iter()
             .any(|card| card.spec.primary == "only-files.txt"),
-        "the unbound root must retain global Provider fan-out"
+        "a non-empty query at global still fans out to every Provider"
     );
 
     let candidates = core.set_buffer("@");
@@ -99,12 +105,106 @@ fn music_scope_narrows_a_global_files_and_music_listing_and_escape_restores_it()
     }
     let restored = core.render();
     assert!(
-        restored
+        restored.cards.is_empty(),
+        "clearing the uncommitted scope token restores the unscoped, empty-query root, \
+         which itself shows nothing (Commit 3)"
+    );
+    let restored_fan_out = core.set_buffer("only");
+    assert!(
+        restored_fan_out
             .cards
             .iter()
             .any(|card| card.spec.primary == "only-files.txt"),
-        "clearing the uncommitted scope token restores global Provider fan-out"
+        "clearing the uncommitted scope token restores global Provider fan-out for a \
+         non-empty query"
     );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// A third Provider with no relation to files or music — Commit 3's
+/// scenario (`MANIFOLD_PROVIDER=files,repository,music`) is about
+/// Provider *count*, not about which three are loaded, so a minimal
+/// stub stands in for `repository` here rather than pulling in a fourth
+/// crate for one test.
+struct ThirdProvider;
+
+impl Provider for ThirdProvider {
+    fn search(
+        &self,
+        query: &str,
+        _: &[manifold_vocab::ModifierId],
+        _: &dyn SourceAccess,
+    ) -> SearchResult {
+        SearchResult {
+            items: if query.is_empty() {
+                vec![library_third_item()]
+            } else {
+                Vec::new()
+            },
+            reason: None,
+        }
+    }
+}
+
+fn library_third_item() -> Item {
+    Item {
+        identity: ItemId::from_str("third"),
+        kind: "Item".to_string(),
+        facets: BTreeSet::new(),
+        attributes: Default::default(),
+        provenance: "third".to_string(),
+        presentation_hints: PresentationHints {
+            glyph: String::new(),
+            primary: "third-provider-card".to_string(),
+            supporting: Vec::new(),
+            bound_slots: Vec::new(),
+        },
+    }
+}
+
+/// Commit 3's own driving scenario: `files`, `repository` and `music`
+/// loaded together, matching `MANIFOLD_PROVIDER=files,repository,music`
+/// (`ThirdProvider` standing in for `repository` — see its own doc
+/// comment). At fifty Providers an unscoped, empty-query root stacking
+/// every one of them is noise; three is enough to prove Core stops
+/// doing that rather than picking a Provider count to special-case.
+#[test]
+fn empty_query_at_global_scope_with_three_providers_shows_nothing() {
+    let directory = std::env::temp_dir().join(format!(
+        "manifold-three-provider-blank-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("readme.txt"), b"files").unwrap();
+    let leases = Arc::new(Mutex::new(Vec::new()));
+    let mut core = Core::new(
+        vec![
+            Box::new(FilesProvider::from_dir(&directory).unwrap()),
+            Box::new(ThirdProvider),
+            Box::new(MusicProvider::new()),
+        ],
+        Vec::new(),
+        vec![
+            Box::new(FilesystemIntegrator),
+            Box::new(MusicSource { leases }),
+        ],
+    )
+    .unwrap();
+
+    assert!(
+        core.render().cards.is_empty(),
+        "an unscoped, empty query at global shows no cards with three Providers loaded"
+    );
+
+    let fanned_out = core.set_buffer("readme");
+    assert!(
+        fanned_out
+            .cards
+            .iter()
+            .any(|card| card.spec.primary == "readme.txt"),
+        "a non-empty query at global still fans out to every Provider, unchanged"
+    );
+
     let _ = std::fs::remove_dir_all(directory);
 }
 

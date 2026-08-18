@@ -321,7 +321,11 @@ fn core_uses_provider_construction_order_for_cross_provider_sections() {
     )
     .expect("section declarations do not need registrations");
 
-    let presentation = core.render();
+    // Commit 3: an unscoped, empty-query root shows no cards, so a
+    // non-empty query is what still fans out to both Providers here —
+    // `SectionProvider::search` ignores its `query` argument, so any
+    // non-empty text reaches the same fixed cards.
+    let presentation = core.set_buffer("x");
     assert_eq!(
         presentation
             .sections
