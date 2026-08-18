@@ -2038,10 +2038,16 @@ impl Core {
                     .providers
                     .iter()
                     .find_map(|provider| provider.context_panel(Some(container))),
-                None => match self.providers.as_slice() {
-                    [only] => only.context_panel(None),
-                    _ => None,
-                },
+                None => {
+                    let scope_authors =
+                        self.scope_authors(&self.interaction.layers.committed_modifiers());
+                    let mut authors = (0..self.providers.len())
+                        .filter(|author| Self::scope_allows(*author, &scope_authors));
+                    match (authors.next(), authors.next()) {
+                        (Some(only), None) => self.providers[only].context_panel(None),
+                        _ => None,
+                    }
+                }
             },
             LayerKind::Action { panel, .. } => Some(panel.clone()),
             LayerKind::Confirmation { prompt, .. } => Some(PanelSpec {
@@ -3578,6 +3584,13 @@ mod tests {
                     }],
                 })
         }
+
+        fn registrations(&self) -> manifold_vocab::Registrations {
+            manifold_vocab::Registrations {
+                scope: Some(manifold_vocab::ScopeName(self.name.to_string())),
+                ..Default::default()
+            }
+        }
     }
 
     struct DispositionAdapter;
@@ -3889,6 +3902,65 @@ mod tests {
         assert!(core.render().panel.is_none());
         core.handle_intent(Intent::Activate);
 
+        assert_eq!(core.render().panel.unwrap().spec.heading.value, "one panel");
+    }
+
+    #[test]
+    fn a_scoped_provider_shows_its_panel_even_with_others_loaded() {
+        let mut core = Core::new(
+            vec![
+                Box::new(PanelProvider {
+                    name: "music",
+                    container: false,
+                }),
+                Box::new(PanelProvider {
+                    name: "files",
+                    container: false,
+                }),
+            ],
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+
+        core.set_buffer("@music");
+        core.handle_intent(Intent::Complete);
+
+        let presentation = core.render();
+        assert_eq!(
+            presentation.panel.unwrap().spec.heading.value,
+            "music panel"
+        );
+        assert_eq!(
+            presentation.cards.len(),
+            1,
+            "the active scope narrows search to music alone"
+        );
+    }
+
+    #[test]
+    fn drilling_into_a_container_under_an_active_scope_keeps_the_panel() {
+        let mut core = Core::new(
+            vec![
+                Box::new(PanelProvider {
+                    name: "one",
+                    container: true,
+                }),
+                Box::new(PanelProvider {
+                    name: "two",
+                    container: false,
+                }),
+            ],
+            vec![Box::new(manifold_adapter_container::ContainerAdapter)],
+            Vec::new(),
+        )
+        .unwrap();
+
+        core.set_buffer("@one");
+        core.handle_intent(Intent::Complete);
+        assert_eq!(core.render().panel.unwrap().spec.heading.value, "one panel");
+
+        core.handle_intent(Intent::Activate);
         assert_eq!(core.render().panel.unwrap().spec.heading.value, "one panel");
     }
 
