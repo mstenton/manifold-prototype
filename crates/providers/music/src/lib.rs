@@ -243,7 +243,12 @@ impl Provider for MusicProvider {
         modifiers: &[ModifierId],
         source: &dyn SourceAccess,
     ) -> SearchResult {
-        if !query.is_empty() {
+        // §10.1: a committed Modifier narrows every card this Provider
+        // contributes, not only cards produced while the query is
+        // non-empty — so an active Modifier routes here even on an empty
+        // query, trading the idle summary below (player, queue, Library
+        // roots) for the actual matching items `matches_modifiers` keeps.
+        if !query.is_empty() || !modifiers.is_empty() {
             return match self.library_search(query) {
                 Ok(MusicLibraryResult::Search {
                     artists,

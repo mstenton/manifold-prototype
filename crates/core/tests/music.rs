@@ -359,6 +359,34 @@ fn editing_a_music_modifier_removes_its_root_search_filter() {
     );
 }
 
+#[test]
+fn a_committed_music_modifier_narrows_idle_state_to_matching_cards() {
+    let leases = Arc::new(Mutex::new(Vec::new()));
+    let mut core = Core::new(
+        vec![Box::new(MusicProvider::new())],
+        Vec::new(),
+        vec![Box::new(MusicSource { leases })],
+    )
+    .unwrap();
+
+    let _ = core.set_buffer("@music");
+    core.handle_intent(Intent::Complete);
+    let _ = core.set_buffer("#artist");
+    core.handle_intent(Intent::Complete);
+
+    let narrowed = core.render();
+    assert_eq!(
+        narrowed
+            .cards
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
+        ["Aria"],
+        "a committed Modifier must narrow idle-state cards (player, queue, Library \
+         containers), not only search results (§10.1)"
+    );
+}
+
 struct LibraryActionProvider;
 
 impl Provider for LibraryActionProvider {
