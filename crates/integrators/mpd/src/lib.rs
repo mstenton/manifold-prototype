@@ -181,6 +181,12 @@ impl Integrator for MpdIntegrator {
                 calls += 1;
                 let albums = parse_queue(search_command("album", query, stream)?);
                 calls += 1;
+                write_command(stream, "listplaylists")?;
+                let playlists = tag_values(read_response(stream)?, "playlist")
+                    .into_iter()
+                    .filter(|playlist| playlist.to_lowercase().contains(&query.to_lowercase()))
+                    .collect();
+                calls += 1;
                 let tracks = parse_queue(search_command("title", query, stream)?);
                 calls += 1;
                 let artist_descendants = artists
@@ -224,6 +230,7 @@ impl Integrator for MpdIntegrator {
                     payload: Box::new(MusicLibraryResult::Search {
                         artists,
                         albums,
+                        playlists,
                         tracks,
                         artist_descendants,
                         album_descendants,
@@ -724,7 +731,7 @@ fn track_from_fields(fields: &BTreeMap<String, String>) -> Option<MusicTrack> {
 
 fn library_command(request: &MusicLibraryRequest) -> String {
     match request {
-        MusicLibraryRequest::Search { .. } => unreachable!("search is issued as three MPD calls"),
+        MusicLibraryRequest::Search { .. } => unreachable!("search is issued directly"),
         MusicLibraryRequest::Artists => "list Artist".to_string(),
         MusicLibraryRequest::Albums | MusicLibraryRequest::Tracks => "listallinfo".to_string(),
         MusicLibraryRequest::Playlists => "listplaylists".to_string(),

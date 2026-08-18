@@ -58,6 +58,7 @@ impl Integrator for MusicSource {
             MusicLibraryRequest::Search { .. } => MusicLibraryResult::Search {
                 artists: vec!["Aria".to_string()],
                 albums: vec![track("album", "BAria", "Album match")],
+                playlists: vec!["Aria Playlist".to_string()],
                 tracks: vec![track("track", "Aria", "Aria Song")],
                 artist_descendants: vec![track("artist-descendant", "Artist album", "Descendant")],
                 album_descendants: Vec::new(),
@@ -181,6 +182,7 @@ fn root_search_replaces_sections_ranks_the_merged_list_and_preserves_the_panel_l
                 "Aria",
                 "Aria - Aria Song",
                 "BAria",
+                "Aria Playlist",
                 "Artist album",
                 "Aria - Descendant",
             ],
@@ -217,6 +219,49 @@ fn root_search_replaces_sections_ranks_the_merged_list_and_preserves_the_panel_l
             .count(),
         2,
         "the queue lease releases on typing and re-acquires when the query clears"
+    );
+}
+
+#[test]
+fn editing_a_music_modifier_removes_its_root_search_filter() {
+    let leases = Arc::new(Mutex::new(Vec::new()));
+    let mut core = Core::new(
+        vec![Box::new(MusicProvider::new())],
+        Vec::new(),
+        vec![Box::new(MusicSource { leases })],
+    )
+    .unwrap();
+
+    let filtered = core.set_buffer("#artist ar");
+    assert_eq!(
+        filtered
+            .cards
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
+        ["Aria"]
+    );
+
+    for _ in "#artist ar".chars() {
+        core.handle_intent(Intent::DeleteBackward);
+    }
+    core.handle_intent(Intent::Insert('a'));
+    core.handle_intent(Intent::Insert('r'));
+    let unfiltered = core.render();
+    assert_eq!(
+        unfiltered
+            .cards
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Aria",
+            "Aria - Aria Song",
+            "BAria",
+            "Aria Playlist",
+            "Artist album",
+            "Aria - Descendant",
+        ]
     );
 }
 

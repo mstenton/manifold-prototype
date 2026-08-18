@@ -10,9 +10,9 @@ use manifold_protocols::{
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
-    FacetContract, Item, ItemId, LiveOrdering, LiveResultSet, PanelBinding, PanelField, PanelSpec,
-    PanelValue, PresentationHints, Registrations, Section, SectionId, SourceRequest,
-    SubscriptionName, Unavailable,
+    FacetContract, Item, ItemId, LiveOrdering, LiveResultSet, Modifier, ModifierId, PanelBinding,
+    PanelField, PanelSpec, PanelValue, PresentationHints, Registrations, Section, SectionId,
+    SourceRequest, SubscriptionName, Unavailable,
 };
 
 const PROVENANCE: &str = "music";
@@ -31,6 +31,10 @@ const SEARCH_DESCENDANT_FACET: &str = "music-search-descendant";
 const CONTAINER_ATTRIBUTE: &str = "music-container";
 const LIBRARY_REQUEST: &str = "music-library";
 const LIBRARY_PLAYABLE_FACET: &str = "music-library-playable";
+const ARTIST_MODIFIER: &str = "music:artist";
+const ALBUM_MODIFIER: &str = "music:album";
+const TRACK_MODIFIER: &str = "music:track";
+const PLAYLIST_MODIFIER: &str = "music:playlist";
 
 pub struct MusicProvider {
     source: Mutex<Option<Arc<dyn SourceAccess>>>,
@@ -146,6 +150,25 @@ impl Provider for MusicProvider {
         ]
     }
 
+    fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
+        [
+            (ARTIST_MODIFIER, "#artist", "\u{f2bd}"),
+            (ALBUM_MODIFIER, "#album", "\u{f51f}"),
+            (TRACK_MODIFIER, "#track", "\u{f001}"),
+            (PLAYLIST_MODIFIER, "#playlist", "\u{f03a}"),
+        ]
+        .into_iter()
+        .filter(|(_, label, _)| label[1..].starts_with(partial))
+        .map(|(id, label, glyph)| {
+            manifold_provider::SigilCandidate::Modifier(Modifier {
+                id: ModifierId::from_str(id),
+                label: label.to_string(),
+                glyph: glyph.to_string(),
+            })
+        })
+        .collect()
+    }
+
     fn live_result_sets(&self) -> Vec<LiveResultSet> {
         vec![
             LiveResultSet {
@@ -216,7 +239,7 @@ impl Provider for MusicProvider {
     fn search(
         &self,
         query: &str,
-        _: &[manifold_vocab::ModifierId],
+        modifiers: &[ModifierId],
         source: &dyn SourceAccess,
     ) -> SearchResult {
         if !query.is_empty() {
@@ -224,6 +247,7 @@ impl Provider for MusicProvider {
                 Ok(MusicLibraryResult::Search {
                     artists,
                     albums,
+                    playlists,
                     tracks,
                     artist_descendants,
                     album_descendants,
@@ -234,6 +258,14 @@ impl Provider for MusicProvider {
                             search_result(container_item(LibraryContainer::Artist { artist }))
                         })
                         .chain(album_items(albums).into_iter().map(search_result))
+                        .chain(
+                            playlists
+                                .into_iter()
+                                .map(|playlist| {
+                                    container_item(LibraryContainer::Playlist { playlist })
+                                })
+                                .map(search_result),
+                        )
                         .chain(
                             tracks
                                 .into_iter()
@@ -263,6 +295,7 @@ impl Provider for MusicProvider {
                             .chain(
                                 descendants.filter(|item| identities.insert(item.identity.clone())),
                             )
+                            .filter(|item| matches_modifiers(item, modifiers))
                             .collect(),
                         reason: None,
                     }
@@ -521,6 +554,31 @@ fn matches_query(item: &Item, query: &str) -> bool {
             .any(|value| value.to_lowercase().contains(&query))
 }
 
+fn matches_modifiers(item: &Item, modifiers: &[ModifierId]) -> bool {
+    modifiers.iter().all(|modifier| match modifier {
+        modifier if modifier == &ModifierId::from_str(ARTIST_MODIFIER) => {
+            matches!(
+                container_binding(item),
+                Some(LibraryContainer::Artist { .. })
+            )
+        }
+        modifier if modifier == &ModifierId::from_str(ALBUM_MODIFIER) => {
+            matches!(
+                container_binding(item),
+                Some(LibraryContainer::Album { .. })
+            )
+        }
+        modifier if modifier == &ModifierId::from_str(TRACK_MODIFIER) => item.kind == "Track",
+        modifier if modifier == &ModifierId::from_str(PLAYLIST_MODIFIER) => {
+            matches!(
+                container_binding(item),
+                Some(LibraryContainer::Playlist { .. })
+            )
+        }
+        _ => false,
+    })
+}
+
 fn container_item(binding: LibraryContainer) -> Item {
     let encoded = encode_binding(&binding);
     let (glyph, primary, supporting) = match &binding {
@@ -749,6 +807,7 @@ mod tests {
                 MusicLibraryRequest::Search { .. } => MusicLibraryResult::Search {
                     artists: vec!["Aurora".to_string()],
                     albums: vec![track()],
+                    playlists: vec!["Favourites".to_string()],
                     tracks: vec![track()],
                     artist_descendants: vec![track()],
                     album_descendants: vec![track()],
@@ -792,6 +851,7 @@ mod tests {
                 "maphra" => MusicLibraryResult::Search {
                     artists: vec!["Maphra".to_string()],
                     albums: Vec::new(),
+                    playlists: Vec::new(),
                     tracks: vec![track("direct", "Direct", "Maphra song")],
                     artist_descendants: vec![track("descendant", "Tide", "Other song")],
                     album_descendants: Vec::new(),
@@ -799,6 +859,7 @@ mod tests {
                 "tide" => MusicLibraryResult::Search {
                     artists: Vec::new(),
                     albums: vec![track("album-match", "Tide", "Other song")],
+                    playlists: Vec::new(),
                     tracks: Vec::new(),
                     artist_descendants: Vec::new(),
                     album_descendants: vec![
@@ -1011,6 +1072,75 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Tide", "Maphra - First song", "Maphra - Second song"]
         );
+    }
+
+    #[test]
+    fn kind_modifiers_filter_the_mixed_root_search_and_compose() {
+        let provider = provider();
+        let names = |modifiers: &[ModifierId]| {
+            provider
+                .search("aurora", modifiers, &LibrarySource)
+                .items
+                .into_iter()
+                .map(|item| item.presentation_hints.primary)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(names(&[ModifierId::from_str(ARTIST_MODIFIER)]), ["Aurora"]);
+        assert_eq!(names(&[ModifierId::from_str(ALBUM_MODIFIER)]), ["Dawn"]);
+        assert_eq!(
+            names(&[ModifierId::from_str(TRACK_MODIFIER)]),
+            ["Aurora - Sunset"]
+        );
+        assert_eq!(
+            names(&[ModifierId::from_str(PLAYLIST_MODIFIER)]),
+            ["Favourites"]
+        );
+        assert!(
+            names(&[
+                ModifierId::from_str(ALBUM_MODIFIER),
+                ModifierId::from_str(TRACK_MODIFIER),
+            ])
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn album_modifier_retains_albums_reached_through_an_artist_match() {
+        let provider = MusicProvider::new();
+        provider.initialize(Arc::new(TransitiveSearchSource));
+
+        let result = provider.search(
+            "maphra",
+            &[ModifierId::from_str(ALBUM_MODIFIER)],
+            &TransitiveSearchSource,
+        );
+
+        assert_eq!(
+            result
+                .items
+                .iter()
+                .map(|item| item.presentation_hints.primary.as_str())
+                .collect::<Vec<_>>(),
+            ["Tide"]
+        );
+    }
+
+    #[test]
+    fn kind_modifiers_are_offered_from_the_existing_modifier_candidates() {
+        let mut labels = MusicProvider::new()
+            .modifier_candidates("")
+            .into_iter()
+            .map(|candidate| match candidate {
+                manifold_provider::SigilCandidate::Modifier(modifier) => modifier.label,
+                manifold_provider::SigilCandidate::Control(_) => {
+                    unreachable!("music offers no controls")
+                }
+            })
+            .collect::<Vec<_>>();
+        labels.sort();
+
+        assert_eq!(labels, ["#album", "#artist", "#playlist", "#track"]);
     }
 
     #[test]

@@ -36,6 +36,7 @@ pub enum MusicLibraryResult {
     Search {
         artists: Vec<String>,
         albums: Vec<MusicTrack>,
+        playlists: Vec<String>,
         tracks: Vec<MusicTrack>,
         artist_descendants: Vec<MusicTrack>,
         album_descendants: Vec<MusicTrack>,
