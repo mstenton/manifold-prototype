@@ -25,6 +25,8 @@ Two launch shapes follow from it:
 
 One flag distinguishes them, and it composes with Composition — a dmenu invocation is root-at-a-scope with no global scope available at all.
 
+**Scope addressing names a Provider's domain, which is Core's own machinery:** Core decides which Providers contribute to a result set. `@` resolves to a Core-declared Modifier over that machinery, sharing `#`'s commit, Layer-push and pop mechanics. It does not name a view, a collection, or a container within a domain. An album is a container reached by drilling in, not a scope; expressing it as scope addressing would duplicate the container mechanism with a second syntax for the same thing.
+
 **A Layer's kind decides whether it gets a Back Control.** A spatial Layer — a scope Layer bound to a container — gets one. A flow Layer — action, confirmation — does not, because there is no place to go back *to* in the spatial sense: the Layer beneath is a step in a sequence, not a location.
 
 **A Back Control's presentation routes to whoever owns the Layer that would be returned to** — the destination, not the container that was entered. A directory reached from a file listing returns to a file listing, and the filesystem's idiom for a parent is `..`. The same directory reached from a browser's downloads list returns to a browser listing, where `..` is meaningless because it is a path and the destination is not a directory. Where a Layer has no single owner — several Providers contributing to one listing — Core's own default applies.
