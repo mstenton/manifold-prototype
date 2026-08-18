@@ -387,6 +387,107 @@ fn a_committed_music_modifier_narrows_idle_state_to_matching_cards() {
     );
 }
 
+#[test]
+fn an_out_of_scope_files_modifier_cannot_be_committed_under_an_active_music_scope() {
+    let directory =
+        std::env::temp_dir().join(format!("manifold-scope-commit-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let leases = Arc::new(Mutex::new(Vec::new()));
+    let mut core = Core::new(
+        vec![
+            Box::new(FilesProvider::from_dir(&directory).unwrap()),
+            Box::new(MusicProvider::new()),
+        ],
+        Vec::new(),
+        vec![
+            Box::new(FilesystemIntegrator),
+            Box::new(MusicSource { leases }),
+        ],
+    )
+    .unwrap();
+
+    let _ = core.set_buffer("@music");
+    core.handle_intent(Intent::Complete);
+    assert_eq!(
+        core.set_buffer("#")
+            .cards
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
+        ["#artist", "#album", "#track", "#playlist"],
+        "files' #dir must not be offered as a candidate under @music (43e3fa3)"
+    );
+
+    let _ = core.set_buffer("#dir");
+    core.handle_intent(Intent::Complete);
+    assert_eq!(
+        core.committed_tokens()
+            .iter()
+            .map(|token| token.label.as_str())
+            .collect::<Vec<_>>(),
+        ["@music"],
+        "a Modifier declared by a Provider the active scope excludes must not commit, \
+         even when typed in full and Completed directly rather than picked from candidates"
+    );
+    assert_eq!(core.entry().buffer(), "#dir");
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn a_modifier_committed_before_entering_a_scope_that_excludes_its_provider_leaves_that_provider_inert()
+ {
+    let directory =
+        std::env::temp_dir().join(format!("manifold-scope-precommit-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let leases = Arc::new(Mutex::new(Vec::new()));
+    let mut core = Core::new(
+        vec![
+            Box::new(FilesProvider::from_dir(&directory).unwrap()),
+            Box::new(MusicProvider::new()),
+        ],
+        Vec::new(),
+        vec![
+            Box::new(FilesystemIntegrator),
+            Box::new(MusicSource { leases }),
+        ],
+    )
+    .unwrap();
+
+    // §10.1's own scope-addressing text: "@" narrows the contributing
+    // Providers; it says nothing about a request Modifier committed
+    // beforehand, which remains active per the ordinary Layer stack
+    // (`LayerStack::committed_modifiers`). files' #dir and music's own
+    // @-scope Modifier legitimately coexist on the stack (Commit 2's
+    // brief, case "coexist") — this is not a bug to fix, only a case to
+    // confirm.
+    let _ = core.set_buffer("#dir");
+    core.handle_intent(Intent::Complete);
+    let _ = core.set_buffer("@music");
+    core.handle_intent(Intent::Complete);
+    assert_eq!(
+        core.committed_tokens()
+            .iter()
+            .map(|token| token.label.as_str())
+            .collect::<Vec<_>>(),
+        ["#dir", "@music"],
+        "the two committed tokens coexist rather than one invalidating the other"
+    );
+
+    // music cannot honour files' #dir (§10.1: "a Provider that cannot
+    // honour it does not contribute to the result set"), and files is
+    // already excluded from an @music scope — so the surface goes empty
+    // rather than showing music's idle state as though #dir were absent.
+    let rendered = core.render();
+    assert!(
+        rendered.cards.is_empty(),
+        "an already-committed out-of-scope Modifier renders the entered scope's Provider \
+         inert rather than being silently dropped or ignored"
+    );
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 struct LibraryActionProvider;
 
 impl Provider for LibraryActionProvider {
