@@ -1941,10 +1941,16 @@ impl Core {
 
     fn context_panel(&self) -> Option<PresentedPanel> {
         let spec = match self.interaction.layers.top().kind() {
-            LayerKind::Scope { container, .. } => self
-                .providers
-                .iter()
-                .find_map(|provider| provider.context_panel(container.as_ref())),
+            LayerKind::Scope { container, .. } => match container {
+                Some(container) => self
+                    .providers
+                    .iter()
+                    .find_map(|provider| provider.context_panel(Some(container))),
+                None => match self.providers.as_slice() {
+                    [only] => only.context_panel(None),
+                    _ => None,
+                },
+            },
             LayerKind::Action { panel, .. } => Some(panel.clone()),
             LayerKind::Confirmation { prompt, .. } => Some(PanelSpec {
                 heading: PanelValue {
@@ -3354,6 +3360,72 @@ mod tests {
         }
     }
 
+    struct PanelProvider {
+        name: &'static str,
+        container: bool,
+    }
+
+    impl Provider for PanelProvider {
+        fn search(
+            &self,
+            _query: &str,
+            _modifiers: &[manifold_vocab::ModifierId],
+            _source: &dyn SourceAccess,
+        ) -> SearchResult {
+            SearchResult {
+                items: vec![Item {
+                    identity: ItemId::from_str(self.name),
+                    kind: if self.container { "Directory" } else { "Item" }.to_string(),
+                    facets: if self.container {
+                        BTreeSet::from([Facet("container".to_string())])
+                    } else {
+                        BTreeSet::new()
+                    },
+                    attributes: BTreeMap::new(),
+                    provenance: self.name.to_string(),
+                    presentation_hints: PresentationHints {
+                        glyph: String::new(),
+                        primary: self.name.to_string(),
+                        supporting: Vec::new(),
+                        bound_slots: Vec::new(),
+                    },
+                }],
+                reason: None,
+            }
+        }
+
+        fn children(
+            &self,
+            container: &Item,
+            _query: &str,
+            _modifiers: &[manifold_vocab::ModifierId],
+        ) -> Option<SearchResult> {
+            (container.provenance == self.name).then_some(SearchResult::default())
+        }
+
+        fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
+            container
+                .is_none_or(|container| container.provenance == self.name)
+                .then(|| PanelSpec {
+                    heading: PanelValue {
+                        value: format!("{} panel", self.name),
+                        binding: None,
+                    },
+                    visual: None,
+                    fields: vec![PanelField {
+                        label: "Value".to_string(),
+                        value: PanelValue {
+                            value: "static fallback".to_string(),
+                            binding: Some(manifold_vocab::PanelBinding {
+                                subscription: SubscriptionName("test.live".to_string()),
+                                field: "value".to_string(),
+                            }),
+                        },
+                    }],
+                })
+        }
+    }
+
     struct DispositionAdapter;
     impl Adapter for DispositionAdapter {
         fn actions(&self, _subject: &[Item]) -> Vec<Action> {
@@ -3595,6 +3667,75 @@ mod tests {
                 .collect::<Vec<_>>(),
             [true, false]
         );
+    }
+
+    #[test]
+    fn a_single_provider_scope_shows_its_panel() {
+        let mut core = Core::new(
+            vec![Box::new(PanelProvider {
+                name: "one",
+                container: false,
+            })],
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+
+        assert_eq!(core.render().panel.unwrap().spec.heading.value, "one panel");
+    }
+
+    #[test]
+    fn a_multi_provider_scope_shows_no_provider_panel_or_panel_lease() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut core = Core::new(
+            vec![
+                Box::new(PanelProvider {
+                    name: "one",
+                    container: false,
+                }),
+                Box::new(PanelProvider {
+                    name: "two",
+                    container: false,
+                }),
+            ],
+            Vec::new(),
+            vec![Box::new(LeaseRecorder(Arc::clone(&events)))],
+        )
+        .unwrap();
+
+        let presentation = core.render();
+        assert!(presentation.panel.is_none());
+        assert_eq!(presentation.cards.len(), 2, "both Providers contribute");
+        core.report_visibility(VisibilityReport {
+            cards: BTreeSet::new(),
+            context_panel: true,
+        });
+
+        assert!(events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn drilling_into_a_provider_container_restores_its_panel() {
+        let mut core = Core::new(
+            vec![
+                Box::new(PanelProvider {
+                    name: "one",
+                    container: true,
+                }),
+                Box::new(PanelProvider {
+                    name: "two",
+                    container: false,
+                }),
+            ],
+            vec![Box::new(manifold_adapter_container::ContainerAdapter)],
+            Vec::new(),
+        )
+        .unwrap();
+
+        assert!(core.render().panel.is_none());
+        core.handle_intent(Intent::Activate);
+
+        assert_eq!(core.render().panel.unwrap().spec.heading.value, "one panel");
     }
 
     #[test]

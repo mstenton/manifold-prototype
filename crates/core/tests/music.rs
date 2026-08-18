@@ -124,6 +124,15 @@ fn drilled_in_music_listing_has_no_section_heading() {
     core.handle_intent(Intent::Activate);
 
     let listing = core.render();
+    assert_eq!(
+        listing
+            .panel
+            .expect("music owns its drilled-in layer")
+            .spec
+            .heading
+            .value,
+        "Now playing"
+    );
     assert!(
         listing
             .sections
