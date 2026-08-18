@@ -5,7 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::{ActionId, AttributeName, Facet, RelationName, RequestKind, SubscriptionName};
+use crate::{
+    ActionId, AttributeName, Facet, RelationName, RequestKind, ScopeName, SubscriptionName,
+};
 
 /// Which `Attribute` variant a name must hold. Mirrors `Attribute`'s
 /// variants without their values: declaring `path` obliges the shape
@@ -61,6 +63,9 @@ pub enum RegistryError {
     },
     UnregisteredRequestKind(RequestKind),
     UnregisteredSubscriptionName(SubscriptionName),
+    ConflictingScopeName {
+        scope: ScopeName,
+    },
     /// Two Adapters claimed the default action (§4.3) for the same kind.
     /// Named the same way a facet conflict is: the kind, and both
     /// claimants — because this is the same shape of disagreement (two
@@ -75,14 +80,15 @@ pub enum RegistryError {
 
 /// What a Provider or Adapter declares it needs registered (§3.2:
 /// "whoever needs a facet first registers it"). Narrow on purpose: only
-/// the facets and attribute names this role needs, with their contracts.
-/// Not a Scope (§8) — this carries no sections, qualifiers, or completion
-/// sources, only what the registry itself checks.
+/// the vocabulary names this role needs, with their contracts. A Provider's
+/// optional scope is its registered domain identity (§8, §12); it is not a
+/// declaration of sections, qualifiers, or completion sources.
 #[derive(Debug, Clone, Default)]
 pub struct Registrations {
     pub facets: Vec<(Facet, FacetContract)>,
     pub attribute_names: Vec<(AttributeName, AttributeShape)>,
     pub relation_names: Vec<RelationName>,
+    pub scope: Option<ScopeName>,
 }
 
 /// The registry itself (§3.2): a symbol table. It knows a name has been
@@ -95,6 +101,7 @@ pub struct Registry {
     relation_names: BTreeMap<RelationName, ()>,
     request_kinds: BTreeMap<RequestKind, ()>,
     subscription_names: BTreeMap<SubscriptionName, ()>,
+    scope_names: BTreeMap<ScopeName, ()>,
     /// Which action is the default for a kind (§3.2, §4.3). Keyed on the
     /// bare kind string, the same way `Item::kind` carries it — this is
     /// not a vocabulary Core interprets, only one more name it can reject
@@ -202,6 +209,16 @@ impl Registry {
             .get(name)
             .map(|_| ())
             .ok_or_else(|| RegistryError::UnregisteredSubscriptionName(name.clone()))
+    }
+
+    /// Claims a Provider domain name for scope addressing (§8, §12). Unlike
+    /// identical facet declarations, two claimants cannot agree here: each
+    /// scope resolves to exactly one Provider.
+    pub fn register_scope_name(&mut self, scope: ScopeName) -> Result<(), RegistryError> {
+        if self.scope_names.insert(scope.clone(), ()).is_some() {
+            return Err(RegistryError::ConflictingScopeName { scope });
+        }
+        Ok(())
     }
 
     /// Claims `action` as the default for `kind` (§4.3). First claim

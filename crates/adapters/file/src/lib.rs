@@ -224,6 +224,7 @@ impl Adapter for FileAdapter {
             )],
             attribute_names: Vec::new(),
             relation_names: Vec::new(),
+            scope: None,
         }
     }
 }

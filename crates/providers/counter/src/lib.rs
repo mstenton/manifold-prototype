@@ -1,7 +1,8 @@
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     BoundSlot, CardSlot, Item, ItemId, LiveOrdering, LiveResultSet, PanelBinding, PanelField,
-    PanelSpec, PanelValue, PresentationHints, Section, SectionId, SubscriptionName,
+    PanelSpec, PanelValue, PresentationHints, Registrations, ScopeName, Section, SectionId,
+    SubscriptionName,
 };
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,6 +26,13 @@ impl Default for CounterProvider {
 }
 
 impl Provider for CounterProvider {
+    fn registrations(&self) -> Registrations {
+        Registrations {
+            scope: Some(ScopeName("counter".to_string())),
+            ..Default::default()
+        }
+    }
+
     fn sections(&self) -> Vec<Section> {
         vec![Section {
             id: SectionId("system-counter".to_string()),

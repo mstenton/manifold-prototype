@@ -190,6 +190,9 @@ impl Core {
             for name in declared.relation_names {
                 registry.register_relation_name(name)?;
             }
+            if let Some(scope) = declared.scope {
+                registry.register_scope_name(scope)?;
+            }
         }
 
         for adapter in &adapters {
@@ -4099,6 +4102,7 @@ mod tests {
                 facets: vec![(Facet("container".into()), FacetContract::None)],
                 attribute_names: Vec::new(),
                 relation_names: Vec::new(),
+                scope: None,
             }
         }
     }
@@ -4125,6 +4129,7 @@ mod tests {
                 )],
                 attribute_names: Vec::new(),
                 relation_names: Vec::new(),
+                scope: None,
             }
         }
     }
@@ -4140,6 +4145,7 @@ mod tests {
                 facets: vec![(Facet("path".into()), FacetContract::None)],
                 attribute_names: Vec::new(),
                 relation_names: Vec::new(),
+                scope: None,
             }
         }
     }
@@ -4247,6 +4253,42 @@ mod tests {
             Err(other) => panic!("expected a conflicting facet error, got {other:?}"),
             Ok(_) => panic!("expected a conflicting facet error, got Ok"),
         }
+    }
+
+    struct ScopeProvider(&'static str);
+    impl Provider for ScopeProvider {
+        fn search(
+            &self,
+            _query: &str,
+            _modifiers: &[manifold_vocab::ModifierId],
+            _source: &dyn SourceAccess,
+        ) -> SearchResult {
+            SearchResult::default()
+        }
+
+        fn registrations(&self) -> manifold_vocab::Registrations {
+            manifold_vocab::Registrations {
+                scope: Some(manifold_vocab::ScopeName(self.0.to_string())),
+                ..Default::default()
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_provider_scope_names_fail_at_load() {
+        let result = Core::new(
+            vec![
+                Box::new(ScopeProvider("same")),
+                Box::new(ScopeProvider("same")),
+            ],
+            Vec::new(),
+            Vec::new(),
+        );
+
+        assert!(matches!(
+            result,
+            Err(RegistryError::ConflictingScopeName { .. })
+        ));
     }
 
     fn item_with_hints(glyph: &str, primary: &str) -> Item {

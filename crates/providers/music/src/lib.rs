@@ -11,8 +11,8 @@ use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
     FacetContract, Item, ItemId, LiveOrdering, LiveResultSet, Modifier, ModifierId, PanelBinding,
-    PanelField, PanelSpec, PanelValue, PresentationHints, Registrations, Section, SectionId,
-    SourceRequest, SubscriptionName, Unavailable,
+    PanelField, PanelSpec, PanelValue, PresentationHints, Registrations, ScopeName, Section,
+    SectionId, SourceRequest, SubscriptionName, Unavailable,
 };
 
 const PROVENANCE: &str = "music";
@@ -130,6 +130,7 @@ impl Provider for MusicProvider {
                 ),
             ],
             relation_names: Vec::new(),
+            scope: Some(ScopeName("music".to_string())),
         }
     }
 

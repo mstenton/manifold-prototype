@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read};
 
 use manifold_provider::{Provider, SearchResult};
-use manifold_vocab::{Item, ItemId, PresentationHints};
+use manifold_vocab::{Item, ItemId, PresentationHints, Registrations, ScopeName};
 
 const PROVENANCE: &str = "stdin";
 const GLYPH: &str = "\u{f105}";
@@ -48,6 +48,13 @@ impl StdinProvider {
 }
 
 impl Provider for StdinProvider {
+    fn registrations(&self) -> Registrations {
+        Registrations {
+            scope: Some(ScopeName("stdin".to_string())),
+            ..Default::default()
+        }
+    }
+
     /// Matches the query against each line's text (§7). §10.6: "A
     /// Provider supplies weight. Match quality is its own business" —
     /// deciding whether a line is a match is exactly that, so it happens

@@ -45,6 +45,11 @@ pub struct LiveResultSet {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SectionId(pub String);
 
+/// A Provider's registered domain name (§8, §12). Core uses this identity to
+/// route scope addressing; Providers do not interpret it as a query Modifier.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ScopeName(pub String);
+
 /// A named group of cards (§9.2). Placement is deliberately absent: Core
 /// resolves the sequence of sections (§10.6).
 #[derive(Debug, Clone, PartialEq, Eq)]

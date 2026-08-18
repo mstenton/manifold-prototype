@@ -72,6 +72,7 @@ impl Adapter for ContainerAdapter {
             facets: vec![(Facet(CONTAINER_FACET.to_string()), FacetContract::None)],
             attribute_names: Vec::new(),
             relation_names: Vec::new(),
+            scope: None,
         }
     }
 }

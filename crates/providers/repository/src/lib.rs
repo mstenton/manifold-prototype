@@ -12,7 +12,8 @@ use manifold_protocols::{
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId,
-    PresentationHints, Registrations, RelationName, RelationOffer, RequestKind, SourceRequest,
+    PresentationHints, Registrations, RelationName, RelationOffer, RequestKind, ScopeName,
+    SourceRequest,
 };
 
 const PROVENANCE: &str = "repository";
@@ -107,6 +108,7 @@ impl Provider for RepositoryProvider {
                 (AttributeName::new(BRANCH_ATTRIBUTE), AttributeShape::Text),
             ],
             relation_names: vec![RelationName::new(REPOSITORY_RELATION)],
+            scope: Some(ScopeName("repository".to_string())),
         }
     }
 

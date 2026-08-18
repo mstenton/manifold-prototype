@@ -14,7 +14,7 @@ use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
     FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
-    RelationName, RelationOffer, SourceRequest, Unavailable, Unit,
+    RelationName, RelationOffer, ScopeName, SourceRequest, Unavailable, Unit,
 };
 
 const PARENT_GLYPH: &str = "\u{f060}";
@@ -1262,6 +1262,7 @@ impl Provider for FilesProvider {
                 ),
             ],
             relation_names: vec![RelationName::new(PARENT_RELATION)],
+            scope: Some(ScopeName("files".to_string())),
         }
     }
 
