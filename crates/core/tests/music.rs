@@ -80,6 +80,17 @@ fn music_scope_narrows_a_global_files_and_music_listing_and_escape_restores_it()
         "Core must not call the files Provider for an active @music scope"
     );
 
+    let modifiers = core.set_buffer("#");
+    assert_eq!(
+        modifiers
+            .cards
+            .iter()
+            .map(|card| card.spec.primary.as_str())
+            .collect::<Vec<_>>(),
+        ["#artist", "#album", "#track", "#playlist"],
+        "only Providers contributing to @music may contribute request Modifiers"
+    );
+
     core.handle_intent(Intent::Back);
     assert_eq!(core.entry().buffer(), "@music");
     assert_eq!(core.committed_tokens().len(), 0);

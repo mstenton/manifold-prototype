@@ -603,6 +603,10 @@ impl Core {
             return self.activate_control();
         }
 
+        if let Some(modifier) = self.modifier_under_cursor() {
+            return self.commit_modifier(modifier);
+        }
+
         if let Some(CardKey::Action(action_id)) = self.interaction.layers.top().cursor().current() {
             let Some(promoted) = self
                 .interaction
@@ -766,6 +770,9 @@ impl Core {
         let modifier = self
             .current_modifier_candidate()
             .or_else(|| self.current_scope_candidate());
+        if let Some(modifier) = modifier {
+            return self.commit_modifier(modifier);
+        }
         let tail_before = self.interaction.layers.top().tail().buffer().to_string();
         let depth_before = self.interaction.layers.depth();
         self.interaction
@@ -773,19 +780,6 @@ impl Core {
             .top_mut()
             .tail_mut()
             .commit_pending_completion();
-        if let Some(modifier) = modifier {
-            let pending = self.interaction.layers.top().pending_argument().cloned();
-            self.interaction.layers.push_scope_with_token(
-                CommittedToken {
-                    key: CardKey::Modifier(modifier.id),
-                    label: modifier.label,
-                    glyph: modifier.glyph,
-                    kind: CommittedTokenKind::Modifier,
-                },
-                pending,
-            );
-            return IntentOutcome::Continue;
-        }
         let outcome = self.activate();
         if self.interaction.layers.depth() > depth_before {
             self.interaction
@@ -796,6 +790,28 @@ impl Core {
                 .set_buffer(&tail_before);
         }
         outcome
+    }
+
+    /// Commits either a request or Core scope Modifier through the single
+    /// Modifier Layer push (§10.1, §12.3). Both Tab and activation reach
+    /// here so the card's activation cannot diverge from completion.
+    fn commit_modifier(&mut self, modifier: Modifier) -> IntentOutcome {
+        self.interaction
+            .layers
+            .top_mut()
+            .tail_mut()
+            .commit_pending_completion();
+        let pending = self.interaction.layers.top().pending_argument().cloned();
+        self.interaction.layers.push_scope_with_token(
+            CommittedToken {
+                key: CardKey::Modifier(modifier.id),
+                label: modifier.label,
+                glyph: modifier.glyph,
+                kind: CommittedTokenKind::Modifier,
+            },
+            pending,
+        );
+        IntentOutcome::Continue
     }
 
     /// Enters `container` (§8.2, §9.1's `CoreEffect::EnterContainer`):
@@ -1620,6 +1636,7 @@ impl Core {
         if !token.starts_with('#') {
             return None;
         }
+        let scope_authors = self.scope_authors(&self.interaction.layers.committed_modifiers());
         Some(
             answerers
                 .iter()
@@ -1628,7 +1645,9 @@ impl Core {
                     sigil::SigilAuthority::Providers => self
                         .providers
                         .iter()
-                        .flat_map(|provider| provider.modifier_candidates(partial))
+                        .enumerate()
+                        .filter(|(author, _)| Self::scope_allows(*author, &scope_authors))
+                        .flat_map(|(_, provider)| provider.modifier_candidates(partial))
                         .collect(),
                     sigil::SigilAuthority::Scopes => self.scope_sigil_candidates(partial),
                 })
@@ -2177,7 +2196,7 @@ impl Core {
             };
             live_authors
                 .into_iter()
-                .filter(|author| scope_authors.iter().all(|scope| scope == author))
+                .filter(|author| Self::scope_allows(*author, &scope_authors))
                 .map(|author| {
                     let ordering = self
                         .live_result_sets
@@ -2535,7 +2554,7 @@ impl Core {
             .providers
             .iter()
             .enumerate()
-            .filter(|(author, _)| scope_authors.iter().all(|scope| scope == author))
+            .filter(|(author, _)| Self::scope_allows(*author, scope_authors))
             .flat_map(|(author, provider)| {
                 let result = provider.search(query, modifiers, &source);
                 if let Some(reason) = result.reason {
@@ -2629,6 +2648,17 @@ impl Core {
         self.scope_candidates(token)
     }
 
+    fn modifier_under_cursor(&self) -> Option<Modifier> {
+        let CardKey::Modifier(id) = self.interaction.layers.top().cursor().current()? else {
+            return None;
+        };
+        let tail = self.interaction.layers.top().tail().buffer();
+        self.open_modifier_candidates(tail)
+            .or_else(|| self.open_scope_candidates(tail))?
+            .into_iter()
+            .find(|modifier| modifier.id == *id)
+    }
+
     fn is_scope_modifier(&self, modifier: &ModifierId) -> bool {
         self.scope_modifiers
             .iter()
@@ -2640,6 +2670,10 @@ impl Core {
             .iter()
             .filter_map(|(author, candidate)| modifiers.contains(&candidate.id).then_some(*author))
             .collect()
+    }
+
+    fn scope_allows(author: usize, scope_authors: &[usize]) -> bool {
+        scope_authors.iter().all(|scope| *scope == author)
     }
 
     fn render_modifier_candidates(
@@ -4490,6 +4524,40 @@ mod tests {
         core.handle_intent(Intent::Back);
         assert_eq!(core.entry().buffer(), "@files");
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn activating_a_modifier_card_commits_it_through_the_modifier_scope_push() {
+        let directory =
+            std::env::temp_dir().join(format!("manifold-modifier-activate-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let provider = manifold_provider_files::FilesProvider::from_dir(&directory).unwrap();
+        let mut core = Core::new(vec![Box::new(provider)], Vec::new(), Vec::new()).unwrap();
+
+        let _ = core.set_buffer("#hidden");
+        assert_eq!(
+            core.handle_intent(Intent::Activate),
+            IntentOutcome::Continue
+        );
+
+        assert_eq!(core.interaction.layers.depth(), 2);
+        assert!(matches!(
+            core.committed_tokens().as_slice(),
+            [CommittedToken {
+                kind: CommittedTokenKind::Modifier,
+                ..
+            }]
+        ));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn activating_a_colon_control_already_uses_its_declared_effect() {
+        let mut core = Core::new(Vec::new(), Vec::new(), Vec::new()).unwrap();
+
+        let _ = core.set_buffer(":quit");
+
+        assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
     }
 
     #[test]
