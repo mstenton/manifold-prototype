@@ -2392,10 +2392,12 @@ impl Core {
         let mut scope_cards = Vec::new();
         if !sigil_active {
             for (item, author, cursor, selected) in &scope_items {
-                let markers = self.relation_markers(*author, item);
                 scope_cards.push(PresentedCard {
                     key: CardKey::Item(item.identity.clone()),
-                    spec: self.item_card_spec(*author, item, markers),
+                    // Relations are contextual, not list-card decoration:
+                    // resolving every offered relation here would fan out
+                    // Provider work once per result (§1.2).
+                    spec: self.item_card_spec(*author, item, Vec::new()),
                     cursor: *cursor,
                     selected: *selected,
                     unavailable: self
@@ -2814,14 +2816,6 @@ impl Core {
             })
             .map(|(author, items)| items.into_iter().map(|item| (author, item)).collect())
             .unwrap_or_default()
-    }
-
-    fn relation_markers(&mut self, author: usize, item: &Item) -> Vec<String> {
-        self.relation_items(author, item)
-            .into_iter()
-            .flat_map(|(_, items)| items)
-            .map(|item| item.presentation_hints.glyph)
-            .collect()
     }
 
     /// Resolves only the lazy names a visible card needs. `Nothing` is a
@@ -4345,6 +4339,9 @@ mod tests {
         assert!(first.cards[0].spec.markers.is_empty());
         let _ = core.render();
 
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        core.handle_intent(Intent::ShowActions);
+        let _ = core.render();
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
@@ -4478,7 +4475,7 @@ mod tests {
 
         // Commit 3: see the comment on `an_empty_relation_is_resolved_once_then_cached`.
         let scope = core.set_buffer("x");
-        assert_eq!(scope.cards[0].spec.markers, ["r"]);
+        assert!(scope.cards[0].spec.markers.is_empty());
         core.handle_intent(Intent::ShowActions);
         let action = core.render();
         assert!(
