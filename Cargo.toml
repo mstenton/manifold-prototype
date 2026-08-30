@@ -30,3 +30,8 @@ members = [
     "crates/bin/manifold-raw",
     "crates/bin/manifold-wayland",
 ]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
