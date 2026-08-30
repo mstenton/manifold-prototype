@@ -64,6 +64,9 @@ const BOTTOM_CHROME: u32 = 20;
 const INITIAL_SLOT_HEIGHT: u32 = TOP_CHROME + ENTRY_HEIGHT + BOTTOM_CHROME;
 const CARD_GAP: u32 = 2;
 const MAX_VISIBLE_CARDS: usize = 10;
+/// Two premeasured cards cover the next cursor steps without measuring the
+/// whole result set on every redraw.
+const LAYOUT_OVERSCAN: usize = 2;
 const CARD_PADDING_Y: u32 = 4;
 const CARD_PADDING_X: i32 = 24;
 const TEXT_SIZE: f32 = 16.0;
@@ -575,13 +578,17 @@ fn layout_for_cards_with_panel(
     current_viewport_start: usize,
     cursor: usize,
 ) -> (usize, Layout) {
-    let card_heights: Vec<_> = cards
+    let start = viewport_start(current_viewport_start, cards.len(), cursor);
+    let measured_end = measurement_end(start, cards.len());
+    let card_heights: Vec<_> = cards[start..measured_end]
         .iter()
         .map(|card| card_height(font_system, card))
         .collect();
-    let start = viewport_start(current_viewport_start, card_heights.len(), cursor);
     let panel_height = panel.map(|panel| measured_height(font_system, &panel_text(panel)));
-    let mut layout = layout_with_panel(&card_heights, start, panel_height);
+    // Layout owns the visible ten-card window; the remaining measured heights
+    // are retained only as near-viewport overscan.
+    let mut layout = layout_with_panel(&card_heights, 0, panel_height);
+    layout.first_card = start;
     if layout.cards.is_empty() {
         return (start, layout);
     }
@@ -618,6 +625,10 @@ fn viewport_start(current: usize, card_count: usize, cursor: usize) -> usize {
     } else {
         current
     }
+}
+
+fn measurement_end(start: usize, card_count: usize) -> usize {
+    (start + MAX_VISIBLE_CARDS + LAYOUT_OVERSCAN).min(card_count)
 }
 
 fn stacked_height(card_heights: &[u32]) -> u32 {
@@ -1174,6 +1185,12 @@ mod tests {
         assert_eq!(viewport_start(down_past_tenth, 20, 9), 1);
         assert_eq!(viewport_start(down_past_tenth, 20, 1), 1);
         assert_eq!(viewport_start(down_past_tenth, 20, 0), 0);
+    }
+
+    #[test]
+    fn measurement_is_limited_to_the_viewport_and_two_card_overscan() {
+        assert_eq!(measurement_end(0, 1_000), MAX_VISIBLE_CARDS + LAYOUT_OVERSCAN);
+        assert_eq!(measurement_end(995, 1_000), 1_000);
     }
 
     #[test]
