@@ -71,6 +71,7 @@ impl Adapter for ContainerAdapter {
         Registrations {
             facets: vec![(Facet(CONTAINER_FACET.to_string()), FacetContract::None)],
             attribute_names: Vec::new(),
+            lazy_attribute_names: Vec::new(),
             relation_names: Vec::new(),
             scope: None,
         }

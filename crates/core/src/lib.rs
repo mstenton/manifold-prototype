@@ -12,7 +12,7 @@ use manifold_adapter::Adapter;
 use manifold_integrator::Integrator;
 use manifold_provider::{Provider, SourceAccess};
 use manifold_vocab::{
-    Action, ActionId, ArgumentRequirement, BindValue, CardKey, CardSlot, CardSpec, CommittedToken,
+    Action, ActionId, ArgumentRequirement, Attribute, AttributeName, BindValue, CardKey, CardSlot, CardSpec, CommittedToken,
     CommittedTokenKind, Control, ControlEmphasis, ControlId, CoreEffect, Disposition, EntryView,
     Exposure, IntegratorEvent, Item, ItemId, Lease, LeaseElement, LiveOrdering, LiveResultSet,
     Modifier, ModifierId, Outcome, PanelField, PanelSpec, PanelValue, Performer, PremiseFailure,
@@ -96,6 +96,7 @@ pub struct Core {
     /// likely to matter, not where it stops being valid.
     probe_cache: BTreeMap<PremiseRequest, (bool, Instant)>,
     relation_cache: BTreeMap<RelationCacheKey, RelationResolution>,
+    attribute_cache: BTreeMap<AttributeCacheKey, AttributeResolution>,
     /// Subscriptions held by their declaring surface element (§6.2), never by
     /// a Layer or Scope. A Frontend that sends no report leaves this empty.
     leases: BTreeMap<LeaseElement, BTreeSet<SubscriptionName>>,
@@ -125,6 +126,20 @@ struct RelationCacheKey {
 enum RelationResolution {
     Unresolved,
     Items(Vec<Item>),
+    Nothing,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct AttributeCacheKey {
+    author: usize,
+    item: ItemId,
+    name: AttributeName,
+}
+
+#[derive(Clone)]
+enum AttributeResolution {
+    Unresolved,
+    Value(Attribute),
     Nothing,
 }
 
@@ -190,6 +205,9 @@ impl Core {
             for (name, shape) in declared.attribute_names {
                 registry.register_attribute_name(name, shape)?;
             }
+            for name in declared.lazy_attribute_names {
+                registry.register_lazy_attribute_name(name)?;
+            }
             for name in declared.relation_names {
                 registry.register_relation_name(name)?;
             }
@@ -222,6 +240,9 @@ impl Core {
             }
             for (name, shape) in declared.attribute_names {
                 registry.register_attribute_name(name, shape)?;
+            }
+            for name in declared.lazy_attribute_names {
+                registry.register_lazy_attribute_name(name)?;
             }
             for name in declared.relation_names {
                 registry.register_relation_name(name)?;
@@ -287,6 +308,7 @@ impl Core {
             search_unavailable: Vec::new(),
             probe_cache: BTreeMap::new(),
             relation_cache: BTreeMap::new(),
+            attribute_cache: BTreeMap::new(),
             leases: BTreeMap::new(),
             bound_values: BTreeMap::new(),
             event_receiver: Some(event_receiver),
@@ -2363,21 +2385,22 @@ impl Core {
         // Sections apply to every presented card, including Core controls.
         // Controls have no declared section and therefore remain in default.
         self.presented_card_sections = vec![None; self.presented_cards.len()];
-        let scope_cards: Vec<_> = (!sigil_active)
-            .then_some(scope_items.iter())
-            .into_iter()
-            .flatten()
-            .map(|(item, author, cursor, selected)| PresentedCard {
-                key: CardKey::Item(item.identity.clone()),
-                spec: card_spec(item, self.relation_markers(*author, item)),
-                cursor: *cursor,
-                selected: *selected,
-                unavailable: self
-                    .invocation_subject_unavailable
-                    .get(&item.identity)
-                    .cloned(),
-            })
-            .collect();
+        let mut scope_cards = Vec::new();
+        if !sigil_active {
+            for (item, author, cursor, selected) in &scope_items {
+                let markers = self.relation_markers(*author, item);
+                scope_cards.push(PresentedCard {
+                    key: CardKey::Item(item.identity.clone()),
+                    spec: self.item_card_spec(*author, item, markers),
+                    cursor: *cursor,
+                    selected: *selected,
+                    unavailable: self
+                        .invocation_subject_unavailable
+                        .get(&item.identity)
+                        .cloned(),
+                });
+            }
+        }
         if !sigil_active {
             self.declared_sections = self
                 .providers
@@ -2787,6 +2810,69 @@ impl Core {
             .collect()
     }
 
+    /// Resolves only the lazy names a visible card needs. `Nothing` is a
+    /// terminal cache entry, so a non-image does not reopen on every redraw.
+    fn attributes_for_presented_item(
+        &mut self,
+        author: usize,
+        item: &Item,
+    ) -> BTreeMap<AttributeName, Attribute> {
+        let mut attributes = item.attributes.clone();
+        let names: Vec<_> = self.registry.lazy_attribute_names().cloned().collect();
+        let unresolved: Vec<_> = names
+            .iter()
+            .filter(|name| {
+                !self.attribute_cache.contains_key(&AttributeCacheKey {
+                    author,
+                    item: item.identity.clone(),
+                    name: (*name).clone(),
+                })
+            })
+            .cloned()
+            .collect();
+        if !unresolved.is_empty() {
+            let source = SourceRouter {
+                integrators: Arc::clone(&self.integrators),
+            };
+            let resolved = self.providers[author].resolve_attributes(item, &unresolved, &source);
+            for name in unresolved {
+                let value = resolved.get(&name).cloned();
+                self.attribute_cache.insert(
+                    AttributeCacheKey {
+                        author,
+                        item: item.identity.clone(),
+                        name,
+                    },
+                    value.map_or(AttributeResolution::Nothing, AttributeResolution::Value),
+                );
+            }
+        }
+        for name in names {
+            let key = AttributeCacheKey {
+                author,
+                item: item.identity.clone(),
+                name: name.clone(),
+            };
+            match self.attribute_cache.entry(key).or_insert(AttributeResolution::Unresolved) {
+                AttributeResolution::Value(value) => {
+                    attributes.insert(name, value.clone());
+                }
+                AttributeResolution::Unresolved | AttributeResolution::Nothing => {}
+            }
+        }
+        attributes
+    }
+
+    fn item_card_spec(&mut self, author: usize, item: &Item, markers: Vec<String>) -> CardSpec {
+        let hints = if self.visibility.cards.contains(&CardKey::Item(item.identity.clone())) {
+            let attributes = self.attributes_for_presented_item(author, item);
+            self.providers[author].presentation_hints(item, &attributes)
+        } else {
+            item.presentation_hints.clone()
+        };
+        card_spec_from_hints(&hints, markers)
+    }
+
     fn related_items_for(&mut self, author: usize, item: &Item) -> Vec<Item> {
         self.relation_items(author, item)
             .into_iter()
@@ -3066,12 +3152,16 @@ fn completion_token_range(tail: &str, cursor: usize) -> std::ops::Range<usize> {
 /// presentation hints — nothing else on Item is presentation, so nothing
 /// else is read here.
 fn card_spec(item: &Item, markers: Vec<String>) -> CardSpec {
+    card_spec_from_hints(&item.presentation_hints, markers)
+}
+
+fn card_spec_from_hints(hints: &PresentationHints, markers: Vec<String>) -> CardSpec {
     CardSpec {
-        glyph: item.presentation_hints.glyph.clone(),
-        primary: item.presentation_hints.primary.clone(),
+        glyph: hints.glyph.clone(),
+        primary: hints.primary.clone(),
         markers,
-        supporting: item.presentation_hints.supporting.clone(),
-        bound_slots: item.presentation_hints.bound_slots.clone(),
+        supporting: hints.supporting.clone(),
+        bound_slots: hints.bound_slots.clone(),
         bound_unavailable: BTreeMap::new(),
     }
 }
@@ -4244,6 +4334,74 @@ mod tests {
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
+    struct LazyAttributeProvider(Arc<AtomicUsize>);
+    impl Provider for LazyAttributeProvider {
+        fn search(
+            &self,
+            _query: &str,
+            _modifiers: &[manifold_vocab::ModifierId],
+            _source: &dyn SourceAccess,
+        ) -> SearchResult {
+            SearchResult {
+                items: (0..1_000)
+                    .map(|index| Item {
+                        identity: ItemId::from_str(&format!("lazy-{index}")),
+                        kind: "File".to_string(),
+                        facets: BTreeSet::new(),
+                        attributes: BTreeMap::new(),
+                        provenance: "lazy".to_string(),
+                        presentation_hints: PresentationHints {
+                            glyph: "f".to_string(),
+                            primary: format!("lazy-{index}"),
+                            supporting: Vec::new(),
+                            bound_slots: Vec::new(),
+                        },
+                    })
+                    .collect(),
+                reason: None,
+            }
+        }
+
+        fn registrations(&self) -> manifold_vocab::Registrations {
+            manifold_vocab::Registrations {
+                attribute_names: vec![(AttributeName::new("dimensions"), AttributeShape::Text)],
+                lazy_attribute_names: vec![AttributeName::new("dimensions")],
+                ..Default::default()
+            }
+        }
+
+        fn resolve_attributes(
+            &self,
+            _item: &Item,
+            _names: &[AttributeName],
+            _source: &dyn SourceAccess,
+        ) -> BTreeMap<AttributeName, Attribute> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            BTreeMap::new()
+        }
+    }
+
+    #[test]
+    fn lazy_attributes_resolve_only_visible_cards_and_cache_nothing() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut core = Core::new(
+            vec![Box::new(LazyAttributeProvider(Arc::clone(&calls)))],
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+
+        let _ = core.set_buffer("lazy");
+        assert_eq!(calls.load(Ordering::Relaxed), 0, "constructing 1,000 cards must not resolve attributes");
+        core.report_visibility(VisibilityReport {
+            cards: [CardKey::Item(ItemId::from_str("lazy-0"))].into_iter().collect(),
+            context_panel: false,
+        });
+        let _ = core.render();
+        let _ = core.render();
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "a missing lazy value is resolved once");
+    }
+
     struct ResolvedRelationProvider;
     impl Provider for ResolvedRelationProvider {
         fn search(
@@ -4373,6 +4531,7 @@ mod tests {
             manifold_vocab::Registrations {
                 facets: vec![(Facet("container".into()), FacetContract::None)],
                 attribute_names: Vec::new(),
+                lazy_attribute_names: Vec::new(),
                 relation_names: Vec::new(),
                 scope: None,
             }
@@ -4400,6 +4559,7 @@ mod tests {
                     },
                 )],
                 attribute_names: Vec::new(),
+                lazy_attribute_names: Vec::new(),
                 relation_names: Vec::new(),
                 scope: None,
             }
@@ -4416,6 +4576,7 @@ mod tests {
             manifold_vocab::Registrations {
                 facets: vec![(Facet("path".into()), FacetContract::None)],
                 attribute_names: Vec::new(),
+                lazy_attribute_names: Vec::new(),
                 relation_names: Vec::new(),
                 scope: None,
             }

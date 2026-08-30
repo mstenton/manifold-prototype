@@ -87,6 +87,8 @@ pub enum RegistryError {
 pub struct Registrations {
     pub facets: Vec<(Facet, FacetContract)>,
     pub attribute_names: Vec<(AttributeName, AttributeShape)>,
+    /// Attribute names whose values are resolved only for presented cards.
+    pub lazy_attribute_names: Vec<AttributeName>,
     pub relation_names: Vec<RelationName>,
     pub scope: Option<ScopeName>,
 }
@@ -98,6 +100,7 @@ pub struct Registrations {
 pub struct Registry {
     facets: BTreeMap<Facet, FacetContract>,
     attribute_names: BTreeMap<AttributeName, AttributeShape>,
+    lazy_attribute_names: BTreeMap<AttributeName, ()>,
     relation_names: BTreeMap<RelationName, ()>,
     request_kinds: BTreeMap<RequestKind, ()>,
     subscription_names: BTreeMap<SubscriptionName, ()>,
@@ -170,6 +173,22 @@ impl Registry {
         self.attribute_names
             .get(name)
             .ok_or_else(|| RegistryError::UnregisteredAttributeName(name.clone()))
+    }
+
+    /// Marks a registered name lazy. The name, rather than an individual
+    /// value, defines when its values may be resolved.
+    pub fn register_lazy_attribute_name(&mut self, name: AttributeName) -> Result<(), RegistryError> {
+        self.lookup_attribute_name(&name)?;
+        self.lazy_attribute_names.insert(name, ());
+        Ok(())
+    }
+
+    pub fn is_lazy_attribute_name(&self, name: &AttributeName) -> bool {
+        self.lazy_attribute_names.contains_key(name)
+    }
+
+    pub fn lazy_attribute_names(&self) -> impl Iterator<Item = &AttributeName> {
+        self.lazy_attribute_names.keys()
     }
 
     pub fn register_relation_name(&mut self, name: RelationName) -> Result<(), RegistryError> {

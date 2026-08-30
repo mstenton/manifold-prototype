@@ -1,11 +1,11 @@
 //! The Provider role (§4, §7). Finds and describes items.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use manifold_vocab::{
-    CommittedToken, Control, Item, LiveResultSet, Modifier, PanelSpec, PresentationHints,
-    Registrations, RelationName, RelationOffer, ScopeName, Section, SectionId, SourceRequest,
-    SourceResponse, Unavailable,
+    Attribute, AttributeName, CommittedToken, Control, Item, LiveResultSet, Modifier, PanelSpec,
+    PresentationHints, Registrations, RelationName, RelationOffer, ScopeName, Section, SectionId,
+    SourceRequest, SourceResponse, Unavailable,
 };
 
 /// A Provider's route to domain data held by an Integrator. Core implements
@@ -115,6 +115,29 @@ pub trait Provider {
     ) -> Option<Vec<Item>> {
         let _ = (item, relation, source);
         None
+    }
+
+    /// Resolves declared lazy attributes for one emitted Item. Core caches a
+    /// missing value as resolved, just as it does a relation with no targets.
+    fn resolve_attributes(
+        &self,
+        item: &Item,
+        names: &[AttributeName],
+        source: &dyn SourceAccess,
+    ) -> BTreeMap<AttributeName, Attribute> {
+        let _ = (item, names, source);
+        BTreeMap::new()
+    }
+
+    /// Formats this Provider's presentation from eager and resolved lazy
+    /// attributes. The default retains the Item's eagerly supplied hints.
+    fn presentation_hints(
+        &self,
+        item: &Item,
+        attributes: &BTreeMap<AttributeName, Attribute>,
+    ) -> PresentationHints {
+        let _ = attributes;
+        item.presentation_hints.clone()
     }
 
     /// Lists `container`'s children, filtered by `query` and opaque active

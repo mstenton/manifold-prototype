@@ -107,6 +107,7 @@ impl Provider for RepositoryProvider {
                 (AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path),
                 (AttributeName::new(BRANCH_ATTRIBUTE), AttributeShape::Text),
             ],
+            lazy_attribute_names: Vec::new(),
             relation_names: vec![RelationName::new(REPOSITORY_RELATION)],
             scope: Some(ScopeName("repository".to_string())),
         }

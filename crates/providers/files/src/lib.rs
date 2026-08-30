@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
@@ -49,6 +49,10 @@ const SEARCH_WAIT_BUDGET: Duration = Duration::from_millis(50);
 // choosing one.
 const SEARCH_RESULT_LIMIT: usize = 1_000;
 const WALK_MERGE_BATCH_SIZE: usize = 4_096;
+// PNG needs 24 bytes. JPEG frame markers can follow metadata segments, but
+// probing beyond this fixed header budget would turn image inspection into an
+// unbounded file read.
+const IMAGE_HEADER_READ_LIMIT: u64 = 8 * 1024;
 
 /// Lists one directory, fresh, on every `search` — the same "a Provider
 /// is stateless about results; the Layer holds them" shape §7 requires,
@@ -869,46 +873,10 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&Mi
         AttributeName::new(PATH_ATTRIBUTE),
         Attribute::Path(path.clone()),
     );
-    if let Ok(metadata) = fs::metadata(&path) {
-        attributes.insert(
-            AttributeName::new(SIZE_ATTRIBUTE),
-            Attribute::Integer {
-                value: metadata.len() as i64,
-                unit: Unit::new("bytes"),
-            },
-        );
-        if let Ok(modified) = metadata.modified()
-            && let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH)
-        {
-            attributes.insert(
-                AttributeName::new(MODIFIED_ATTRIBUTE),
-                Attribute::Integer {
-                    value: duration.as_secs() as i64,
-                    unit: Unit::new("seconds"),
-                },
-            );
-        }
-    }
     if let Some(mime_type) = mime.and_then(|index| index.mime_for_path(&path)) {
         attributes.insert(
             AttributeName::new(MIME_TYPE_ATTRIBUTE),
             Attribute::Text(mime_type.to_string()),
-        );
-    }
-    if let Some((width, height)) = image_dimensions(&path) {
-        attributes.insert(
-            AttributeName::new(WIDTH_ATTRIBUTE),
-            Attribute::Integer {
-                value: i64::from(width),
-                unit: Unit::new("pixels"),
-            },
-        );
-        attributes.insert(
-            AttributeName::new(HEIGHT_ATTRIBUTE),
-            Attribute::Integer {
-                value: i64::from(height),
-                unit: Unit::new("pixels"),
-            },
         );
     }
     let supporting = supporting_lines(&attributes, is_directory);
@@ -1000,7 +968,16 @@ fn relative_duration(duration: Duration) -> String {
 }
 
 fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
-    let bytes = fs::read(path).ok()?;
+    image_dimensions_from_reader(fs::File::open(path).ok()?)
+}
+
+fn image_dimensions_from_reader(mut reader: impl Read) -> Option<(u32, u32)> {
+    let mut bytes = Vec::with_capacity(IMAGE_HEADER_READ_LIMIT as usize);
+    reader
+        .by_ref()
+        .take(IMAGE_HEADER_READ_LIMIT)
+        .read_to_end(&mut bytes)
+        .ok()?;
     if let [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] = bytes.as_slice() {
         return Some((
             u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?),
@@ -1261,9 +1238,76 @@ impl Provider for FilesProvider {
                     AttributeShape::Integer,
                 ),
             ],
+            lazy_attribute_names: vec![
+                AttributeName::new(SIZE_ATTRIBUTE),
+                AttributeName::new(MODIFIED_ATTRIBUTE),
+                AttributeName::new(WIDTH_ATTRIBUTE),
+                AttributeName::new(HEIGHT_ATTRIBUTE),
+            ],
             relation_names: vec![RelationName::new(PARENT_RELATION)],
             scope: Some(ScopeName("files".to_string())),
         }
+    }
+
+    fn resolve_attributes(
+        &self,
+        item: &Item,
+        names: &[AttributeName],
+        _source: &dyn SourceAccess,
+    ) -> BTreeMap<AttributeName, Attribute> {
+        let Some(Attribute::Path(path)) = item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE))
+        else {
+            return BTreeMap::new();
+        };
+        let requested = |name: &str| names.contains(&AttributeName::new(name));
+        let mut attributes = BTreeMap::new();
+        if (requested(SIZE_ATTRIBUTE) || requested(MODIFIED_ATTRIBUTE)) && let Ok(metadata) = fs::metadata(path) {
+            if requested(SIZE_ATTRIBUTE) && !item.facets.contains(&Facet(CONTAINER_FACET.to_string())) {
+                attributes.insert(
+                    AttributeName::new(SIZE_ATTRIBUTE),
+                    Attribute::Integer { value: metadata.len() as i64, unit: Unit::new("bytes") },
+                );
+            }
+            if requested(MODIFIED_ATTRIBUTE)
+                && let Ok(modified) = metadata.modified()
+                && let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH)
+            {
+                attributes.insert(
+                    AttributeName::new(MODIFIED_ATTRIBUTE),
+                    Attribute::Integer { value: duration.as_secs() as i64, unit: Unit::new("seconds") },
+                );
+            }
+        }
+        if (requested(WIDTH_ATTRIBUTE) || requested(HEIGHT_ATTRIBUTE))
+            && let Some((width, height)) = image_dimensions(path)
+        {
+            if requested(WIDTH_ATTRIBUTE) {
+                attributes.insert(
+                    AttributeName::new(WIDTH_ATTRIBUTE),
+                    Attribute::Integer { value: i64::from(width), unit: Unit::new("pixels") },
+                );
+            }
+            if requested(HEIGHT_ATTRIBUTE) {
+                attributes.insert(
+                    AttributeName::new(HEIGHT_ATTRIBUTE),
+                    Attribute::Integer { value: i64::from(height), unit: Unit::new("pixels") },
+                );
+            }
+        }
+        attributes
+    }
+
+    fn presentation_hints(
+        &self,
+        item: &Item,
+        attributes: &BTreeMap<AttributeName, Attribute>,
+    ) -> PresentationHints {
+        let mut hints = item.presentation_hints.clone();
+        hints.supporting = supporting_lines(
+            attributes,
+            item.facets.contains(&Facet(CONTAINER_FACET.to_string())),
+        );
+        hints
     }
 
     fn relations(&self, item: &Item) -> Vec<RelationOffer> {
@@ -1614,6 +1658,18 @@ mod tests {
             .iter()
             .find(|item| item.presentation_hints.primary == name)
             .unwrap_or_else(|| panic!("no item named {name}"))
+    }
+
+    fn rendered_hints(provider: &FilesProvider, item: &Item) -> PresentationHints {
+        let names = [
+            AttributeName::new(SIZE_ATTRIBUTE),
+            AttributeName::new(MODIFIED_ATTRIBUTE),
+            AttributeName::new(WIDTH_ATTRIBUTE),
+            AttributeName::new(HEIGHT_ATTRIBUTE),
+        ];
+        let mut attributes = item.attributes.clone();
+        attributes.extend(provider.resolve_attributes(item, &names, &NoSource));
+        provider.presentation_hints(item, &attributes)
     }
 
     fn search_until_complete(provider: &FilesProvider, query: &str) -> SearchResult {
@@ -2600,8 +2656,9 @@ mod tests {
         let result = provider.search("", &[]);
         let item = item_named(&result.items, "image.png");
 
+        let hints = rendered_hints(&provider, item);
         assert_eq!(
-            item.presentation_hints.supporting[..4],
+            hints.supporting[..4],
             [
                 format!("Path: {}", image.display()),
                 "Type: image/png".to_string(),
@@ -2609,8 +2666,8 @@ mod tests {
                 "Dimensions: 2 x 3 px".to_string(),
             ]
         );
-        assert!(item.presentation_hints.supporting[4].starts_with("Modified: "));
-        assert!(!item.presentation_hints.supporting[4].contains("Unix epoch"));
+        assert!(hints.supporting[4].starts_with("Modified: "));
+        assert!(!hints.supporting[4].contains("Unix epoch"));
     }
 
     #[test]
@@ -2621,12 +2678,13 @@ mod tests {
 
         let item = item_from_path(folder.clone(), true, None);
 
+        let hints = rendered_hints(&FilesProvider::from_dir(&dir.path).unwrap(), &item);
         assert_eq!(
-            item.presentation_hints.supporting[0],
+            hints.supporting[0],
             format!("Path: {}", folder.display())
         );
-        assert_eq!(item.presentation_hints.supporting.len(), 2);
-        assert!(item.presentation_hints.supporting[1].starts_with("Modified: "));
+        assert_eq!(hints.supporting.len(), 2);
+        assert!(hints.supporting[1].starts_with("Modified: "));
     }
 
     #[test]
@@ -2638,6 +2696,31 @@ mod tests {
             modified_line(2 * 60 * 60 + 60, now),
             "Modified: in 1 minute"
         );
+    }
+
+    #[test]
+    fn image_dimensions_reads_at_most_the_header_limit() {
+        struct CountingReader {
+            remaining: usize,
+            read: usize,
+        }
+
+        impl Read for CountingReader {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let count = self.remaining.min(buffer.len());
+                self.remaining -= count;
+                self.read += count;
+                buffer[..count].fill(0);
+                Ok(count)
+            }
+        }
+
+        let mut reader = CountingReader {
+            remaining: 4 * 1024 * 1024 * 1024_usize,
+            read: 0,
+        };
+        assert_eq!(image_dimensions_from_reader(&mut reader), None);
+        assert_eq!(reader.read, IMAGE_HEADER_READ_LIMIT as usize);
     }
 
     #[test]

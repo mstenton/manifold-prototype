@@ -129,6 +129,7 @@ impl Provider for MusicProvider {
                     AttributeShape::Text,
                 ),
             ],
+            lazy_attribute_names: Vec::new(),
             relation_names: Vec::new(),
             scope: Some(ScopeName("music".to_string())),
         }
