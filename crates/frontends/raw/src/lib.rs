@@ -230,7 +230,10 @@ fn to_key(code: KeyCode, modifiers: KeyModifiers) -> Option<manifold_core::Key> 
 /// Frontend that needs an escape hatch of its own; this one does not.
 pub fn run(mut core: Core) -> io::Result<()> {
     let mut frontend = RawFrontend::new();
-    terminal::enable_raw_mode()?;
+    let one_shot = std::env::var_os("MANIFOLD_RAW_ONESHOT").is_some();
+    if !one_shot {
+        terminal::enable_raw_mode()?;
+    }
 
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -240,7 +243,9 @@ pub fn run(mut core: Core) -> io::Result<()> {
 
     let result = event_loop(&mut core, &mut frontend);
 
-    let _ = terminal::disable_raw_mode();
+    if !one_shot {
+        let _ = terminal::disable_raw_mode();
+    }
     result
 }
 
@@ -250,6 +255,11 @@ fn event_loop(core: &mut Core, frontend: &mut RawFrontend) -> io::Result<()> {
     // this loop never decides when a search happens, only when to ask for
     // the render that results from one.
     present_and_report(core, frontend);
+    // The latency harness needs the same first-frame boundary as Wayland:
+    // after raw rendering has flushed, not after process setup alone.
+    if std::env::var_os("MANIFOLD_RAW_ONESHOT").is_some() {
+        return Ok(());
+    }
 
     enum LoopEvent {
         Key(crossterm::event::KeyEvent),

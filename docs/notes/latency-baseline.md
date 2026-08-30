@@ -213,3 +213,44 @@ Modifier's extension set; DAG expansion happens once per opaque `ModifierId`
 and is cached for the Provider's process lifetime. The cache is keyed by that
 id and needs no invalidation because the MIME database is loaded once per
 invocation.
+
+## Interaction baseline revision
+
+2026-08-30, release measurements were repeated before the result-path
+subtractions. Raw is the primary figure: its one-shot mode exits after the
+first `present_and_report` flush, so it includes construction, Provider work,
+Core presentation, and terminal writes without Wayland surface setup or font
+loading. `MANIFOLD_RAW_ONESHOT=1` is measurement-only and does not alter the
+interactive loop. The command was run with `hyperfine --warmup 10 --min-runs
+200 -N`; percentile figures below are calculated from its exported samples.
+
+| Flow | p50 | p95 | p99 | max | Budget |
+|---|---:|---:|---:|---:|---:|
+| Raw, Files first visible frame | 2.519ms | 2.909ms | 3.090ms | 4.288ms | p95 < 5ms, hard 10ms |
+| Raw, Files + Repository + Music, query `a` | 125.679ms | 132.812ms | 134.975ms | 145.408ms | p95 < 5ms, hard 10ms |
+| Wayland, Files + Repository + Music, query `a` | 254.882ms | 286.420ms | 297.184ms | 308.397ms | p95 < 50ms, hard 100ms |
+
+The earlier multi-Provider Wayland comparison was invalid. An unscoped empty
+query with more than one Provider takes `Core::render_scope`'s global-prompt
+branch and returns no items, so it measured an empty Selection View rather
+than cross-Provider rendering. The corrected command sets
+`MANIFOLD_INITIAL_QUERY=a` before the first presentation. This is also
+measurement-only: it prepopulates the Entry through Core before the frontend
+starts, while process startup and query work remain inside the timed process.
+
+The corrected multi-Provider raw result exceeds the raw budget by more than an
+order of magnitude. This baseline observed the existing Files search wait and
+Music source timeout in that path. They are Phase 2 work and remain unchanged;
+the Phase 1 measurements must distinguish their fixed cost from the list-card
+multipliers targeted there.
+
+The requested PTY route was calibrated separately:
+
+```
+hyperfine --warmup 10 --min-runs 200 -N 'script -q -e -c true /dev/null'
+```
+
+On this host `script` alone has a 20.7ms floor, already four times the raw
+first-frame budget. The raw one-shot measurement therefore bypasses terminal
+mode setup but retains the real `RawFrontend::present` writes and flush; the
+PTY wrapper's fixed latency is reported rather than attributed to Manifold.

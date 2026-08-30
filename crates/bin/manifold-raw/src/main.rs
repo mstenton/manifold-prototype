@@ -65,10 +65,15 @@ fn main() {
         Box::new(MpdIntegrator::new()),
     ];
 
-    let core = Core::new(providers, adapters, integrators).unwrap_or_else(|conflict| {
+    let mut core = Core::new(providers, adapters, integrators).unwrap_or_else(|conflict| {
         eprintln!("registration conflict at startup: {conflict:?}");
         std::process::exit(1);
     });
+    // Benchmark-only prefill: process startup remains in the measured interval,
+    // while the first presented raw frame exercises an actual query.
+    if let Some(query) = std::env::var_os("MANIFOLD_INITIAL_QUERY") {
+        let _ = core.set_buffer(&query.to_string_lossy());
+    }
 
     if let Err(err) = manifold_frontend_raw::run(core) {
         eprintln!("raw frontend exited with an error: {err}");
