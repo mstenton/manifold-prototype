@@ -5,11 +5,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, BufRead, BufReader, Write},
-    net::TcpStream,
+    net::{TcpStream, ToSocketAddrs},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc::Sender,
+        mpsc::{self, Sender},
     },
     thread,
     time::{Duration, Instant},
@@ -34,11 +33,47 @@ const PLAYBACK_TRANSPORT_REQUEST: &str = "playback-transport";
 const LIBRARY_PLAYBACK_REQUEST: &str = "music-library-playback";
 const PLAYLIST_SUBSCRIPTION: &str = "music.mpd.playlist";
 const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
+const CONNECT_DEADLINE: Duration = Duration::from_millis(200);
+const IO_DEADLINE: Duration = Duration::from_millis(200);
+const SOURCE_SNAPSHOT_FRESHNESS: Duration = Duration::from_millis(100);
+
+#[derive(Clone)]
+enum SourceSnapshot {
+    Queue(MusicQueue),
+    Library(MusicLibraryResult),
+}
+
+struct CachedSourceSnapshot {
+    snapshot: SourceSnapshot,
+    sampled_at: Instant,
+}
+
+impl SourceSnapshot {
+    fn response(&self) -> SourceResponse {
+        let payload: Box<dyn std::any::Any + Send + Sync> = match self {
+            Self::Queue(queue) => Box::new(queue.clone()),
+            Self::Library(library) => Box::new(library.clone()),
+        };
+        SourceResponse { payload }
+    }
+}
+
+enum SourceJob {
+    Queue {
+        key: String,
+    },
+    Library {
+        key: String,
+        request: MusicLibraryRequest,
+    },
+}
 
 pub struct MpdIntegrator {
     address: String,
     command: Arc<Mutex<Option<BufReader<TcpStream>>>>,
-    failed: Arc<AtomicBool>,
+    source_snapshots: Arc<Mutex<BTreeMap<String, CachedSourceSnapshot>>>,
+    source_pending: Arc<Mutex<BTreeSet<String>>>,
+    source_jobs: Sender<SourceJob>,
     leases: Arc<Mutex<BTreeSet<Lease>>>,
     sender: Mutex<Option<Sender<IntegratorEvent>>>,
     idle_started: Mutex<bool>,
@@ -53,10 +88,21 @@ impl MpdIntegrator {
     }
 
     fn at(address: String) -> Self {
+        let source_snapshots = Arc::new(Mutex::new(BTreeMap::new()));
+        let source_pending = Arc::new(Mutex::new(BTreeSet::new()));
+        let (source_jobs, source_receiver) = mpsc::channel();
+        start_source_worker(
+            address.clone(),
+            source_receiver,
+            Arc::clone(&source_snapshots),
+            Arc::clone(&source_pending),
+        );
         Self {
             address,
             command: Arc::new(Mutex::new(None)),
-            failed: Arc::new(AtomicBool::new(false)),
+            source_snapshots,
+            source_pending,
+            source_jobs,
             leases: Arc::new(Mutex::new(BTreeSet::new())),
             sender: Mutex::new(None),
             idle_started: Mutex::new(false),
@@ -68,25 +114,37 @@ impl MpdIntegrator {
         &self,
         operation: impl FnOnce(&mut BufReader<TcpStream>) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
-        if self.failed.load(Ordering::Relaxed) {
-            return Err(Unavailable::NotRunning);
-        }
         let mut command = self.command.lock().unwrap();
         if command.is_none() {
-            *command = match connect(&self.address) {
-                Ok(stream) => Some(stream),
-                Err(reason) => {
-                    self.failed.store(true, Ordering::Relaxed);
-                    return Err(reason);
-                }
-            };
+            *command = Some(connect(&self.address)?);
         }
         let result = operation(command.as_mut().expect("command connection was installed"));
         if result.is_err() {
             *command = None;
-            self.failed.store(true, Ordering::Relaxed);
         }
         result
+    }
+
+    fn source_snapshot(&self, job: SourceJob, key: String) -> Result<SourceResponse, Unavailable> {
+        let snapshot = self
+            .source_snapshots
+            .lock()
+            .unwrap()
+            .get(&key)
+            .map(|snapshot| {
+                (
+                    snapshot.snapshot.response(),
+                    snapshot.sampled_at.elapsed() >= SOURCE_SNAPSHOT_FRESHNESS,
+                )
+            });
+        if (snapshot.is_none() || snapshot.as_ref().is_some_and(|(_, stale)| *stale))
+            && self.source_pending.lock().unwrap().insert(key)
+        {
+            // Source reads are never allowed to put MPD protocol I/O on the
+            // key-to-frame path; the worker fills a snapshot for the next render.
+            let _ = self.source_jobs.send(job);
+        }
+        snapshot.map_or(Err(Unavailable::TimedOut), |(response, _)| Ok(response))
     }
 
     fn start_idle_if_needed(&self) {
@@ -97,10 +155,9 @@ impl MpdIntegrator {
         *started = true;
         let address = self.address.clone();
         let command = Arc::clone(&self.command);
-        let failed = Arc::clone(&self.failed);
         let leases = Arc::clone(&self.leases);
         let sender = self.sender.lock().unwrap().clone();
-        thread::spawn(move || idle_loop(address, command, failed, leases, sender));
+        thread::spawn(move || idle_loop(address, command, leases, sender));
     }
 
     fn playback_status(&self) -> Result<PlaybackStatus, Unavailable> {
@@ -157,111 +214,20 @@ impl Integrator for MpdIntegrator {
             .downcast_ref::<MusicQueueRequest>()
             .is_some()
         {
-            return self.command(|stream| {
-                write_command(stream, "playlistinfo")?;
-                Ok(SourceResponse {
-                    payload: Box::new(MusicQueue {
-                        tracks: parse_queue(read_response(stream)?),
-                    }),
-                })
-            });
+            let key = "queue".to_string();
+            return self.source_snapshot(SourceJob::Queue { key: key.clone() }, key);
         }
         let Some(library) = request.payload.downcast_ref::<MusicLibraryRequest>() else {
             return Err(Unavailable::Failed);
         };
-        if let MusicLibraryRequest::Search { query } = library {
-            return self.command(|stream| {
-                let mut calls = 0;
-                let artists = parse_queue(search_command("artist", query, stream)?)
-                    .into_iter()
-                    .filter_map(|track| track.artist)
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect::<Vec<_>>();
-                calls += 1;
-                let albums = parse_queue(search_command("album", query, stream)?);
-                calls += 1;
-                write_command(stream, "listplaylists")?;
-                let playlists = tag_values(read_response(stream)?, "playlist")
-                    .into_iter()
-                    .filter(|playlist| playlist.to_lowercase().contains(&query.to_lowercase()))
-                    .collect();
-                calls += 1;
-                let tracks = parse_queue(search_command("title", query, stream)?);
-                calls += 1;
-                let artist_descendants = artists
-                    .iter()
-                    .map(|artist| {
-                        calls += 1;
-                        find_tracks(
-                            stream,
-                            &MusicLibraryRequest::Artist {
-                                artist: artist.clone(),
-                            },
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_iter()
-                    .flatten()
-                    .collect();
-                let album_matches = albums
-                    .iter()
-                    .filter_map(|track| {
-                        track
-                            .album
-                            .as_ref()
-                            .map(|album| (track.artist.clone(), album.clone()))
-                    })
-                    .collect::<BTreeSet<_>>();
-                let album_descendants = album_matches
-                    .into_iter()
-                    .map(|(artist, album)| {
-                        calls += 1;
-                        find_tracks(stream, &MusicLibraryRequest::Album { artist, album })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_iter()
-                    .flatten()
-                    .collect();
-                if std::env::var_os("MANIFOLD_TIMING").is_some() {
-                    eprintln!("manifold_mpd_search_calls={calls}");
-                }
-                Ok(SourceResponse {
-                    payload: Box::new(MusicLibraryResult::Search {
-                        artists,
-                        albums,
-                        playlists,
-                        tracks,
-                        artist_descendants,
-                        album_descendants,
-                    }),
-                })
-            });
-        }
-        self.command(|stream| {
-            let command = library_command(library);
-            write_command(stream, &command)?;
-            let lines = read_response(stream)?;
-            let result = match library {
-                MusicLibraryRequest::Artists => {
-                    MusicLibraryResult::Names(tag_values(lines, "Artist"))
-                }
-                MusicLibraryRequest::Playlists => {
-                    MusicLibraryResult::Names(tag_values(lines, "playlist"))
-                }
-                MusicLibraryRequest::Search { .. } => unreachable!("search returns above"),
-                MusicLibraryRequest::Albums
-                | MusicLibraryRequest::Tracks
-                | MusicLibraryRequest::Artist { .. }
-                | MusicLibraryRequest::Album { .. }
-                | MusicLibraryRequest::Playlist { .. } => {
-                    MusicLibraryResult::Tracks(parse_queue(lines))
-                }
-            };
-            Ok(SourceResponse {
-                payload: Box::new(result),
-            })
-        })
+        let key = format!("library:{library:?}");
+        self.source_snapshot(
+            SourceJob::Library {
+                key: key.clone(),
+                request: library.clone(),
+            },
+            key,
+        )
     }
 
     fn probes(&self) -> Vec<RequestKind> {
@@ -325,9 +291,21 @@ impl Integrator for MpdIntegrator {
 }
 
 fn connect(address: &str) -> Result<BufReader<TcpStream>, Unavailable> {
-    let stream = TcpStream::connect(address).map_err(|_| Unavailable::NotRunning)?;
+    let address = address
+        .to_socket_addrs()
+        .map_err(|_| Unavailable::NotRunning)?
+        .next()
+        .ok_or(Unavailable::NotRunning)?;
+    let stream = TcpStream::connect_timeout(&address, CONNECT_DEADLINE)
+        .map_err(|_| Unavailable::NotRunning)?;
     stream
         .set_nodelay(true)
+        .map_err(|_| Unavailable::NotRunning)?;
+    stream
+        .set_read_timeout(Some(IO_DEADLINE))
+        .map_err(|_| Unavailable::NotRunning)?;
+    stream
+        .set_write_timeout(Some(IO_DEADLINE))
         .map_err(|_| Unavailable::NotRunning)?;
     let mut stream = BufReader::new(stream);
     let greeting = read_line(&mut stream).map_err(|_| Unavailable::NotRunning)?;
@@ -338,41 +316,79 @@ fn connect(address: &str) -> Result<BufReader<TcpStream>, Unavailable> {
     }
 }
 
+fn start_source_worker(
+    address: String,
+    receiver: mpsc::Receiver<SourceJob>,
+    snapshots: Arc<Mutex<BTreeMap<String, CachedSourceSnapshot>>>,
+    pending: Arc<Mutex<BTreeSet<String>>>,
+) {
+    thread::spawn(move || {
+        while let Ok(job) = receiver.recv() {
+            let key = match &job {
+                SourceJob::Queue { key } | SourceJob::Library { key, .. } => key.clone(),
+            };
+            let result = connect(&address).and_then(|mut stream| match job {
+                SourceJob::Queue { .. } => {
+                    write_command(&mut stream, "playlistinfo")?;
+                    Ok(SourceSnapshot::Queue(MusicQueue {
+                        tracks: parse_queue(read_response(&mut stream)?),
+                    }))
+                }
+                SourceJob::Library { request, .. } => {
+                    read_library(&mut stream, &request).map(SourceSnapshot::Library)
+                }
+            });
+            if let Ok(snapshot) = result {
+                snapshots.lock().unwrap().insert(
+                    key.clone(),
+                    CachedSourceSnapshot {
+                        snapshot,
+                        sampled_at: Instant::now(),
+                    },
+                );
+            }
+            // A failed attempt remains retryable. The next render schedules a
+            // fresh connection rather than preserving a permanent failure latch.
+            pending.lock().unwrap().remove(&key);
+        }
+    });
+}
+
 fn idle_loop(
     address: String,
     command: Arc<Mutex<Option<BufReader<TcpStream>>>>,
-    failed: Arc<AtomicBool>,
     leases: Arc<Mutex<BTreeSet<Lease>>>,
     sender: Option<Sender<IntegratorEvent>>,
 ) {
     let Some(sender) = sender else { return };
-    let mut idle = match connect(&address) {
-        Ok(stream) => stream,
-        Err(reason) => {
-            failed.store(true, Ordering::Relaxed);
-            send_unavailable(&sender, &leases, reason);
-            return;
-        }
-    };
-    let mut playback = command_playback(&command).ok();
+    let mut idle = None;
+    let mut playback = None;
     loop {
         if leases.lock().unwrap().is_empty() {
             thread::sleep(Duration::from_millis(50));
             continue;
         }
-        if write_command(&mut idle, "idle player playlist").is_err() {
-            failed.store(true, Ordering::Relaxed);
+        if idle.is_none() {
+            match connect(&address) {
+                Ok(stream) => idle = Some(stream),
+                Err(reason) => {
+                    send_unavailable(&sender, &leases, reason);
+                    thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+            }
+        }
+        let idle_stream = idle.as_mut().expect("idle connection was installed");
+        if write_command(idle_stream, "idle player playlist").is_err() {
+            idle = None;
             send_unavailable(&sender, &leases, Unavailable::NotRunning);
-            return;
+            continue;
         }
         if let Some(status) = playback.as_ref() {
             send_playback(&sender, &leases, status);
         }
-        let _ = idle
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_secs(1)));
         loop {
-            match read_line(&mut idle) {
+            match read_line(idle_stream) {
                 Ok(line) if line == "OK" => break,
                 Ok(line) if line.starts_with("changed: ") => {
                     if line == "changed: playlist" {
@@ -391,11 +407,14 @@ fn idle_loop(
                     }
                 }
                 Err(_) => {
-                    failed.store(true, Ordering::Relaxed);
+                    idle = None;
                     send_unavailable(&sender, &leases, Unavailable::NotRunning);
-                    return;
+                    break;
                 }
             }
+        }
+        if idle.is_none() {
+            continue;
         }
         match command_playback(&command) {
             Ok(status) => {
@@ -403,9 +422,7 @@ fn idle_loop(
                 playback = Some(status);
             }
             Err(reason) => {
-                failed.store(true, Ordering::Relaxed);
                 send_unavailable(&sender, &leases, reason);
-                return;
             }
         }
     }
@@ -441,6 +458,79 @@ fn command_playback(
             sampled_at: Instant::now(),
         },
         now_playing,
+    })
+}
+
+fn read_library(
+    stream: &mut BufReader<TcpStream>,
+    library: &MusicLibraryRequest,
+) -> Result<MusicLibraryResult, Unavailable> {
+    if let MusicLibraryRequest::Search { query } = library {
+        let artists = parse_queue(search_command("artist", query, stream)?)
+            .into_iter()
+            .filter_map(|track| track.artist)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let albums = parse_queue(search_command("album", query, stream)?);
+        write_command(stream, "listplaylists")?;
+        let playlists = tag_values(read_response(stream)?, "playlist")
+            .into_iter()
+            .filter(|playlist| playlist.to_lowercase().contains(&query.to_lowercase()))
+            .collect();
+        let tracks = parse_queue(search_command("title", query, stream)?);
+        let artist_descendants = artists
+            .iter()
+            .map(|artist| {
+                find_tracks(
+                    stream,
+                    &MusicLibraryRequest::Artist {
+                        artist: artist.clone(),
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        let album_matches = albums
+            .iter()
+            .filter_map(|track| {
+                track
+                    .album
+                    .as_ref()
+                    .map(|album| (track.artist.clone(), album.clone()))
+            })
+            .collect::<BTreeSet<_>>();
+        let album_descendants = album_matches
+            .into_iter()
+            .map(|(artist, album)| {
+                find_tracks(stream, &MusicLibraryRequest::Album { artist, album })
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        return Ok(MusicLibraryResult::Search {
+            artists,
+            albums,
+            playlists,
+            tracks,
+            artist_descendants,
+            album_descendants,
+        });
+    }
+    write_command(stream, &library_command(library))?;
+    let lines = read_response(stream)?;
+    Ok(match library {
+        MusicLibraryRequest::Artists => MusicLibraryResult::Names(tag_values(lines, "Artist")),
+        MusicLibraryRequest::Playlists => MusicLibraryResult::Names(tag_values(lines, "playlist")),
+        MusicLibraryRequest::Search { .. } => unreachable!("search returns above"),
+        MusicLibraryRequest::Albums
+        | MusicLibraryRequest::Tracks
+        | MusicLibraryRequest::Artist { .. }
+        | MusicLibraryRequest::Album { .. }
+        | MusicLibraryRequest::Playlist { .. } => MusicLibraryResult::Tracks(parse_queue(lines)),
     })
 }
 
@@ -787,13 +877,80 @@ mod tests {
     use std::{net::TcpListener, thread};
 
     #[test]
-    fn absent_mpd_is_not_running() {
+    fn absent_mpd_schedules_a_retry_without_blocking_the_source_path() {
         let integrator = MpdIntegrator::at("127.0.0.1:9".to_string());
         let result = integrator.source(&SourceRequest {
             kind: RequestKind(QUEUE_REQUEST.to_string()),
             payload: Box::new(MusicQueueRequest),
         });
-        assert_eq!(result.err(), Some(Unavailable::NotRunning));
+        assert_eq!(result.err(), Some(Unavailable::TimedOut));
+    }
+
+    #[test]
+    fn command_connection_recovers_after_a_failed_greeting() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (_first, _) = listener.accept().unwrap();
+            thread::sleep(IO_DEADLINE + Duration::from_millis(25));
+            let (mut second, _) = listener.accept().unwrap();
+            second.write_all(b"OK MPD 0.24.0\n").unwrap();
+        });
+        let integrator = MpdIntegrator::at(address.to_string());
+
+        assert_eq!(
+            integrator.command(|_| Ok(())).err(),
+            Some(Unavailable::NotRunning)
+        );
+        assert_eq!(integrator.command(|_| Ok(())).unwrap(), ());
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn source_reads_return_a_worker_snapshot_without_waiting_for_mpd() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (requested, request_seen) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"OK MPD 0.24.0\n").unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut command = String::new();
+            reader.read_line(&mut command).unwrap();
+            assert_eq!(command, "playlistinfo\n");
+            requested.send(()).unwrap();
+            stream
+                .write_all(b"file: song.flac\nTitle: Song\nId: 1\nOK\n")
+                .unwrap();
+        });
+        let integrator = MpdIntegrator::at(address.to_string());
+        let request = SourceRequest {
+            kind: RequestKind(QUEUE_REQUEST.to_string()),
+            payload: Box::new(MusicQueueRequest),
+        };
+
+        let started = Instant::now();
+        assert_eq!(
+            integrator.source(&request).err(),
+            Some(Unavailable::TimedOut)
+        );
+        assert!(started.elapsed() < Duration::from_millis(50));
+        request_seen.recv_timeout(Duration::from_secs(1)).unwrap();
+        server.join().unwrap();
+
+        let response = (0..100)
+            .find_map(|_| match integrator.source(&request) {
+                Ok(response) => Some(response),
+                Err(Unavailable::TimedOut) => {
+                    thread::sleep(Duration::from_millis(1));
+                    None
+                }
+                Err(reason) => panic!("worker failed: {reason:?}"),
+            })
+            .expect("worker did not publish a snapshot");
+        let queue = response.payload.downcast::<MusicQueue>().unwrap();
+        assert_eq!(queue.tracks[0].title, "Song");
     }
 
     #[test]
@@ -946,6 +1103,8 @@ mod tests {
         let stream = connect(&address.to_string()).unwrap();
 
         assert!(stream.get_ref().nodelay().unwrap());
+        assert_eq!(stream.get_ref().read_timeout().unwrap(), Some(IO_DEADLINE));
+        assert_eq!(stream.get_ref().write_timeout().unwrap(), Some(IO_DEADLINE));
         server.join().unwrap();
     }
 }
