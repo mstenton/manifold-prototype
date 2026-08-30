@@ -21,6 +21,10 @@ use manifold_vocab::{
     SubscriptionName, Unavailable,
 };
 
+/// Core's ordinary result budget (§1.2). A Provider receives this limit so it
+/// can stop before constructing results that no frontend may present.
+const RESULT_BUDGET: usize = 50;
+
 mod bindings;
 mod interaction;
 mod layer;
@@ -2263,7 +2267,7 @@ impl Core {
                     (
                         author,
                         self.providers[author]
-                            .search(&query, &modifiers, &source)
+                            .search_limited(&query, &modifiers, &source, RESULT_BUDGET)
                             .items,
                         ordering,
                     )
@@ -2613,7 +2617,7 @@ impl Core {
             .enumerate()
             .filter(|(author, _)| Self::scope_allows(*author, scope_authors))
             .flat_map(|(author, provider)| {
-                let result = provider.search(query, modifiers, &source);
+                let result = provider.search_limited(query, modifiers, &source, RESULT_BUDGET);
                 if let Some(reason) = result.reason {
                     self.search_unavailable.push((
                         provider
@@ -2635,6 +2639,7 @@ impl Core {
         items
             .into_iter()
             .map(|(author, _, item)| (author, item))
+            .take(RESULT_BUDGET)
             .collect()
     }
 
@@ -2795,8 +2800,17 @@ impl Core {
             .enumerate()
             .find_map(|(author, provider)| {
                 provider
-                    .children(container, query, modifiers)
-                    .map(|result| (author, result.items))
+                    .children_limited(container, query, modifiers, RESULT_BUDGET)
+                    .map(|result| {
+                        (
+                            author,
+                            result
+                                .items
+                                .into_iter()
+                                .take(RESULT_BUDGET)
+                                .collect::<Vec<_>>(),
+                        )
+                    })
             })
             .map(|(author, items)| items.into_iter().map(|item| (author, item)).collect())
             .unwrap_or_default()
@@ -4391,7 +4405,8 @@ mod tests {
         )
         .unwrap();
 
-        let _ = core.set_buffer("lazy");
+        let card_count = core.set_buffer("lazy").cards.len();
+        assert_eq!(card_count, RESULT_BUDGET);
         assert_eq!(calls.load(Ordering::Relaxed), 0, "constructing 1,000 cards must not resolve attributes");
         core.report_visibility(VisibilityReport {
             cards: [CardKey::Item(ItemId::from_str("lazy-0"))].into_iter().collect(),

@@ -45,9 +45,8 @@ const MIME_NAME_OVERRIDES: &[(&str, &str)] = &[];
 // Deliberate stand-in until the answer defines how a search reruns when a walk
 // finishes after the `TimedOut` result returned from this budget.
 const SEARCH_WAIT_BUDGET: Duration = Duration::from_millis(50);
-// Deliberate stand-in until Core requests a limit rather than the Provider
-// choosing one.
-const SEARCH_RESULT_LIMIT: usize = 1_000;
+#[cfg(test)]
+const TEST_RESULT_BUDGET: usize = 50;
 const WALK_MERGE_BATCH_SIZE: usize = 4_096;
 // PNG needs 24 bytes. JPEG frame markers can follow metadata segments, but
 // probing beyond this fixed header budget would turn image inspection into an
@@ -1101,7 +1100,17 @@ impl Provider for FilesProvider {
         &self,
         query: &str,
         modifiers: &[manifold_vocab::ModifierId],
+        source: &dyn manifold_provider::SourceAccess,
+    ) -> SearchResult {
+        self.search_limited(query, modifiers, source, usize::MAX)
+    }
+
+    fn search_limited(
+        &self,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
         _source: &dyn manifold_provider::SourceAccess,
+        limit: usize,
     ) -> SearchResult {
         let hidden = modifiers.contains(&ModifierId::from_str(HIDDEN_MODIFIER));
         let dirs = modifiers.contains(&ModifierId::from_str(DIR_MODIFIER));
@@ -1135,6 +1144,7 @@ impl Provider for FilesProvider {
                                     .iter()
                                     .all(|filter| filter.matches(&lower_basename(path)))
                         })
+                        .take(limit)
                         .map(|(path, is_directory)| {
                             item_from_path(path, is_directory, self.mime.as_ref())
                         })
@@ -1176,11 +1186,11 @@ impl Provider for FilesProvider {
                 .then_some((path, *is_directory, name))
             })
             .collect();
-        if matches.len() > SEARCH_RESULT_LIMIT {
-            matches.select_nth_unstable_by(SEARCH_RESULT_LIMIT, |left, right| {
+        if matches.len() > limit {
+            matches.select_nth_unstable_by(limit, |left, right| {
                 compare_matches(&left.2, left.0, &right.2, right.0, &lower_query)
             });
-            matches.truncate(SEARCH_RESULT_LIMIT);
+            matches.truncate(limit);
         }
         matches.sort_unstable_by(|left, right| {
             compare_matches(&left.2, left.0, &right.2, right.0, &lower_query)
@@ -1360,6 +1370,16 @@ impl Provider for FilesProvider {
         query: &str,
         modifiers: &[ModifierId],
     ) -> Option<SearchResult> {
+        self.children_limited(container, query, modifiers, usize::MAX)
+    }
+
+    fn children_limited(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[ModifierId],
+        limit: usize,
+    ) -> Option<SearchResult> {
         if container.provenance != PROVENANCE {
             return None;
         }
@@ -1402,6 +1422,7 @@ impl Provider for FilesProvider {
                                     .iter()
                                     .all(|filter| filter.matches(&lower_basename(path)))
                         })
+                        .take(limit)
                         .map(|(path, is_directory)| {
                             item_from_path(path, is_directory, self.mime.as_ref())
                         })
@@ -1427,6 +1448,7 @@ impl Provider for FilesProvider {
                     });
                     matches
                         .into_iter()
+                        .take(limit)
                         .map(|(path, is_directory, _)| {
                             item_from_path(path, is_directory, self.mime.as_ref())
                         })
@@ -1680,6 +1702,15 @@ mod tests {
                 return result;
             }
         }
+    }
+
+    fn search_until_complete_limited(
+        provider: &FilesProvider,
+        query: &str,
+        limit: usize,
+    ) -> SearchResult {
+        let _ = search_until_complete(provider, query);
+        provider.search_limited(query, &[], &NoSource, limit)
     }
 
     fn fixture_mime_dir() -> &'static Path {
@@ -1937,7 +1968,7 @@ mod tests {
         let config = dir.path.join(".config").join("hypr");
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(config.join("hyprland.lua"), b"").unwrap();
-        for index in 0..SEARCH_RESULT_LIMIT {
+        for index in 0..TEST_RESULT_BUDGET {
             std::fs::write(dir.path.join(format!("aaa-mid-hypr-{index:04}.txt")), b"").unwrap();
         }
 
@@ -2223,12 +2254,12 @@ mod tests {
         let dir = TempDir::new();
         let nested = dir.path.join("nested");
         std::fs::create_dir(&nested).unwrap();
-        for index in 0..SEARCH_RESULT_LIMIT + 1 {
+        for index in 0..TEST_RESULT_BUDGET + 1 {
             std::fs::write(nested.join(format!("match-{index:04}.txt")), b"").unwrap();
         }
 
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        let result = search_until_complete(&provider, "match");
+        let result = search_until_complete_limited(&provider, "match", TEST_RESULT_BUDGET);
         let names: Vec<_> = result
             .items
             .iter()
@@ -2236,9 +2267,9 @@ mod tests {
             .collect();
 
         assert_eq!(result.reason, None);
-        assert_eq!(names.len(), SEARCH_RESULT_LIMIT);
+        assert_eq!(names.len(), TEST_RESULT_BUDGET);
         assert_eq!(names[0], "match-0000.txt");
-        assert_eq!(names.last(), Some(&"match-0999.txt"));
+        assert_eq!(names.last(), Some(&"match-0049.txt"));
     }
 
     #[test]

@@ -54,6 +54,21 @@ pub trait Provider {
         source: &dyn SourceAccess,
     ) -> SearchResult;
 
+    /// Core supplies the composition budget. Providers that can avoid making
+    /// excess Items override this; the default still enforces the bound at
+    /// the role boundary for every existing Provider.
+    fn search_limited(
+        &self,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        let mut result = self.search(query, modifiers, source);
+        result.items.truncate(limit);
+        result
+    }
+
     /// Supplies the domain-specific rank for an emitted item. Core resolves
     /// the final sequence across these weights (§10.6).
     fn weight(&self, item: &Item, query: &str) -> i64 {
@@ -163,6 +178,20 @@ pub trait Provider {
     ) -> Option<SearchResult> {
         let _ = (container, query, modifiers);
         None
+    }
+
+    /// The bounded container-listing form, governed by the same Core budget.
+    fn children_limited(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        limit: usize,
+    ) -> Option<SearchResult> {
+        self.children(container, query, modifiers).map(|mut result| {
+            result.items.truncate(limit);
+            result
+        })
     }
 
     /// How `item` — one this Provider emitted — commits into the Entry
