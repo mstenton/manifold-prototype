@@ -574,6 +574,12 @@ impl Core {
             (layers.depth(), layers.top().tail().buffer().to_string())
         });
         let outcome = match intent {
+            Intent::PointAt(key) => {
+                if self.presented_cards.iter().any(|card| card.key == key) {
+                    self.interaction.layers.top_mut().cursor_mut().place(key);
+                }
+                IntentOutcome::Continue
+            }
             Intent::Activate => self.activate(),
             Intent::ShowActions => self.show_actions(),
             Intent::Back => match self.interaction.layers.pop() {
@@ -4243,6 +4249,34 @@ mod tests {
             None,
         );
         assert_eq!(core.render().entry.placeholder, Some("Filter Projects"));
+    }
+
+    #[test]
+    fn pointing_moves_the_cursor_only_to_a_presented_card() {
+        let mut core = Core::new(
+            vec![
+                Box::new(PanelProvider {
+                    name: "first",
+                    container: false,
+                }),
+                Box::new(PanelProvider {
+                    name: "second",
+                    container: false,
+                }),
+            ],
+            Vec::new(),
+            vec![Box::new(LeaseRecorder(Arc::new(Mutex::new(Vec::new()))))],
+        )
+        .unwrap();
+        let _ = core.set_buffer("x");
+        let second = CardKey::Item(ItemId::from_str("second"));
+
+        let _ = core.handle_intent(Intent::PointAt(second.clone()));
+        assert_eq!(core.cursor().current(), Some(&second));
+
+        let gone = CardKey::Item(ItemId::from_str("gone"));
+        let _ = core.handle_intent(Intent::PointAt(gone));
+        assert_eq!(core.cursor().current(), Some(&second));
     }
 
     #[test]

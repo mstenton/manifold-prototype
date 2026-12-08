@@ -24,8 +24,13 @@ use manifold_vocab::CardKey;
 /// Deliberately does not include scrolling: §1.1 makes scrolling a
 /// gesture that changes what is visible, not what is selected. It is
 /// Frontend-local and never reaches Core.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
+    /// Puts the Cursor on a presented card, for a Frontend that can point at
+    /// one (§4). What happens to it next is a separate Intent, so pointing
+    /// and keys act through the same ones. A card no longer presented is
+    /// ignored.
+    PointAt(CardKey),
     CursorDown,
     CursorUp,
     Activate,
@@ -98,6 +103,11 @@ impl Cursor {
     /// the first eligible card for a newly specified query (§7.1).
     pub fn clear(&mut self) {
         self.current = None;
+    }
+
+    /// Puts the cursor on `key`; the caller has checked it is presented.
+    pub fn place(&mut self, key: CardKey) {
+        self.current = Some(key);
     }
 
     /// Moves one row down through `results` (in display order). Stops at
@@ -529,7 +539,8 @@ impl Interaction {
             | Intent::Back
             | Intent::Complete
             | Intent::TextCursorLeft
-            | Intent::TextCursorRight => {}
+            | Intent::TextCursorRight
+            | Intent::PointAt(_) => {}
         }
     }
 }
