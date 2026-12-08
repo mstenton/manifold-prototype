@@ -495,25 +495,77 @@ fn command_playback(
         .unwrap_or(0.0);
     write_command(stream, "currentsong")?;
     let song = response_fields(read_response(stream)?);
-    let now_playing = song
+    Ok(playback_from_fields(&fields, &song, elapsed))
+}
+
+fn playback_from_fields(
+    status: &BTreeMap<String, String>,
+    song: &BTreeMap<String, String>,
+    elapsed: f64,
+) -> Playback {
+    let tag = |name: &str| song.get(name).cloned().unwrap_or_default();
+    let title = song
         .get("Title")
+        .or_else(|| song.get("file"))
         .cloned()
-        .or_else(|| song.get("file").cloned())
-        .map_or_else(
-            || "Nothing playing".to_string(),
-            |title| match song.get("Artist") {
-                Some(artist) => format!("{artist} - {title}"),
-                None => title,
-            },
-        );
-    Ok(Playback {
+        .unwrap_or_else(|| "Nothing playing".to_string());
+    let duration = status
+        .get("duration")
+        .or_else(|| song.get("duration"))
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|duration| *duration > 0.0);
+    Playback {
         elapsed: Elapsed {
             seconds: elapsed,
             sampled_at: Instant::now(),
+            running: status.get("state").is_some_and(|state| state == "play"),
         },
-        now_playing,
+        duration,
+        title,
+        artist: tag("Artist"),
+        album: tag("Album"),
+        details: details(status, song),
         song: song.get("file").cloned(),
-    })
+    }
+}
+
+/// Track number, year, file type and sample rate, as far as they are known.
+fn details(status: &BTreeMap<String, String>, song: &BTreeMap<String, String>) -> String {
+    // "3/12" names the third of twelve.
+    let number = song
+        .get("Track")
+        .and_then(|track| track.split('/').next())
+        .map(|number| format!("Track {number}"));
+    let kind = song
+        .get("file")
+        .and_then(|file| Path::new(file).extension()?.to_str())
+        .filter(|kind| kind.len() <= 4)
+        .map(str::to_uppercase);
+    let rate = status
+        .get("audio")
+        .and_then(|audio| audio.split(':').next()?.parse::<f64>().ok())
+        .map(|hertz| format!("{} kHz", hertz / 1000.0));
+    let year = song.get("Date").and_then(|date| year(date));
+    [number, year, kind, rate]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The time as text and as a fraction of the song, marked when held.
+fn position(playback: &Playback) -> (String, f64) {
+    let now = playback.elapsed.seconds_now();
+    let now = playback.duration.map_or(now, |duration| now.min(duration));
+    let mut text = format_duration(now as u64);
+    if let Some(duration) = playback.duration {
+        text = format!("{text} / {}", format_duration(duration as u64));
+    }
+    if !playback.elapsed.running && playback.song.is_some() {
+        text = format!("\u{f04c} {text}");
+    }
+    let fraction = playback.duration.map_or(0.0, |duration| now / duration);
+    (text, fraction)
 }
 
 fn read_library(
@@ -567,7 +619,11 @@ fn read_library(
 
 struct Playback {
     elapsed: Elapsed,
-    now_playing: String,
+    duration: Option<f64>,
+    title: String,
+    artist: String,
+    album: String,
+    details: String,
     /// The server's name for the current song.
     song: Option<String>,
 }
@@ -593,11 +649,18 @@ fn playback_status_from_fields(fields: &BTreeMap<String, String>) -> PlaybackSta
 struct Elapsed {
     seconds: f64,
     sampled_at: Instant,
+    /// Time passes only while playing.
+    running: bool,
 }
 
 impl Elapsed {
-    fn current(&self) -> u64 {
-        (self.seconds + self.sampled_at.elapsed().as_secs_f64()).floor() as u64
+    fn seconds_now(&self) -> f64 {
+        let since = if self.running {
+            self.sampled_at.elapsed().as_secs_f64()
+        } else {
+            0.0
+        };
+        self.seconds + since
     }
 }
 
@@ -613,21 +676,22 @@ fn send_playback(
         .iter()
         .filter(|lease| lease.subscription == SubscriptionName(PLAYER_SUBSCRIPTION.to_string()))
     {
-        let _ = sender.send(IntegratorEvent::BindValue(BindValue {
-            lease: lease.clone(),
-            field: "now-playing".to_string(),
-            value: Ok(playback.now_playing.clone()),
-        }));
-        let _ = sender.send(IntegratorEvent::BindValue(BindValue {
-            lease: lease.clone(),
-            field: "elapsed".to_string(),
-            value: Ok(format_duration(playback.elapsed.current())),
-        }));
-        let _ = sender.send(IntegratorEvent::BindValue(BindValue {
-            lease: lease.clone(),
-            field: "artwork".to_string(),
-            value: Ok(artwork.to_string()),
-        }));
+        let (time, progress) = position(playback);
+        for (field, value) in [
+            ("title", playback.title.clone()),
+            ("artist", playback.artist.clone()),
+            ("album", playback.album.clone()),
+            ("details", playback.details.clone()),
+            ("time", time),
+            ("progress", format!("{progress:.4}")),
+            ("artwork", artwork.to_string()),
+        ] {
+            let _ = sender.send(IntegratorEvent::BindValue(BindValue {
+                lease: lease.clone(),
+                field: field.to_string(),
+                value: Ok(value),
+            }));
+        }
     }
 }
 
@@ -656,7 +720,7 @@ fn send_unavailable(
 ) {
     for lease in leases.lock().unwrap().iter() {
         if lease.subscription == SubscriptionName(PLAYER_SUBSCRIPTION.to_string()) {
-            for field in ["now-playing", "elapsed"] {
+            for field in ["title", "time"] {
                 let _ = sender.send(IntegratorEvent::BindValue(BindValue {
                     lease: lease.clone(),
                     field: field.to_string(),
@@ -1410,5 +1474,33 @@ mod tests {
             ["a"]
         );
         assert_eq!(next(&[]), ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn a_held_song_says_so_and_stays_put() {
+        let fields = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let status = fields(&[
+            ("state", "pause"),
+            ("duration", "200"),
+            ("audio", "44100:24:2"),
+        ]);
+        let song = fields(&[
+            ("file", "a/b.flac"),
+            ("Track", "3/12"),
+            ("Date", "2019-04-01"),
+        ]);
+        let mut playback = playback_from_fields(&status, &song, 50.0);
+        playback.elapsed.sampled_at -= Duration::from_secs(30);
+
+        assert_eq!(
+            position(&playback),
+            ("\u{f04c} 0:50 / 3:20".to_string(), 0.25)
+        );
+        assert_eq!(playback.details, "Track 3 · 2019 · FLAC · 44.1 kHz");
     }
 }

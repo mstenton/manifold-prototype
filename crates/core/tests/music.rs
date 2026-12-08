@@ -318,7 +318,7 @@ fn drilled_in_music_listing_has_no_section_heading() {
             .spec
             .heading
             .value,
-        "Now playing"
+        "Nothing playing"
     );
     assert!(
         listing

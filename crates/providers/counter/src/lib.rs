@@ -72,6 +72,7 @@ impl Provider for CounterProvider {
                         field: "count".to_string(),
                     }),
                 },
+                progress: None,
             }],
         })
     }

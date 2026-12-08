@@ -385,7 +385,8 @@ impl Core {
                 .spec
                 .fields
                 .iter()
-                .filter_map(|field| field.value.binding.as_ref())
+                .flat_map(|field| std::iter::once(&field.value).chain(&field.progress))
+                .filter_map(|value| value.binding.as_ref())
                 .map(|binding| binding.subscription.clone())
                 .chain(
                     panel
@@ -1889,6 +1890,7 @@ impl Core {
                 value,
                 binding: None,
             },
+            progress: None,
         };
         let then = match &pending.subject[..] {
             [item] => format!(
@@ -2436,6 +2438,14 @@ impl Core {
                     &self.bound_values,
                     &mut unavailable,
                 );
+                if let Some(progress) = &mut field.progress {
+                    apply_panel_binding(
+                        progress,
+                        &field.label,
+                        &self.bound_values,
+                        &mut unavailable,
+                    );
+                }
             }
             panel.bound_unavailable = unavailable;
         }
@@ -2478,6 +2488,7 @@ impl Core {
                             value: "This cannot be undone.".to_string(),
                             binding: None,
                         },
+                        progress: None,
                     }]
                 },
             }),
@@ -4091,6 +4102,7 @@ mod tests {
                             field: "value".to_string(),
                         }),
                     },
+                    progress: None,
                 }],
             })
         }
@@ -4123,6 +4135,7 @@ mod tests {
                             field: "value".to_string(),
                         }),
                     },
+                    progress: None,
                 }],
             })
         }
@@ -4191,6 +4204,7 @@ mod tests {
                                 field: "value".to_string(),
                             }),
                         },
+                        progress: None,
                     }],
                 })
         }

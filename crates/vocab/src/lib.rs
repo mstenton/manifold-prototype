@@ -120,6 +120,9 @@ pub struct PanelVisual {
 pub struct PanelField {
     pub label: String,
     pub value: PanelValue,
+    /// How far along `value` says things are, from `0` to `1`, for a Frontend
+    /// that can draw it. `value` remains the text form (§10.4).
+    pub progress: Option<PanelValue>,
 }
 
 /// A context panel declaration (§9.4). Its heading is the complete required

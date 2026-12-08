@@ -411,6 +411,7 @@ mod tests {
                         value: "0".to_string(),
                         binding: None,
                     },
+                    progress: None,
                 }],
             },
             bound_unavailable: Default::default(),

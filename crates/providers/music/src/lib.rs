@@ -222,44 +222,33 @@ impl Provider for MusicProvider {
         if container.is_some_and(|container| container.provenance != PROVENANCE) {
             return None;
         }
+        // The values the player fills, each with what shows before it does.
+        let bound = |field: &str, fallback: &str| PanelValue {
+            value: fallback.to_string(),
+            binding: Some(PanelBinding {
+                subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
+                field: field.to_string(),
+            }),
+        };
+        let field = |label: &str, name: &str, fallback: &str| PanelField {
+            label: label.to_string(),
+            value: bound(name, fallback),
+            progress: None,
+        };
         Some(PanelSpec {
-            heading: PanelValue {
-                value: "Now playing".to_string(),
-                binding: None,
-            },
+            heading: bound("title", "Nothing playing"),
             visual: Some(PanelVisual {
                 glyph: "\u{f001}".to_string(),
                 prominence: VisualProminence::Prominent,
-                image: PanelValue {
-                    value: String::new(),
-                    binding: Some(PanelBinding {
-                        subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
-                        field: "artwork".to_string(),
-                    }),
-                },
+                image: bound("artwork", ""),
             }),
             fields: vec![
+                field("Artist", "artist", ""),
+                field("Album", "album", ""),
+                field("Details", "details", ""),
                 PanelField {
-                    label: "Track".to_string(),
-                    value: PanelValue {
-                        value: "Nothing playing".to_string(),
-                        binding: Some(PanelBinding {
-                            subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
-                            field: "now-playing".to_string(),
-                        }),
-                    },
-                },
-                PanelField {
-                    label: "Elapsed".to_string(),
-                    // The fixed-width fallback reserves the same text form as an
-                    // elapsed update, so a value crossing ten seconds cannot reflow.
-                    value: PanelValue {
-                        value: "0:00".to_string(),
-                        binding: Some(PanelBinding {
-                            subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
-                            field: "elapsed".to_string(),
-                        }),
-                    },
+                    progress: Some(bound("progress", "0")),
+                    ..field("Time", "time", "0:00")
                 },
             ],
         })

@@ -1005,6 +1005,7 @@ mod fixtures {
                     .map(|index| PanelField {
                         label: format!("Field {index}"),
                         value: value("value"),
+                        progress: None,
                     })
                     .collect(),
             },
