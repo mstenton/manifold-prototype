@@ -578,13 +578,33 @@ impl Core {
                 PopOutcome::ExitedAtRoot => IntentOutcome::Exited,
             },
             Intent::CursorDown => {
-                let leading = self.control_keys();
-                self.interaction.layers.move_down_with_leading(&leading);
+                match self.suggestion_keys() {
+                    Some(keys) => self
+                        .interaction
+                        .layers
+                        .top_mut()
+                        .cursor_mut()
+                        .move_down(&keys),
+                    None => {
+                        let leading = self.control_keys();
+                        self.interaction.layers.move_down_with_leading(&leading);
+                    }
+                }
                 IntentOutcome::Continue
             }
             Intent::CursorUp => {
-                let leading = self.control_keys();
-                self.interaction.layers.move_up_with_leading(&leading);
+                match self.suggestion_keys() {
+                    Some(keys) => self
+                        .interaction
+                        .layers
+                        .top_mut()
+                        .cursor_mut()
+                        .move_up(&keys),
+                    None => {
+                        let leading = self.control_keys();
+                        self.interaction.layers.move_up_with_leading(&leading);
+                    }
+                }
                 IntentOutcome::Continue
             }
             Intent::TextCursorRight => self.advance(),
@@ -875,7 +895,8 @@ impl Core {
     /// behavior, while Tab's one meaning is completion.
     fn complete(&mut self) -> IntentOutcome {
         let modifier = self
-            .current_modifier_candidate()
+            .modifier_under_cursor()
+            .or_else(|| self.current_modifier_candidate())
             .or_else(|| self.current_scope_candidate());
         if let Some(modifier) = modifier {
             return self.commit_modifier(modifier);
@@ -2281,10 +2302,7 @@ impl Core {
         let buffer = self.interaction.layers.top().tail().buffer().to_string();
         let (query, mut modifiers) = self.modifier_request(&buffer);
         modifiers.extend(self.interaction.layers.committed_modifiers());
-        if let Some(candidates) = self
-            .open_modifier_candidates(&buffer)
-            .or_else(|| self.open_scope_candidates(&buffer))
-        {
+        if let Some(candidates) = self.suggestions() {
             return self.render_modifier_candidates(candidates, query_changed);
         }
         let scope_authors = self.scope_authors(&modifiers);
@@ -2800,11 +2818,44 @@ impl Core {
         let CardKey::Modifier(id) = self.interaction.layers.top().cursor().current()? else {
             return None;
         };
-        let tail = self.interaction.layers.top().tail().buffer();
-        self.open_modifier_candidates(tail)
-            .or_else(|| self.open_scope_candidates(tail))?
+        self.suggestions()?
             .into_iter()
             .find(|modifier| modifier.id == *id)
+    }
+
+    /// The Modifiers a sigil at the text cursor offers, in the order shown: an
+    /// exact name first, so the Cursor starts on what was typed (§12). `None`
+    /// where a Layer's own results are what is shown.
+    fn suggestions(&self) -> Option<Vec<Modifier>> {
+        let layer = self.interaction.layers.top();
+        if !matches!(layer.kind(), LayerKind::Scope { .. }) {
+            return None;
+        }
+        let tail = layer.tail().buffer();
+        let mut candidates = self
+            .open_modifier_candidates(tail)
+            .or_else(|| self.open_scope_candidates(tail))?;
+        let cursor = layer.tail().text_cursor();
+        if let Some((_, token)) = sigil::token_ranges(tail)
+            .find(|(range, _)| range.contains(&cursor) || range.end == cursor)
+        {
+            candidates.sort_by_key(|candidate| candidate.label != token);
+        }
+        Some(candidates)
+    }
+
+    /// What the Cursor moves through while a sigil's answers stand in for the
+    /// results: those answers alone, never the list hidden behind them.
+    fn suggestion_keys(&self) -> Option<Vec<CardKey>> {
+        if let Some(modifiers) = self.suggestions() {
+            return Some(
+                modifiers
+                    .into_iter()
+                    .map(|modifier| CardKey::Modifier(modifier.id))
+                    .collect(),
+            );
+        }
+        self.sigil_controls().map(|_| self.control_keys())
     }
 
     fn is_scope_modifier(&self, modifier: &ModifierId) -> bool {

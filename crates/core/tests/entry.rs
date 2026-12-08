@@ -176,3 +176,41 @@ fn alone_in_a_session_it_is_already_addressed() {
     let mut core = Core::new(vec![Box::new(Private)], Vec::new(), Vec::new()).unwrap();
     assert_eq!(shown(&mut core), 1);
 }
+
+fn highlighted(core: &mut Core) -> String {
+    core.render()
+        .cards
+        .iter()
+        .find(|card| card.cursor)
+        .map(|card| card.spec.primary.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn arrows_move_through_suggested_modifiers_and_tab_takes_the_highlighted_one() {
+    let mut core = core();
+    type_in(&mut core, "#lu");
+    assert_eq!(highlighted(&mut core), "#lua");
+
+    core.handle_intent(Intent::CursorDown);
+    assert_eq!(highlighted(&mut core), "#luau");
+    core.handle_intent(Intent::CursorUp);
+    assert_eq!(highlighted(&mut core), "#lua");
+
+    core.handle_intent(Intent::CursorDown);
+    core.render();
+    core.handle_intent(Intent::Complete);
+    assert_eq!(entry(&mut core), state(&["#luau"], ""));
+}
+
+#[test]
+fn arrows_move_through_suggested_scopes_and_enter_takes_the_highlighted_one() {
+    let mut core = core();
+    type_in(&mut core, "@");
+    assert_eq!(highlighted(&mut core), "@files");
+
+    core.handle_intent(Intent::CursorDown);
+    assert_eq!(highlighted(&mut core), "@music");
+    core.handle_intent(Intent::Activate);
+    assert_eq!(entry(&mut core), state(&["@music"], ""));
+}
