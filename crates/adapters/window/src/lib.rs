@@ -47,7 +47,9 @@ impl Adapter for WindowAdapter {
         }
         let close = action(CLOSE_ACTION, "Close window", "\u{f00d}");
         match subject {
-            [_] => vec![action(FOCUS_ACTION, "Focus window", "\u{f2d0}"), close],
+            // Core lists shorter labels first, so the harmless action must
+            // have the shorter one to sit under the Cursor.
+            [_] => vec![action(FOCUS_ACTION, "Focus", "\u{f2d0}"), close],
             _ => vec![close],
         }
     }
@@ -78,5 +80,33 @@ impl Adapter for WindowAdapter {
 
     fn default_for_kinds(&self) -> Vec<(String, ActionId)> {
         vec![("Window".to_string(), ActionId::from_str(FOCUS_ACTION))]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_harmless_action_has_the_shorter_label() {
+        let item = Item {
+            identity: manifold_vocab::ItemId::from_str("window:0x1"),
+            kind: "Window".to_string(),
+            facets: [Facet(WINDOW_FACET.to_string())].into(),
+            attributes: [(
+                AttributeName::new(ID_ATTRIBUTE),
+                Attribute::Text("0x1".to_string()),
+            )]
+            .into(),
+            provenance: "test".to_string(),
+            presentation_hints: Default::default(),
+        };
+        let labels: Vec<_> = WindowAdapter
+            .actions(&[item])
+            .into_iter()
+            .map(|action| action.label)
+            .collect();
+        assert_eq!(labels, ["Focus", "Close window"]);
+        assert!(labels[0].len() < labels[1].len());
     }
 }
