@@ -2109,51 +2109,6 @@ fn a_childs_tail_is_independent_of_the_parents_tail() {
     );
 }
 
-/// §12.3's deliberately unbuilt behaviour: Backspace against an empty
-/// tail is `Entry::delete_backward`'s own no-op, and must not fall
-/// through to popping a token or a Layer.
-#[test]
-fn backspace_with_an_empty_tail_changes_neither_the_tokens_nor_the_layer_stack() {
-    let mut containers = BTreeMap::new();
-    containers.insert(ItemId::from_str("dir-a"), vec![tree_file("a-file")]);
-    let (mut core, _frontend, _search_calls, _children_calls) =
-        core_with_tree(vec![tree_dir("dir-a")], containers);
-    let _ = core.render();
-
-    core.handle_intent(Intent::CursorDown);
-    let _ = core.render();
-    core.handle_intent(Intent::Activate); // enter dir-a; tail empty
-    let _ = core.render();
-    assert_eq!(core.entry().buffer(), "");
-
-    let tokens_before = core.committed_tokens();
-    let container_before = core
-        .top_layer()
-        .container()
-        .map(|item| item.identity.clone());
-
-    core.handle_intent(Intent::DeleteBackward);
-    let _ = core.render();
-
-    assert_eq!(
-        core.entry().buffer(),
-        "",
-        "backspace against an empty tail must remain a no-op"
-    );
-    assert_eq!(
-        core.committed_tokens(),
-        tokens_before,
-        "backspace must not touch the committed tokens"
-    );
-    assert_eq!(
-        core.top_layer()
-            .container()
-            .map(|item| item.identity.clone()),
-        container_before,
-        "backspace must not pop the Layer"
-    );
-}
-
 /// §4.2's recognition check, applied to `commit`: a Provider asked about
 /// an item it did not emit declines rather than guessing.
 #[test]
@@ -2328,6 +2283,45 @@ fn left_with_text_to_the_left_moves_the_text_cursor_and_pops_nothing() {
 /// Left at the start of the tail retreats: the last committed token is
 /// removed and its Layer popped, in one press — the exact inverse of
 /// `advance`'s container arm, undoing it without a second keystroke.
+#[test]
+fn backspace_on_an_empty_tail_leaves_a_container_with_the_layer_beneath_as_it_was() {
+    let mut containers = BTreeMap::new();
+    containers.insert(ItemId::from_str("dir-b"), vec![tree_file("b-file")]);
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a"), tree_dir("dir-b")], containers);
+    let _ = core.render();
+    core.handle_intent(Intent::Insert('d'));
+    let _ = core.render();
+    core.handle_intent(Intent::CursorDown);
+    let before: Vec<_> = core.render().cards.iter().map(|card| card.cursor).collect();
+    core.handle_intent(Intent::TextCursorRight); // drill into dir-b
+    let _ = core.render();
+    core.handle_intent(Intent::Insert('x'));
+    let _ = core.render();
+
+    core.handle_intent(Intent::DeleteBackward); // the typed character
+    let _ = core.render();
+    assert_eq!(core.committed_tokens().len(), 1);
+    core.handle_intent(Intent::DeleteBackward); // the container
+    let after: Vec<_> = core.render().cards.iter().map(|card| card.cursor).collect();
+
+    assert!(core.committed_tokens().is_empty());
+    assert_eq!(core.entry().buffer(), "d");
+    assert_eq!(after, before, "the Cursor stays where it was left");
+}
+
+#[test]
+fn backspace_on_an_empty_root_neither_changes_nor_exits() {
+    let (mut core, _frontend, _search_calls, _children_calls) =
+        core_with_tree(vec![tree_dir("dir-a")], BTreeMap::new());
+    let _ = core.render();
+
+    let outcome = core.handle_intent(Intent::DeleteBackward);
+
+    assert_eq!(outcome, IntentOutcome::Continue);
+    assert!(core.committed_tokens().is_empty());
+}
+
 #[test]
 fn left_at_the_start_of_the_tail_pops_the_layer_and_removes_the_token_in_one_press() {
     let mut containers = BTreeMap::new();

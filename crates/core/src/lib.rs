@@ -554,7 +554,10 @@ impl Core {
             intent,
             Intent::Insert(_) | Intent::DeleteBackward | Intent::Complete
         )
-        .then(|| self.interaction.layers.top().tail().buffer().to_string());
+        .then(|| {
+            let layers = &self.interaction.layers;
+            (layers.depth(), layers.top().tail().buffer().to_string())
+        });
         let outcome = match intent {
             Intent::Activate => self.activate(),
             Intent::ShowActions => self.show_actions(),
@@ -586,8 +589,12 @@ impl Core {
             }
         };
 
-        self.query_changed |= query_before
-            .is_some_and(|before| before != self.interaction.layers.top().tail().buffer());
+        // Returning to a Layer is not editing it: the one beneath keeps the
+        // Cursor it was left with, as it does after Escape.
+        self.query_changed |= query_before.is_some_and(|(depth, before)| {
+            let layers = &self.interaction.layers;
+            layers.depth() >= depth && before != layers.top().tail().buffer()
+        });
 
         outcome
     }
@@ -641,15 +648,13 @@ impl Core {
     }
 
     /// Backspace deletes what is behind the text cursor. With an empty tail
-    /// that is the committed Modifier, so it is removed and the Layer beneath
-    /// returns as it was left, its expression editable again (§10.1, §12.4).
+    /// that is the last commitment, whether a Modifier, a container or an
+    /// action menu, so the Layer beneath returns as it was left (§1, §12).
+    /// At the root there is none, and Backspace never exits.
     fn delete_backward(&mut self) -> IntentOutcome {
-        let top = self.interaction.layers.top();
-        let behind_is_a_modifier = top.tail().buffer().is_empty()
-            && top
-                .committed_token()
-                .is_some_and(|token| token.kind == CommittedTokenKind::Modifier);
-        if !behind_is_a_modifier {
+        let layers = &self.interaction.layers;
+        let behind_is_a_layer = layers.top().tail().buffer().is_empty() && layers.depth() > 1;
+        if !behind_is_a_layer {
             self.interaction.handle(Intent::DeleteBackward);
         } else if matches!(self.interaction.layers.pop(), PopOutcome::Popped) {
             self.evict_probe_cache();
