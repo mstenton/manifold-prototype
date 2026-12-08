@@ -395,6 +395,14 @@ impl Core {
                         .as_ref()
                         .map(|binding| binding.subscription.clone()),
                 )
+                .chain(
+                    panel
+                        .spec
+                        .visual
+                        .as_ref()
+                        .and_then(|visual| visual.image.binding.as_ref())
+                        .map(|binding| binding.subscription.clone()),
+                )
                 .collect::<BTreeSet<_>>();
             if !subscriptions.is_empty() {
                 wanted.insert(LeaseElement::ContextPanel, subscriptions);
@@ -2413,6 +2421,14 @@ impl Core {
                 &self.bound_values,
                 &mut unavailable,
             );
+            if let Some(visual) = &mut panel.spec.visual {
+                apply_panel_binding(
+                    &mut visual.image,
+                    "visual",
+                    &self.bound_values,
+                    &mut unavailable,
+                );
+            }
             for field in &mut panel.spec.fields {
                 apply_panel_binding(
                     &mut field.value,

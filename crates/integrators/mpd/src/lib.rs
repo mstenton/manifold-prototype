@@ -4,8 +4,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, BufRead, BufReader, Write},
+    hash::{DefaultHasher, Hash, Hasher},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{TcpStream, ToSocketAddrs},
+    path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
         mpsc::{self, Sender},
@@ -33,6 +35,8 @@ const PLAYBACK_TRANSPORT_REQUEST: &str = "playback-transport";
 const LIBRARY_PLAYBACK_REQUEST: &str = "music-library-playback";
 const PLAYLIST_SUBSCRIPTION: &str = "music.mpd.playlist";
 const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
+/// Anything larger is not worth showing as a thumbnail.
+const MAX_PICTURE_BYTES: usize = 20_000_000;
 const CONNECT_DEADLINE: Duration = Duration::from_millis(200);
 const IO_DEADLINE: Duration = Duration::from_millis(200);
 const SOURCE_SNAPSHOT_FRESHNESS: Duration = Duration::from_millis(100);
@@ -386,7 +390,8 @@ fn idle_loop(
 ) {
     let Some(sender) = sender else { return };
     let mut idle = None;
-    let mut playback = None;
+    let mut playback: Option<Playback> = None;
+    let mut artwork = Artwork::default();
     loop {
         if leases.lock().unwrap().is_empty() {
             thread::sleep(Duration::from_millis(50));
@@ -407,6 +412,13 @@ fn idle_loop(
         if playback.is_none() {
             playback = command_playback(&address, &command).ok();
         }
+        // After the text has gone out, so a picture never holds it up.
+        if let Some(status) = playback.as_ref()
+            && artwork.song != status.song
+        {
+            send_playback(&sender, &leases, status, "");
+            artwork = Artwork::fetch(&address, status.song.clone());
+        }
         let idle_stream = idle.as_mut().expect("idle connection was installed");
         if write_command(idle_stream, "idle player playlist").is_err() {
             idle = None;
@@ -414,7 +426,7 @@ fn idle_loop(
             continue;
         }
         if let Some(status) = playback.as_ref() {
-            send_playback(&sender, &leases, status);
+            send_playback(&sender, &leases, status, &artwork.path);
         }
         loop {
             match read_line(idle_stream) {
@@ -432,7 +444,7 @@ fn idle_loop(
                         || error.kind() == io::ErrorKind::TimedOut =>
                 {
                     if let Some(status) = playback.as_ref() {
-                        send_playback(&sender, &leases, status);
+                        send_playback(&sender, &leases, status, &artwork.path);
                     }
                 }
                 Err(_) => {
@@ -447,7 +459,13 @@ fn idle_loop(
         }
         match command_playback(&address, &command) {
             Ok(status) => {
-                send_playback(&sender, &leases, &status);
+                // A new song's picture is not the old one's.
+                let picture = if artwork.song == status.song {
+                    artwork.path.as_str()
+                } else {
+                    ""
+                };
+                send_playback(&sender, &leases, &status, picture);
                 playback = Some(status);
             }
             Err(reason) => {
@@ -491,6 +509,7 @@ fn command_playback(
             sampled_at: Instant::now(),
         },
         now_playing,
+        song: song.get("file").cloned(),
     })
 }
 
@@ -546,6 +565,8 @@ fn read_library(
 struct Playback {
     elapsed: Elapsed,
     now_playing: String,
+    /// The server's name for the current song.
+    song: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -581,6 +602,7 @@ fn send_playback(
     sender: &Sender<IntegratorEvent>,
     leases: &Mutex<BTreeSet<Lease>>,
     playback: &Playback,
+    artwork: &str,
 ) {
     for lease in leases
         .lock()
@@ -597,6 +619,11 @@ fn send_playback(
             lease: lease.clone(),
             field: "elapsed".to_string(),
             value: Ok(format_duration(playback.elapsed.current())),
+        }));
+        let _ = sender.send(IntegratorEvent::BindValue(BindValue {
+            lease: lease.clone(),
+            field: "artwork".to_string(),
+            value: Ok(artwork.to_string()),
         }));
     }
 }
@@ -750,6 +777,83 @@ fn position_suffix(position: &str, named: bool) -> String {
         format!(" position {position}")
     } else {
         format!(" {position}")
+    }
+}
+
+/// The current song's picture, as a file a Frontend can read.
+#[derive(Default)]
+struct Artwork {
+    song: Option<String>,
+    /// Empty when the server has no picture for the song.
+    path: String,
+}
+
+impl Artwork {
+    fn fetch(address: &str, song: Option<String>) -> Self {
+        let path = song
+            .as_deref()
+            .and_then(|song| {
+                let directory = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+                save_picture(address, song, &directory.join("manifold/artwork"))
+            })
+            .and_then(|path| path.into_os_string().into_string().ok())
+            .unwrap_or_default();
+        Self { song, path }
+    }
+}
+
+/// Writes the song's picture into `directory`, once. Its own connection keeps
+/// a large picture from holding up commands.
+fn save_picture(address: &str, song: &str, directory: &Path) -> Option<PathBuf> {
+    let mut name = DefaultHasher::new();
+    song.hash(&mut name);
+    let path = directory.join(format!("{:016x}", name.finish()));
+    if path.is_file() {
+        return Some(path);
+    }
+    let mut stream = connect(address).ok()?;
+    // A cover file beside the song, else one embedded in it.
+    let bytes = ["albumart", "readpicture"]
+        .iter()
+        .find_map(|command| read_picture(&mut stream, command, song))?;
+    std::fs::create_dir_all(directory).ok()?;
+    // Renamed into place, so no reader sees half a picture.
+    let partial = path.with_extension(std::process::id().to_string());
+    std::fs::write(&partial, bytes).ok()?;
+    std::fs::rename(&partial, &path).ok()?;
+    Some(path)
+}
+
+/// Reads one of the protocol's chunked binary answers.
+fn read_picture(stream: &mut BufReader<TcpStream>, command: &str, song: &str) -> Option<Vec<u8>> {
+    let mut picture = Vec::new();
+    loop {
+        let request = format!("{command} {} {}", quote(song), picture.len());
+        write_command(stream, &request).ok()?;
+        let mut size = None;
+        let chunk = loop {
+            let line = read_line(stream).ok()?;
+            if let Some(value) = line.strip_prefix("size: ") {
+                size = value.parse::<usize>().ok();
+            } else if let Some(value) = line.strip_prefix("binary: ") {
+                break value.parse::<usize>().ok()?;
+            } else if line == "OK" || line.starts_with("ACK ") {
+                return None;
+            }
+        };
+        let size = size.filter(|size| *size <= MAX_PICTURE_BYTES)?;
+        if chunk == 0 || picture.len() + chunk > size {
+            return None;
+        }
+        let start = picture.len();
+        picture.resize(start + chunk, 0);
+        stream.read_exact(&mut picture[start..]).ok()?;
+        // The newline ending the data, then the answer's own end.
+        read_line(stream).ok()?;
+        read_response(stream).ok()?;
+        if picture.len() == size {
+            return Some(picture);
+        }
     }
 }
 
@@ -1207,5 +1311,34 @@ mod tests {
             event,
             IntegratorEvent::BindValue(BindValue { value: Ok(value), .. }) if value == "Song"
         ));
+    }
+
+    #[test]
+    fn a_picture_is_assembled_from_its_chunks_and_saved_once() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = thread::spawn(move || {
+            let mut stream = BufReader::new(listener.accept().unwrap().0);
+            stream.get_mut().write_all(b"OK MPD 0.24\n").unwrap();
+            // No cover file, then an embedded picture in two chunks.
+            assert!(read_line(&mut stream).unwrap().starts_with("albumart"));
+            stream.get_mut().write_all(b"ACK [50@0] {} none\n").unwrap();
+            for (offset, chunk) in [(0, "ab\n"), (3, "cd")] {
+                assert_eq!(
+                    read_line(&mut stream).unwrap(),
+                    format!("readpicture \"a b.flac\" {offset}")
+                );
+                let answer = format!("size: 5\nbinary: {}\n{chunk}\nOK\n", chunk.len());
+                stream.get_mut().write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let directory = std::env::temp_dir().join(format!("manifold-art-{}", std::process::id()));
+
+        let path = save_picture(&address, "a b.flac", &directory).expect("a picture");
+        server.join().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"ab\ncd");
+        // The server has gone, so this can only be the saved file.
+        assert_eq!(save_picture(&address, "a b.flac", &directory), Some(path));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

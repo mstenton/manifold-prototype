@@ -25,3 +25,7 @@ Open questions this leaves for stage two:
 - Does presentation (the Visual slot) need the same answer as the reference does, or can presentation get away with a cheaper, lower-fidelity path (e.g. a thumbnail cache) while actions on the full-size image pay the extraction cost?
 
 None of this is decided. It's recorded here so the first Provider that actually needs embedded art doesn't rediscover the question from scratch.
+
+## What the now-playing panel does
+
+The presentation half only. The music Integrator asks the server for the picture (a cover file, else one embedded in the song), writes it under `$XDG_RUNTIME_DIR/manifold/artwork/`, and the panel's visual is bound to that path. Embedded art therefore has a path for display. The reference half, acting on the artwork, is still open.

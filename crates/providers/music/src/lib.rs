@@ -11,8 +11,8 @@ use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
     FacetContract, Item, ItemId, LiveOrdering, LiveResultSet, Modifier, ModifierId, PanelBinding,
-    PanelField, PanelSpec, PanelValue, PresentationHints, Registrations, ScopeName, Section,
-    SectionId, SourceRequest, SubscriptionName, Unavailable,
+    PanelField, PanelSpec, PanelValue, PanelVisual, PresentationHints, Registrations, ScopeName,
+    Section, SectionId, SourceRequest, SubscriptionName, Unavailable, VisualProminence,
 };
 
 const PROVENANCE: &str = "music";
@@ -218,7 +218,17 @@ impl Provider for MusicProvider {
                 value: "Now playing".to_string(),
                 binding: None,
             },
-            visual: None,
+            visual: Some(PanelVisual {
+                glyph: "\u{f001}".to_string(),
+                prominence: VisualProminence::Prominent,
+                image: PanelValue {
+                    value: String::new(),
+                    binding: Some(PanelBinding {
+                        subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
+                        field: "artwork".to_string(),
+                    }),
+                },
+            }),
             fields: vec![
                 PanelField {
                     label: "Track".to_string(),

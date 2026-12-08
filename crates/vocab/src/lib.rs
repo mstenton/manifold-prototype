@@ -106,8 +106,12 @@ pub struct PanelBinding {
 /// Optional text-safe visual enrichment for a context panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PanelVisual {
+    /// The text form, and what stands in while there is no picture (§10.4).
     pub glyph: String,
     pub prominence: VisualProminence,
+    /// An image file's path, empty while there is none. It may be bound; the
+    /// space it takes follows from this declaration, not from it (§10.5).
+    pub image: PanelValue,
 }
 
 /// One labeled context-panel field. There is no panel layout or subdivision;
