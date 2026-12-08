@@ -18,8 +18,8 @@ use manifold_vocab::{
     LeaseElement, LiveOrdering, LiveResultSet, Modifier, ModifierId, Outcome, PanelField,
     PanelSpec, PanelValue, Performer, PremiseFailure, PremiseRequest, PresentationHints,
     PresentedCard, PresentedPanel, PresentedSection, Registry, RegistryError, RelationName,
-    RelationOffer, Section, SectionId, SourceRequest, SourceResponse, SubscriptionName,
-    Unavailable,
+    RelationOffer, SecretPrompt, Section, SectionId, SourceRequest, SourceResponse,
+    SubscriptionName, Unavailable,
 };
 
 /// Core's ordinary result budget (§1.2). A Provider receives this limit so it
@@ -1083,7 +1083,7 @@ impl Core {
                             .push_confirmation(pending, confirmation_prompt(action, subject));
                     }
                     // Asked for by an outcome, never declared up front.
-                    ArgumentRequirement::Secret => {
+                    ArgumentRequirement::Secret(_) => {
                         return self.invoke_action(action, adapter, subject, None);
                     }
                     ArgumentRequirement::Text { initial } => {
@@ -1104,18 +1104,32 @@ impl Core {
         }
     }
 
-    fn ask_for_secret(&mut self, action: &Action, adapter: usize, subject: &[Item]) {
+    fn ask_for_secret(
+        &mut self,
+        prompt: SecretPrompt,
+        action: &Action,
+        adapter: usize,
+        subject: &[Item],
+    ) {
         self.invocation_unavailable
             .remove(&(adapter, action.id.clone()));
         let pending = PendingArgument {
             action: action.clone(),
             adapter,
             subject: subject.to_vec(),
-            requirement: ArgumentRequirement::Secret,
+            requirement: ArgumentRequirement::Secret(prompt),
         };
         self.interaction
             .layers
-            .push_confirmation(pending, secret_prompt(subject));
+            .push_confirmation(pending, prompt.purpose.to_string());
+    }
+
+    /// What the top Layer is asking to be unlocked with, if it is.
+    fn secret_prompt(&self) -> Option<SecretPrompt> {
+        match self.interaction.layers.top().confirmation()?.0.requirement {
+            ArgumentRequirement::Secret(prompt) => Some(prompt),
+            _ => None,
+        }
     }
 
     /// A refusal was of the text as it stood, so editing it clears the mark.
@@ -1134,7 +1148,7 @@ impl Core {
         let typed = self
             .awaits_text()
             .then(|| self.interaction.layers.top().tail().buffer().to_string());
-        let secret = pending.requirement == ArgumentRequirement::Secret;
+        let secret = matches!(pending.requirement, ArgumentRequirement::Secret(_));
         // Spaces alone are a blank name but may be a passphrase.
         if typed
             .as_ref()
@@ -1413,11 +1427,11 @@ impl Core {
         // while a secret is asked for, and neither does a secret that did not
         // open anything: both are failures.
         let outcome = match outcome {
-            Ok(Outcome::NeedsSecret) if argument.is_some() => Err(Unavailable::Failed),
+            Ok(Outcome::NeedsSecret(_)) if argument.is_some() => Err(Unavailable::Failed),
             other => other,
         };
-        if outcome == Ok(Outcome::NeedsSecret) {
-            self.ask_for_secret(action, adapter, subject);
+        if let Ok(Outcome::NeedsSecret(prompt)) = outcome {
+            self.ask_for_secret(prompt, action, adapter, subject);
             self.last_outcome = Some(outcome);
             return IntentOutcome::Continue;
         }
@@ -1762,11 +1776,15 @@ impl Core {
         {
             // Enter in the entry means "use what I typed", so submitting is
             // where the Cursor starts, the reverse of a confirmation.
+            let (label, glyph) = match pending.requirement {
+                ArgumentRequirement::Secret(_) => ("Unlock".to_string(), "\u{f09c}".to_string()),
+                _ => (pending.action.label.clone(), pending.action.glyph.clone()),
+            };
             return vec![
                 Control {
                     id: confirm_control_id(),
-                    label: pending.action.label.clone(),
-                    glyph: pending.action.glyph.clone(),
+                    label,
+                    glyph,
                     performer: Performer::Core(CoreEffect::InvokePending),
                     emphasis: ControlEmphasis::Normal,
                     default_cursor_eligible: true,
@@ -1841,13 +1859,52 @@ impl Core {
         self.sigil_controls().unwrap_or_else(|| self.controls())
     }
 
+    /// What to type, what happens next, and whether the last try failed.
+    fn secret_fields(&self) -> Vec<PanelField> {
+        let (Some((pending, _)), Some(prompt)) = (
+            self.interaction.layers.top().confirmation(),
+            self.secret_prompt(),
+        ) else {
+            return Vec::new();
+        };
+        let field = |label: &str, value: String| PanelField {
+            label: label.to_string(),
+            value: PanelValue {
+                value,
+                binding: None,
+            },
+        };
+        let then = match &pending.subject[..] {
+            [item] => format!(
+                "{} for {}",
+                pending.action.label, item.presentation_hints.primary
+            ),
+            _ => pending.action.label.clone(),
+        };
+        let mut fields = vec![
+            field("Type", prompt.secret.to_string()),
+            field("Then", then),
+        ];
+        if self.refusal() == Some(&Unavailable::Failed) {
+            fields.push(field("Last try", "That did not unlock it".to_string()));
+        }
+        fields
+    }
+
+    /// Why the last attempt at the pending action was refused.
+    fn refusal(&self) -> Option<&Unavailable> {
+        let (pending, _) = self.interaction.layers.top().confirmation()?;
+        self.invocation_unavailable
+            .get(&(pending.adapter, pending.action.id.clone()))
+    }
+
     /// Whether the entry is currently the argument of a pending action (§11.3).
     fn awaits_text(&self) -> bool {
         matches!(
             self.interaction.layers.top().confirmation(),
             Some((
                 PendingArgument {
-                    requirement: ArgumentRequirement::Text { .. } | ArgumentRequirement::Secret,
+                    requirement: ArgumentRequirement::Text { .. } | ArgumentRequirement::Secret(_),
                     ..
                 },
                 _
@@ -2156,15 +2213,14 @@ impl Core {
         self.presented_sections = self.section_presentation();
         self.refresh_leases();
         self.presented_tokens = self.interaction.layers.committed_tokens();
-        let secret = self
-            .interaction
-            .layers
-            .top()
-            .confirmation()
-            .is_some_and(|(pending, _)| pending.requirement == ArgumentRequirement::Secret);
+        let secret = self.secret_prompt();
+        // The chips narrowed a search, and this is no longer one.
+        if secret.is_some() {
+            self.presented_tokens.clear();
+        }
         let tail_entry = self.interaction.layers.top().tail();
         // Masked here, so that no Frontend is ever handed a secret.
-        let (tail, text_cursor) = if secret {
+        let (tail, text_cursor) = if secret.is_some() {
             let masked = |text: &str| MASK.to_string().repeat(text.chars().count());
             let buffer = tail_entry.buffer();
             self.masked_tail = masked(buffer);
@@ -2180,6 +2236,7 @@ impl Core {
                 tokens: &self.presented_tokens,
                 tail,
                 text_cursor,
+                placeholder: secret.map(|prompt| prompt.secret),
                 ghost: tail_entry
                     .pending_completion()
                     .map(PendingCompletion::remainder),
@@ -2339,7 +2396,9 @@ impl Core {
                     binding: None,
                 },
                 visual: None,
-                fields: if self.awaits_text() {
+                fields: if self.secret_prompt().is_some() {
+                    self.secret_fields()
+                } else if self.awaits_text() {
                     Vec::new()
                 } else {
                     vec![PanelField {
@@ -2562,7 +2621,7 @@ impl Core {
                     requirement:
                         ArgumentRequirement::Confirmation
                         | ArgumentRequirement::Text { .. }
-                        | ArgumentRequirement::Secret,
+                        | ArgumentRequirement::Secret(_),
                     ..
                 }) => Vec::new(),
                 None => items,
@@ -2843,10 +2902,9 @@ impl Core {
         let cursor = top.cursor().current();
         let selection = top.selection();
         // Why the last attempt was refused (§5.10), on the card that retries.
-        let refused = top.confirmation().and_then(|(pending, _)| {
-            self.invocation_unavailable
-                .get(&(pending.adapter, pending.action.id.clone()))
-        });
+        let refused = self
+            .refusal()
+            .filter(|reason| self.secret_prompt().is_none() || **reason != Unavailable::Failed);
         self.presented_cards = controls
             .iter()
             .map(|control| {
@@ -3435,7 +3493,7 @@ fn aggregate_outcome(outcomes: Vec<Result<Outcome, Unavailable>>) -> Result<Outc
             Err(reason) => return Err(reason),
             Ok(Outcome::SubjectGone) => any_subject_gone = true,
             Ok(Outcome::Succeeded) => {}
-            Ok(Outcome::NeedsSecret) => return Ok(Outcome::NeedsSecret),
+            Ok(Outcome::NeedsSecret(prompt)) => return Ok(Outcome::NeedsSecret(prompt)),
         }
     }
     if any_subject_gone {
@@ -3562,13 +3620,6 @@ fn confirmation_prompt(action: &Action, subject: &[Item]) -> String {
 
 /// Stands for one character of a secret.
 const MASK: char = '\u{2022}';
-
-fn secret_prompt(subject: &[Item]) -> String {
-    match subject {
-        [item] => format!("Passphrase for {}", item.presentation_hints.primary),
-        _ => "Passphrase".to_string(),
-    }
-}
 
 fn text_prompt(action: &Action, subject: &[Item]) -> String {
     match subject {

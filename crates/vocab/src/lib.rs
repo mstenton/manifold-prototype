@@ -217,6 +217,8 @@ pub struct EntryView<'a> {
     pub text_cursor: usize,
     /// The pending completion slot's ghost text (§12.2), if any.
     pub ghost: Option<&'a str>,
+    /// What an empty entry is waiting for, when it is not a query.
+    pub placeholder: Option<&'a str>,
 }
 
 /// An item's stable id (§3.2), preserved through text for subject binding
@@ -518,7 +520,17 @@ pub enum Outcome {
     SubjectGone,
     /// Nothing was done: something must be unlocked first (§11.3). Core asks
     /// for the secret and invokes the action again with it.
-    NeedsSecret,
+    NeedsSecret(SecretPrompt),
+}
+
+/// What is being asked for, in the words of the Integrator that is locked
+/// out: only it knows what the secret opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SecretPrompt {
+    /// What giving it does, as a heading.
+    pub purpose: &'static str,
+    /// What to type.
+    pub secret: &'static str,
 }
 
 /// What an Adapter declares an action needs verified about the world
@@ -842,7 +854,7 @@ pub enum ArgumentRequirement {
     Text { initial: String },
     /// Typed text that is never shown. Not declared by an Adapter: Core asks
     /// for it when an outcome says it is needed.
-    Secret,
+    Secret(SecretPrompt),
 }
 
 /// What filled an [`ArgumentRequirement`], handed to the Adapter that

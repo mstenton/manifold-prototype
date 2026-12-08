@@ -8,7 +8,8 @@ use manifold_integrator::Integrator;
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Action, ActionId, Argument, ArgumentRequirement, Disposition, Exposure, InvocationRequest,
-    Item, ItemId, ModifierId, Outcome, Performer, PresentationHints, RequestKind, Unavailable,
+    Item, ItemId, ModifierId, Outcome, Performer, PresentationHints, RequestKind, SecretPrompt,
+    Unavailable,
 };
 
 struct Notes;
@@ -182,7 +183,10 @@ impl Integrator for Lock {
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
         match request.payload.downcast_ref::<Option<String>>().unwrap() {
-            None => Ok(Outcome::NeedsSecret),
+            None => Ok(Outcome::NeedsSecret(SecretPrompt {
+                purpose: "Unlock the notes",
+                secret: "Notes passphrase",
+            })),
             Some(secret) if secret == "key é" => Ok(Outcome::Succeeded),
             Some(_) => Err(Unavailable::Failed),
         }
@@ -199,16 +203,18 @@ fn a_locked_action_asks_for_a_secret_that_is_never_shown() {
     .unwrap();
     core.render();
     assert_eq!(send(&mut core, Intent::Activate), IntentOutcome::Continue);
-    assert!(core.render().entry.tail.is_empty());
+    let shown = core.render();
+    assert!(shown.entry.tail.is_empty());
+    assert_eq!(shown.entry.placeholder, Some("Notes passphrase"));
+    assert_eq!(shown.panel.unwrap().spec.heading.value, "Unlock the notes");
+    assert_eq!(shown.cards[0].spec.primary, "Unlock");
 
     for character in "nope".chars() {
         send(&mut core, Intent::Insert(character));
     }
     assert_eq!(send(&mut core, Intent::Activate), IntentOutcome::Continue);
-    assert_eq!(
-        core.render().cards[0].unavailable,
-        Some(Unavailable::Failed)
-    );
+    let said = &core.render().panel.unwrap().spec.fields;
+    assert_eq!(said.last().unwrap().value.value, "That did not unlock it");
 
     retype(&mut core, "key é");
     let shown = core.render();

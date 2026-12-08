@@ -65,6 +65,7 @@ struct Frame {
     tail: String,
     text_cursor: usize,
     ghost: Option<String>,
+    placeholder: Option<String>,
     panel: Option<PresentedPanel>,
     cards: Vec<PresentedCard>,
     /// A heading gets its own non-selectable row before the following card.
@@ -392,6 +393,7 @@ impl Frontend for WaylandFrontend {
         self.frame.tail = entry.tail.to_string();
         self.frame.text_cursor = entry.text_cursor;
         self.frame.ghost = entry.ghost.map(str::to_string);
+        self.frame.placeholder = entry.placeholder.map(str::to_string);
         self.frame.panel = panel.cloned();
         self.frame.notices = sections
             .iter()

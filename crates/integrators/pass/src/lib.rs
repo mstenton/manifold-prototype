@@ -16,13 +16,20 @@ use manifold_protocols::{
     ShowSecretRequest,
 };
 use manifold_vocab::{
-    InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse, Unavailable,
+    InvocationRequest, Outcome, RequestKind, SecretPrompt, SourceRequest, SourceResponse,
+    Unavailable,
 };
 
 const COPY_SCRIPT: &str = include_str!("copy.sh");
 const CHANGE_SCRIPT: &str = include_str!("change.sh");
 /// Run a command in a terminal and keep its window until it has been read.
 const THEN_WAIT: &str = "\"$@\"; printf '\\nEnter to close '; read -r _";
+/// The store is opened by the key it is encrypted to, so the passphrase is
+/// that key's, not any entry's password.
+const UNLOCK: SecretPrompt = SecretPrompt {
+    purpose: "Unlock password store",
+    secret: "GPG key passphrase",
+};
 /// `pass`'s own default for how long a copied secret stays.
 const DEFAULT_CLIP_SECONDS: &str = "45";
 
@@ -119,7 +126,7 @@ impl PassIntegrator {
         let opened = child.wait().map_err(|_| Unavailable::Failed)?.success();
         match (opened, passphrase) {
             (true, _) => then(),
-            (false, None) => Ok(Outcome::NeedsSecret),
+            (false, None) => Ok(Outcome::NeedsSecret(UNLOCK)),
             (false, Some(_)) => Err(Unavailable::Failed),
         }
     }
@@ -469,7 +476,7 @@ mod tests {
             })
         };
 
-        assert_eq!(open(None), Ok(Outcome::NeedsSecret));
+        assert_eq!(open(None), Ok(Outcome::NeedsSecret(UNLOCK)));
         assert_eq!(open(Some("wrong")), Err(Unavailable::Failed));
         assert_eq!(ran.get(), 0);
         assert_eq!(open(Some("made up")), Ok(Outcome::Succeeded));

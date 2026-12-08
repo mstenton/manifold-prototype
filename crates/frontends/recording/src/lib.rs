@@ -90,6 +90,7 @@ mod tests {
             tail: "",
             text_cursor: 0,
             ghost: None,
+            placeholder: None,
         };
         Frontend::present(&mut frontend, entry(), None, &[card("a", true)], &[]);
         Frontend::present(
