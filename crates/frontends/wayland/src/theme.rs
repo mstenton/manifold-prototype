@@ -11,6 +11,12 @@ pub(crate) const ENTRY_SCREEN_Y: i32 = 264;
 pub(crate) const PADDING: u32 = 10;
 pub(crate) const SURFACE_MARGIN: i32 = ENTRY_SCREEN_Y - PADDING as i32;
 
+/// The surface is this tall for its whole life and the window is painted into
+/// as much of it as the content needs, the rest left transparent. Resizing a
+/// surface lets the compositor stretch the previous buffer for a refresh,
+/// which shows as the window bouncing.
+pub(crate) const SURFACE_HEIGHT: u32 = 900;
+
 pub(crate) const ENTRY_HEIGHT: u32 = 40;
 /// Between the Entry and everything below it.
 pub(crate) const ENTRY_GAP: u32 = 8;

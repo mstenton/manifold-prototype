@@ -22,7 +22,10 @@ const PANEL_LABEL_WIDTH: i32 = 160;
 
 pub(crate) struct Painter<'a> {
     pub canvas: &'a mut [u8],
+    /// The surface's height; the window usually covers only the top of it.
     pub height: u32,
+    /// Rows from the top that any buffer may hold paint in.
+    pub stale: u32,
     pub fonts: &'a mut Fonts,
     pub swash: &'a mut SwashCache,
 }
@@ -55,7 +58,7 @@ impl Style {
 
 impl Painter<'_> {
     pub(crate) fn paint(&mut self, layout: &Layout, frame: &Frame) {
-        self.window();
+        self.window(layout.height);
         self.entry(layout.entry, frame);
         if let (Some(panel), Some(rect)) = (&frame.panel, layout.panel) {
             self.panel(rect, panel);
@@ -81,13 +84,16 @@ impl Painter<'_> {
         }
     }
 
-    fn window(&mut self) {
-        self.canvas.fill(0);
+    fn window(&mut self, height: u32) {
+        // Clearing only what has ever been painted spares the transparent
+        // remainder, which is most of the buffer.
+        let stale = (WIDTH * self.stale.min(self.height) * 4) as usize;
+        self.canvas[..stale].fill(0);
         let whole = Rect {
             x: 0,
             y: 0,
             width: WIDTH,
-            height: self.height,
+            height,
         };
         self.rounded(whole, WINDOW_RADIUS, BACKGROUND);
     }
@@ -376,6 +382,37 @@ fn blend_premultiplied_bgra(destination: &mut [u8], source: [u8; 4]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{fixtures::frame, layout::layout};
+
+    /// Buffers are reused, so a shorter window must erase what a taller one
+    /// left, and leave everything below itself transparent.
+    #[test]
+    fn a_window_that_shrinks_leaves_nothing_behind() {
+        let mut fonts = Fonts::named().expect("the primary face is installed");
+        let mut swash = SwashCache::new();
+        let mut canvas = vec![0; (WIDTH * SURFACE_HEIGHT * 4) as usize];
+        let mut paint = |canvas: &mut [u8], cards, stale| {
+            let frame = frame(cards);
+            let layout = layout(&frame, 0);
+            Painter {
+                canvas,
+                height: SURFACE_HEIGHT,
+                stale,
+                fonts: &mut fonts,
+                swash: &mut swash,
+            }
+            .paint(&layout, &frame);
+            layout.height
+        };
+
+        let tall = paint(&mut canvas, 10, 0);
+        let short = paint(&mut canvas, 1, tall);
+
+        assert!(short < tall);
+        let below = (WIDTH * short * 4) as usize;
+        assert!(canvas[below..].iter().all(|byte| *byte == 0));
+        assert!(canvas[..below].iter().any(|byte| *byte != 0));
+    }
     use crate::fixtures::card;
 
     #[test]

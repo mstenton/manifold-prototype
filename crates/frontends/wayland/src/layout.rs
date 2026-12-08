@@ -105,7 +105,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize) -> Layout {
 
     let scrollbar = scrollbar(&cards, first_card, frame.cards.len());
     Layout {
-        height: (y + PADDING as i32) as u32,
+        height: ((y + PADDING as i32) as u32).min(SURFACE_HEIGHT),
         entry,
         panel,
         notices,
@@ -201,6 +201,21 @@ mod tests {
         assert_eq!(viewport_start(down_past_tenth, 20, 9), 1);
         assert_eq!(viewport_start(down_past_tenth, 20, 1), 1);
         assert_eq!(viewport_start(down_past_tenth, 20, 0), 0);
+    }
+
+    #[test]
+    fn a_full_view_with_a_panel_and_headings_fits_the_surface() {
+        let mut frame = frame(50);
+        frame.panel = Some(panel(6));
+        frame.notices = vec!["unavailable: timed out".to_string(); 2];
+        for index in 0..4 {
+            frame
+                .section_headings
+                .insert(card(&index.to_string()).key, "Section".to_string());
+        }
+        let layout = layout(&frame, 0);
+        let last = layout.cards.last().expect("cards are laid out");
+        assert!(last.rect.bottom() + PADDING as i32 <= SURFACE_HEIGHT as i32);
     }
 
     #[test]

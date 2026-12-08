@@ -28,7 +28,7 @@ use manifold_core::{Core, Intent, IntentOutcome, Key, NamedKey, VisibilityReport
 use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel, PresentedSection};
 use manifold_vocab::IntegratorEvent;
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_registry,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
@@ -56,12 +56,9 @@ use crate::{
     fonts::Fonts,
     layout::Layout,
     paint::Painter,
-    theme::{ENTRY_SCREEN_Y, SURFACE_MARGIN, WIDTH},
+    theme::{ENTRY_SCREEN_Y, SURFACE_HEIGHT, SURFACE_MARGIN, WIDTH},
 };
 
-/// Room for two full-height buffers up front, so ordinary resizes never grow
-/// the pool (`docs/notes/resize-model-measurement.md`).
-const POOL_HEIGHT: u32 = 600;
 #[derive(Default)]
 struct Frame {
     tokens: Vec<(String, String)>,
@@ -93,10 +90,15 @@ pub struct WaylandFrontend {
     frame: Frame,
     visible_cards: BTreeSet<manifold_vocab::CardKey>,
     viewport_start: usize,
-    /// The newest layout, drawn once the surface has its height.
+    compositor: CompositorState,
+    /// The newest layout, drawn once the surface is configured.
     layout: Option<Layout>,
-    requested_height: Option<u32>,
-    acknowledged: Option<(u32, u32)>,
+    /// The height the compositor gave the surface; none until it has.
+    surface_height: Option<u32>,
+    /// The window's height in the frame on screen.
+    shown_height: u32,
+    /// The tallest the window has been, so how far down a buffer may be painted.
+    painted_height: u32,
     keys: VecDeque<Key>,
     events: VecDeque<IntegratorEvent>,
     fonts: Fonts,
@@ -123,11 +125,23 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
     layer.set_margin(SURFACE_MARGIN, 0, 0, 0);
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    // Sized here and never again; see `SURFACE_HEIGHT`.
+    layer.set_size(WIDTH, SURFACE_HEIGHT);
+    layer.commit();
 
-    let pool = SlotPool::new(slot_size(POOL_HEIGHT) * 2, &shm)?;
+    // Room for two buffers, so the pool never grows in ordinary use.
+    let pool = SlotPool::new(slot_size(SURFACE_HEIGHT) * 2, &shm)?;
 
     let mut event_loop: EventLoop<'static, WaylandFrontend> = EventLoop::try_new()?;
-    let mut frontend = WaylandFrontend::new(&globals, &qh, shm, layer, pool, event_loop.handle())?;
+    let mut frontend = WaylandFrontend::new(
+        &globals,
+        &qh,
+        compositor,
+        shm,
+        layer,
+        pool,
+        event_loop.handle(),
+    )?;
     frontend.queue = Some(qh);
     present_and_report(core, &mut frontend);
 
@@ -196,6 +210,7 @@ impl WaylandFrontend {
     fn new(
         globals: &wayland_client::globals::GlobalList,
         qh: &QueueHandle<Self>,
+        compositor: CompositorState,
         shm: Shm,
         layer: LayerSurface,
         pool: SlotPool,
@@ -215,9 +230,11 @@ impl WaylandFrontend {
             frame: Frame::default(),
             visible_cards: BTreeSet::new(),
             viewport_start: 0,
+            compositor,
             layout: None,
-            requested_height: None,
-            acknowledged: None,
+            surface_height: None,
+            shown_height: 0,
+            painted_height: 0,
             keys: VecDeque::new(),
             events: VecDeque::new(),
             fonts: Fonts::named()?,
@@ -240,29 +257,19 @@ impl WaylandFrontend {
             ENTRY_SCREEN_Y,
             "Entry screen anchor must remain invariant"
         );
-        let height = layout.height;
         self.layout = Some(layout);
-        // Compare against what was last *requested*: a configure still in
-        // flight for an older height must not win over this layout.
-        if self.requested_height != Some(height) {
-            self.requested_height = Some(height);
-            self.layer.set_size(WIDTH, height);
-            self.layer.commit();
-        } else {
-            self.draw();
-        }
+        self.draw();
     }
 
     fn draw(&mut self) {
-        let (Some(qh), Some(layout)) = (self.queue.clone(), self.layout.as_ref()) else {
+        let (Some(qh), Some(layout), Some(surface_height)) = (
+            self.queue.clone(),
+            self.layout.as_ref(),
+            self.surface_height,
+        ) else {
             return;
         };
-        let height = layout.height;
-        // A buffer is never attached until a configure for this exact
-        // geometry has been acknowledged.
-        if self.acknowledged != Some((WIDTH, height)) {
-            return;
-        }
+        let height = layout.height.min(surface_height);
         // The pool hands out memory the compositor is not still reading, and
         // grows if every buffer is busy. Fixed alternating slots could not,
         // and repeating keys can outrun buffer release.
@@ -270,26 +277,35 @@ impl WaylandFrontend {
             .pool
             .create_buffer(
                 WIDTH as i32,
-                height as i32,
+                surface_height as i32,
                 (WIDTH * 4) as i32,
                 wl_shm::Format::Argb8888,
             )
             .expect("Wayland shm pool must hold the surface");
         Painter {
             canvas,
-            height,
+            height: surface_height,
+            stale: self.painted_height,
             fonts: &mut self.fonts,
             swash: &mut self.swash_cache,
         }
         .paint(layout, &self.frame);
-        self.layer
-            .wl_surface()
-            .damage_buffer(0, 0, WIDTH as i32, height as i32);
-        self.layer
-            .wl_surface()
-            .frame(&qh, FrameCallbackData(self.layer.wl_surface().clone()));
-        if buffer.attach_to(self.layer.wl_surface()).is_ok() {
+        let surface = self.layer.wl_surface();
+        // Rows the window has left need repainting as transparent too.
+        let changed = height.max(self.shown_height);
+        surface.damage_buffer(0, 0, WIDTH as i32, changed as i32);
+        // Clicks on the transparent remainder belong to whatever is under it.
+        if height != self.shown_height
+            && let Ok(region) = Region::new(&self.compositor)
+        {
+            region.add(0, 0, WIDTH as i32, height as i32);
+            surface.set_input_region(Some(region.wl_region()));
+        }
+        surface.frame(&qh, FrameCallbackData(surface.clone()));
+        if buffer.attach_to(surface).is_ok() {
             self.layer.commit();
+            self.shown_height = height;
+            self.painted_height = self.painted_height.max(height);
         }
     }
 
@@ -465,14 +481,18 @@ impl LayerShellHandler for WaylandFrontend {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        let Some(height) = self.requested_height else {
-            return;
-        };
         // Zero means the size is the client's to choose.
-        let width = NonZeroU32::new(configure.new_size.0).map_or(WIDTH, NonZeroU32::get);
-        let height = NonZeroU32::new(configure.new_size.1).map_or(height, NonZeroU32::get);
-        self.acknowledged = Some((width, height));
-        // A mismatch is an answer to an older request; `draw` ignores it.
+        let height = NonZeroU32::new(configure.new_size.1).map_or(SURFACE_HEIGHT, NonZeroU32::get);
+        if self.surface_height != Some(height) {
+            // The first buffers start blank; after a change of size, reused
+            // pool memory may be painted anywhere.
+            if self.surface_height.is_some() {
+                self.painted_height = height;
+            }
+            self.surface_height = Some(height);
+            // Nothing on screen matches yet, so the whole surface is damaged.
+            self.shown_height = height;
+        }
         self.draw();
     }
 }
