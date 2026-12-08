@@ -882,6 +882,16 @@ fn relative_duration(duration: Duration) -> String {
     "just now".to_string()
 }
 
+/// Whether the name claims a format `image_dimensions` can read. Opening every
+/// listed file to look would put a disk read per card on the keystroke path.
+fn named_as_measurable_image(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        ["png", "jpg", "jpeg"]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    })
+}
+
 fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
     image_dimensions_from_reader(fs::File::open(path).ok()?)
 }
@@ -1354,6 +1364,7 @@ impl Provider for FilesProvider {
             }
         }
         if (requested(WIDTH_ATTRIBUTE) || requested(HEIGHT_ATTRIBUTE))
+            && named_as_measurable_image(path)
             && let Some((width, height)) = image_dimensions(path)
         {
             if requested(WIDTH_ATTRIBUTE) {
