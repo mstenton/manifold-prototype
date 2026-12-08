@@ -1404,6 +1404,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-adapter-secret"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-adapter-text"
 version = "0.1.0"
 dependencies = [
@@ -1586,6 +1595,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-pass"
+version = "0.1.0"
+dependencies = [
+ "manifold-desktop-entry",
+ "manifold-integrator",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-integrator-process"
 version = "0.1.0"
 dependencies = [
@@ -1662,6 +1681,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-provider-pass"
+version = "0.1.0"
+dependencies = [
+ "manifold-protocols",
+ "manifold-provider",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-provider-repository"
 version = "0.1.0"
 dependencies = [
@@ -1709,6 +1737,7 @@ dependencies = [
  "manifold-adapter-file",
  "manifold-adapter-media",
  "manifold-adapter-repository",
+ "manifold-adapter-secret",
  "manifold-adapter-text",
  "manifold-adapter-window",
  "manifold-core",
@@ -1719,6 +1748,7 @@ dependencies = [
  "manifold-integrator-git",
  "manifold-integrator-hyprland",
  "manifold-integrator-mpd",
+ "manifold-integrator-pass",
  "manifold-integrator-process",
  "manifold-provider",
  "manifold-provider-applications",
@@ -1727,6 +1757,7 @@ dependencies = [
  "manifold-provider-emoji",
  "manifold-provider-files",
  "manifold-provider-music",
+ "manifold-provider-pass",
  "manifold-provider-repository",
  "manifold-provider-stdin",
 ]

@@ -1,0 +1,273 @@
+//! `pass`, the password store (§4, §5.1): its layout on disk and its commands.
+//! Nothing here holds a decrypted secret.
+
+use std::{
+    io::ErrorKind,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::OnceLock,
+};
+
+use manifold_integrator::Integrator;
+use manifold_protocols::{
+    CopySecretRequest, EditSecretRequest, ManageSecretsRequest, OpenSecretUrlRequest, SecretField,
+    SecretListRequest, SecretStore, ShowSecretRequest,
+};
+use manifold_vocab::{
+    InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse, Unavailable,
+};
+
+const COPY_SCRIPT: &str = include_str!("copy.sh");
+/// `pass`'s own default for how long a copied secret stays.
+const DEFAULT_CLIP_SECONDS: &str = "45";
+
+pub struct PassIntegrator {
+    store: PathBuf,
+    /// A person's own store manager, run if it is there.
+    manager: PathBuf,
+    clip_seconds: String,
+    /// Prepended to `PATH` for what is run; tests put stand-ins there.
+    tools: Option<PathBuf>,
+    listed: OnceLock<SecretStore>,
+}
+
+impl PassIntegrator {
+    pub fn from_environment() -> Self {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"));
+        let store = std::env::var_os("PASSWORD_STORE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".password-store"));
+        let clip_seconds = std::env::var("PASSWORD_STORE_CLIP_TIME")
+            .ok()
+            .filter(|value| value.parse::<u32>().is_ok())
+            .unwrap_or_else(|| DEFAULT_CLIP_SECONDS.to_string());
+        Self {
+            store,
+            manager: config.join("rofi/scripts/monolith-pass-manage"),
+            clip_seconds,
+            tools: None,
+            listed: OnceLock::new(),
+        }
+    }
+
+    fn list(&self) -> Result<SecretStore, Unavailable> {
+        if !self.store.is_dir() {
+            return Err(Unavailable::NotInstalled);
+        }
+        Ok(self
+            .listed
+            .get_or_init(|| {
+                let mut entries = Vec::new();
+                collect(&self.store, "", &mut entries);
+                entries.sort();
+                SecretStore {
+                    entries,
+                    manageable: executable(&self.manager),
+                }
+            })
+            .clone())
+    }
+
+    /// Starts something that outlives the launcher, in its own process group
+    /// with no inherited streams.
+    fn detach(&self, mut command: Command) -> Result<Outcome, Unavailable> {
+        if let Some(tools) = &self.tools {
+            let path = std::env::var("PATH").unwrap_or_default();
+            command.env("PATH", format!("{}:{path}", tools.display()));
+        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map(|_| Outcome::Succeeded)
+            .map_err(|error| match error.kind() {
+                ErrorKind::NotFound => Unavailable::NotInstalled,
+                _ => Unavailable::Failed,
+            })
+    }
+
+    /// Fetches one field in the background; `field` is the script's word for it.
+    fn fetch(&self, entry: &str, field: &str) -> Result<Outcome, Unavailable> {
+        let mut command = Command::new("sh");
+        command.args(["-c", COPY_SCRIPT, "sh", entry, field, &self.clip_seconds]);
+        self.detach(command)
+    }
+
+    fn in_terminal(&self, words: &[&str]) -> Result<Outcome, Unavailable> {
+        let prefix = manifold_desktop_entry::terminal_prefix(
+            std::env::var("TERMINAL").ok().as_deref(),
+            manifold_desktop_entry::installed,
+        )
+        .ok_or(Unavailable::NotInstalled)?;
+        let (program, arguments) = prefix.split_first().ok_or(Unavailable::Failed)?;
+        let mut command = Command::new(program);
+        command.args(arguments).args(words);
+        self.detach(command)
+    }
+}
+
+/// Every `*.gpg` below `directory` as a store entry name. Hidden directories
+/// are `pass`'s and git's own.
+fn collect(directory: &Path, prefix: &str, entries: &mut Vec<String>) {
+    let Ok(listing) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for found in listing.flatten() {
+        let name = found.file_name();
+        let Some(name) = name.to_str().filter(|name| !name.starts_with('.')) else {
+            continue;
+        };
+        if found.path().is_dir() {
+            collect(&found.path(), &format!("{prefix}{name}/"), entries);
+        } else if let Some(entry) = name.strip_suffix(".gpg") {
+            entries.push(format!("{prefix}{entry}"));
+        }
+    }
+}
+
+fn executable(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+}
+
+impl Integrator for PassIntegrator {
+    fn serves(&self) -> Vec<RequestKind> {
+        [
+            "secret-list",
+            "secret-copy",
+            "secret-open-url",
+            "secret-edit",
+            "secret-show",
+            "secret-manage",
+        ]
+        .map(|kind| RequestKind(kind.into()))
+        .into()
+    }
+
+    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        if !request.payload.is::<SecretListRequest>() {
+            return Err(Unavailable::Failed);
+        }
+        Ok(SourceResponse {
+            payload: Box::new(self.list()?),
+        })
+    }
+
+    fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        let payload = &request.payload;
+        if let Some(request) = payload.downcast_ref::<CopySecretRequest>() {
+            let field = match request.field {
+                SecretField::Password => "password",
+                SecretField::Username => "username",
+                SecretField::Url => "url",
+                SecretField::OneTimeCode => "code",
+            };
+            return self.fetch(&request.entry, field);
+        }
+        if let Some(request) = payload.downcast_ref::<OpenSecretUrlRequest>() {
+            return self.fetch(&request.entry, "open");
+        }
+        if let Some(request) = payload.downcast_ref::<EditSecretRequest>() {
+            return self.in_terminal(&["pass", "edit", "--", &request.entry]);
+        }
+        if let Some(request) = payload.downcast_ref::<ShowSecretRequest>() {
+            let show = "pass show -- \"$1\" | tail -n +2; printf '\\nEnter to close '; read -r _";
+            return self.in_terminal(&["sh", "-c", show, "sh", &request.entry]);
+        }
+        if payload.is::<ManageSecretsRequest>() {
+            if !executable(&self.manager) {
+                return Err(Unavailable::NotInstalled);
+            }
+            return self.detach(Command::new(&self.manager));
+        }
+        Err(Unavailable::Failed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    fn integrator(root: &Path) -> PassIntegrator {
+        PassIntegrator {
+            store: root.join("store"),
+            manager: root.join("no-manager"),
+            clip_seconds: "0".to_string(),
+            tools: Some(root.join("bin")),
+            listed: OnceLock::new(),
+        }
+    }
+
+    fn root(test: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("manifold-pass-{}-{test}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("bin")).unwrap();
+        root
+    }
+
+    #[test]
+    fn listing_names_every_entry_and_nothing_of_gits() {
+        let root = root("list");
+        for file in ["web/example.org/ann.gpg", "wifi.gpg", ".git/objects/x.gpg"] {
+            let path = root.join("store").join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        let listed = integrator(&root).list().unwrap();
+        assert_eq!(listed.entries, ["web/example.org/ann", "wifi"]);
+        assert!(!listed.manageable);
+    }
+
+    /// Stand-ins record what they were given, so the script can be checked
+    /// without a store, a key or a clipboard.
+    #[test]
+    fn a_field_is_copied_as_sensitive_and_then_cleared() {
+        let root = root("copy");
+        let log = root.join("log");
+        let stand_in = |name: &str, body: &str| {
+            let path = root.join("bin").join(name);
+            fs::write(
+                &path,
+                format!("#!/bin/sh\nlog='{}'\n{body}\n", log.display()),
+            )
+            .unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stand_in(
+            "pass",
+            "printf 'made-up-password\\nUser Name: x\\nUsername:  ann \\n'",
+        );
+        stand_in("wl-copy", "echo \"wl-copy $*: $(cat)\" >> \"$log\"");
+        stand_in("wl-paste", "printf ann");
+        stand_in("notify-send", ":");
+
+        integrator(&root)
+            .invoke(&InvocationRequest {
+                kind: RequestKind("secret-copy".into()),
+                payload: Box::new(CopySecretRequest {
+                    entry: "web/example.org".to_string(),
+                    field: SecretField::Username,
+                }),
+            })
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let expected = "wl-copy --sensitive: ann\nwl-copy --clear: \n";
+        while fs::read_to_string(&log).unwrap_or_default() != expected && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fs::read_to_string(&log).unwrap(), expected);
+    }
+}

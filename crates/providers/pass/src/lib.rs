@@ -1,0 +1,230 @@
+//! The passwords domain (§4): which secrets are stored, by name. Their
+//! contents never reach this Provider.
+
+use std::sync::{Arc, OnceLock};
+
+use manifold_protocols::{SecretListRequest, SecretStore};
+use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess};
+use manifold_vocab::{
+    Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, Modifier,
+    ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
+    Unavailable,
+};
+
+const PROVENANCE: &str = "pass";
+const SECRET_FACET: &str = "secret";
+const STORE_FACET: &str = "secret-store";
+const NAME_ATTRIBUTE: &str = "secret-name";
+const MANAGE_LABEL: &str = "Manage passwords";
+
+#[derive(Default)]
+pub struct PassProvider {
+    /// Kept because naming a folder to filter by needs the listing, and a
+    /// request for Modifier names carries no route to it.
+    source: OnceLock<Arc<dyn SourceAccess>>,
+}
+
+fn store(source: &dyn SourceAccess) -> Result<SecretStore, Unavailable> {
+    source
+        .source(&SourceRequest {
+            kind: RequestKind("secret-list".into()),
+            payload: Box::new(SecretListRequest),
+        })?
+        .payload
+        .downcast::<SecretStore>()
+        .map(|store| *store)
+        .map_err(|_| Unavailable::Failed)
+}
+
+fn item(name: &str, kind: &str, facet: &str, glyph: &str, primary: &str) -> Item {
+    Item {
+        identity: ItemId::from_str(&format!("{kind}:{name}")),
+        kind: kind.to_string(),
+        facets: [Facet(facet.to_string())].into(),
+        attributes: [(
+            AttributeName::new(NAME_ATTRIBUTE),
+            Attribute::Text(name.to_string()),
+        )]
+        .into(),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            glyph: glyph.to_string(),
+            primary: primary.to_string(),
+            supporting: Vec::new(),
+            bound_slots: Vec::new(),
+        },
+    }
+}
+
+fn folder_modifier(folder: &str) -> ModifierId {
+    ModifierId::from_str(&format!("{PROVENANCE}:{folder}"))
+}
+
+/// The top-level folders, the store's own categories.
+fn folders(store: &SecretStore) -> Vec<&str> {
+    let mut folders: Vec<&str> = store
+        .entries
+        .iter()
+        .filter_map(|entry| entry.split_once('/').map(|(folder, _)| folder))
+        .collect();
+    folders.dedup();
+    folders
+}
+
+/// Best when the last part of the name starts with what was typed first.
+fn rank(entry: &str, words: &[&str]) -> u8 {
+    let Some(first) = words.first() else { return 0 };
+    if entry.split('/').any(|part| part.starts_with(first)) {
+        1
+    } else {
+        0
+    }
+}
+
+impl Provider for PassProvider {
+    fn initialize(&self, source: Arc<dyn SourceAccess>) {
+        let _ = self.source.set(source);
+    }
+
+    fn registrations(&self) -> Registrations {
+        Registrations {
+            facets: vec![
+                (Facet(SECRET_FACET.to_string()), FacetContract::None),
+                (Facet(STORE_FACET.to_string()), FacetContract::None),
+            ],
+            attribute_names: vec![(AttributeName::new(NAME_ATTRIBUTE), AttributeShape::Text)],
+            scope: Some(ScopeName(PROVENANCE.to_string())),
+            // Account names are private too (§8.5).
+            addressed_only: true,
+            ..Registrations::default()
+        }
+    }
+
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        let Some(Ok(store)) = self.source.get().map(|source| store(source.as_ref())) else {
+            return Vec::new();
+        };
+        folders(&store)
+            .into_iter()
+            .filter(|folder| folder.starts_with(partial))
+            .map(|folder| {
+                SigilCandidate::Modifier(Modifier {
+                    id: folder_modifier(folder),
+                    label: format!("#{folder}"),
+                    glyph: "#".to_string(),
+                })
+            })
+            .collect()
+    }
+
+    fn search(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        source: &dyn SourceAccess,
+    ) -> SearchResult {
+        self.search_limited(query, modifiers, source, usize::MAX)
+    }
+
+    fn search_limited(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        let store = match store(source) {
+            Ok(store) => store,
+            Err(reason) => {
+                return SearchResult {
+                    items: Vec::new(),
+                    reason: Some(reason),
+                };
+            }
+        };
+        let mut wanted = Vec::new();
+        for modifier in modifiers {
+            let Some(folder) = folders(&store)
+                .into_iter()
+                .find(|folder| folder_modifier(folder) == *modifier)
+            else {
+                return SearchResult::default();
+            };
+            wanted.push(folder);
+        }
+        let query = query.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let mut found: Vec<(u8, &String)> = store
+            .entries
+            .iter()
+            .filter(|entry| {
+                wanted.is_empty()
+                    || entry
+                        .split_once('/')
+                        .is_some_and(|(folder, _)| wanted.contains(&folder))
+            })
+            .filter_map(|entry| {
+                let lowered = entry.to_lowercase();
+                words
+                    .iter()
+                    .all(|word| lowered.contains(word))
+                    .then(|| (rank(&lowered, &words), entry))
+            })
+            .collect();
+        found.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+
+        let managing = MANAGE_LABEL.to_lowercase();
+        let manage = (store.manageable
+            && modifiers.is_empty()
+            && words.iter().all(|word| managing.contains(word)))
+        .then(|| item("", "SecretStore", STORE_FACET, "\u{f013}", MANAGE_LABEL));
+        SearchResult {
+            items: found
+                .into_iter()
+                .map(|(_, entry)| item(entry, "Secret", SECRET_FACET, "\u{f084}", entry))
+                // The manage row keeps its place at the end of a full list.
+                .take(limit.saturating_sub(usize::from(manage.is_some())))
+                .chain(manage)
+                .collect(),
+            reason: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_vocab::SourceResponse;
+
+    struct Store;
+
+    impl SourceAccess for Store {
+        fn source(&self, _: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+            Ok(SourceResponse {
+                payload: Box::new(SecretStore {
+                    entries: ["web/example.org/ann", "web/shop.net", "work/vpn"]
+                        .map(String::from)
+                        .into(),
+                    manageable: true,
+                }),
+            })
+        }
+    }
+
+    fn primaries(query: &str, modifiers: &[ModifierId], limit: usize) -> Vec<String> {
+        PassProvider::default()
+            .search_limited(query, modifiers, &Store, limit)
+            .items
+            .into_iter()
+            .map(|item| item.presentation_hints.primary)
+            .collect()
+    }
+
+    #[test]
+    fn words_and_folders_narrow_and_managing_stays_last() {
+        assert_eq!(primaries("ex ann", &[], 10), ["web/example.org/ann"]);
+        assert_eq!(primaries("", &[folder_modifier("work")], 10), ["work/vpn"]);
+        assert_eq!(primaries("", &[], 2), ["web/example.org/ann", MANAGE_LABEL]);
+        assert!(primaries("", &[ModifierId::from_str("files:lua")], 10).is_empty());
+    }
+}

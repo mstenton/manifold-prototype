@@ -11,6 +11,7 @@ manifold-adapter-container = { path = "../../adapters/container" }
 manifold-adapter-file = { path = "../../adapters/file" }
 manifold-adapter-media = { path = "../../adapters/media" }
 manifold-adapter-repository = { path = "../../adapters/repository" }
+manifold-adapter-secret = { path = "../../adapters/secret" }
 manifold-adapter-text = { path = "../../adapters/text" }
 manifold-adapter-window = { path = "../../adapters/window" }
 manifold-core = { path = "../../core" }
@@ -21,6 +22,7 @@ manifold-integrator-filesystem = { path = "../../integrators/filesystem" }
 manifold-integrator-git = { path = "../../integrators/git" }
 manifold-integrator-hyprland = { path = "../../integrators/hyprland" }
 manifold-integrator-mpd = { path = "../../integrators/mpd" }
+manifold-integrator-pass = { path = "../../integrators/pass" }
 manifold-integrator-process = { path = "../../integrators/process" }
 manifold-provider = { path = "../../provider" }
 manifold-provider-applications = { path = "../../providers/applications" }
@@ -29,5 +31,6 @@ manifold-provider-counter = { path = "../../providers/counter" }
 manifold-provider-emoji = { path = "../../providers/emoji" }
 manifold-provider-files = { path = "../../providers/files" }
 manifold-provider-music = { path = "../../providers/music" }
+manifold-provider-pass = { path = "../../providers/pass" }
 manifold-provider-repository = { path = "../../providers/repository" }
 manifold-provider-stdin = { path = "../../providers/stdin" }

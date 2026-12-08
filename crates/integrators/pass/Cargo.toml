@@ -1,0 +1,10 @@
+[package]
+name = "manifold-integrator-pass"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-desktop-entry = { path = "../../desktop-entry" }
+manifold-integrator = { path = "../../integrator" }
+manifold-protocols = { path = "../../protocols" }
+manifold-vocab = { path = "../../vocab" }

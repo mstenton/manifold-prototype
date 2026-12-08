@@ -11,6 +11,7 @@ mod playback;
 mod repository_description;
 mod repository_description_request;
 mod repository_state;
+mod secret;
 mod text;
 mod worktree;
 
@@ -39,5 +40,9 @@ pub use playback::{
 pub use repository_description::RepositoryDescription;
 pub use repository_description_request::RepositoryDescriptionRequest;
 pub use repository_state::RepositoryStateRequest;
+pub use secret::{
+    CopySecretRequest, EditSecretRequest, ManageSecretsRequest, OpenSecretUrlRequest, SecretField,
+    SecretListRequest, SecretStore, ShowSecretRequest,
+};
 pub use text::{CopyTextRequest, InsertTextRequest, RecordUseRequest};
 pub use worktree::WorktreeRequest;

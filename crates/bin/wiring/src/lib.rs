@@ -11,6 +11,7 @@ use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_file::FileAdapter;
 use manifold_adapter_media::{MediaAdapter, MusicLibraryAdapter};
 use manifold_adapter_repository::RepositoryAdapter;
+use manifold_adapter_secret::SecretAdapter;
 use manifold_adapter_text::TextAdapter;
 use manifold_adapter_window::WindowAdapter;
 use manifold_core::Core;
@@ -21,6 +22,7 @@ use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
 use manifold_integrator_hyprland::HyprlandIntegrator;
 use manifold_integrator_mpd::MpdIntegrator;
+use manifold_integrator_pass::PassIntegrator;
 use manifold_integrator_process::ProcessIntegrator;
 use manifold_provider::Provider;
 use manifold_provider_applications::ApplicationsProvider;
@@ -29,12 +31,13 @@ use manifold_provider_counter::CounterProvider;
 use manifold_provider_emoji::EmojiProvider;
 use manifold_provider_files::FilesProvider;
 use manifold_provider_music::MusicProvider;
+use manifold_provider_pass::PassProvider;
 use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
 
 /// The global session. Order only breaks ties between equal weights (§10.6).
 /// Domains that must be addressed are here so that `@` can reach them (§8.5).
-const GLOBAL: &str = "apps,repository,files,music,emoji,clipboard";
+const GLOBAL: &str = "apps,repository,files,music,emoji,clipboard,pass";
 
 /// A pipe or redirected file is content to choose from (§7.2). A terminal, or
 /// the `/dev/null` a key binding supplies, is not.
@@ -66,6 +69,7 @@ pub fn core() -> Core {
                 "music" => Box::new(MusicProvider::new()),
                 "emoji" => Box::new(EmojiProvider::from_environment()),
                 "clipboard" => Box::new(ClipboardProvider),
+                "pass" => Box::new(PassProvider::default()),
                 _ => {
                     eprintln!("unrecognised provider: {name}");
                     std::process::exit(1);
@@ -84,6 +88,7 @@ pub fn core() -> Core {
         Box::new(ApplicationAdapter),
         Box::new(TextAdapter),
         Box::new(ClippingAdapter),
+        Box::new(SecretAdapter),
         Box::new(WindowAdapter),
         Box::new(FileAdapter),
         Box::new(ContainerAdapter),
@@ -99,6 +104,7 @@ pub fn core() -> Core {
         Box::new(ProcessIntegrator),
         Box::new(HyprlandIntegrator::default()),
         Box::new(ClipboardIntegrator::default()),
+        Box::new(PassIntegrator::from_environment()),
     ];
     Core::new(providers, adapters, integrators).unwrap_or_else(|conflict| {
         eprintln!("registration conflict at startup: {conflict:?}");
