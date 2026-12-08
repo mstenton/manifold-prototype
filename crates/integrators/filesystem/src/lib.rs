@@ -30,6 +30,9 @@ use manifold_vocab::{
 
 /// Entries a walk thread gathers before publishing them.
 const BATCH_SIZE: usize = 1_024;
+/// The walk runs while the first frame is being drawn. The walker's default of
+/// every core crowds that out and finishes barely sooner (§1.2).
+const WALK_THREADS: usize = 4;
 
 #[derive(Default)]
 pub struct FilesystemIntegrator {
@@ -188,7 +191,8 @@ fn collect(root: PathBuf, exclusion: &dyn FilesystemExclusion, shared: Arc<Share
         .git_global(false)
         .git_exclude(false)
         .ignore(false)
-        .parents(false);
+        .parents(false)
+        .threads(WALK_THREADS);
     builder.build_parallel().run(|| {
         let mut batch = Batch {
             shared: Arc::clone(&shared),
