@@ -12,13 +12,14 @@ use manifold_adapter::Adapter;
 use manifold_integrator::Integrator;
 use manifold_provider::{Provider, SourceAccess};
 use manifold_vocab::{
-    Action, ActionId, ArgumentRequirement, Attribute, AttributeName, BindValue, CardKey, CardSlot,
-    CardSpec, CommittedToken, CommittedTokenKind, Control, ControlEmphasis, ControlId, CoreEffect,
-    Disposition, EntryView, Exposure, IntegratorEvent, Item, ItemId, Lease, LeaseElement,
-    LiveOrdering, LiveResultSet, Modifier, ModifierId, Outcome, PanelField, PanelSpec, PanelValue,
-    Performer, PremiseFailure, PremiseRequest, PresentationHints, PresentedCard, PresentedPanel,
-    PresentedSection, Registry, RegistryError, RelationName, RelationOffer, Section, SectionId,
-    SourceRequest, SourceResponse, SubscriptionName, Unavailable,
+    Action, ActionId, Argument, ArgumentRequirement, Attribute, AttributeName, BindValue, CardKey,
+    CardSlot, CardSpec, CommittedToken, CommittedTokenKind, Control, ControlEmphasis, ControlId,
+    CoreEffect, Disposition, EntryView, Exposure, IntegratorEvent, Item, ItemId, Lease,
+    LeaseElement, LiveOrdering, LiveResultSet, Modifier, ModifierId, Outcome, PanelField,
+    PanelSpec, PanelValue, Performer, PremiseFailure, PremiseRequest, PresentationHints,
+    PresentedCard, PresentedPanel, PresentedSection, Registry, RegistryError, RelationName,
+    RelationOffer, Section, SectionId, SourceRequest, SourceResponse, SubscriptionName,
+    Unavailable,
 };
 
 /// Core's ordinary result budget (§1.2). A Provider receives this limit so it
@@ -610,8 +611,14 @@ impl Core {
             Intent::TextCursorRight => self.advance(),
             Intent::TextCursorLeft => self.retreat(),
             Intent::Complete => self.complete(),
-            Intent::Insert(character) => self.insert(character),
-            Intent::DeleteBackward => self.delete_backward(),
+            Intent::Insert(character) => {
+                self.forget_refusal();
+                self.insert(character)
+            }
+            Intent::DeleteBackward => {
+                self.forget_refusal();
+                self.delete_backward()
+            }
             _ => {
                 self.interaction.handle(intent);
                 IntentOutcome::Continue
@@ -894,6 +901,9 @@ impl Core {
     /// §1.1 gives it text-cursor movement before its tail-boundary
     /// behavior, while Tab's one meaning is completion.
     fn complete(&mut self) -> IntentOutcome {
+        if self.awaits_text() {
+            return IntentOutcome::Continue;
+        }
         let modifier = self
             .modifier_under_cursor()
             .or_else(|| self.current_modifier_candidate())
@@ -1032,7 +1042,7 @@ impl Core {
             &pending.action,
             pending.adapter,
             &pending.subject,
-            Some(&argument),
+            Some(Argument::Item(&argument)),
         )
     }
 
@@ -1069,10 +1079,49 @@ impl Core {
                             .layers
                             .push_confirmation(pending, confirmation_prompt(action, subject));
                     }
+                    ArgumentRequirement::Text { initial } => {
+                        self.invocation_unavailable
+                            .remove(&(adapter, action.id.clone()));
+                        self.interaction
+                            .layers
+                            .push_confirmation(pending, text_prompt(action, subject));
+                        self.interaction
+                            .layers
+                            .top_mut()
+                            .tail_mut()
+                            .set_buffer(initial);
+                    }
                 }
                 IntentOutcome::Continue
             }
         }
+    }
+
+    /// A refusal was of the text as it stood, so editing it clears the mark.
+    fn forget_refusal(&mut self) {
+        if let Some((pending, _)) = self.interaction.layers.top().confirmation()
+            && self.awaits_text()
+        {
+            let key = (pending.adapter, pending.action.id.clone());
+            self.invocation_unavailable.remove(&key);
+        }
+    }
+
+    /// Invokes the action a requirement Layer holds, with what filled it.
+    /// Typed text left blank fills nothing, so the action stays pending.
+    fn invoke_pending(&mut self, pending: &PendingArgument) -> IntentOutcome {
+        let typed = self
+            .awaits_text()
+            .then(|| self.interaction.layers.top().tail().buffer().to_string());
+        if typed.as_ref().is_some_and(|text| text.trim().is_empty()) {
+            return IntentOutcome::Continue;
+        }
+        self.invoke_action(
+            &pending.action,
+            pending.adapter,
+            &pending.subject,
+            typed.as_deref().map(Argument::Text),
+        )
     }
 
     /// Carries out an Action's declared Core effect (§11.1). Both a scope
@@ -1104,7 +1153,7 @@ impl Core {
                     return self.invoke_action(action, adapter, subject, None);
                 };
                 let pending = pending.clone();
-                self.invoke_action(&pending.action, pending.adapter, &pending.subject, None)
+                self.invoke_pending(&pending)
             }
         }
     }
@@ -1282,7 +1331,7 @@ impl Core {
         action: &Action,
         adapter: usize,
         subject: &[Item],
-        argument: Option<&Item>,
+        argument: Option<Argument<'_>>,
     ) -> IntentOutcome {
         let outcomes = match action.performer {
             // No second `Performer::Core` effect exists yet (§9.1's
@@ -1496,7 +1545,7 @@ impl Core {
         adapter: usize,
         action_id: &ActionId,
         subject: &[Item],
-        argument: Option<&Item>,
+        argument: Option<Argument<'_>>,
     ) -> Vec<Result<Outcome, Unavailable>> {
         let requests = self
             .adapters
@@ -1647,7 +1696,7 @@ impl Core {
                     return IntentOutcome::Continue;
                 };
                 let pending = pending.clone();
-                self.invoke_action(&pending.action, pending.adapter, &pending.subject, None)
+                self.invoke_pending(&pending)
             }
             Performer::Core(CoreEffect::Dismiss) => IntentOutcome::Exited,
             _ => IntentOutcome::Continue,
@@ -1667,6 +1716,32 @@ impl Core {
     /// authored (render, or an `Activate` that lands on one) — not
     /// precomputed for a Layer nothing has looked at yet.
     fn controls(&self) -> Vec<Control> {
+        if let Some((pending, _)) = self.interaction.layers.top().confirmation()
+            && self.awaits_text()
+        {
+            // Enter in the entry means "use what I typed", so submitting is
+            // where the Cursor starts, the reverse of a confirmation.
+            return vec![
+                Control {
+                    id: confirm_control_id(),
+                    label: pending.action.label.clone(),
+                    glyph: pending.action.glyph.clone(),
+                    performer: Performer::Core(CoreEffect::InvokePending),
+                    emphasis: ControlEmphasis::Normal,
+                    default_cursor_eligible: true,
+                    sigil_addressable: false,
+                },
+                Control {
+                    id: cancel_control_id(),
+                    label: "Cancel".to_string(),
+                    glyph: "\u{f060}".to_string(),
+                    performer: Performer::Core(CoreEffect::PopLayer),
+                    emphasis: ControlEmphasis::Normal,
+                    default_cursor_eligible: false,
+                    sigil_addressable: false,
+                },
+            ];
+        }
         if matches!(
             self.interaction.layers.top().kind(),
             LayerKind::Confirmation { .. }
@@ -1725,10 +1800,28 @@ impl Core {
         self.sigil_controls().unwrap_or_else(|| self.controls())
     }
 
+    /// Whether the entry is currently the argument of a pending action (§11.3).
+    fn awaits_text(&self) -> bool {
+        matches!(
+            self.interaction.layers.top().confirmation(),
+            Some((
+                PendingArgument {
+                    requirement: ArgumentRequirement::Text { .. },
+                    ..
+                },
+                _
+            ))
+        )
+    }
+
     /// Controls offered by a sigil expression. They are deliberately distinct
     /// from `controls`: that function authors a current Layer's spatial or flow
     /// controls, while this vocabulary addresses Manifold (§9.1, §12).
     fn sigil_controls(&self) -> Option<Vec<Control>> {
+        // Typed text is a value, so nothing in it is read as a sigil.
+        if self.awaits_text() {
+            return None;
+        }
         let tail = self.interaction.layers.top().tail().buffer();
         if tail.ends_with(' ') && sigil::tokens(tail).count() == 1 {
             return None;
@@ -2187,13 +2280,17 @@ impl Core {
                     binding: None,
                 },
                 visual: None,
-                fields: vec![PanelField {
-                    label: "Consequence".to_string(),
-                    value: PanelValue {
-                        value: "This cannot be undone.".to_string(),
-                        binding: None,
-                    },
-                }],
+                fields: if self.awaits_text() {
+                    Vec::new()
+                } else {
+                    vec![PanelField {
+                        label: "Consequence".to_string(),
+                        value: PanelValue {
+                            value: "This cannot be undone.".to_string(),
+                            binding: None,
+                        },
+                    }]
+                },
             }),
             LayerKind::Inspection { .. } => None,
         }?;
@@ -2403,7 +2500,8 @@ impl Core {
                     .filter(|(_, item)| facets.is_subset(&item.facets))
                     .collect(),
                 Some(PendingArgument {
-                    requirement: ArgumentRequirement::Confirmation,
+                    requirement:
+                        ArgumentRequirement::Confirmation | ArgumentRequirement::Text { .. },
                     ..
                 }) => Vec::new(),
                 None => items,
@@ -2683,6 +2781,11 @@ impl Core {
         let top = self.interaction.layers.top();
         let cursor = top.cursor().current();
         let selection = top.selection();
+        // Why the last attempt was refused (§5.10), on the card that retries.
+        let refused = top.confirmation().and_then(|(pending, _)| {
+            self.invocation_unavailable
+                .get(&(pending.adapter, pending.action.id.clone()))
+        });
         self.presented_cards = controls
             .iter()
             .map(|control| {
@@ -2692,7 +2795,9 @@ impl Core {
                     spec: control_card_spec(control),
                     cursor: cursor == Some(&key),
                     selected: selection.contains(&key),
-                    unavailable: None,
+                    unavailable: refused
+                        .filter(|_| control.id == confirm_control_id())
+                        .cloned(),
                 }
             })
             .collect();
@@ -3208,6 +3313,7 @@ impl Core {
             .presented_cards
             .iter()
             .find(|card| card.cursor)
+            .filter(|_| !self.awaits_text())
             .map(|card| &card.spec.primary)
             .filter(|primary| completion_candidate_matches(primary, token))
             .map(|primary| PendingCompletion {
@@ -3391,6 +3497,13 @@ fn confirmation_prompt(action: &Action, subject: &[Item]) -> String {
         "these items"
     };
     format!("{} {noun}?", action.label)
+}
+
+fn text_prompt(action: &Action, subject: &[Item]) -> String {
+    match subject {
+        [item] => format!("{}: {}", action.label, item.presentation_hints.primary),
+        _ => format!("{}: {} items", action.label, subject.len()),
+    }
 }
 
 fn action_panel(subject: &[Item]) -> PanelSpec {
@@ -3883,7 +3996,7 @@ mod tests {
             &self,
             _action_id: &ActionId,
             _subject: &[Item],
-            _argument: Option<&Item>,
+            _argument: Option<manifold_vocab::Argument<'_>>,
         ) -> Vec<manifold_vocab::InvocationRequest> {
             vec![manifold_vocab::InvocationRequest {
                 kind: RequestKind("test.disposition".to_string()),

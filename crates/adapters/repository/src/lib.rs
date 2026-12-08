@@ -108,7 +108,7 @@ impl Adapter for RepositoryAdapter {
         &self,
         action_id: &ActionId,
         subject: &[Item],
-        _argument: Option<&Item>,
+        _argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
         if action_id != &ActionId::from_str(REPOSITORY_STATE_ACTION) {
             return Vec::new();

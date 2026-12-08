@@ -58,7 +58,7 @@ impl Adapter for WindowAdapter {
         &self,
         action_id: &ActionId,
         subject: &[Item],
-        _argument: Option<&Item>,
+        _argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
         let ids = subject.iter().filter_map(window_id).map(str::to_string);
         if action_id == &ActionId::from_str(FOCUS_ACTION) && subject.len() == 1 {

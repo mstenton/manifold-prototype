@@ -58,7 +58,7 @@ impl Adapter for TextAdapter {
         &self,
         action_id: &ActionId,
         subject: &[Item],
-        _argument: Option<&Item>,
+        _argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
         let combined: String = subject.iter().filter_map(text).collect();
         let request = if action_id == &ActionId::from_str(COPY_ACTION) {

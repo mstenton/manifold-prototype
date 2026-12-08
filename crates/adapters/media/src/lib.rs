@@ -76,7 +76,7 @@ impl Adapter for MediaAdapter {
         &self,
         action_id: &ActionId,
         subject: &[Item],
-        _argument: Option<&Item>,
+        _argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
         let media = Facet(MEDIA_FACET.to_string());
         let audio = Facet(AUDIO_FACET.to_string());
@@ -148,7 +148,7 @@ impl Adapter for MusicLibraryAdapter {
         &self,
         action_id: &ActionId,
         subject: &[Item],
-        _argument: Option<&Item>,
+        _argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
         let operation = [
             ("play", MusicPlaybackOperation::Play),

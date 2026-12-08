@@ -76,7 +76,7 @@ impl Adapter for ClippingAdapter {
         &self,
         action_id: &ActionId,
         subject: &[Item],
-        _argument: Option<&Item>,
+        _argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
         subject
             .iter()

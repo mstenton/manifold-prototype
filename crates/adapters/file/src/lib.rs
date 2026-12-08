@@ -180,7 +180,7 @@ impl Adapter for FileAdapter {
         &self,
         action_id: &ActionId,
         subject: &[Item],
-        argument: Option<&Item>,
+        argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
         let path_facet = Facet(PATH_FACET.to_string());
         if subject.is_empty() || !subject.iter().all(|item| item.facets.contains(&path_facet)) {
@@ -215,9 +215,10 @@ impl Adapter for FileAdapter {
         }
 
         if action_id == &ActionId::from_str(COPY_ACTION) {
-            let Some(Attribute::Path(destination)) =
-                argument.and_then(|item| item.attributes.get(&path_attribute))
-            else {
+            let Some(Attribute::Path(destination)) = (match argument {
+                Some(manifold_vocab::Argument::Item(item)) => item.attributes.get(&path_attribute),
+                _ => None,
+            }) else {
                 return Vec::new();
             };
 
@@ -360,7 +361,7 @@ mod tests {
         let requests = FileAdapter.invoke(
             &ActionId::from_str(COPY_ACTION),
             &[item],
-            Some(&destination),
+            Some(manifold_vocab::Argument::Item(&destination)),
         );
         assert_copy_request(&requests[0], "/tmp/example.txt", "/tmp/dest/example.txt");
     }
@@ -391,7 +392,7 @@ mod tests {
         let requests = FileAdapter.invoke(
             &ActionId::from_str(COPY_ACTION),
             &[a, b],
-            Some(&destination),
+            Some(manifold_vocab::Argument::Item(&destination)),
         );
         assert_eq!(requests.len(), 2);
         assert_copy_request(&requests[0], "/tmp/a.txt", "/tmp/dest/a.txt");

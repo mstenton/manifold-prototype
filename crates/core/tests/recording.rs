@@ -3187,7 +3187,7 @@ impl Adapter for PromotedActionAdapter {
         &self,
         action_id: &ActionId,
         subject: &[Item],
-        _argument: Option<&Item>,
+        _argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<manifold_vocab::InvocationRequest> {
         if action_id == &ActionId::from_str("promoted-action") {
             *self.invoked_subject.borrow_mut() = subject.first().map(|item| item.identity.clone());
@@ -3917,7 +3917,7 @@ impl Adapter for SubjectRecordingAdapter {
         &self,
         action_id: &ActionId,
         subject: &[Item],
-        _argument: Option<&Item>,
+        _argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<manifold_vocab::InvocationRequest> {
         if action_id == &ActionId::from_str("record") {
             *self.seen.borrow_mut() = Some(subject.to_vec());

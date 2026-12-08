@@ -53,7 +53,7 @@ impl Adapter for ShapeAdapter {
         &self,
         action: &ActionId,
         subject: &[Item],
-        _: Option<&Item>,
+        _: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
         (action == &ActionId::from_str("play")
             && subject
@@ -104,7 +104,12 @@ impl Adapter for DefaultAdapter {
         }]
     }
 
-    fn invoke(&self, _: &ActionId, _: &[Item], _: Option<&Item>) -> Vec<InvocationRequest> {
+    fn invoke(
+        &self,
+        _: &ActionId,
+        _: &[Item],
+        _: Option<manifold_vocab::Argument<'_>>,
+    ) -> Vec<InvocationRequest> {
         vec![InvocationRequest {
             kind: RequestKind("fail".to_string()),
             payload: Box::new(()),

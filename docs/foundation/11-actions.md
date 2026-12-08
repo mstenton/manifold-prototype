@@ -43,6 +43,8 @@ A card may declare what it needs; Core resolves it. The role that declares the c
 | Typed text               | The entry buffer becomes the argument              |
 | A selection of some type | Core routes to whichever Provider serves that type |
 
+**A typed-text requirement may declare the text the entry starts with**, so that changing a value does not mean retyping it. The text is a value and not a query: no sigil in it is read, nothing completes it, and nothing is searched.
+
 **The candidates behind a selection requirement are Items**, supplied by whichever Provider serves that type. A fixed choice with no Provider behind it is confirmation, the row above.
 
 One mechanism, not four features. **Confirmation is a requirement; the confirmation Layer is how Core presents that requirement.**

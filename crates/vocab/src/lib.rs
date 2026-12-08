@@ -835,6 +835,16 @@ pub enum ArgumentRequirement {
     /// by whichever Provider serves that type, so this carries facets to
     /// filter by, never a Provider name or an item list.
     Selection { facets: BTreeSet<Facet> },
+    /// Words typed into the entry, which starts holding `initial`.
+    Text { initial: String },
+}
+
+/// What filled an [`ArgumentRequirement`], handed to the Adapter that
+/// declared it. A confirmation fills nothing, so it passes none.
+#[derive(Debug, Clone, Copy)]
+pub enum Argument<'a> {
+    Item(&'a Item),
+    Text(&'a str),
 }
 
 /// Something that can be done to a subject (§3, §11). Declares semantics

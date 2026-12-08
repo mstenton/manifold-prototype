@@ -77,7 +77,7 @@ impl Adapter for SecretAdapter {
         &self,
         action_id: &ActionId,
         subject: &[Item],
-        _argument: Option<&Item>,
+        _argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
         let is = |id: &str| action_id == &ActionId::from_str(id);
         let [item] = subject else {

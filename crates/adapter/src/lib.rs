@@ -46,7 +46,7 @@ pub trait Adapter {
         &self,
         action_id: &ActionId,
         subject: &[Item],
-        argument: Option<&Item>,
+        argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
         let _ = (action_id, subject, argument);
         Vec::new()
