@@ -938,11 +938,16 @@ fn neutral_key(event: KeyEvent, modifiers: SeatModifiers) -> Option<Key> {
         Keysym::Down => Key::named(NamedKey::Down),
         Keysym::Left => Key::named(NamedKey::Left),
         Keysym::Right => Key::named(NamedKey::Right),
-        Keysym::Return => Key::named(NamedKey::Enter),
+        Keysym::Return | Keysym::KP_Enter => Key::named(NamedKey::Enter),
         Keysym::Escape => Key::named(NamedKey::Escape),
         Keysym::Tab => Key::named(NamedKey::Tab),
         Keysym::BackSpace => Key::named(NamedKey::Backspace),
-        _ => Key::char(event.utf8?.chars().next()?),
+        // With Control held, xkb's UTF-8 is the terminal-style control byte
+        // (Ctrl+A is U+0001). Core binds the key itself (§9.5), so a chord
+        // reads the keysym instead.
+        keysym if modifiers.ctrl => Key::char(keysym.key_char()?.to_ascii_lowercase()),
+        // Delete and friends also produce control bytes; those are not text.
+        _ => Key::char(event.utf8?.chars().next().filter(|c| !c.is_control())?),
     };
     Some(if modifiers.ctrl {
         key.with_control()
@@ -1191,6 +1196,44 @@ mod tests {
     fn measurement_is_limited_to_the_viewport_and_two_card_overscan() {
         assert_eq!(measurement_end(0, 1_000), MAX_VISIBLE_CARDS + LAYOUT_OVERSCAN);
         assert_eq!(measurement_end(995, 1_000), 1_000);
+    }
+
+    fn press(keysym: Keysym, utf8: Option<&str>) -> KeyEvent {
+        KeyEvent {
+            time: 0,
+            raw_code: 0,
+            keysym,
+            utf8: utf8.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn control_chords_name_the_key_not_the_control_byte_xkb_produces() {
+        let control = SeatModifiers {
+            ctrl: true,
+            ..SeatModifiers::default()
+        };
+        assert_eq!(
+            neutral_key(press(Keysym::a, Some("\u{1}")), control),
+            Some(Key::char('a').with_control())
+        );
+        assert_eq!(
+            neutral_key(press(Keysym::space, Some("\0")), control),
+            Some(Key::char(' ').with_control())
+        );
+    }
+
+    #[test]
+    fn keypad_enter_activates_and_unmapped_control_bytes_are_not_text() {
+        let none = SeatModifiers::default();
+        assert_eq!(
+            neutral_key(press(Keysym::KP_Enter, Some("\r")), none),
+            Some(Key::named(NamedKey::Enter))
+        );
+        assert_eq!(
+            neutral_key(press(Keysym::Delete, Some("\u{7f}")), none),
+            None
+        );
     }
 
     #[test]
