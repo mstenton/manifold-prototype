@@ -62,7 +62,7 @@ impl Rgba {
 
 // Translucent so a compositor that blurs behind layer surfaces shows through.
 // The window stays opaque enough for text to read where none does.
-pub(crate) const BACKGROUND: Rgba = Rgba(16, 16, 18, 168);
+pub(crate) const BACKGROUND: Rgba = Rgba(16, 16, 18, 140);
 /// A wash of white, lifting the Entry and panel off the window.
 pub(crate) const RAISED: Rgba = Rgba(255, 255, 255, 16);
 pub(crate) const ACCENT: Rgba = Rgba(92, 120, 156, 180);
