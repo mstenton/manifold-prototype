@@ -122,7 +122,8 @@ impl PassIntegrator {
             return Err(Unavailable::Disabled);
         }
         let script = "\"$@\" || { printf '\\nEnter to close '; read -r _; }";
-        self.in_terminal(&["sh", "-c", script, "sh", "pass", "edit", "--", entry])
+        // No `--`: `pass edit` counts its arguments and takes exactly one.
+        self.in_terminal(&["sh", "-c", script, "sh", "pass", "edit", entry])
     }
 
     fn holds(&self, entry: &str) -> bool {
