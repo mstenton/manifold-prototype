@@ -39,7 +39,7 @@ fn music_scope_narrows_a_global_files_and_music_listing_and_escape_restores_it()
         ],
         Vec::new(),
         vec![
-            Box::new(FilesystemIntegrator),
+            Box::new(FilesystemIntegrator::default()),
             Box::new(MusicSource { leases }),
         ],
     )
@@ -185,7 +185,7 @@ fn empty_query_at_global_scope_with_three_providers_shows_nothing() {
         ],
         Vec::new(),
         vec![
-            Box::new(FilesystemIntegrator),
+            Box::new(FilesystemIntegrator::default()),
             Box::new(MusicSource { leases }),
         ],
     )
@@ -500,7 +500,7 @@ fn an_out_of_scope_files_modifier_cannot_be_committed_under_an_active_music_scop
         ],
         Vec::new(),
         vec![
-            Box::new(FilesystemIntegrator),
+            Box::new(FilesystemIntegrator::default()),
             Box::new(MusicSource { leases }),
         ],
     )
@@ -548,7 +548,7 @@ fn a_modifier_committed_before_entering_a_scope_that_excludes_its_provider_leave
         ],
         Vec::new(),
         vec![
-            Box::new(FilesystemIntegrator),
+            Box::new(FilesystemIntegrator::default()),
             Box::new(MusicSource { leases }),
         ],
     )

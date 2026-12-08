@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use manifold_protocols::{FilesystemEntry, FilesystemEnumerationRequest};
+use manifold_protocols::{FilesystemEntry, FilesystemSnapshotReadRequest};
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
@@ -42,12 +42,8 @@ const PARENT_RELATION: &str = "parent";
 // This is intentionally only a disambiguation layer over the installed MIME
 // database: an override may name only a MIME type the database already has.
 const MIME_NAME_OVERRIDES: &[(&str, &str)] = &[];
-// Deliberate stand-in until the answer defines how a search reruns when a walk
-// finishes after the `TimedOut` result returned from this budget.
-const SEARCH_WAIT_BUDGET: Duration = Duration::from_millis(50);
 #[cfg(test)]
 const TEST_RESULT_BUDGET: usize = 50;
-const WALK_MERGE_BATCH_SIZE: usize = 4_096;
 // PNG needs 24 bytes. JPEG frame markers can follow metadata segments, but
 // probing beyond this fixed header budget would turn image inspection into an
 // unbounded file read.
@@ -61,10 +57,6 @@ const IMAGE_HEADER_READ_LIMIT: u64 = 8 * 1024;
 pub struct FilesProvider {
     dir: std::path::PathBuf,
     mime: Option<MimeIndex>,
-    // `search` has only `&self`, while this worker must keep adding paths
-    // independently. Arc shares the state with that worker; Mutex and Condvar
-    // make each snapshot coherent and let a later search wait for progress.
-    walk: Arc<(Mutex<WalkState>, Condvar)>,
 }
 
 #[derive(Default)]
@@ -99,18 +91,6 @@ enum MimeName {
 struct ResolvedType {
     extensions: HashSet<String>,
     known_extensions: Arc<HashSet<String>>,
-}
-
-struct WalkState {
-    entries: Vec<(std::path::PathBuf, bool)>,
-    complete: bool,
-    failed: bool,
-    started: bool,
-}
-
-struct WalkBatch {
-    walk: Arc<(Mutex<WalkState>, Condvar)>,
-    entries: Vec<(std::path::PathBuf, bool)>,
 }
 
 #[derive(Default)]
@@ -149,28 +129,6 @@ impl MatcherIndex {
     }
 }
 
-impl WalkBatch {
-    fn new(walk: Arc<(Mutex<WalkState>, Condvar)>) -> Self {
-        Self {
-            walk,
-            entries: Vec::with_capacity(WALK_MERGE_BATCH_SIZE),
-        }
-    }
-
-    fn push(&mut self, entry: (std::path::PathBuf, bool)) {
-        self.entries.push(entry);
-        if self.entries.len() == WALK_MERGE_BATCH_SIZE {
-            merge_walk_entries(&self.walk, &mut self.entries);
-        }
-    }
-}
-
-impl Drop for WalkBatch {
-    fn drop(&mut self) {
-        merge_walk_entries(&self.walk, &mut self.entries);
-    }
-}
-
 impl FilesProvider {
     /// Holds `dir` for `search` to list on every call. A failure to open
     /// `dir` itself (missing, permission denied) is returned to the
@@ -200,16 +158,7 @@ impl FilesProvider {
         let dir = dir.as_ref().to_path_buf();
         list_dir(&dir)?; // validate now, at construction, not silently deferred to the first search
         let mime = MimeIndex::load(mime_dir, overrides)?;
-        let walk = Arc::new((
-            Mutex::new(WalkState {
-                entries: Vec::new(),
-                complete: false,
-                failed: false,
-                started: false,
-            }),
-            Condvar::new(),
-        ));
-        Ok(Self { dir, mime, walk })
+        Ok(Self { dir, mime })
     }
 
     /// Lists the user's home directory. Fixed, not configurable, and not
@@ -612,51 +561,6 @@ fn glob_matches(pattern: &str, value: &str) -> bool {
     states[value.len()]
 }
 
-fn start_walk(
-    dir: std::path::PathBuf,
-    walk: Arc<(Mutex<WalkState>, Condvar)>,
-    source: Arc<dyn SourceAccess>,
-) -> io::Result<()> {
-    std::thread::Builder::new()
-        .name("manifold-files-walk".to_string())
-        .spawn(move || {
-            let entries = source.source(&SourceRequest {
-                kind: manifold_vocab::RequestKind("filesystem-enumeration".into()),
-                payload: Box::new(FilesystemEnumerationRequest { root: dir.clone() }),
-            });
-            let entries = entries
-                .and_then(|response| {
-                    response
-                        .payload
-                        .downcast::<Vec<FilesystemEntry>>()
-                        .map(|entries| *entries)
-                        .map_err(|_| Unavailable::Failed)
-                })
-                .and_then(|entries| {
-                    let mut batch = WalkBatch::new(Arc::clone(&walk));
-                    filter_walk_entries(&dir, entries, |entry| {
-                        batch.push((entry.path, entry.is_directory));
-                    })?;
-                    // Publish the trailing partial batch before marking the
-                    // walk complete; full batches publish as filtering reaches
-                    // them, so searches can use progress immediately.
-                    drop(batch);
-                    Ok(())
-                });
-            match entries {
-                Ok(()) => {
-                    finish_walk(&walk, false);
-                }
-                Err(reason) => {
-                    eprintln!("files walk could not enumerate {dir:?}: {reason:?}");
-                    finish_walk(&walk, true);
-                }
-            }
-        })
-        .map(|_| ())
-        .map_err(io::Error::other)
-}
-
 fn filter_walk_entries(
     root: &Path,
     entries: Vec<FilesystemEntry>,
@@ -760,35 +664,6 @@ fn write_default_ignore() -> io::Result<Option<PathBuf>> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(Some(path)),
         Err(error) => Err(error),
     }
-}
-
-fn finish_walk(walk: &Arc<(Mutex<WalkState>, Condvar)>, failed: bool) {
-    let (state, ready) = &**walk;
-    let mut state = state.lock().expect("files walk state mutex poisoned");
-    state.complete = true;
-    state.failed = failed;
-    drop(state);
-    ready.notify_all();
-}
-
-/// The walker keeps its hot path local. A vector is sufficient because only a
-/// query needs ordering; inserting every discovered path into a BTreeMap made
-/// the parallel walk serialize on comparison-heavy shared mutations.
-fn merge_walk_entries(
-    walk: &Arc<(Mutex<WalkState>, Condvar)>,
-    entries: &mut Vec<(std::path::PathBuf, bool)>,
-) {
-    if entries.is_empty() {
-        return;
-    }
-
-    let (state, ready) = &**walk;
-    state
-        .lock()
-        .expect("files walk state mutex poisoned")
-        .entries
-        .append(entries);
-    ready.notify_one();
 }
 
 /// The listing logic shared by construction (`from_dir`, over `$HOME` or
@@ -1033,18 +908,6 @@ fn compare_matches(
 }
 
 impl Provider for FilesProvider {
-    fn initialize(&self, source: Arc<dyn SourceAccess>) {
-        let mut state = self.walk.0.lock().expect("files walk state mutex poisoned");
-        if state.started {
-            return;
-        }
-        state.started = true;
-        drop(state);
-        if start_walk(self.dir.clone(), Arc::clone(&self.walk), source).is_err() {
-            finish_walk(&self.walk, true);
-        }
-    }
-
     fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
         let mut candidates: Vec<_> = [
             (HIDDEN_MODIFIER, "#hidden", "\u{f070}"),
@@ -1109,7 +972,7 @@ impl Provider for FilesProvider {
         &self,
         query: &str,
         modifiers: &[manifold_vocab::ModifierId],
-        _source: &dyn manifold_provider::SourceAccess,
+        source: &dyn manifold_provider::SourceAccess,
         limit: usize,
     ) -> SearchResult {
         let hidden = modifiers.contains(&ModifierId::from_str(HIDDEN_MODIFIER));
@@ -1160,32 +1023,44 @@ impl Provider for FilesProvider {
             };
         }
 
-        let (state, ready) = &*self.walk;
-        let state = state.lock().expect("files walk state mutex poisoned");
-        // Once a batch exists, answer from it immediately. Waiting again on
-        // every keystroke only delays a useful partial answer.
-        let state = if state.entries.is_empty() && !state.complete {
-            ready
-                .wait_timeout_while(state, SEARCH_WAIT_BUDGET, |state| {
-                    state.entries.is_empty() && !state.complete
-                })
-                .expect("files walk state mutex poisoned")
-                .0
-        } else {
-            state
+        let entries = source
+            .source(&SourceRequest {
+                kind: manifold_vocab::RequestKind("filesystem-snapshot-read".into()),
+                payload: Box::new(FilesystemSnapshotReadRequest::unfiltered(self.dir.clone())),
+            })
+            .and_then(|response| {
+                response
+                    .payload
+                    .downcast::<Vec<FilesystemEntry>>()
+                    .map(|entries| *entries)
+                    .map_err(|_| Unavailable::Failed)
+            });
+        let Ok(entries) = entries else {
+            return SearchResult {
+                items: Vec::new(),
+                reason: Some(Unavailable::Failed),
+            };
         };
+        let mut visible = Vec::new();
+        if filter_walk_entries(&self.dir, entries, |entry| visible.push(entry)).is_err() {
+            return SearchResult {
+                items: Vec::new(),
+                reason: Some(Unavailable::Failed),
+            };
+        }
         let lower_query = query.to_lowercase();
-        let mut matches: Vec<_> = state
-            .entries
+        let mut matches: Vec<_> = visible
             .iter()
-            .filter_map(|(path, is_directory)| {
+            .filter_map(|entry| {
+                let path = &entry.path;
+                let is_directory = entry.is_directory;
                 let name = path.file_name()?.to_string_lossy().to_lowercase();
                 ((hidden || !is_hidden(path))
-                    && (!dirs || *is_directory)
-                    && (!files || !*is_directory)
+                    && (!dirs || is_directory)
+                    && (!files || !is_directory)
                     && type_filters.iter().all(|filter| filter.matches(&name))
                     && name.contains(&lower_query))
-                .then_some((path, *is_directory, name))
+                .then_some((path, is_directory, name))
             })
             .collect();
         if matches.len() > limit {
@@ -1206,13 +1081,7 @@ impl Provider for FilesProvider {
 
         SearchResult {
             items,
-            // Deliberate stand-in until the answer defines how this query
-            // reruns once the background walk finishes.
-            reason: if state.failed {
-                Some(Unavailable::Failed)
-            } else {
-                (!state.complete).then_some(Unavailable::TimedOut)
-            },
+            reason: None,
         }
     }
 
@@ -1554,7 +1423,7 @@ mod tests {
         ) -> Result<manifold_vocab::SourceResponse, Unavailable> {
             let Some(request) = request
                 .payload
-                .downcast_ref::<FilesystemEnumerationRequest>()
+                .downcast_ref::<FilesystemSnapshotReadRequest>()
             else {
                 return Err(Unavailable::Failed);
             };
@@ -1752,20 +1621,8 @@ mod tests {
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/mime"))
     }
 
-    /// Walks the fixture to completion first. The walk publishes its last
-    /// entries before marking itself complete, so a search that merely starts
-    /// it can see them with `TimedOut`.
     fn provider_with_fixture(dir: &TempDir) -> FilesProvider {
-        let provider =
-            FilesProvider::from_dir_with_mime_dir(&dir.path, fixture_mime_dir()).unwrap();
-        provider.initialize(Arc::new(NoSource));
-        let (state, ready) = &*provider.walk;
-        drop(
-            ready
-                .wait_while(state.lock().unwrap(), |state| !state.complete)
-                .unwrap(),
-        );
-        provider
+        FilesProvider::from_dir_with_mime_dir(&dir.path, fixture_mime_dir()).unwrap()
     }
 
     #[test]
@@ -1842,30 +1699,28 @@ mod tests {
     }
 
     #[test]
-    fn recursive_sourcing_happens_once_per_provider_lifetime() {
+    fn recursive_search_reads_the_snapshot_synchronously() {
         let dir = TempDir::new();
         std::fs::write(dir.path.join("alpha.txt"), b"").unwrap();
         std::fs::write(dir.path.join("beta.txt"), b"").unwrap();
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
-        provider.initialize(Arc::new(CountingSource {
+        let source = CountingSource {
             calls: Arc::clone(&calls),
-        }));
+        };
 
-        let _ = search_until_complete(&provider, "alpha");
-        let _ = search_until_complete(&provider, "beta");
+        let _ = <FilesProvider as Provider>::search(&provider, "alpha", &[], &source);
+        let _ = <FilesProvider as Provider>::search(&provider, "beta", &[], &source);
 
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
     #[test]
     fn a_wrong_filesystem_source_response_reports_failed() {
         let dir = TempDir::new();
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        provider.initialize(Arc::new(WrongSource));
-
         assert_eq!(
-            search_until_complete(&provider, "anything").reason,
+            <FilesProvider as Provider>::search(&provider, "anything", &[], &WrongSource).reason,
             Some(Unavailable::Failed)
         );
     }
@@ -2204,96 +2059,6 @@ mod tests {
         assert_eq!(result.reason, None);
         assert_eq!(result.items.len(), 1);
         assert_eq!(result.items[0].presentation_hints.primary, "needle.txt");
-    }
-
-    #[test]
-    fn incomplete_walk_returns_its_matches_with_a_timeout_reason() {
-        let dir = TempDir::new();
-        let path = dir.path.join("partial-match.txt");
-        let provider = FilesProvider {
-            dir: dir.path.clone(),
-            mime: None,
-            // This is the deterministic state immediately after a worker has
-            // made some progress but has not completed the large walk.
-            walk: Arc::new((
-                Mutex::new(WalkState {
-                    entries: vec![(path, false)],
-                    complete: false,
-                    failed: false,
-                    started: true,
-                }),
-                Condvar::new(),
-            )),
-        };
-
-        let started = Instant::now();
-        let result = provider.search("match", &[]);
-
-        assert_eq!(result.reason, Some(Unavailable::TimedOut));
-        assert!(
-            started.elapsed() < Duration::from_millis(25),
-            "an accumulated partial result must not consume the 50ms wait budget"
-        );
-        assert_eq!(result.items.len(), 1);
-        assert_eq!(
-            result.items[0].presentation_hints.primary,
-            "partial-match.txt"
-        );
-    }
-
-    #[test]
-    fn filtering_publishes_a_batch_before_the_full_walk_finishes() {
-        let dir = TempDir::new();
-        let walk = Arc::new((
-            Mutex::new(WalkState {
-                entries: Vec::new(),
-                complete: false,
-                failed: false,
-                started: true,
-            }),
-            Condvar::new(),
-        ));
-        let provider = FilesProvider {
-            dir: dir.path.clone(),
-            mime: None,
-            walk: Arc::clone(&walk),
-        };
-        let entries = (0..WALK_MERGE_BATCH_SIZE + 1)
-            .map(|index| FilesystemEntry {
-                path: dir.path.join(format!("partial-{index:04}.txt")),
-                is_directory: false,
-            })
-            .collect();
-        let (published, wait_for_search) = std::sync::mpsc::sync_channel(0);
-        let (continue_filtering, search_finished) = std::sync::mpsc::sync_channel(0);
-        let root = dir.path.clone();
-        let worker = std::thread::spawn(move || {
-            let mut batch = WalkBatch::new(Arc::clone(&walk));
-            let mut count = 0;
-            filter_walk_entries(&root, entries, |entry| {
-                batch.push((entry.path, entry.is_directory));
-                count += 1;
-                if count == WALK_MERGE_BATCH_SIZE {
-                    published.send(()).expect("test must await the batch");
-                    search_finished.recv().expect("test must release filtering");
-                }
-            })
-            .expect("filtering test entries must succeed");
-            drop(batch);
-            finish_walk(&walk, false);
-        });
-        wait_for_search
-            .recv()
-            .expect("a filtered batch must publish before the test searches");
-
-        let result = provider.search("partial", &[]);
-
-        assert_eq!(result.reason, Some(Unavailable::TimedOut));
-        assert!(!result.items.is_empty());
-        continue_filtering
-            .send(())
-            .expect("filtering worker must still be waiting");
-        worker.join().expect("filtering worker must not panic");
     }
 
     #[test]
@@ -2734,15 +2499,7 @@ mod tests {
                 break;
             }
         }
-        let paths: Vec<_> = provider
-            .walk
-            .0
-            .lock()
-            .expect("files walk state mutex poisoned")
-            .entries
-            .iter()
-            .map(|(path, _)| path.clone())
-            .collect();
+        let paths = provider.search("a", &[]).items;
         let modifier = ModifierId::from_str("files:type:lua");
         let started = Instant::now();
         for _ in 0..20 {

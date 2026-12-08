@@ -65,7 +65,7 @@ fn main() {
     ];
 
     let integrators: Vec<Box<dyn Integrator>> = vec![
-        Box::new(FilesystemIntegrator),
+        Box::new(FilesystemIntegrator::default()),
         Box::new(GitIntegrator),
         Box::new(CounterIntegrator::new()),
         Box::new(MpdIntegrator::new()),
@@ -205,11 +205,30 @@ mod tests {
             Box::new(ContainerAdapter),
             Box::new(RepositoryAdapter),
         ];
-        let integrators: Vec<Box<dyn Integrator>> =
-            vec![Box::new(FilesystemIntegrator), Box::new(GitIntegrator)];
+        let integrators: Vec<Box<dyn Integrator>> = vec![
+            Box::new(FilesystemIntegrator::default()),
+            Box::new(GitIntegrator),
+        ];
         let mut core = Core::new(providers, adapters, integrators).unwrap();
 
-        let root_cards = core.render();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let root_cards = loop {
+            let _ = core.set_buffer("x");
+            let cards = core.set_buffer("");
+            if cards
+                .cards
+                .iter()
+                .any(|card| card.spec.primary == "first-worktree")
+                && cards
+                    .cards
+                    .iter()
+                    .any(|card| card.spec.primary == "second-worktree")
+                || std::time::Instant::now() >= deadline
+            {
+                break cards;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
         assert!(
             root_cards
                 .cards

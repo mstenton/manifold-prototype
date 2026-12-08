@@ -3,10 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use manifold_protocols::{
-    FilesystemEntry, FilesystemEnumerationRequest, RepositoryDescription,
+    FilesystemEntry, FilesystemSnapshotReadRequest, RepositoryDescription,
     RepositoryDescriptionRequest,
 };
 use manifold_provider::{Provider, SearchResult, SourceAccess};
@@ -25,10 +25,8 @@ const PATH_ATTRIBUTE: &str = "path";
 const BRANCH_ATTRIBUTE: &str = "branch";
 const REPOSITORY_RELATION: &str = "repository";
 
-/// A construction-time snapshot of worktrees beneath one projects root.
 pub struct RepositoryProvider {
     root: PathBuf,
-    items: Mutex<Vec<Item>>,
 }
 
 impl RepositoryProvider {
@@ -44,45 +42,40 @@ impl RepositoryProvider {
     }
 
     pub fn from_root(root: impl Into<PathBuf>) -> Self {
-        Self {
-            root: root.into(),
-            items: Mutex::new(Vec::new()),
-        }
+        Self { root: root.into() }
     }
 }
 
 impl Provider for RepositoryProvider {
     fn initialize(&self, source: Arc<dyn SourceAccess>) {
-        let items = enumerate_candidates(&self.root, source.as_ref())
-            .into_iter()
-            .filter_map(|path| describe_candidate(&path, source.as_ref()))
-            .map(item_from_description)
-            .collect();
-        *self.items.lock().expect("repository items mutex poisoned") = items;
+        // Start the shared snapshot without retaining an asynchronous Provider
+        // lifecycle. Searches always read that same snapshot synchronously.
+        let _ = source.source(&SourceRequest {
+            kind: RequestKind("filesystem-snapshot-read".into()),
+            payload: Box::new(FilesystemSnapshotReadRequest::unfiltered(self.root.clone())),
+        });
     }
 
     fn search(
         &self,
         query: &str,
         modifiers: &[manifold_vocab::ModifierId],
-        _source: &dyn SourceAccess,
+        source: &dyn SourceAccess,
     ) -> SearchResult {
         if !modifiers.is_empty() {
             return SearchResult::default();
         }
         let query = query.to_lowercase();
-        let items = self
-            .items
-            .lock()
-            .expect("repository items mutex poisoned")
-            .iter()
+        let items = enumerate_candidates(&self.root, source)
+            .into_iter()
+            .filter_map(|path| describe_candidate(&path, source))
+            .map(item_from_description)
             .filter(|item| {
                 item.presentation_hints
                     .primary
                     .to_lowercase()
                     .contains(&query)
             })
-            .cloned()
             .collect();
         SearchResult {
             items,
@@ -175,10 +168,10 @@ impl Provider for RepositoryProvider {
 /// worktrees, which are emitted independently rather than pruned by ancestry.
 fn enumerate_candidates(root: &Path, source: &dyn SourceAccess) -> Vec<PathBuf> {
     let Ok(response) = source.source(&SourceRequest {
-        kind: RequestKind("filesystem-enumeration".into()),
-        payload: Box::new(FilesystemEnumerationRequest {
-            root: root.to_path_buf(),
-        }),
+        kind: RequestKind("filesystem-snapshot-read".into()),
+        payload: Box::new(FilesystemSnapshotReadRequest::unfiltered(
+            root.to_path_buf(),
+        )),
     }) else {
         return Vec::new();
     };
@@ -250,6 +243,7 @@ fn item_from_description(description: RepositoryDescription) -> Item {
 mod tests {
     use super::*;
     use manifold_vocab::Unavailable;
+    use std::sync::{Arc, Mutex};
 
     struct FixtureSource {
         entries: Result<Vec<FilesystemEntry>, Unavailable>,
@@ -262,7 +256,7 @@ mod tests {
             &self,
             request: &SourceRequest,
         ) -> Result<manifold_vocab::SourceResponse, Unavailable> {
-            if request.kind == RequestKind("filesystem-enumeration".into()) {
+            if request.kind == RequestKind("filesystem-snapshot-read".into()) {
                 return self
                     .entries
                     .clone()

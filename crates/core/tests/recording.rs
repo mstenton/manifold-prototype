@@ -2946,7 +2946,7 @@ fn files_provider_sources_filesystem_entries_through_core() {
             manifold_provider_files::FilesProvider::from_dir(&directory).unwrap(),
         )],
         Vec::new(),
-        vec![Box::new(FilesystemIntegrator)],
+        vec![Box::new(FilesystemIntegrator::default())],
     )
     .expect("the files Provider and filesystem Integrator must construct");
 
@@ -3603,7 +3603,7 @@ fn core_for_real_delete(dir: &std::path::Path) -> (Core, RecordingFrontend) {
         // "sub" would fall back to opening its own action Layer instead
         // of being drilled into.
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
-        vec![Box::new(FilesystemIntegrator)],
+        vec![Box::new(FilesystemIntegrator::default())],
     )
     .expect("the files Provider and both capabilities must construct without conflict");
     (core, frontend)
@@ -3854,7 +3854,7 @@ fn deleting_two_selected_files_produces_two_requests_and_removes_both() {
     let mut core = Core::new(
         vec![Box::new(provider)],
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
-        vec![Box::new(FilesystemIntegrator)],
+        vec![Box::new(FilesystemIntegrator::default())],
     )
     .expect("the files Provider and both capabilities must construct without conflict");
 
@@ -4038,7 +4038,7 @@ fn the_cursor_after_the_eager_requery_lands_on_the_nearest_survivor_by_prior_pos
     let mut core = Core::new(
         vec![Box::new(OrderedRealFilesProvider { items })],
         vec![Box::new(FileAdapter)],
-        vec![Box::new(FilesystemIntegrator)],
+        vec![Box::new(FilesystemIntegrator::default())],
     )
     .expect("the fixed-order Provider and the file capability must construct without conflict");
 
@@ -4146,7 +4146,7 @@ fn delete_is_offered_unavailable_when_its_subject_is_already_gone() {
             items: vec![item_with_path_attribute("missing.txt", &missing)],
         })],
         vec![Box::new(FileAdapter)],
-        vec![Box::new(FilesystemIntegrator)],
+        vec![Box::new(FilesystemIntegrator::default())],
     )
     .expect("the file capability and filesystem Integrator must construct");
 
@@ -4221,7 +4221,7 @@ fn core_for_real_copy(dir: &std::path::Path) -> (Core, RecordingFrontend) {
     let core = Core::new(
         vec![Box::new(provider)],
         vec![Box::new(FileAdapter), Box::new(ContainerAdapter)],
-        vec![Box::new(FilesystemIntegrator)],
+        vec![Box::new(FilesystemIntegrator::default())],
     )
     .expect("the files Provider and both capabilities must construct without conflict");
     (core, frontend)

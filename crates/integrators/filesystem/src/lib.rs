@@ -12,14 +12,15 @@
 //! directly through `std::fs`. No external crates — `std::fs` already
 //! has what deleting a file needs.
 
+use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    CopyFileRequest, DeleteFileRequest, FilesystemEntry, FilesystemEnumerationRequest,
+    CopyFileRequest, DeleteFileRequest, FilesystemEntry, FilesystemSnapshotReadRequest,
     PathsExistRequest,
 };
 use manifold_vocab::{
@@ -27,26 +28,63 @@ use manifold_vocab::{
     Unavailable,
 };
 
-pub struct FilesystemIntegrator;
+pub struct FilesystemIntegrator {
+    snapshots: Mutex<HashMap<PathBuf, FilesystemSnapshot>>,
+}
+
+struct FilesystemSnapshot {
+    entries: Vec<FilesystemEntry>,
+    batches: mpsc::Receiver<Vec<FilesystemEntry>>,
+}
+
+impl Default for FilesystemIntegrator {
+    fn default() -> Self {
+        Self {
+            snapshots: Mutex::new(HashMap::new()),
+        }
+    }
+}
 
 impl Integrator for FilesystemIntegrator {
     fn serves(&self) -> Vec<RequestKind> {
         vec![
             RequestKind("delete-file".into()),
             RequestKind("copy-file".into()),
-            RequestKind("filesystem-enumeration".into()),
+            RequestKind("filesystem-snapshot-read".into()),
         ]
     }
 
     fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
         let Some(request) = request
             .payload
-            .downcast_ref::<FilesystemEnumerationRequest>()
+            .downcast_ref::<FilesystemSnapshotReadRequest>()
         else {
             return Err(Unavailable::Failed);
         };
+        let mut snapshots = self.snapshots.lock().map_err(|_| Unavailable::Failed)?;
+        let snapshot = snapshots
+            .entry(request.root.clone())
+            .or_insert_with(|| FilesystemSnapshot::start(request.root.clone()));
+        // A non-live query gets no completion event to cause a second search.
+        // Its first read therefore receives one bounded worker batch; later
+        // reads only drain what is already available.
+        if snapshot.entries.is_empty()
+            && let Ok(batch) = snapshot.batches.recv()
+        {
+            snapshot.entries.extend(batch);
+        }
+        while let Ok(batch) = snapshot.batches.try_recv() {
+            snapshot.entries.extend(batch);
+        }
         Ok(SourceResponse {
-            payload: Box::new(enumerate(&request.root)?),
+            payload: Box::new(
+                snapshot
+                    .entries
+                    .iter()
+                    .filter(|entry| !request.exclusion.excludes(entry))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            ),
         })
     }
 
@@ -85,8 +123,43 @@ impl Integrator for FilesystemIntegrator {
 /// Reads every accessible descendant without following links. Ignore files and
 /// visibility policy are intentionally disabled: this reports filesystem facts
 /// for a Provider to judge, rather than deciding what a person should see.
-fn enumerate(root: &Path) -> Result<Vec<FilesystemEntry>, Unavailable> {
-    let entries = Arc::new(Mutex::new(Vec::new()));
+struct SnapshotBatch {
+    sender: mpsc::SyncSender<Vec<FilesystemEntry>>,
+    entries: Vec<FilesystemEntry>,
+}
+
+impl SnapshotBatch {
+    fn push(&mut self, entry: FilesystemEntry) -> bool {
+        self.entries.push(entry);
+        self.entries.len() < 256 || self.flush()
+    }
+
+    fn flush(&mut self) -> bool {
+        !self.entries.is_empty() && self.sender.send(std::mem::take(&mut self.entries)).is_ok()
+    }
+}
+
+impl Drop for SnapshotBatch {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
+}
+
+impl FilesystemSnapshot {
+    fn start(root: PathBuf) -> Self {
+        let (sender, receiver) = mpsc::sync_channel(8);
+        std::thread::Builder::new()
+            .name("manifold-filesystem-snapshot".to_string())
+            .spawn(move || collect_snapshot(root, sender))
+            .expect("filesystem snapshot worker must start");
+        Self {
+            entries: Vec::new(),
+            batches: receiver,
+        }
+    }
+}
+
+fn collect_snapshot(root: PathBuf, sender: mpsc::SyncSender<Vec<FilesystemEntry>>) {
     let mut builder = ignore::WalkBuilder::new(root);
     builder
         .follow_links(false)
@@ -97,7 +170,10 @@ fn enumerate(root: &Path) -> Result<Vec<FilesystemEntry>, Unavailable> {
         .ignore(false)
         .parents(false);
     builder.build_parallel().run(|| {
-        let entries = Arc::clone(&entries);
+        let mut entries = SnapshotBatch {
+            sender: sender.clone(),
+            entries: Vec::with_capacity(256),
+        };
         Box::new(move |entry| {
             let Ok(entry) = entry else {
                 return ignore::WalkState::Continue;
@@ -108,20 +184,16 @@ fn enumerate(root: &Path) -> Result<Vec<FilesystemEntry>, Unavailable> {
             let Ok(metadata) = entry.metadata() else {
                 return ignore::WalkState::Continue;
             };
-            entries
-                .lock()
-                .expect("filesystem enumeration mutex poisoned")
-                .push(FilesystemEntry {
-                    path: entry.into_path(),
-                    is_directory: metadata.is_dir(),
-                });
-            ignore::WalkState::Continue
+            if entries.push(FilesystemEntry {
+                path: entry.into_path(),
+                is_directory: metadata.is_dir(),
+            }) {
+                ignore::WalkState::Continue
+            } else {
+                ignore::WalkState::Quit
+            }
         })
     });
-    Arc::try_unwrap(entries)
-        .expect("filesystem enumeration workers must finish before returning")
-        .into_inner()
-        .map_err(|_| Unavailable::Failed)
 }
 
 /// Deletes the file at `path` (§17). Files only — a directory delete is
@@ -249,7 +321,7 @@ mod tests {
 
     #[test]
     fn probing_a_foreign_payload_returns_failed() {
-        let answer = FilesystemIntegrator.probe(&PremiseRequest::new(
+        let answer = FilesystemIntegrator::default().probe(&PremiseRequest::new(
             RequestKind("paths-exist".into()),
             manifold_vocab::PremiseFailure::Unavailable,
             (),
@@ -311,13 +383,13 @@ mod tests {
 
     #[test]
     fn the_integrator_declares_it_serves_delete_file_and_copy_file() {
-        let served = FilesystemIntegrator.serves();
+        let served = FilesystemIntegrator::default().serves();
         assert_eq!(
             served,
             vec![
                 RequestKind("delete-file".into()),
                 RequestKind("copy-file".into()),
-                RequestKind("filesystem-enumeration".into())
+                RequestKind("filesystem-snapshot-read".into())
             ]
         );
     }
@@ -329,16 +401,22 @@ mod tests {
         fs::create_dir(&nested).unwrap();
         fs::write(nested.join("entry.txt"), b"").unwrap();
 
-        let response = FilesystemIntegrator
-            .source(&SourceRequest {
-                kind: RequestKind("filesystem-enumeration".into()),
-                payload: Box::new(FilesystemEnumerationRequest { root: dir.clone() }),
+        let integrator = FilesystemIntegrator::default();
+        let entries = std::iter::repeat_with(|| {
+            integrator.source(&SourceRequest {
+                kind: RequestKind("filesystem-snapshot-read".into()),
+                payload: Box::new(FilesystemSnapshotReadRequest::unfiltered(dir.clone())),
             })
-            .expect("the readable directory must enumerate");
-        let entries = response
-            .payload
-            .downcast_ref::<Vec<FilesystemEntry>>()
-            .expect("filesystem enumeration must return filesystem entries");
+        })
+        .map(|response| {
+            *response
+                .expect("the readable directory must enumerate")
+                .payload
+                .downcast::<Vec<FilesystemEntry>>()
+                .expect("filesystem snapshot must return filesystem entries")
+        })
+        .find(|entries| entries.len() == 2)
+        .expect("the worker must publish both entries");
 
         assert!(
             entries
@@ -354,9 +432,43 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_reads_share_one_root_and_apply_each_callers_exclusion() {
+        let dir = temp_dir("shared-snapshot");
+        fs::write(dir.join("keep.txt"), b"").unwrap();
+        fs::write(dir.join("hidden.txt"), b"").unwrap();
+        let integrator = FilesystemIntegrator::default();
+        let request = || SourceRequest {
+            kind: RequestKind("filesystem-snapshot-read".into()),
+            payload: Box::new(FilesystemSnapshotReadRequest::new(
+                dir.clone(),
+                std::sync::Arc::new(|entry: &FilesystemEntry| {
+                    entry
+                        .path
+                        .file_name()
+                        .is_some_and(|name| name == "hidden.txt")
+                }),
+            )),
+        };
+        let entries = std::iter::repeat_with(|| integrator.source(&request()))
+            .map(|response| {
+                *response
+                    .unwrap()
+                    .payload
+                    .downcast::<Vec<FilesystemEntry>>()
+                    .unwrap()
+            })
+            .find(|entries| !entries.is_empty())
+            .expect("the worker must publish the root snapshot");
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, dir.join("keep.txt"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn sourcing_a_foreign_payload_returns_failed() {
-        let result = FilesystemIntegrator.source(&SourceRequest {
-            kind: RequestKind("filesystem-enumeration".into()),
+        let result = FilesystemIntegrator::default().source(&SourceRequest {
+            kind: RequestKind("filesystem-snapshot-read".into()),
             payload: Box::new(()),
         });
 
@@ -370,14 +482,14 @@ mod tests {
         let missing = dir.join("missing.txt");
         fs::write(&present, b"present").unwrap();
 
-        let present_answer = FilesystemIntegrator.probe(&PremiseRequest::new(
+        let present_answer = FilesystemIntegrator::default().probe(&PremiseRequest::new(
             RequestKind("paths-exist".into()),
             manifold_vocab::PremiseFailure::Unavailable,
             PathsExistRequest {
                 paths: vec![present.clone()],
             },
         ));
-        let missing_answer = FilesystemIntegrator.probe(&PremiseRequest::new(
+        let missing_answer = FilesystemIntegrator::default().probe(&PremiseRequest::new(
             RequestKind("paths-exist".into()),
             manifold_vocab::PremiseFailure::Unavailable,
             PathsExistRequest {
@@ -392,7 +504,7 @@ mod tests {
             "a premise probe only observes the filesystem"
         );
         assert_eq!(
-            FilesystemIntegrator.probe_freshness(RequestKind("paths-exist".into())),
+            FilesystemIntegrator::default().probe_freshness(RequestKind("paths-exist".into())),
             Duration::ZERO,
             "the second §6.1 checkpoint must not reuse the offering answer"
         );
@@ -453,7 +565,7 @@ mod tests {
         let to = dir.join("destination.txt");
         fs::write(&from, b"payload").unwrap();
 
-        let result = FilesystemIntegrator.invoke(&InvocationRequest {
+        let result = FilesystemIntegrator::default().invoke(&InvocationRequest {
             kind: RequestKind("copy-file".into()),
             payload: Box::new(CopyFileRequest {
                 from: from.clone(),
@@ -474,7 +586,7 @@ mod tests {
         let file = dir.join("victim.txt");
         fs::write(&file, b"gone soon").unwrap();
 
-        let result = FilesystemIntegrator.invoke(&InvocationRequest {
+        let result = FilesystemIntegrator::default().invoke(&InvocationRequest {
             kind: RequestKind("delete-file".into()),
             payload: Box::new(DeleteFileRequest { path: file.clone() }),
         });
@@ -487,7 +599,7 @@ mod tests {
 
     #[test]
     fn invoking_a_foreign_payload_returns_failed() {
-        let result = FilesystemIntegrator.invoke(&InvocationRequest {
+        let result = FilesystemIntegrator::default().invoke(&InvocationRequest {
             kind: RequestKind("delete-file".into()),
             payload: Box::new(()),
         });

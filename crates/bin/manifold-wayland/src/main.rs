@@ -82,7 +82,7 @@ fn main() {
     ];
     let integrators: Vec<Box<dyn Integrator>> = vec![
         Box::new(GitIntegrator),
-        Box::new(FilesystemIntegrator),
+        Box::new(FilesystemIntegrator::default()),
         Box::new(CounterIntegrator::new()),
         Box::new(MpdIntegrator::new()),
         Box::new(ProcessIntegrator),

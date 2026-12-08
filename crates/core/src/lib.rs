@@ -4628,7 +4628,7 @@ mod tests {
             vec![Box::new(provider)],
             vec![Box::new(SilentAdapter)],
             vec![Box::new(
-                manifold_integrator_filesystem::FilesystemIntegrator,
+                manifold_integrator_filesystem::FilesystemIntegrator::default(),
             )],
         )
         .unwrap();
@@ -4986,12 +4986,25 @@ mod tests {
             vec![Box::new(provider)],
             vec![Box::new(manifold_adapter_container::ContainerAdapter)],
             vec![Box::new(
-                manifold_integrator_filesystem::FilesystemIntegrator,
+                manifold_integrator_filesystem::FilesystemIntegrator::default(),
             )],
         )
         .unwrap();
 
-        core.set_buffer("Documents");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            let presentation = core.set_buffer("Documents");
+            if presentation
+                .cards
+                .iter()
+                .any(|card| card.spec.primary == "Documents")
+                || std::time::Instant::now() >= deadline
+            {
+                break;
+            }
+            let _ = core.set_buffer("Document");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         core.handle_intent(Intent::Complete);
 
         assert_eq!(core.interaction.layers.depth(), 2);
