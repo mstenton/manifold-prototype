@@ -1216,6 +1216,23 @@ impl Provider for FilesProvider {
         }
     }
 
+    /// Match tier in tens, the scale the other Providers weigh on, so a
+    /// global result set interleaves by how well each name matches (§10.6).
+    fn weight(&self, item: &Item, query: &str) -> i64 {
+        let name = item.presentation_hints.primary.to_lowercase();
+        let query = query.to_lowercase();
+        let tier = if query.is_empty() {
+            0
+        } else if name == query {
+            3
+        } else if name.starts_with(&query) {
+            2
+        } else {
+            1
+        };
+        tier * 10
+    }
+
     /// This Provider is the first to register anything (§3.2): `path`
     /// obliges a `path` attribute shaped `Path` (not `Text` — see
     /// `Attribute::Path`), `container` obliges nothing, and the `path`
@@ -2608,6 +2625,23 @@ mod tests {
             .collect();
 
         assert_eq!(names, ["deep.lua"]);
+    }
+
+    #[test]
+    fn better_name_matches_weigh_more() {
+        let dir = TempDir::new();
+        for name in ["note", "notes.txt", "keynote"] {
+            std::fs::write(dir.path.join(name), b"").unwrap();
+        }
+        let provider = provider_with_fixture(&dir);
+        let weights: Vec<_> = provider
+            .search("note", &[])
+            .items
+            .iter()
+            .map(|item| provider.weight(item, "note"))
+            .collect();
+
+        assert_eq!(weights, [30, 20, 10]);
     }
 
     #[test]
