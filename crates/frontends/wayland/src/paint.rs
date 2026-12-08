@@ -142,8 +142,10 @@ impl Painter<'_> {
         }
 
         let cursor_x = x + before_cursor;
-        if frame.tokens.is_empty() && frame.tail.is_empty() && frame.ghost.is_none() {
-            let waiting = frame.placeholder.as_deref().unwrap_or("Search");
+        if frame.tail.is_empty()
+            && frame.ghost.is_none()
+            && let Some(waiting) = &frame.placeholder
+        {
             self.text(x + 4, text_y, waiting, clipped(MUTED), None);
         }
         x += self.text(x, text_y, &frame.tail, clipped(TEXT), None);

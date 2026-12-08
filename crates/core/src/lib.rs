@@ -61,6 +61,7 @@ pub struct Core {
     /// otherwise-unspecified cross-Provider case (§10.6).
     declared_sections: Vec<(usize, Section)>,
     presented_panel: Option<PresentedPanel>,
+    presented_placeholder: Option<String>,
     presented_tokens: Vec<CommittedToken>,
     /// When construction — including registration — finished (§1.2).
     /// Recorded because Core owns this phase of the query lifecycle, not
@@ -313,6 +314,7 @@ impl Core {
             presented_card_sections: Vec::new(),
             declared_sections: Vec::new(),
             presented_panel: None,
+            presented_placeholder: None,
             presented_tokens: Vec::new(),
             constructed_at,
             interaction: Interaction::new(),
@@ -2218,6 +2220,7 @@ impl Core {
         if secret.is_some() {
             self.presented_tokens.clear();
         }
+        self.presented_placeholder = self.placeholder();
         let tail_entry = self.interaction.layers.top().tail();
         // Masked here, so that no Frontend is ever handed a secret.
         let (tail, text_cursor) = if secret.is_some() {
@@ -2236,7 +2239,7 @@ impl Core {
                 tokens: &self.presented_tokens,
                 tail,
                 text_cursor,
-                placeholder: secret.map(|prompt| prompt.secret),
+                placeholder: self.presented_placeholder.as_deref(),
                 ghost: tail_entry
                     .pending_completion()
                     .map(PendingCompletion::remainder),
@@ -2245,6 +2248,50 @@ impl Core {
             cards: &self.presented_cards,
             sections: &self.presented_sections,
             timings,
+        }
+    }
+
+    /// What an empty tail is waiting for. Core words it from the Layer and
+    /// from names roles already declared, so every Frontend says the same
+    /// thing (§5.3).
+    fn placeholder(&self) -> Option<String> {
+        match self.interaction.layers.top().kind() {
+            LayerKind::Scope {
+                container, pending, ..
+            } => match (pending, container) {
+                (Some(pending), _) => Some(format!("Pick a target for {}", pending.action.label)),
+                (None, Some(container)) => {
+                    Some(format!("Filter {}", container.presentation_hints.primary))
+                }
+                (None, None) => self.domain_placeholder(),
+            },
+            LayerKind::Action { .. } => Some("Choose an action".to_string()),
+            LayerKind::Confirmation { .. } => match self.secret_prompt() {
+                Some(prompt) => Some(prompt.secret.to_string()),
+                None => self.awaits_text().then(|| "Type, then Enter".to_string()),
+            },
+            LayerKind::Inspection { .. } => None,
+        }
+    }
+
+    /// Names the domains an unbound Scope Layer is answering from.
+    fn domain_placeholder(&self) -> Option<String> {
+        const NAMED: usize = 3;
+        let addressed = self.scope_authors(&self.interaction.layers.committed_modifiers());
+        let domains: Vec<&str> = self
+            .scope_modifiers
+            .iter()
+            .filter(|(author, _)| Self::scope_allows(&self.addressed_only, *author, &addressed))
+            .map(|(_, modifier)| &modifier.label[1..])
+            .collect();
+        match domains[..] {
+            [] => None,
+            [only] => Some(format!("Filter {only}")),
+            _ => {
+                let more = if domains.len() > NAMED { "…" } else { "" };
+                let named = domains[..domains.len().min(NAMED)].join(", ");
+                Some(format!("{named}{more}   @ narrows"))
+            }
         }
     }
 
@@ -4162,6 +4209,40 @@ mod tests {
             vec![Box::new(DispositionIntegrator(result))],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn the_placeholder_follows_what_the_layer_is_answering_from() {
+        let provider =
+            |name, container| -> Box<dyn Provider> { Box::new(PanelProvider { name, container }) };
+        let integrator = LeaseRecorder(Arc::new(Mutex::new(Vec::new())));
+        let mut core = Core::new(
+            vec![provider("files", true), provider("music", false)],
+            Vec::new(),
+            vec![Box::new(integrator)],
+        )
+        .unwrap();
+        assert_eq!(
+            core.render().entry.placeholder,
+            Some("files, music   @ narrows")
+        );
+
+        core.interaction.layers.push_scope(
+            Item {
+                identity: ItemId::from_str("dir"),
+                kind: "Directory".to_string(),
+                facets: BTreeSet::new(),
+                attributes: BTreeMap::new(),
+                provenance: "files".to_string(),
+                presentation_hints: PresentationHints {
+                    primary: "Projects".to_string(),
+                    ..PresentationHints::default()
+                },
+            },
+            None,
+            None,
+        );
+        assert_eq!(core.render().entry.placeholder, Some("Filter Projects"));
     }
 
     #[test]
