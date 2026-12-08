@@ -249,6 +249,18 @@ impl Provider for MusicProvider {
         // non-empty — so an active Modifier routes here even on an empty
         // query, trading the idle summary below (player, queue, Library
         // roots) for the actual matching items `matches_modifiers` keeps.
+        // Under another domain's Modifier there is nothing to ask the
+        // library, and so nothing to report as failing (§10.1).
+        let ours = [
+            ARTIST_MODIFIER,
+            ALBUM_MODIFIER,
+            TRACK_MODIFIER,
+            PLAYLIST_MODIFIER,
+        ]
+        .map(ModifierId::from_str);
+        if modifiers.iter().any(|modifier| !ours.contains(modifier)) {
+            return SearchResult::default();
+        }
         if !query.is_empty() || !modifiers.is_empty() {
             return match self.library_search(query) {
                 Ok(MusicLibraryResult::Search {
@@ -783,6 +795,18 @@ mod tests {
     use super::*;
 
     struct LibrarySource;
+
+    #[test]
+    fn another_domains_modifier_is_answered_with_nothing_and_no_failure() {
+        // Uninitialized, so asking the library would report a failure.
+        let result = MusicProvider::new().search(
+            "",
+            &[ModifierId::from_str("files:type:lua")],
+            &LibrarySource,
+        );
+        assert!(result.items.is_empty());
+        assert_eq!(result.reason, None);
+    }
 
     struct TransitiveSearchSource;
 
