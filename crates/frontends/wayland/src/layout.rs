@@ -28,8 +28,6 @@ pub(crate) struct CardLayout {
 pub(crate) struct Layout {
     pub height: u32,
     pub entry: Rect,
-    /// Present only when something follows the Entry.
-    pub separator: Option<Rect>,
     pub panel: Option<Rect>,
     pub notices: Vec<Rect>,
     pub first_card: usize,
@@ -60,11 +58,9 @@ pub(crate) fn layout(frame: &Frame, current_start: usize) -> Layout {
     let mut y = entry.bottom();
 
     let has_body = frame.panel.is_some() || !frame.notices.is_empty() || !frame.cards.is_empty();
-    let separator = has_body.then(|| {
-        let rule = row(y + SEPARATOR_GAP as i32 / 2, 1);
-        y += SEPARATOR_GAP as i32;
-        rule
-    });
+    if has_body {
+        y += ENTRY_GAP as i32;
+    }
 
     // Sized from the declared field count, never from their values (§10.5).
     let panel = frame.panel.as_ref().map(|panel| {
@@ -101,9 +97,9 @@ pub(crate) fn layout(frame: &Frame, current_start: usize) -> Layout {
         })
         .collect();
 
-    // Every block after the separator leaves a gap behind it; the last one is
-    // not wanted.
-    if panel.is_some() || !frame.notices.is_empty() || !cards.is_empty() {
+    // Every block below the Entry leaves a gap behind it; the last one is not
+    // wanted.
+    if has_body {
         y -= ROW_GAP as i32;
     }
 
@@ -111,7 +107,6 @@ pub(crate) fn layout(frame: &Frame, current_start: usize) -> Layout {
     Layout {
         height: (y + PADDING as i32) as u32,
         entry,
-        separator,
         panel,
         notices,
         first_card,
@@ -169,7 +164,6 @@ mod tests {
     fn an_empty_view_is_the_entry_and_its_padding_alone() {
         let layout = layout(&frame(0), 0);
         assert_eq!(layout.height, ENTRY_HEIGHT + 2 * PADDING);
-        assert_eq!(layout.separator, None);
     }
 
     #[test]

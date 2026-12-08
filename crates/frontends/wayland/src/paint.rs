@@ -57,9 +57,6 @@ impl Painter<'_> {
     pub(crate) fn paint(&mut self, layout: &Layout, frame: &Frame) {
         self.window();
         self.entry(layout.entry, frame);
-        if let Some(rule) = layout.separator {
-            self.rounded(rule, 0.0, RULE);
-        }
         if let (Some(panel), Some(rect)) = (&frame.panel, layout.panel) {
             self.panel(rect, panel);
         }

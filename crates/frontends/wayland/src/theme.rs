@@ -12,8 +12,8 @@ pub(crate) const PADDING: u32 = 10;
 pub(crate) const SURFACE_MARGIN: i32 = ENTRY_SCREEN_Y - PADDING as i32;
 
 pub(crate) const ENTRY_HEIGHT: u32 = 40;
-/// Holds the separator between the Entry and everything below it.
-pub(crate) const SEPARATOR_GAP: u32 = 9;
+/// Between the Entry and everything below it.
+pub(crate) const ENTRY_GAP: u32 = 8;
 /// Every card is exactly this tall, whatever it contains: the §10.2 one-line
 /// floor, so no value can reflow its row (§10.5).
 pub(crate) const ROW_HEIGHT: u32 = 32;
@@ -48,7 +48,6 @@ impl Rgba {
 pub(crate) const BACKGROUND: Rgba = Rgba(20, 20, 20, 245);
 pub(crate) const RAISED: Rgba = Rgba(32, 32, 32, 255);
 pub(crate) const ACCENT: Rgba = Rgba(73, 92, 116, 255);
-pub(crate) const RULE: Rgba = Rgba(48, 48, 48, 255);
 pub(crate) const TEXT: Rgba = Rgba(238, 238, 238, 255);
 pub(crate) const TOKEN_TEXT: Rgba = Rgba(203, 214, 230, 255);
 pub(crate) const PANEL_TEXT: Rgba = Rgba(210, 210, 210, 255);
