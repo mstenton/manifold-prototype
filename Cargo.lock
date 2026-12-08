@@ -1638,30 +1638,8 @@ dependencies = [
 name = "manifold-raw"
 version = "0.1.0"
 dependencies = [
- "manifold-adapter",
- "manifold-adapter-application",
- "manifold-adapter-container",
- "manifold-adapter-file",
- "manifold-adapter-media",
- "manifold-adapter-repository",
- "manifold-adapter-window",
- "manifold-core",
  "manifold-frontend-raw",
- "manifold-integrator",
- "manifold-integrator-counter",
- "manifold-integrator-filesystem",
- "manifold-integrator-git",
- "manifold-integrator-hyprland",
- "manifold-integrator-mpd",
- "manifold-integrator-process",
- "manifold-provider",
- "manifold-provider-applications",
- "manifold-provider-counter",
- "manifold-provider-files",
- "manifold-provider-music",
- "manifold-provider-repository",
- "manifold-provider-stdin",
- "manifold-vocab",
+ "manifold-wiring",
 ]
 
 [[package]]
@@ -1672,6 +1650,14 @@ version = "0.1.0"
 name = "manifold-wayland"
 version = "0.1.0"
 dependencies = [
+ "manifold-frontend-wayland",
+ "manifold-wiring",
+]
+
+[[package]]
+name = "manifold-wiring"
+version = "0.1.0"
+dependencies = [
  "manifold-adapter",
  "manifold-adapter-application",
  "manifold-adapter-container",
@@ -1680,7 +1666,6 @@ dependencies = [
  "manifold-adapter-repository",
  "manifold-adapter-window",
  "manifold-core",
- "manifold-frontend-wayland",
  "manifold-integrator",
  "manifold-integrator-counter",
  "manifold-integrator-filesystem",

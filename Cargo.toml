@@ -32,6 +32,7 @@ members = [
     "crates/providers/counter",
     "crates/providers/music",
     "crates/providers/applications",
+    "crates/bin/wiring",
     "crates/bin/manifold-cli",
     "crates/bin/manifold-raw",
     "crates/bin/manifold-wayland",

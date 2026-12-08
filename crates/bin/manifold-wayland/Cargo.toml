@@ -4,26 +4,5 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-manifold-adapter = { path = "../../adapter" }
-manifold-adapter-container = { path = "../../adapters/container" }
-manifold-adapter-file = { path = "../../adapters/file" }
-manifold-adapter-media = { path = "../../adapters/media" }
-manifold-adapter-repository = { path = "../../adapters/repository" }
-manifold-core = { path = "../../core" }
 manifold-frontend-wayland = { path = "../../frontends/wayland" }
-manifold-integrator = { path = "../../integrator" }
-manifold-integrator-filesystem = { path = "../../integrators/filesystem" }
-manifold-integrator-counter = { path = "../../integrators/counter" }
-manifold-integrator-mpd = { path = "../../integrators/mpd" }
-manifold-integrator-git = { path = "../../integrators/git" }
-manifold-provider = { path = "../../provider" }
-manifold-provider-files = { path = "../../providers/files" }
-manifold-provider-repository = { path = "../../providers/repository" }
-manifold-provider-stdin = { path = "../../providers/stdin" }
-manifold-provider-counter = { path = "../../providers/counter" }
-manifold-provider-music = { path = "../../providers/music" }
-manifold-adapter-application = { path = "../../adapters/application" }
-manifold-adapter-window = { path = "../../adapters/window" }
-manifold-integrator-hyprland = { path = "../../integrators/hyprland" }
-manifold-integrator-process = { path = "../../integrators/process" }
-manifold-provider-applications = { path = "../../providers/applications" }
+manifold-wiring = { path = "../wiring" }

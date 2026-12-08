@@ -1,0 +1,28 @@
+[package]
+name = "manifold-wiring"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-adapter = { path = "../../adapter" }
+manifold-adapter-application = { path = "../../adapters/application" }
+manifold-adapter-container = { path = "../../adapters/container" }
+manifold-adapter-file = { path = "../../adapters/file" }
+manifold-adapter-media = { path = "../../adapters/media" }
+manifold-adapter-repository = { path = "../../adapters/repository" }
+manifold-adapter-window = { path = "../../adapters/window" }
+manifold-core = { path = "../../core" }
+manifold-integrator = { path = "../../integrator" }
+manifold-integrator-counter = { path = "../../integrators/counter" }
+manifold-integrator-filesystem = { path = "../../integrators/filesystem" }
+manifold-integrator-git = { path = "../../integrators/git" }
+manifold-integrator-hyprland = { path = "../../integrators/hyprland" }
+manifold-integrator-mpd = { path = "../../integrators/mpd" }
+manifold-integrator-process = { path = "../../integrators/process" }
+manifold-provider = { path = "../../provider" }
+manifold-provider-applications = { path = "../../providers/applications" }
+manifold-provider-counter = { path = "../../providers/counter" }
+manifold-provider-files = { path = "../../providers/files" }
+manifold-provider-music = { path = "../../providers/music" }
+manifold-provider-repository = { path = "../../providers/repository" }
+manifold-provider-stdin = { path = "../../providers/stdin" }
