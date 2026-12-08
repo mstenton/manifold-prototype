@@ -1023,7 +1023,8 @@ fn track_from_fields(fields: &BTreeMap<String, String>) -> Option<MusicTrack> {
         duration_seconds: fields
             .get("duration")
             .or_else(|| fields.get("Time"))
-            .and_then(|value| value.parse().ok()),
+            .and_then(|value| value.parse::<f64>().ok())
+            .map(|seconds| seconds as u64),
     })
 }
 
@@ -1502,5 +1503,12 @@ mod tests {
             ("\u{f04c} 0:50 / 3:20".to_string(), 0.25)
         );
         assert_eq!(playback.details, "Track 3 · 2019 · FLAC · 44.1 kHz");
+    }
+
+    #[test]
+    fn a_fractional_duration_is_still_a_duration() {
+        let lines = ["file: a", "Time: 92", "duration: 92.099"];
+        let tracks = parse_queue(lines.map(str::to_string).to_vec());
+        assert_eq!(tracks[0].duration_seconds, Some(92));
     }
 }
