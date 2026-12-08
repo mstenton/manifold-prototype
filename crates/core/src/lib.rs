@@ -86,6 +86,8 @@ pub struct Core {
     /// string, no notify call (§13.2: where this is shown is undecided,
     /// and a string built now would be replaced rather than extended).
     last_outcome: Option<Result<Outcome, Unavailable>>,
+    /// What is shown in place of a secret being typed.
+    masked_tail: String,
     invocation_unavailable: BTreeMap<(usize, ActionId), Unavailable>,
     invocation_subject_unavailable: BTreeMap<ItemId, Unavailable>,
     search_unavailable: Vec<(Option<SectionId>, Unavailable)>,
@@ -316,6 +318,7 @@ impl Core {
             interaction: Interaction::new(),
             bindings: Bindings::new(),
             last_outcome: None,
+            masked_tail: String::new(),
             invocation_unavailable: BTreeMap::new(),
             invocation_subject_unavailable: BTreeMap::new(),
             search_unavailable: Vec::new(),
@@ -1079,6 +1082,10 @@ impl Core {
                             .layers
                             .push_confirmation(pending, confirmation_prompt(action, subject));
                     }
+                    // Asked for by an outcome, never declared up front.
+                    ArgumentRequirement::Secret => {
+                        return self.invoke_action(action, adapter, subject, None);
+                    }
                     ArgumentRequirement::Text { initial } => {
                         self.invocation_unavailable
                             .remove(&(adapter, action.id.clone()));
@@ -1097,6 +1104,20 @@ impl Core {
         }
     }
 
+    fn ask_for_secret(&mut self, action: &Action, adapter: usize, subject: &[Item]) {
+        self.invocation_unavailable
+            .remove(&(adapter, action.id.clone()));
+        let pending = PendingArgument {
+            action: action.clone(),
+            adapter,
+            subject: subject.to_vec(),
+            requirement: ArgumentRequirement::Secret,
+        };
+        self.interaction
+            .layers
+            .push_confirmation(pending, secret_prompt(subject));
+    }
+
     /// A refusal was of the text as it stood, so editing it clears the mark.
     fn forget_refusal(&mut self) {
         if let Some((pending, _)) = self.interaction.layers.top().confirmation()
@@ -1113,15 +1134,22 @@ impl Core {
         let typed = self
             .awaits_text()
             .then(|| self.interaction.layers.top().tail().buffer().to_string());
-        if typed.as_ref().is_some_and(|text| text.trim().is_empty()) {
+        let secret = pending.requirement == ArgumentRequirement::Secret;
+        // Spaces alone are a blank name but may be a passphrase.
+        if typed
+            .as_ref()
+            .is_some_and(|text| text.is_empty() || (!secret && text.trim().is_empty()))
+        {
             return IntentOutcome::Continue;
         }
-        self.invoke_action(
-            &pending.action,
-            pending.adapter,
-            &pending.subject,
-            typed.as_deref().map(Argument::Text),
-        )
+        let argument = typed.as_deref().map(|text| {
+            if secret {
+                Argument::Secret(text)
+            } else {
+                Argument::Text(text)
+            }
+        });
+        self.invoke_action(&pending.action, pending.adapter, &pending.subject, argument)
     }
 
     /// Carries out an Action's declared Core effect (§11.1). Both a scope
@@ -1379,6 +1407,19 @@ impl Core {
         if let Ok(Outcome::SubjectGone) = &outcome {
             self.evict_relations_for(subject);
             self.pop_layers_for_vanished_subject(subject);
+        }
+
+        // An action that already took an argument has nowhere to keep it
+        // while a secret is asked for, and neither does a secret that did not
+        // open anything: both are failures.
+        let outcome = match outcome {
+            Ok(Outcome::NeedsSecret) if argument.is_some() => Err(Unavailable::Failed),
+            other => other,
+        };
+        if outcome == Ok(Outcome::NeedsSecret) {
+            self.ask_for_secret(action, adapter, subject);
+            self.last_outcome = Some(outcome);
+            return IntentOutcome::Continue;
         }
 
         self.last_outcome = Some(outcome);
@@ -1806,7 +1847,7 @@ impl Core {
             self.interaction.layers.top().confirmation(),
             Some((
                 PendingArgument {
-                    requirement: ArgumentRequirement::Text { .. },
+                    requirement: ArgumentRequirement::Text { .. } | ArgumentRequirement::Secret,
                     ..
                 },
                 _
@@ -2115,12 +2156,30 @@ impl Core {
         self.presented_sections = self.section_presentation();
         self.refresh_leases();
         self.presented_tokens = self.interaction.layers.committed_tokens();
+        let secret = self
+            .interaction
+            .layers
+            .top()
+            .confirmation()
+            .is_some_and(|(pending, _)| pending.requirement == ArgumentRequirement::Secret);
         let tail_entry = self.interaction.layers.top().tail();
+        // Masked here, so that no Frontend is ever handed a secret.
+        let (tail, text_cursor) = if secret {
+            let masked = |text: &str| MASK.to_string().repeat(text.chars().count());
+            let buffer = tail_entry.buffer();
+            self.masked_tail = masked(buffer);
+            (
+                self.masked_tail.as_str(),
+                masked(&buffer[..tail_entry.text_cursor()]).len(),
+            )
+        } else {
+            (tail_entry.buffer(), tail_entry.text_cursor())
+        };
         Presentation {
             entry: EntryView {
                 tokens: &self.presented_tokens,
-                tail: tail_entry.buffer(),
-                text_cursor: tail_entry.text_cursor(),
+                tail,
+                text_cursor,
                 ghost: tail_entry
                     .pending_completion()
                     .map(PendingCompletion::remainder),
@@ -2501,7 +2560,9 @@ impl Core {
                     .collect(),
                 Some(PendingArgument {
                     requirement:
-                        ArgumentRequirement::Confirmation | ArgumentRequirement::Text { .. },
+                        ArgumentRequirement::Confirmation
+                        | ArgumentRequirement::Text { .. }
+                        | ArgumentRequirement::Secret,
                     ..
                 }) => Vec::new(),
                 None => items,
@@ -3374,6 +3435,7 @@ fn aggregate_outcome(outcomes: Vec<Result<Outcome, Unavailable>>) -> Result<Outc
             Err(reason) => return Err(reason),
             Ok(Outcome::SubjectGone) => any_subject_gone = true,
             Ok(Outcome::Succeeded) => {}
+            Ok(Outcome::NeedsSecret) => return Ok(Outcome::NeedsSecret),
         }
     }
     if any_subject_gone {
@@ -3495,6 +3557,16 @@ fn confirmation_prompt(action: &Action, subject: &[Item]) -> String {
     match subject {
         [item] => format!("{} {}?", action.label, item.presentation_hints.primary),
         _ => format!("{} {} items?", action.label, subject.len()),
+    }
+}
+
+/// Stands for one character of a secret.
+const MASK: char = '\u{2022}';
+
+fn secret_prompt(subject: &[Item]) -> String {
+    match subject {
+        [item] => format!("Passphrase for {}", item.presentation_hints.primary),
+        _ => "Passphrase".to_string(),
     }
 }
 

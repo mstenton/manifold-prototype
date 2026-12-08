@@ -141,3 +141,79 @@ fn the_entry_starts_with_the_declared_text_and_is_submitted_as_typed() {
     assert_eq!(send(&mut core, Intent::Activate), IntentOutcome::Exited);
     assert_eq!(*renamed.lock().unwrap(), ["@a #b :c d"]);
 }
+
+struct Open;
+
+impl Adapter for Open {
+    fn actions(&self, _: &[Item]) -> Vec<Action> {
+        vec![Action {
+            argument: None,
+            ..Rename.actions(&[]).remove(0)
+        }]
+    }
+
+    fn invoke(
+        &self,
+        _: &ActionId,
+        _: &[Item],
+        argument: Option<Argument<'_>>,
+    ) -> Vec<InvocationRequest> {
+        let secret = match argument {
+            Some(Argument::Secret(secret)) => Some(secret.to_string()),
+            _ => None,
+        };
+        vec![InvocationRequest {
+            kind: RequestKind("rename".to_string()),
+            payload: Box::new(secret),
+        }]
+    }
+
+    fn default_for_kinds(&self) -> Vec<(String, ActionId)> {
+        Rename.default_for_kinds()
+    }
+}
+
+struct Lock;
+
+impl Integrator for Lock {
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![RequestKind("rename".to_string())]
+    }
+
+    fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        match request.payload.downcast_ref::<Option<String>>().unwrap() {
+            None => Ok(Outcome::NeedsSecret),
+            Some(secret) if secret == "key é" => Ok(Outcome::Succeeded),
+            Some(_) => Err(Unavailable::Failed),
+        }
+    }
+}
+
+#[test]
+fn a_locked_action_asks_for_a_secret_that_is_never_shown() {
+    let mut core = Core::new(
+        vec![Box::new(Notes)],
+        vec![Box::new(Open)],
+        vec![Box::new(Lock)],
+    )
+    .unwrap();
+    core.render();
+    assert_eq!(send(&mut core, Intent::Activate), IntentOutcome::Continue);
+    assert!(core.render().entry.tail.is_empty());
+
+    for character in "nope".chars() {
+        send(&mut core, Intent::Insert(character));
+    }
+    assert_eq!(send(&mut core, Intent::Activate), IntentOutcome::Continue);
+    assert_eq!(
+        core.render().cards[0].unavailable,
+        Some(Unavailable::Failed)
+    );
+
+    retype(&mut core, "key é");
+    let shown = core.render();
+    assert_eq!(shown.entry.tail, "\u{2022}".repeat(5));
+    assert_eq!(shown.entry.text_cursor, shown.entry.tail.len());
+    assert_eq!(shown.entry.ghost, None);
+    assert_eq!(send(&mut core, Intent::Activate), IntentOutcome::Exited);
+}

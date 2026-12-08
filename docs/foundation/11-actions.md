@@ -42,8 +42,11 @@ A card may declare what it needs; Core resolves it. The role that declares the c
 | Confirmation             | Core presents a confirmation Layer                 |
 | Typed text               | The entry buffer becomes the argument              |
 | A selection of some type | Core routes to whichever Provider serves that type |
+| A secret                 | The entry buffer, masked, becomes the argument     |
 
 **A typed-text requirement may declare the text the entry starts with**, so that changing a value does not mean retyping it. The text is a value and not a query: no sigil in it is read, nothing completes it, and nothing is searched.
+
+**A secret is the one requirement discovered rather than declared.** Whether something is locked is a fact about the world that changes with time, so declaring it would ask every time. The action is invoked; the Integrator reports in its outcome that it did nothing and needs a secret; Core asks and invokes the same action again with it. Core masks the entry before any Frontend sees it. An action that already took an argument cannot ask.
 
 **The candidates behind a selection requirement are Items**, supplied by whichever Provider serves that type. A fixed choice with no Provider behind it is confirmation, the row above.
 

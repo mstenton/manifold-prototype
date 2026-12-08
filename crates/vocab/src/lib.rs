@@ -516,6 +516,9 @@ pub enum Outcome {
     /// The action succeeded and its subject no longer exists (§5.13) —
     /// Core pops every Layer whose fixed subject is that thing.
     SubjectGone,
+    /// Nothing was done: something must be unlocked first (§11.3). Core asks
+    /// for the secret and invokes the action again with it.
+    NeedsSecret,
 }
 
 /// What an Adapter declares an action needs verified about the world
@@ -837,6 +840,9 @@ pub enum ArgumentRequirement {
     Selection { facets: BTreeSet<Facet> },
     /// Words typed into the entry, which starts holding `initial`.
     Text { initial: String },
+    /// Typed text that is never shown. Not declared by an Adapter: Core asks
+    /// for it when an outcome says it is needed.
+    Secret,
 }
 
 /// What filled an [`ArgumentRequirement`], handed to the Adapter that
@@ -845,6 +851,7 @@ pub enum ArgumentRequirement {
 pub enum Argument<'a> {
     Item(&'a Item),
     Text(&'a str),
+    Secret(&'a str),
 }
 
 /// Something that can be done to a subject (§3, §11). Declares semantics
