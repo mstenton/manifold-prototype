@@ -8,7 +8,7 @@ use cosmic_text::{
     SwashCache, Wrap,
 };
 use manifold_frontend::{PresentedCard, PresentedPanel};
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform};
+use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Transform};
 
 use crate::{
     Frame,
@@ -95,24 +95,6 @@ impl Painter<'_> {
             height: self.height,
         };
         self.rounded(whole, WINDOW_RADIUS, BACKGROUND);
-        // Half a pixel in, so a one-pixel stroke lands on whole pixels.
-        if let Some(border) = rounded_path(
-            0.5,
-            0.5,
-            WIDTH as f32 - 1.0,
-            self.height as f32 - 1.0,
-            WINDOW_RADIUS,
-        ) {
-            let mut paint = Paint::default();
-            paint.set_color(ACCENT.fill());
-            self.pixmap().stroke_path(
-                &border,
-                &paint,
-                &Stroke::default(),
-                Transform::identity(),
-                None,
-            );
-        }
     }
 
     /// Committed tokens, the editable tail, ghost text and the text cursor.
