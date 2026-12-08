@@ -1089,6 +1089,8 @@ mod tests {
                     primary: name.to_string(),
                     supporting: Vec::new(),
                     bound_slots: Vec::new(),
+                    trailing: Vec::new(),
+                    visual: None,
                 },
             })
             .collect()

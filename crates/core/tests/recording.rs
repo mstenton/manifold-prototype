@@ -102,6 +102,8 @@ fn item(name: &str) -> Item {
             primary: name.to_string(),
             supporting: Vec::new(),
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         },
     }
 }
@@ -1482,6 +1484,8 @@ fn tree_dir(id: &str) -> Item {
             primary: id.to_string(),
             supporting: Vec::new(),
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         },
     }
 }
@@ -1500,6 +1504,8 @@ fn tree_file(id: &str) -> Item {
             primary: id.to_string(),
             supporting: Vec::new(),
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         },
     };
     item.attributes.insert(

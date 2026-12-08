@@ -668,6 +668,8 @@ fn container_item(binding: LibraryContainer) -> Item {
             primary,
             supporting,
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         },
     }
 }
@@ -783,6 +785,8 @@ fn item_for_track(track: MusicTrack, source: &str) -> Item {
             primary,
             supporting,
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         },
     }
 }
@@ -802,6 +806,8 @@ fn item_for_player() -> Item {
             primary: "MPD".to_string(),
             supporting: Vec::new(),
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         },
     }
 }

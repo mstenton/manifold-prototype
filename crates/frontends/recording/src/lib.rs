@@ -79,6 +79,7 @@ mod tests {
                 supporting: Vec::new(),
                 bound_slots: Vec::new(),
                 bound_unavailable: Default::default(),
+                visual: None,
             },
             cursor,
             selected: false,

@@ -52,6 +52,8 @@ fn item(name: &str, kind: &str, facet: &str, glyph: &str, primary: &str) -> Item
             primary: primary.to_string(),
             supporting: Vec::new(),
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         },
     }
 }

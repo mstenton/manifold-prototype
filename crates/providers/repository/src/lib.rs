@@ -292,6 +292,8 @@ fn item_from_description(description: RepositoryDescription) -> Item {
             primary: name,
             supporting: Vec::new(),
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         },
     }
 }

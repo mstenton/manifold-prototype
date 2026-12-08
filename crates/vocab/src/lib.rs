@@ -150,13 +150,27 @@ pub enum IntegratorEvent {
     Invalidate(Lease),
 }
 
+/// A card's Visual slot (§10.2): enrichment shown beside its glyph, which
+/// remains its text form (§10.4). The prominence is declared and the Frontend
+/// decides what that means in its medium (§10.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardVisual {
+    pub image: std::path::PathBuf,
+    pub prominence: VisualProminence,
+}
+
 /// Presentation hints (§3.2, §9). Glyph and primary satisfy §10.2's
 /// required floor; supporting lines are opaque Provider-formatted text.
 #[derive(Debug, Clone, Default)]
 pub struct PresentationHints {
     pub glyph: String,
     pub primary: String,
+    /// Short accessories on the primary line (§10.2).
+    pub trailing: Vec<String>,
+    /// Further lines. Their count and the visual give a card its shape, so
+    /// both are declared eagerly and never change once shown (§10.5).
     pub supporting: Vec<String>,
+    pub visual: Option<CardVisual>,
     pub bound_slots: Vec<BoundSlot>,
 }
 
@@ -168,10 +182,11 @@ pub struct PresentationHints {
 pub struct CardSpec {
     pub glyph: String,
     pub primary: String,
-    /// Glyphs for resolved relation targets. Core derives these at presentation
-    /// time; Items remain free of relation behaviour (§3.0).
+    /// The Trailing slot (§10.2): the author's accessories, then any Core
+    /// adds from what it alone knows, such as which domain answered.
     pub markers: Vec<String>,
     pub supporting: Vec<String>,
+    pub visual: Option<CardVisual>,
     /// Bound slots retain their static fallback in the fields above (§10.5).
     pub bound_slots: Vec<BoundSlot>,
     /// Reasons for bound slots currently displaying their declared fallback.

@@ -142,7 +142,7 @@ fn card_rows(cards: &[PresentedCard]) -> Vec<String> {
         // Frontend (§4).
         let cursor_mark = if card.cursor { '>' } else { ' ' };
         let selected_mark = if card.selected { '*' } else { ' ' };
-        let markers = card.spec.markers.join("");
+        let markers = card.spec.markers.join("  ");
         let markers = if markers.is_empty() {
             String::new()
         } else {
@@ -432,6 +432,7 @@ mod tests {
                 ],
                 bound_slots: Vec::new(),
                 bound_unavailable: Default::default(),
+                visual: None,
             },
             cursor: true,
             selected: false,
@@ -459,6 +460,7 @@ mod tests {
                 supporting: Vec::new(),
                 bound_slots: Vec::new(),
                 bound_unavailable: Default::default(),
+                visual: None,
             },
             cursor: false,
             selected: false,
@@ -479,6 +481,7 @@ mod tests {
                 supporting: Vec::new(),
                 bound_slots: Vec::new(),
                 bound_unavailable: Default::default(),
+                visual: None,
             },
             cursor: false,
             selected: false,
@@ -508,6 +511,7 @@ mod tests {
                 supporting: vec!["detail".to_string()],
                 bound_slots: Vec::new(),
                 bound_unavailable: Default::default(),
+                visual: None,
             },
             cursor: true,
             selected: false,

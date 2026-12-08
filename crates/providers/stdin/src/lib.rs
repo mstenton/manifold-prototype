@@ -36,6 +36,8 @@ impl StdinProvider {
                     primary: line,
                     supporting: Vec::new(),
                     bound_slots: Vec::new(),
+                    trailing: Vec::new(),
+                    visual: None,
                 },
             });
         }

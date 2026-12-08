@@ -158,6 +158,8 @@ fn library_third_item() -> Item {
             primary: "third-provider-card".to_string(),
             supporting: Vec::new(),
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         },
     }
 }
@@ -636,6 +638,8 @@ fn library_item(identity: &str, kind: &str, target: &str) -> Item {
             primary: identity.to_string(),
             supporting: Vec::new(),
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         },
     }
 }

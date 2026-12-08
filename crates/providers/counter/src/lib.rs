@@ -99,6 +99,8 @@ impl Provider for CounterProvider {
                         subscription: SubscriptionName("system.counter".to_string()),
                         field: "count".to_string(),
                     }],
+                    trailing: Vec::new(),
+                    visual: None,
                 },
             }],
             reason: None,

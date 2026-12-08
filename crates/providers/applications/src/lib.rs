@@ -117,6 +117,8 @@ fn window_item(window: Window) -> Item {
             primary,
             supporting: vec![format!("Workspace {}", window.workspace)],
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         },
     }
 }
@@ -136,6 +138,8 @@ fn application_item(entry: &DesktopEntry) -> Item {
             primary: entry.name.clone(),
             supporting: entry.generic_name.iter().cloned().collect(),
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         },
     }
 }

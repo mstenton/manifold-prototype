@@ -101,6 +101,8 @@ fn hints(glyph: &str, primary: String) -> PresentationHints {
         primary,
         supporting: Vec::new(),
         bound_slots: Vec::new(),
+        trailing: Vec::new(),
+        visual: None,
     }
 }
 

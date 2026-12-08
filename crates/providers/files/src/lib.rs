@@ -815,6 +815,8 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&Mi
             primary: name,
             supporting,
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         },
     }
 }
@@ -1589,6 +1591,8 @@ impl Provider for FilesProvider {
             primary: PARENT_LABEL.to_string(),
             supporting: Vec::new(),
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         })
     }
 }

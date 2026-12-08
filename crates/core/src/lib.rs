@@ -2072,6 +2072,8 @@ impl Core {
             primary: DEFAULT_BACK_LABEL.to_string(),
             supporting: Vec::new(),
             bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
         })
     }
 
@@ -2764,13 +2766,14 @@ impl Core {
         self.presented_card_sections = vec![None; self.presented_cards.len()];
         let mut scope_cards = Vec::new();
         if !sigil_active {
+            let mixed = scope_items.windows(2).any(|pair| pair[0].1 != pair[1].1);
             for (item, author, cursor, selected) in &scope_items {
                 scope_cards.push(PresentedCard {
                     key: CardKey::Item(item.identity.clone()),
                     // Relations are contextual, not list-card decoration:
                     // resolving every offered relation here would fan out
                     // Provider work once per result (§1.2).
-                    spec: self.item_card_spec(*author, item, Vec::new()),
+                    spec: self.item_card_spec(*author, item, self.domain_tag(*author, mixed)),
                     cursor: *cursor,
                     selected: *selected,
                     unavailable: self
@@ -3307,6 +3310,17 @@ impl Core {
         card_spec_from_hints(&hints, markers)
     }
 
+    /// Names the domain that answered, where a listing mixes several and a
+    /// card would not otherwise say.
+    fn domain_tag(&self, author: usize, mixed: bool) -> Vec<String> {
+        self.scope_modifiers
+            .iter()
+            .find(|(scope, _)| mixed && *scope == author)
+            .map(|(_, modifier)| modifier.label[1..].to_string())
+            .into_iter()
+            .collect()
+    }
+
     fn related_items_for(&mut self, author: usize, item: &Item) -> Vec<Item> {
         self.relation_items(author, item)
             .into_iter()
@@ -3591,7 +3605,9 @@ fn card_spec(item: &Item, markers: Vec<String>) -> CardSpec {
     card_spec_from_hints(&item.presentation_hints, markers)
 }
 
-fn card_spec_from_hints(hints: &PresentationHints, markers: Vec<String>) -> CardSpec {
+fn card_spec_from_hints(hints: &PresentationHints, added: Vec<String>) -> CardSpec {
+    let mut markers = hints.trailing.clone();
+    markers.extend(added);
     CardSpec {
         glyph: hints.glyph.clone(),
         primary: hints.primary.clone(),
@@ -3599,6 +3615,7 @@ fn card_spec_from_hints(hints: &PresentationHints, markers: Vec<String>) -> Card
         supporting: hints.supporting.clone(),
         bound_slots: hints.bound_slots.clone(),
         bound_unavailable: BTreeMap::new(),
+        visual: hints.visual.clone(),
     }
 }
 
@@ -3631,6 +3648,7 @@ fn action_card_spec(action: &Action) -> CardSpec {
         supporting: Vec::new(),
         bound_slots: Vec::new(),
         bound_unavailable: BTreeMap::new(),
+        visual: None,
     }
 }
 
@@ -3647,6 +3665,7 @@ fn control_card_spec(control: &Control) -> CardSpec {
         supporting: Vec::new(),
         bound_slots: Vec::new(),
         bound_unavailable: BTreeMap::new(),
+        visual: None,
     }
 }
 
@@ -3658,6 +3677,7 @@ fn modifier_card_spec(modifier: &Modifier) -> CardSpec {
         supporting: Vec::new(),
         bound_slots: Vec::new(),
         bound_unavailable: BTreeMap::new(),
+        visual: None,
     }
 }
 
@@ -3836,6 +3856,8 @@ mod tests {
                                 field: "other".to_string(),
                             },
                         ],
+                        trailing: Vec::new(),
+                        visual: None,
                     },
                 }],
                 reason: None,
@@ -3950,6 +3972,8 @@ mod tests {
                 primary: name.to_string(),
                 supporting: Vec::new(),
                 bound_slots: Vec::new(),
+                trailing: Vec::new(),
+                visual: None,
             },
         }
     }
@@ -4116,6 +4140,8 @@ mod tests {
                         primary: self.name.to_string(),
                         supporting: Vec::new(),
                         bound_slots: Vec::new(),
+                        trailing: Vec::new(),
+                        visual: None,
                     },
                 }],
                 reason: None,
@@ -4277,6 +4303,31 @@ mod tests {
         let gone = CardKey::Item(ItemId::from_str("gone"));
         let _ = core.handle_intent(Intent::PointAt(gone));
         assert_eq!(core.cursor().current(), Some(&second));
+    }
+
+    #[test]
+    fn a_card_names_its_domain_only_where_domains_are_mixed() {
+        let provider = |name| -> Box<dyn Provider> {
+            Box::new(PanelProvider {
+                name,
+                container: false,
+            })
+        };
+        let trailing = |providers| {
+            let integrator = LeaseRecorder(Arc::new(Mutex::new(Vec::new())));
+            let mut core = Core::new(providers, Vec::new(), vec![Box::new(integrator)]).unwrap();
+            let _ = core.set_buffer("x");
+            core.presented_cards
+                .iter()
+                .map(|card| card.spec.markers.clone())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            trailing(vec![provider("files"), provider("music")]),
+            [["files"], ["music"]]
+        );
+        assert_eq!(trailing(vec![provider("files")]), [Vec::<String>::new()]);
     }
 
     #[test]
@@ -4775,6 +4826,8 @@ mod tests {
                         primary: "subject".to_string(),
                         supporting: Vec::new(),
                         bound_slots: Vec::new(),
+                        trailing: Vec::new(),
+                        visual: None,
                     },
                 }],
                 reason: None,
@@ -4865,6 +4918,8 @@ mod tests {
                             primary: format!("lazy-{index}"),
                             supporting: Vec::new(),
                             bound_slots: Vec::new(),
+                            trailing: Vec::new(),
+                            visual: None,
                         },
                     })
                     .collect(),
@@ -4965,6 +5020,8 @@ mod tests {
                     primary: "related".to_string(),
                     supporting: Vec::new(),
                     bound_slots: Vec::new(),
+                    trailing: Vec::new(),
+                    visual: None,
                 },
             }])
         }
@@ -5260,6 +5317,8 @@ mod tests {
                 primary: primary.to_string(),
                 supporting: Vec::new(),
                 bound_slots: Vec::new(),
+                trailing: Vec::new(),
+                visual: None,
             },
         }
     }
