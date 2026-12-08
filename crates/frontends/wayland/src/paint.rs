@@ -246,12 +246,14 @@ impl Painter<'_> {
         if !trailing.is_empty() {
             let room = (right - primary_x) * 3 / 5;
             let width = self.width(&trailing, SMALL_TEXT_SIZE).min(room);
+            // Limited to the room, not to `width`: that is rounded, and a
+            // limit a fraction short would ellipsize text that fits.
             self.text(
                 right - width,
                 middle,
                 &trailing,
                 Style::small(quiet),
-                Some(width),
+                Some(room),
             );
             primary_right = right - width - INSET;
         }
