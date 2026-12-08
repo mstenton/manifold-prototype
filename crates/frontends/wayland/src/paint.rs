@@ -326,6 +326,24 @@ impl Painter<'_> {
             None => {}
         }
         self.line(line, INSET, &heading, Style::new(TEXT));
+        // Beside a picture the values speak for themselves, so the labels are
+        // left to Frontends that have no picture to show (§10.3).
+        if has_visual_well(panel) {
+            for (index, field) in panel.spec.fields.iter().enumerate() {
+                line.y += LINE_HEIGHT as i32;
+                let style = match index {
+                    0 => Style::new(PANEL_TEXT),
+                    _ => Style::small(MUTED),
+                };
+                match &field.progress {
+                    Some(progress) => {
+                        self.progress(line, &progress.value, &field.value.value);
+                    }
+                    None => self.line(line, INSET, &field.value.value, style),
+                }
+            }
+            return;
+        }
         for field in &panel.spec.fields {
             line.y += LINE_HEIGHT as i32;
             let label = Rect {
@@ -340,6 +358,32 @@ impl Painter<'_> {
                 Style::new(PANEL_TEXT),
             );
         }
+    }
+
+    /// A bar filled to `fraction`, with its text form after it (§10.4).
+    fn progress(&mut self, line: Rect, fraction: &str, text: &str) {
+        let width = line.width as i32 - 2 * INSET - PROGRESS_TEXT;
+        let bar = Rect {
+            x: line.x + INSET,
+            y: line.y + (line.height - PROGRESS_HEIGHT) as i32 / 2,
+            width: width.max(0) as u32,
+            height: PROGRESS_HEIGHT,
+        };
+        self.rounded(bar, 2.0, TRACK);
+        let fraction = fraction.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0);
+        let filled = Rect {
+            width: (bar.width as f32 * fraction).round() as u32,
+            ..bar
+        };
+        if filled.width > 0 {
+            self.rounded(filled, 2.0, TOKEN_TEXT);
+        }
+        let after = Rect {
+            x: bar.x + bar.width as i32,
+            width: (PROGRESS_TEXT + INSET) as u32,
+            ..line
+        };
+        self.line(after, INSET, text, Style::small(MUTED));
     }
 
     /// Text vertically centred in `rect`, starting `indent` in, ellipsized

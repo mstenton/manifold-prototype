@@ -71,7 +71,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
 
     let has_body = frame.panel.is_some() || !frame.notices.is_empty() || !frame.cards.is_empty();
     if has_body {
-        y += ENTRY_GAP as i32;
+        y += BLOCK_GAP as i32;
     }
 
     // Sized from what is declared, never from the values (§10.5).
@@ -84,7 +84,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
             0
         };
         let rect = row(y, text.max(visual) + 2 * PANEL_PADDING);
-        y = rect.bottom() + ROW_GAP as i32;
+        y = rect.bottom() + BLOCK_GAP as i32;
         rect
     });
 
@@ -98,6 +98,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
         })
         .collect();
 
+    let after_panel = y;
     let cards: Vec<_> = frame
         .cards
         .iter()
@@ -115,10 +116,12 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
         })
         .collect();
 
-    // Every block below the Entry leaves a gap behind it; the last one is not
-    // wanted.
-    if has_body {
+    // Whatever came last left a gap behind it, which is not wanted: a row's
+    // after a notice or card, a block's after a panel with nothing beneath.
+    if y != after_panel || !frame.notices.is_empty() {
         y -= ROW_GAP as i32;
+    } else if panel.is_some() {
+        y -= BLOCK_GAP as i32;
     }
 
     let scrollbar = scrollbar(&cards, first_card, frame.cards.len());
@@ -374,6 +377,23 @@ mod tests {
             PANEL_VISUAL + 2 * PANEL_PADDING
         );
         assert_eq!(waiting, layout(&arrived, 0, true));
+    }
+
+    #[test]
+    fn the_panel_is_as_far_from_the_list_as_from_the_entry() {
+        let mut with_panel = frame(2);
+        with_panel.panel = Some(panel(2));
+        let laid = layout(&with_panel, 0, true);
+        let panel = laid.panel.unwrap();
+        assert_eq!(panel.y - laid.entry.bottom(), BLOCK_GAP as i32);
+        assert_eq!(laid.cards[0].rect.y - panel.bottom(), BLOCK_GAP as i32);
+
+        with_panel.cards.clear();
+        let alone = layout(&with_panel, 0, true);
+        assert_eq!(
+            alone.height as i32,
+            alone.panel.unwrap().bottom() + PADDING as i32
+        );
     }
 
     #[test]

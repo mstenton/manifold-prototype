@@ -20,8 +20,8 @@ pub(crate) const SURFACE_MARGIN: i32 = ENTRY_SCREEN_Y - PADDING as i32;
 pub(crate) const SURFACE_HEIGHT: u32 = 900;
 
 pub(crate) const ENTRY_HEIGHT: u32 = 40;
-/// Between the Entry and everything below it.
-pub(crate) const ENTRY_GAP: u32 = 8;
+/// Between the window's blocks: the Entry, the context panel and the list.
+pub(crate) const BLOCK_GAP: u32 = 8;
 // A card's height follows its declared shape and never its values, so nothing
 // arriving late can reflow it (§10.5).
 /// The §10.2 one-line floor.
@@ -33,7 +33,11 @@ pub(crate) const VISUAL_ROW_HEIGHT: u32 = 64;
 pub(crate) const THUMBNAIL_WIDTH: u32 = 88;
 pub(crate) const THUMBNAIL_HEIGHT: u32 = 56;
 /// The side of the square a panel's prominent visual takes.
-pub(crate) const PANEL_VISUAL: u32 = 96;
+pub(crate) const PANEL_VISUAL: u32 = 110;
+pub(crate) const PROGRESS_HEIGHT: u32 = 4;
+/// Reserved for the time beside a progress bar, so the bar's end does not move
+/// as the digits change (§10.5).
+pub(crate) const PROGRESS_TEXT: i32 = 112;
 /// The most the cards and their headings may take together.
 pub(crate) const LIST_HEIGHT: u32 = 560;
 pub(crate) const ROW_GAP: u32 = 2;
@@ -81,4 +85,6 @@ pub(crate) const TEXT: Rgba = Rgba(238, 238, 238, 255);
 pub(crate) const TOKEN_TEXT: Rgba = Rgba(203, 214, 230, 255);
 pub(crate) const PANEL_TEXT: Rgba = Rgba(210, 210, 210, 255);
 pub(crate) const MUTED: Rgba = Rgba(142, 142, 142, 255);
+/// The unfilled part of a progress bar.
+pub(crate) const TRACK: Rgba = Rgba(255, 255, 255, 40);
 pub(crate) const GHOST: Rgba = Rgba(150, 150, 150, 150);

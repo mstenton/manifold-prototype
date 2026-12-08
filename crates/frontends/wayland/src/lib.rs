@@ -251,10 +251,14 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
         if core.run_due_live_reruns() {
             present_and_report(core, &mut frontend);
         }
+        // A player sends several values at once; they make one frame.
+        let mut changed = false;
         while let Some(event) = frontend.events.pop_front() {
-            if core.handle_event(event) || core.run_due_live_reruns() {
-                present_and_report(core, &mut frontend);
-            }
+            changed |= core.handle_event(event);
+        }
+        changed |= core.run_due_live_reruns();
+        if changed {
+            present_and_report(core, &mut frontend);
         }
         let exited = handle_keys(
             core,
