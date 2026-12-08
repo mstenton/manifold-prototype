@@ -71,6 +71,8 @@ const CARD_PADDING_X: i32 = 24;
 const TEXT_SIZE: f32 = 16.0;
 const LINE_HEIGHT: f32 = 22.0;
 const PRIMARY_FONT: &str = "/usr/share/fonts/noto/NotoSans-Regular.ttf";
+/// Providers and Core declare glyphs from the Nerd Font private-use range.
+const SYMBOL_FONT: &str = "/usr/share/fonts/TTF/SymbolsNerdFont-Regular.ttf";
 const EMOJI_FONT: &str = "/usr/share/fonts/noto/NotoColorEmoji.ttf";
 const CJK_FONT: &str = "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc";
 
@@ -454,7 +456,11 @@ fn explicit_font_system() -> Result<FontSystem, Box<dyn Error>> {
     }
 
     let mut fonts = vec![Source::File(primary)];
-    for (name, path) in [("emoji", EMOJI_FONT), ("CJK", CJK_FONT)] {
+    for (name, path) in [
+        ("symbol", SYMBOL_FONT),
+        ("emoji", EMOJI_FONT),
+        ("CJK", CJK_FONT),
+    ] {
         let path = PathBuf::from(path);
         if path.is_file() {
             fonts.push(Source::File(path));
