@@ -34,7 +34,6 @@ use manifold_provider_stdin::StdinProvider;
 /// ties between equal weights (§10.6).
 const GLOBAL: &str = "apps,repository,files,music";
 
-
 /// A pipe or redirected file is content to choose from (§7.2). A terminal, or
 /// the `/dev/null` a key binding supplies, is not.
 fn stdin_is_content() -> bool {
