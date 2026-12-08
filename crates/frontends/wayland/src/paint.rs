@@ -3,15 +3,13 @@
 
 use std::borrow::Cow;
 
-use cosmic_text::{
-    Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping,
-    SwashCache, Wrap,
-};
+use cosmic_text::{Buffer, SwashCache};
 use manifold_frontend::{PresentedCard, PresentedPanel};
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Transform};
 
 use crate::{
     Frame,
+    fonts::Fonts,
     layout::{CardLayout, Layout, Rect},
     theme::*,
 };
@@ -25,7 +23,7 @@ const PANEL_LABEL_WIDTH: i32 = 160;
 pub(crate) struct Painter<'a> {
     pub canvas: &'a mut [u8],
     pub height: u32,
-    pub fonts: &'a mut FontSystem,
+    pub fonts: &'a mut Fonts,
     pub swash: &'a mut SwashCache,
 }
 
@@ -254,7 +252,7 @@ impl Painter<'_> {
         let (left, right) = (style.clip.0.max(0), style.clip.1.min(WIDTH as i32));
         let mut buffer = buffer;
         buffer.draw(
-            self.fonts,
+            &mut self.fonts.system,
             self.swash,
             style.color.text(),
             |glyph_x, glyph_y, _, _, glyph_color| {
@@ -339,30 +337,8 @@ fn trailing(card: &PresentedCard) -> String {
     parts.join("  ")
 }
 
-fn shape(fonts: &mut FontSystem, text: &str, size: f32, max_width: Option<i32>) -> Buffer {
-    let mut buffer = Buffer::new(fonts, Metrics::new(size, LINE_HEIGHT));
-    buffer.set_wrap(Wrap::None);
-    if let Some(width) = max_width {
-        buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
-        buffer.set_size(Some(width.max(0) as f32), None);
-    }
-    buffer.set_text(
-        &one_line(text),
-        &Attrs::new().family(family(text)),
-        Shaping::Advanced,
-        None,
-    );
-    buffer.shape_until_scroll(fonts, false);
-    buffer
-}
-
-/// System fonts are loaded beside the named faces, and some map private-use
-/// codepoints to unrelated shapes, so icons ask for the symbol face by name.
-fn family(text: &str) -> Family<'static> {
-    match text.chars().next() {
-        Some('\u{e000}'..='\u{f8ff}') => Family::Name("Symbols Nerd Font"),
-        _ => Family::Name("Noto Sans"),
-    }
+fn shape(fonts: &mut Fonts, text: &str, size: f32, max_width: Option<i32>) -> Buffer {
+    fonts.shape(&one_line(text), size, LINE_HEIGHT, max_width)
 }
 
 fn advance(buffer: &Buffer) -> i32 {
@@ -428,7 +404,7 @@ mod tests {
 
     #[test]
     fn long_text_is_ellipsized_inside_its_width() {
-        let mut fonts = FontSystem::new();
+        let mut fonts = Fonts::named().unwrap();
         let text = "a-very-long-file-name".repeat(20);
         assert!(advance(&shape(&mut fonts, &text, TEXT_SIZE, None)) > 200);
         assert!(advance(&shape(&mut fonts, &text, TEXT_SIZE, Some(200))) <= 200);
@@ -437,12 +413,6 @@ mod tests {
     #[test]
     fn control_characters_cannot_add_lines_to_a_row() {
         assert_eq!(one_line("two\nlines\there"), "two lines here");
-    }
-
-    #[test]
-    fn private_use_glyphs_ask_for_the_symbol_face() {
-        assert_eq!(family("\u{f001}"), Family::Name("Symbols Nerd Font"));
-        assert_eq!(family("notes.txt"), Family::Name("Noto Sans"));
     }
 
     #[test]

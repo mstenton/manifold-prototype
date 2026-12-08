@@ -10,6 +10,7 @@
 //! This file is the Wayland plumbing; `theme`, `layout` and `paint` are the
 //! presentation.
 
+mod fonts;
 mod layout;
 mod paint;
 mod theme;
@@ -18,12 +19,11 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     error::Error,
     num::NonZeroU32,
-    path::PathBuf,
 };
 
 use calloop::{EventLoop, LoopHandle};
 use calloop_wayland_source::WaylandSource;
-use cosmic_text::{FontSystem, SwashCache, fontdb::Source};
+use cosmic_text::SwashCache;
 use manifold_core::{Core, IntentOutcome, Key, NamedKey, VisibilityReport};
 use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel, PresentedSection};
 use manifold_vocab::IntegratorEvent;
@@ -53,6 +53,7 @@ use wayland_client::{
 };
 
 use crate::{
+    fonts::Fonts,
     layout::Layout,
     paint::Painter,
     theme::{ENTRY_SCREEN_Y, SURFACE_MARGIN, WIDTH},
@@ -61,12 +62,6 @@ use crate::{
 /// Room for two full-height buffers up front, so ordinary resizes never grow
 /// the pool (`docs/notes/resize-model-measurement.md`).
 const POOL_HEIGHT: u32 = 600;
-const PRIMARY_FONT: &str = "/usr/share/fonts/noto/NotoSans-Regular.ttf";
-/// Providers and Core declare glyphs from the Nerd Font private-use range.
-const SYMBOL_FONT: &str = "/usr/share/fonts/TTF/SymbolsNerdFont-Regular.ttf";
-const EMOJI_FONT: &str = "/usr/share/fonts/noto/NotoColorEmoji.ttf";
-const CJK_FONT: &str = "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc";
-
 #[derive(Default)]
 struct Frame {
     tokens: Vec<(String, String)>,
@@ -104,7 +99,7 @@ pub struct WaylandFrontend {
     acknowledged: Option<(u32, u32)>,
     keys: VecDeque<Key>,
     events: VecDeque<IntegratorEvent>,
-    font_system: FontSystem,
+    fonts: Fonts,
     swash_cache: SwashCache,
     exit_after_first_frame: bool,
     closed: bool,
@@ -210,7 +205,7 @@ impl WaylandFrontend {
             acknowledged: None,
             keys: VecDeque::new(),
             events: VecDeque::new(),
-            font_system: explicit_font_system()?,
+            fonts: Fonts::named()?,
             swash_cache: SwashCache::new(),
             exit_after_first_frame: std::env::var_os("MANIFOLD_WAYLAND_ONESHOT").is_some(),
             closed: false,
@@ -268,7 +263,7 @@ impl WaylandFrontend {
         Painter {
             canvas,
             height,
-            fonts: &mut self.font_system,
+            fonts: &mut self.fonts,
             swash: &mut self.swash_cache,
         }
         .paint(layout, &self.frame);
@@ -361,31 +356,6 @@ impl Frontend for WaylandFrontend {
         }
         self.redraw();
     }
-}
-
-fn explicit_font_system() -> Result<FontSystem, Box<dyn Error>> {
-    let primary = PathBuf::from(PRIMARY_FONT);
-    if !primary.is_file() {
-        return Err(format!("required primary font is absent: {}", primary.display()).into());
-    }
-
-    let mut fonts = vec![Source::File(primary)];
-    for (name, path) in [
-        ("symbol", SYMBOL_FONT),
-        ("emoji", EMOJI_FONT),
-        ("CJK", CJK_FONT),
-    ] {
-        let path = PathBuf::from(path);
-        if path.is_file() {
-            fonts.push(Source::File(path));
-        } else {
-            eprintln!(
-                "Wayland frontend fallback font is absent ({name}): {}; continuing with reduced coverage",
-                path.display()
-            );
-        }
-    }
-    Ok(FontSystem::new_with_fonts(fonts))
 }
 
 fn slot_size(height: u32) -> usize {
