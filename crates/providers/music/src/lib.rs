@@ -319,7 +319,8 @@ impl Provider for MusicProvider {
                         reason: None,
                     }
                 }
-                Ok(_) | Err(_) => failed(),
+                Ok(_) => failed(),
+                Err(reason) => unavailable(reason),
             };
         }
         let queue = source.source(&SourceRequest {
@@ -376,41 +377,48 @@ impl Provider for MusicProvider {
                 Ok(MusicLibraryResult::Names(names)) => {
                     items(names, |artist| LibraryContainer::Artist { artist })
                 }
-                Ok(_) | Err(_) => failed(),
+                Ok(_) => failed(),
+                Err(reason) => unavailable(reason),
             },
             LibraryContainer::Artist { artist } => {
                 match self.library(MusicLibraryRequest::Artist {
                     artist: artist.clone(),
                 }) {
                     Ok(MusicLibraryResult::Tracks(tracks)) => albums(tracks),
-                    Ok(_) | Err(_) => failed(),
+                    Ok(_) => failed(),
+                    Err(reason) => unavailable(reason),
                 }
             }
             LibraryContainer::Albums => match self.library(MusicLibraryRequest::Albums) {
                 Ok(MusicLibraryResult::Tracks(tracks)) => albums(tracks),
-                Ok(_) | Err(_) => failed(),
+                Ok(_) => failed(),
+                Err(reason) => unavailable(reason),
             },
             LibraryContainer::Album { artist, album } => {
                 match self.library(MusicLibraryRequest::Album { artist, album }) {
                     Ok(MusicLibraryResult::Tracks(tracks)) => track_items(tracks),
-                    Ok(_) | Err(_) => failed(),
+                    Ok(_) => failed(),
+                    Err(reason) => unavailable(reason),
                 }
             }
             LibraryContainer::Playlists => match self.library(MusicLibraryRequest::Playlists) {
                 Ok(MusicLibraryResult::Names(names)) => {
                     items(names, |playlist| LibraryContainer::Playlist { playlist })
                 }
-                Ok(_) | Err(_) => failed(),
+                Ok(_) => failed(),
+                Err(reason) => unavailable(reason),
             },
             LibraryContainer::Playlist { playlist } => {
                 match self.library(MusicLibraryRequest::Playlist { playlist }) {
                     Ok(MusicLibraryResult::Tracks(tracks)) => track_items(tracks),
-                    Ok(_) | Err(_) => failed(),
+                    Ok(_) => failed(),
+                    Err(reason) => unavailable(reason),
                 }
             }
             LibraryContainer::Tracks => match self.library(MusicLibraryRequest::Tracks) {
                 Ok(MusicLibraryResult::Tracks(tracks)) => track_items(tracks),
-                Ok(_) | Err(_) => failed(),
+                Ok(_) => failed(),
+                Err(reason) => unavailable(reason),
             },
         };
         Some(container_children(filter_result(result, query)))
@@ -508,9 +516,15 @@ fn track_items(tracks: Vec<MusicTrack>) -> SearchResult {
 }
 
 fn failed() -> SearchResult {
+    unavailable(Unavailable::Failed)
+}
+
+/// Passes on why the source could not answer, rather than flattening every
+/// cause to a failure (§11.5).
+fn unavailable(reason: Unavailable) -> SearchResult {
     SearchResult {
         items: Vec::new(),
-        reason: Some(Unavailable::Failed),
+        reason: Some(reason),
     }
 }
 
@@ -795,6 +809,22 @@ mod tests {
     use super::*;
 
     struct LibrarySource;
+
+    struct AbsentSource;
+
+    impl SourceAccess for AbsentSource {
+        fn source(&self, _: &SourceRequest) -> Result<manifold_vocab::SourceResponse, Unavailable> {
+            Err(Unavailable::NotRunning)
+        }
+    }
+
+    #[test]
+    fn a_library_search_reports_why_the_source_could_not_answer() {
+        let provider = MusicProvider::new();
+        provider.initialize(Arc::new(AbsentSource));
+        let result = provider.search("a", &[], &AbsentSource);
+        assert_eq!(result.reason, Some(Unavailable::NotRunning));
+    }
 
     #[test]
     fn another_domains_modifier_is_answered_with_nothing_and_no_failure() {
