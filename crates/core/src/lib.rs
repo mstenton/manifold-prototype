@@ -116,8 +116,6 @@ pub struct Core {
     /// Core-authored Provider-selection Modifiers (§4.2, §9.1, §10.1).
     /// The index is Core routing metadata and never reaches Provider search.
     scope_modifiers: Vec<(usize, Modifier)>,
-    /// User shortcuts into a scope (§12): one character, one scope Modifier.
-    scope_shortcuts: Vec<(char, Modifier)>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -333,31 +331,7 @@ impl Core {
                 sigil::Sigil::new('@', vec![sigil::SigilAuthority::Scopes]),
             ],
             scope_modifiers,
-            scope_shortcuts: Vec::new(),
         })
-    }
-
-    /// Installs the user's scope shortcuts (§12): typing the character into
-    /// an empty global Entry commits that scope, exactly as completing
-    /// `@name` would. The vocabulary is the user's, supplied by whoever wires
-    /// the session; Core knows no scope by name. A shortcut for a scope that
-    /// is not loaded is dropped, so its character stays ordinary text, and
-    /// Core's own sigils cannot be taken.
-    pub fn set_scope_shortcuts<'a>(
-        &mut self,
-        shortcuts: impl IntoIterator<Item = (char, &'a str)>,
-    ) {
-        self.scope_shortcuts = shortcuts
-            .into_iter()
-            .filter(|(character, _)| !matches!(character, '@' | '#' | ':' | '!' | ' '))
-            .filter_map(|(character, scope)| {
-                let label = format!("@{scope}");
-                self.scope_modifiers
-                    .iter()
-                    .find(|(_, modifier)| modifier.label == label)
-                    .map(|(_, modifier)| (character, modifier.clone()))
-            })
-            .collect();
     }
 
     /// When construction finished, including registration (§1.2).
@@ -618,36 +592,26 @@ impl Core {
         outcome
     }
 
-    /// Typing, plus the two ways it commits without Tab (§12): a shortcut
-    /// into an empty global Entry, and a space closing an expression that
-    /// already denotes exactly one Modifier.
+    /// Typing, plus the way it commits without Tab (§12): a space closing an
+    /// expression that already denotes exactly one Modifier.
     fn insert(&mut self, character: char) -> IntentOutcome {
-        let layers = &self.interaction.layers;
-        let top = layers.top();
-        if matches!(top.kind(), LayerKind::Scope { .. }) {
-            if layers.depth() == 1
-                && top.tail().buffer().is_empty()
-                && let Some((_, modifier)) = self
-                    .scope_shortcuts
-                    .iter()
-                    .find(|(shortcut, _)| *shortcut == character)
-            {
-                return self.commit_modifier(modifier.clone());
+        if character == ' '
+            && matches!(
+                self.interaction.layers.top().kind(),
+                LayerKind::Scope { .. }
+            )
+            && let Some((modifier, rest)) = self.closed_modifier()
+        {
+            let outcome = self.commit_modifier(modifier);
+            // Search text typed before the expression is still wanted.
+            if !rest.is_empty() {
+                self.interaction
+                    .layers
+                    .top_mut()
+                    .tail_mut()
+                    .set_buffer(&format!("{rest} "));
             }
-            if character == ' '
-                && let Some((modifier, rest)) = self.closed_modifier()
-            {
-                let outcome = self.commit_modifier(modifier);
-                // Search text typed before the expression is still wanted.
-                if !rest.is_empty() {
-                    self.interaction
-                        .layers
-                        .top_mut()
-                        .tail_mut()
-                        .set_buffer(&format!("{rest} "));
-                }
-                return outcome;
-            }
+            return outcome;
         }
         self.interaction.handle(Intent::Insert(character));
         IntentOutcome::Continue

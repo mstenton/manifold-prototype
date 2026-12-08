@@ -1,6 +1,6 @@
 //! §12: how typed text becomes committed Entry state.
 
-use manifold_core::{Core, Intent, IntentOutcome};
+use manifold_core::{Core, Intent};
 use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess};
 use manifold_vocab::{Modifier, ModifierId, Registrations, ScopeName};
 
@@ -35,7 +35,7 @@ impl Provider for Names {
 }
 
 fn core() -> Core {
-    let mut core = Core::new(
+    Core::new(
         vec![
             Box::new(Names("files", &["lua", "luau", "both"])),
             Box::new(Names("music", &["both"])),
@@ -43,9 +43,7 @@ fn core() -> Core {
         Vec::new(),
         Vec::new(),
     )
-    .unwrap();
-    core.set_scope_shortcuts([('/', "files"), ('%', "absent"), ('#', "files")]);
-    core
+    .unwrap()
 }
 
 fn type_in(core: &mut Core, text: &str) {
@@ -112,39 +110,4 @@ fn backspace_reopens_the_expression_a_space_committed() {
     type_in(&mut core, "#lua ");
     core.handle_intent(Intent::DeleteBackward);
     assert_eq!(entry(&mut core), state(&[], "#lua"));
-}
-
-#[test]
-fn a_shortcut_enters_its_scope_and_backspace_leaves_it() {
-    let mut core = core();
-    type_in(&mut core, "/abc");
-    assert_eq!(entry(&mut core), state(&["@files"], "abc"));
-    for _ in 0..4 {
-        core.handle_intent(Intent::DeleteBackward);
-        core.render();
-    }
-    assert_eq!(entry(&mut core), state(&[], ""));
-    assert_eq!(core.handle_intent(Intent::Back), IntentOutcome::Exited);
-}
-
-#[test]
-fn a_shortcut_is_ordinary_text_except_at_the_start_of_the_global_entry() {
-    let mut mid_query = core();
-    type_in(&mut mid_query, "a/b");
-    assert_eq!(entry(&mut mid_query), state(&[], "a/b"));
-
-    let mut inside_scope = core();
-    type_in(&mut inside_scope, "//etc");
-    assert_eq!(entry(&mut inside_scope), state(&["@files"], "/etc"));
-}
-
-#[test]
-fn unloaded_scopes_and_core_sigils_are_never_bound() {
-    let mut unloaded = core();
-    type_in(&mut unloaded, "%");
-    assert_eq!(entry(&mut unloaded), state(&[], "%"));
-
-    let mut sigil = core();
-    type_in(&mut sigil, "#");
-    assert_eq!(entry(&mut sigil), state(&[], "#"));
 }

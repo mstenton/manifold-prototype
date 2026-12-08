@@ -34,8 +34,6 @@ use manifold_provider_stdin::StdinProvider;
 /// ties between equal weights (§10.6).
 const GLOBAL: &str = "apps,repository,files,music";
 
-/// The user's scope shortcuts (§12). Stands in for config (§14).
-const SHORTCUTS: [(char, &str); 3] = [('/', "files"), ('&', "repository"), ('$', "music")];
 
 /// A pipe or redirected file is content to choose from (§7.2). A terminal, or
 /// the `/dev/null` a key binding supplies, is not.
@@ -100,7 +98,6 @@ fn main() {
         eprintln!("registration conflict at startup: {conflict:?}");
         std::process::exit(1);
     });
-    core.set_scope_shortcuts(SHORTCUTS);
     // Benchmark-only prefill: process startup remains in the measured interval,
     // while the first presented raw frame exercises an actual query.
     if let Some(query) = std::env::var_os("MANIFOLD_INITIAL_QUERY") {
