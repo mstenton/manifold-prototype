@@ -1131,7 +1131,9 @@ impl Provider for FilesProvider {
         {
             return SearchResult::default();
         }
-        if query.is_empty() {
+        // A type narrows the whole tree, not one listing: `#lua` alone asks
+        // for Lua files wherever they are (§10.1).
+        if query.is_empty() && type_filters.is_empty() {
             return match list_dir(&self.dir) {
                 Ok(items) => SearchResult {
                     items: items
@@ -2496,7 +2498,7 @@ mod tests {
         assert_eq!(names("files:type:image"), ["picture.png"]);
         assert_eq!(
             names("files:type:media"),
-            ["movie.mkv", "picture.png", "song.flac"]
+            ["movie.mkv", "song.flac", "picture.png"]
         );
     }
 
@@ -2588,6 +2590,24 @@ mod tests {
         assert!(provider.mime.is_none());
         assert!(provider.modifier_candidates("lua").is_empty());
         assert_eq!(provider.search("", &[]).items.len(), 1);
+    }
+
+    #[test]
+    fn a_type_modifier_alone_reaches_below_the_listing() {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(dir.path.join("nested")).unwrap();
+        std::fs::write(dir.path.join("nested/deep.lua"), b"").unwrap();
+        std::fs::write(dir.path.join("notes.txt"), b"").unwrap();
+        let provider = provider_with_fixture(&dir);
+
+        let names: Vec<_> = provider
+            .search("", &[ModifierId::from_str("files:type:lua")])
+            .items
+            .into_iter()
+            .map(|item| item.presentation_hints.primary)
+            .collect();
+
+        assert_eq!(names, ["deep.lua"]);
     }
 
     #[test]
