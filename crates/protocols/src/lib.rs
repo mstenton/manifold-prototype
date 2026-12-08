@@ -47,8 +47,9 @@ pub use repository_description::RepositoryDescription;
 pub use repository_description_request::RepositoryDescriptionRequest;
 pub use repository_state::RepositoryStateRequest;
 pub use secret::{
-    CopySecretRequest, EditSecretRequest, ManageSecretsRequest, OpenSecretUrlRequest, SecretField,
-    SecretListRequest, SecretStore, ShowSecretRequest,
+    AddSecretRequest, CopySecretRequest, DeleteSecretRequest, EditSecretRequest,
+    OpenSecretUrlRequest, RenameSecretRequest, SecretField, SecretListRequest, SecretStore,
+    ShowSecretRequest,
 };
 pub use text::{CopyTextRequest, InsertTextRequest, RecordUseRequest};
 pub use worktree::WorktreeRequest;

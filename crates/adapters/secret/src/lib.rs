@@ -3,29 +3,34 @@
 
 use manifold_adapter::Adapter;
 use manifold_protocols::{
-    CopySecretRequest, EditSecretRequest, ManageSecretsRequest, OpenSecretUrlRequest, SecretField,
-    ShowSecretRequest,
+    AddSecretRequest, CopySecretRequest, DeleteSecretRequest, EditSecretRequest,
+    OpenSecretUrlRequest, RenameSecretRequest, SecretField, ShowSecretRequest,
 };
 use manifold_vocab::{
-    Action, ActionId, Attribute, AttributeName, Disposition, Exposure, Facet, InvocationRequest,
-    Item, Performer, RequestKind,
+    Action, ActionId, Argument, ArgumentRequirement, Attribute, AttributeName, Disposition,
+    Exposure, Facet, InvocationRequest, Item, Performer, RequestKind,
 };
 
 const SECRET_FACET: &str = "secret";
 const STORE_FACET: &str = "secret-store";
 const NAME_ATTRIBUTE: &str = "secret-name";
-const MANAGE_ACTION: &str = "manage-secrets";
+const ADD_ACTION: &str = "add-secret";
+const RENAME_ACTION: &str = "rename-secret";
+const DELETE_ACTION: &str = "delete-secret";
 const COPY_PASSWORD: &str = "copy-password";
 
 /// Id, label and glyph of what a single secret affords.
-const SECRET_ACTIONS: [(&str, &str, &str); 7] = [
+const SECRET_ACTIONS: [(&str, &str, &str); 10] = [
     (COPY_PASSWORD, "Copy password", "\u{f084}"),
     ("copy-username", "Copy username", "\u{f007}"),
     ("copy-code", "Copy one-time code", "\u{f017}"),
     ("copy-secret-url", "Copy URL", "\u{f0c1}"),
     ("open-secret-url", "Open URL", "\u{f08e}"),
     ("show-secret", "Show fields", "\u{f06e}"),
+    ("show-whole-secret", "Show with password", "\u{f070}"),
     ("edit-secret", "Edit", "\u{f044}"),
+    (RENAME_ACTION, "Rename", "\u{f246}"),
+    (DELETE_ACTION, "Delete", "\u{f1f8}"),
 ];
 
 pub struct SecretAdapter;
@@ -64,11 +69,25 @@ impl Adapter for SecretAdapter {
     /// One secret at a time: a clipboard holds one value (§4.4).
     fn actions(&self, subject: &[Item]) -> Vec<Action> {
         match subject {
-            [item] if secret_name(item).is_some() => SECRET_ACTIONS
+            [item] if let Some(name) = secret_name(item) => SECRET_ACTIONS
                 .iter()
-                .map(|(id, label, glyph)| action(id, label, glyph))
+                .map(|(id, label, glyph)| Action {
+                    argument: match *id {
+                        RENAME_ACTION => Some(ArgumentRequirement::Text {
+                            initial: name.to_string(),
+                        }),
+                        DELETE_ACTION => Some(ArgumentRequirement::Confirmation),
+                        _ => None,
+                    },
+                    ..action(id, label, glyph)
+                })
                 .collect(),
-            [item] if is_store(item) => vec![action(MANAGE_ACTION, "Manage", "\u{f013}")],
+            [item] if is_store(item) => vec![Action {
+                argument: Some(ArgumentRequirement::Text {
+                    initial: String::new(),
+                }),
+                ..action(ADD_ACTION, "Create", "\u{f067}")
+            }],
             _ => Vec::new(),
         }
     }
@@ -77,7 +96,7 @@ impl Adapter for SecretAdapter {
         &self,
         action_id: &ActionId,
         subject: &[Item],
-        _argument: Option<manifold_vocab::Argument<'_>>,
+        argument: Option<Argument<'_>>,
     ) -> Vec<InvocationRequest> {
         let is = |id: &str| action_id == &ActionId::from_str(id);
         let [item] = subject else {
@@ -89,8 +108,14 @@ impl Adapter for SecretAdapter {
                 payload,
             }]
         };
-        if is(MANAGE_ACTION) && is_store(item) {
-            return request("secret-manage", Box::new(ManageSecretsRequest));
+        let typed = match argument {
+            Some(Argument::Text(text)) => Some(text.to_string()),
+            _ => None,
+        };
+        if is(ADD_ACTION) && is_store(item) {
+            return typed.map_or_else(Vec::new, |entry| {
+                request("secret-add", Box::new(AddSecretRequest { entry }))
+            });
         }
         let Some(entry) = secret_name(item).map(str::to_string) else {
             return Vec::new();
@@ -114,8 +139,18 @@ impl Adapter for SecretAdapter {
             copy(SecretField::Url)
         } else if is("open-secret-url") {
             request("secret-open-url", Box::new(OpenSecretUrlRequest { entry }))
-        } else if is("show-secret") {
-            request("secret-show", Box::new(ShowSecretRequest { entry }))
+        } else if is("show-secret") || is("show-whole-secret") {
+            let password = is("show-whole-secret");
+            request(
+                "secret-show",
+                Box::new(ShowSecretRequest { entry, password }),
+            )
+        } else if is(RENAME_ACTION) {
+            typed.map_or_else(Vec::new, |to| {
+                request("secret-rename", Box::new(RenameSecretRequest { entry, to }))
+            })
+        } else if is(DELETE_ACTION) {
+            request("secret-delete", Box::new(DeleteSecretRequest { entry }))
         } else if is("edit-secret") {
             request("secret-edit", Box::new(EditSecretRequest { entry }))
         } else {
@@ -126,7 +161,7 @@ impl Adapter for SecretAdapter {
     fn default_for_kinds(&self) -> Vec<(String, ActionId)> {
         vec![
             ("Secret".to_string(), ActionId::from_str(COPY_PASSWORD)),
-            ("SecretStore".to_string(), ActionId::from_str(MANAGE_ACTION)),
+            ("SecretStore".to_string(), ActionId::from_str(ADD_ACTION)),
         ]
     }
 }
@@ -150,9 +185,11 @@ mod tests {
             presentation_hints: Default::default(),
         };
         let actions = SecretAdapter.actions(std::slice::from_ref(&item));
-        assert_eq!(actions.len(), 7);
+        assert_eq!(actions.len(), 10);
         for action in actions {
-            let requests = SecretAdapter.invoke(&action.id, std::slice::from_ref(&item), None);
+            let typed = matches!(action.argument, Some(ArgumentRequirement::Text { .. }))
+                .then_some(Argument::Text("web/b"));
+            let requests = SecretAdapter.invoke(&action.id, std::slice::from_ref(&item), typed);
             assert_eq!(requests.len(), 1, "{}", action.label);
         }
     }

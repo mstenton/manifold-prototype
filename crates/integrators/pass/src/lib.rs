@@ -3,7 +3,7 @@
 
 use std::{
     io::ErrorKind,
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::OnceLock,
@@ -11,21 +11,23 @@ use std::{
 
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    CopySecretRequest, EditSecretRequest, ManageSecretsRequest, OpenSecretUrlRequest, SecretField,
-    SecretListRequest, SecretStore, ShowSecretRequest,
+    AddSecretRequest, CopySecretRequest, DeleteSecretRequest, EditSecretRequest,
+    OpenSecretUrlRequest, RenameSecretRequest, SecretField, SecretListRequest, SecretStore,
+    ShowSecretRequest,
 };
 use manifold_vocab::{
     InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse, Unavailable,
 };
 
 const COPY_SCRIPT: &str = include_str!("copy.sh");
+const CHANGE_SCRIPT: &str = include_str!("change.sh");
+/// Run a command in a terminal and keep its window until it has been read.
+const THEN_WAIT: &str = "\"$@\"; printf '\\nEnter to close '; read -r _";
 /// `pass`'s own default for how long a copied secret stays.
 const DEFAULT_CLIP_SECONDS: &str = "45";
 
 pub struct PassIntegrator {
     store: PathBuf,
-    /// A person's own store manager, run if it is there.
-    manager: PathBuf,
     clip_seconds: String,
     /// Prepended to `PATH` for what is run; tests put stand-ins there.
     tools: Option<PathBuf>,
@@ -35,9 +37,6 @@ pub struct PassIntegrator {
 impl PassIntegrator {
     pub fn from_environment() -> Self {
         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".config"));
         let store = std::env::var_os("PASSWORD_STORE_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".password-store"));
@@ -47,7 +46,6 @@ impl PassIntegrator {
             .unwrap_or_else(|| DEFAULT_CLIP_SECONDS.to_string());
         Self {
             store,
-            manager: config.join("rofi/scripts/monolith-pass-manage"),
             clip_seconds,
             tools: None,
             listed: OnceLock::new(),
@@ -64,10 +62,7 @@ impl PassIntegrator {
                 let mut entries = Vec::new();
                 collect(&self.store, "", &mut entries);
                 entries.sort();
-                SecretStore {
-                    entries,
-                    manageable: executable(&self.manager),
-                }
+                SecretStore { entries }
             })
             .clone())
     }
@@ -108,6 +103,34 @@ impl PassIntegrator {
         let (program, arguments) = prefix.split_first().ok_or(Unavailable::Failed)?;
         let mut command = Command::new(program);
         command.args(arguments).args(words);
+        // `pass edit` would otherwise fall back to vi.
+        if std::env::var_os("EDITOR").is_none() && manifold_desktop_entry::installed("micro") {
+            command.env("EDITOR", "micro");
+        }
+        self.detach(command)
+    }
+
+    fn holds(&self, entry: &str) -> bool {
+        self.store.join(format!("{entry}.gpg")).is_file()
+    }
+
+    /// The name a new entry may take. `pass` replaces an existing file without
+    /// asking when it has no terminal, and moves into a directory of the same
+    /// name, so both are refused here.
+    fn vacant(&self, typed: &str) -> Result<String, Unavailable> {
+        let name = entry_name(typed).ok_or(Unavailable::Failed)?;
+        if self.holds(&name) || self.store.join(&name).is_dir() {
+            return Err(Unavailable::Failed);
+        }
+        Ok(name)
+    }
+
+    /// Changes the store in the background and says how it went.
+    fn change(&self, done: &str, failed: &str, words: &[&str]) -> Result<Outcome, Unavailable> {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", CHANGE_SCRIPT, "sh", done, failed])
+            .args(words);
         self.detach(command)
     }
 }
@@ -131,9 +154,15 @@ fn collect(directory: &Path, prefix: &str, entries: &mut Vec<String>) {
     }
 }
 
-fn executable(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+/// A typed path as an entry name, or nothing if it cannot be one.
+fn entry_name(typed: &str) -> Option<String> {
+    let name = typed.trim().trim_start_matches('/');
+    let name = name.strip_suffix(".gpg").unwrap_or(name);
+    name.split('/')
+        .all(|part| {
+            !part.is_empty() && !part.starts_with('.') && !part.chars().any(char::is_control)
+        })
+        .then(|| name.to_string())
 }
 
 impl Integrator for PassIntegrator {
@@ -144,7 +173,9 @@ impl Integrator for PassIntegrator {
             "secret-open-url",
             "secret-edit",
             "secret-show",
-            "secret-manage",
+            "secret-add",
+            "secret-rename",
+            "secret-delete",
         ]
         .map(|kind| RequestKind(kind.into()))
         .into()
@@ -177,14 +208,44 @@ impl Integrator for PassIntegrator {
             return self.in_terminal(&["pass", "edit", "--", &request.entry]);
         }
         if let Some(request) = payload.downcast_ref::<ShowSecretRequest>() {
-            let show = "pass show -- \"$1\" | tail -n +2; printf '\\nEnter to close '; read -r _";
-            return self.in_terminal(&["sh", "-c", show, "sh", &request.entry]);
+            let show = if request.password {
+                "pass show -- \"$1\""
+            } else {
+                "pass show -- \"$1\" | tail -n +2"
+            };
+            let script = format!("{show}; printf '\\nEnter to close '; read -r _");
+            return self.in_terminal(&["sh", "-c", &script, "sh", &request.entry]);
         }
-        if payload.is::<ManageSecretsRequest>() {
-            if !executable(&self.manager) {
-                return Err(Unavailable::NotInstalled);
+        if let Some(request) = payload.downcast_ref::<AddSecretRequest>() {
+            let name = self.vacant(&request.entry)?;
+            return self.in_terminal(&[
+                "sh", "-c", THEN_WAIT, "sh", "pass", "insert", "-m", "--", &name,
+            ]);
+        }
+        if let Some(request) = payload.downcast_ref::<RenameSecretRequest>() {
+            // Submitting the name unchanged is leaving it as it is.
+            if entry_name(&request.to).as_ref() == Some(&request.entry) {
+                return Ok(Outcome::Succeeded);
             }
-            return self.detach(Command::new(&self.manager));
+            let to = self.vacant(&request.to)?;
+            if !self.holds(&request.entry) {
+                return Err(Unavailable::Failed);
+            }
+            return self.change(
+                &format!("Renamed {} to {to}", request.entry),
+                &format!("Could not rename {}", request.entry),
+                &["pass", "mv", "--", &request.entry, &to],
+            );
+        }
+        if let Some(request) = payload.downcast_ref::<DeleteSecretRequest>() {
+            if !self.holds(&request.entry) {
+                return Err(Unavailable::Failed);
+            }
+            return self.change(
+                &format!("Deleted {}", request.entry),
+                &format!("Could not delete {}", request.entry),
+                &["pass", "rm", "--force", "--", &request.entry],
+            );
         }
         Err(Unavailable::Failed)
     }
@@ -195,13 +256,13 @@ mod tests {
     use super::*;
     use std::{
         fs,
+        os::unix::fs::PermissionsExt,
         time::{Duration, Instant},
     };
 
     fn integrator(root: &Path) -> PassIntegrator {
         PassIntegrator {
             store: root.join("store"),
-            manager: root.join("no-manager"),
             clip_seconds: "0".to_string(),
             tools: Some(root.join("bin")),
             listed: OnceLock::new(),
@@ -226,7 +287,6 @@ mod tests {
         }
         let listed = integrator(&root).list().unwrap();
         assert_eq!(listed.entries, ["web/example.org/ann", "wifi"]);
-        assert!(!listed.manageable);
     }
 
     /// Stand-ins record what they were given, so the script can be checked
@@ -269,5 +329,17 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(fs::read_to_string(&log).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_new_name_never_lands_on_what_is_there() {
+        let root = root("names");
+        fs::create_dir_all(root.join("store/web")).unwrap();
+        fs::write(root.join("store/web/a.gpg"), "").unwrap();
+        let integrator = integrator(&root);
+        assert_eq!(integrator.vacant(" /web/b.gpg ").unwrap(), "web/b");
+        for refused in ["web/a", "web", "", "web/", "a//b", "../a", ".git/x", "a\nb"] {
+            assert!(integrator.vacant(refused).is_err(), "{refused:?}");
+        }
     }
 }

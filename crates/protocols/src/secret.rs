@@ -6,8 +6,6 @@ pub struct SecretListRequest;
 pub struct SecretStore {
     /// Entry names, `/` separated, sorted.
     pub entries: Vec<String>,
-    /// Whether there is something to manage the store with.
-    pub manageable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,9 +31,24 @@ pub struct EditSecretRequest {
     pub entry: String,
 }
 
-/// Show an entry's fields, other than the password, to the person.
+/// Show an entry to the person, with or without the password itself.
 pub struct ShowSecretRequest {
+    pub entry: String,
+    pub password: bool,
+}
+
+/// Create an entry; the person supplies its contents. `entry` is as typed,
+/// for the store to accept or refuse.
+pub struct AddSecretRequest {
     pub entry: String,
 }
 
-pub struct ManageSecretsRequest;
+/// Move an entry. `to` is as typed, and an existing entry is never replaced.
+pub struct RenameSecretRequest {
+    pub entry: String,
+    pub to: String,
+}
+
+pub struct DeleteSecretRequest {
+    pub entry: String,
+}

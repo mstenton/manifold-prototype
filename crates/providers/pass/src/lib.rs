@@ -15,7 +15,7 @@ const PROVENANCE: &str = "pass";
 const SECRET_FACET: &str = "secret";
 const STORE_FACET: &str = "secret-store";
 const NAME_ATTRIBUTE: &str = "secret-name";
-const MANAGE_LABEL: &str = "Manage passwords";
+const ADD_LABEL: &str = "New password";
 
 #[derive(Default)]
 pub struct PassProvider {
@@ -173,18 +173,16 @@ impl Provider for PassProvider {
             .collect();
         found.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
 
-        let managing = MANAGE_LABEL.to_lowercase();
-        let manage = (store.manageable
-            && modifiers.is_empty()
-            && words.iter().all(|word| managing.contains(word)))
-        .then(|| item("", "SecretStore", STORE_FACET, "\u{f013}", MANAGE_LABEL));
+        let adding = ADD_LABEL.to_lowercase();
+        let add = (modifiers.is_empty() && words.iter().all(|word| adding.contains(word)))
+            .then(|| item("", "SecretStore", STORE_FACET, "\u{f067}", ADD_LABEL));
         SearchResult {
             items: found
                 .into_iter()
                 .map(|(_, entry)| item(entry, "Secret", SECRET_FACET, "\u{f084}", entry))
-                // The manage row keeps its place at the end of a full list.
-                .take(limit.saturating_sub(usize::from(manage.is_some())))
-                .chain(manage)
+                // Adding keeps its place at the end of a full list.
+                .take(limit.saturating_sub(usize::from(add.is_some())))
+                .chain(add)
                 .collect(),
             reason: None,
         }
@@ -205,7 +203,6 @@ mod tests {
                     entries: ["web/example.org/ann", "web/shop.net", "work/vpn"]
                         .map(String::from)
                         .into(),
-                    manageable: true,
                 }),
             })
         }
@@ -221,10 +218,10 @@ mod tests {
     }
 
     #[test]
-    fn words_and_folders_narrow_and_managing_stays_last() {
+    fn words_and_folders_narrow_and_adding_stays_last() {
         assert_eq!(primaries("ex ann", &[], 10), ["web/example.org/ann"]);
         assert_eq!(primaries("", &[folder_modifier("work")], 10), ["work/vpn"]);
-        assert_eq!(primaries("", &[], 2), ["web/example.org/ann", MANAGE_LABEL]);
+        assert_eq!(primaries("", &[], 2), ["web/example.org/ann", ADD_LABEL]);
         assert!(primaries("", &[ModifierId::from_str("files:lua")], 10).is_empty());
     }
 }
