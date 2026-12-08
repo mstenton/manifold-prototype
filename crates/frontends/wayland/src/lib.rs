@@ -707,7 +707,7 @@ fn paint_surface(
             .expect("surface dimensions fit canvas");
         pixmap.fill(Color::from_rgba8(0, 0, 0, 0));
         let mut paint = Paint::default();
-        paint.set_color(Color::from_rgba8(20, 20, 20, 245));
+        paint.set_color(fill_color(20, 20, 20, 245));
         fill_rect(
             &mut pixmap,
             Rect {
@@ -725,7 +725,7 @@ fn paint_surface(
             .zip(&layout.cards)
         {
             if card.cursor {
-                paint.set_color(Color::from_rgba8(73, 92, 116, 245));
+                paint.set_color(fill_color(73, 92, 116, 245));
                 fill_rect(&mut pixmap, card_layout.rect, &paint);
             }
         }
@@ -899,6 +899,12 @@ fn blend_premultiplied_bgra(destination: &mut [u8], source: [u8; 4]) {
         destination[component] = source[component]
             .saturating_add((u16::from(destination[component]) * inverse_alpha / 255) as u8);
     }
+}
+
+/// tiny-skia writes R,G,B,A bytes, while `wl_shm` ARGB8888 is read as B,G,R,A,
+/// so fills hand it red and blue exchanged.
+fn fill_color(red: u8, green: u8, blue: u8, alpha: u8) -> Color {
+    Color::from_rgba8(blue, green, red, alpha)
 }
 
 fn fill_rect(pixmap: &mut PixmapMut<'_>, rect: Rect, paint: &Paint) {
@@ -1235,6 +1241,14 @@ mod tests {
         assert!(repeats(Keysym::Down) && repeats(Keysym::BackSpace) && repeats(Keysym::a));
         assert!(!repeats(Keysym::Return) && !repeats(Keysym::KP_Enter));
         assert!(!repeats(Keysym::Escape));
+    }
+
+    #[test]
+    fn fills_are_written_in_wl_shm_byte_order() {
+        let mut canvas = [0_u8; 4];
+        let mut pixmap = PixmapMut::from_bytes(&mut canvas, 1, 1).unwrap();
+        pixmap.fill(fill_color(73, 92, 116, 255));
+        assert_eq!(canvas, [116, 92, 73, 255]);
     }
 
     #[test]
