@@ -3491,12 +3491,11 @@ fn modifier_card_spec(modifier: &Modifier) -> CardSpec {
 /// Confirmation's prompt is derived only from the action's declaration,
 /// never its id; its consequence is authored separately in the panel (§11.4).
 fn confirmation_prompt(action: &Action, subject: &[Item]) -> String {
-    let noun = if subject.len() == 1 {
-        "this item"
-    } else {
-        "these items"
-    };
-    format!("{} {noun}?", action.label)
+    // Named, so that what is about to go is read and not assumed.
+    match subject {
+        [item] => format!("{} {}?", action.label, item.presentation_hints.primary),
+        _ => format!("{} {} items?", action.label, subject.len()),
+    }
 }
 
 fn text_prompt(action: &Action, subject: &[Item]) -> String {
@@ -4391,7 +4390,7 @@ mod tests {
             .panel
             .cloned()
             .expect("confirmation has a panel");
-        assert_eq!(panel.spec.heading.value, "Delete these items?");
+        assert_eq!(panel.spec.heading.value, "Delete 0 items?");
         assert_eq!(panel.spec.fields[0].label, "Consequence");
         assert_eq!(panel.spec.fields[0].value.value, "This cannot be undone.");
     }

@@ -3726,13 +3726,17 @@ fn activating_delete_pushes_confirmation_without_deleting() {
     let Some((_, prompt)) = core.top_layer().confirmation() else {
         panic!("expected the confirmation Layer to retain its prompt");
     };
-    assert_eq!(prompt, "Delete this item?");
+    assert!(
+        prompt.starts_with("Delete ") && prompt != "Delete this item?",
+        "{prompt}"
+    );
+    let prompt = prompt.to_string();
     let panel = frontend
         .panels()
         .last()
         .and_then(Option::as_ref)
         .expect("confirmation panel");
-    assert_eq!(panel.spec.heading.value, "Delete this item?");
+    assert_eq!(panel.spec.heading.value, prompt);
     assert_eq!(panel.spec.fields[0].label, "Consequence");
     assert_eq!(panel.spec.fields[0].value.value, "This cannot be undone.");
     assert!(
