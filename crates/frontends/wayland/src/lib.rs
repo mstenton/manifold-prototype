@@ -24,7 +24,7 @@ use std::{
 use calloop::{EventLoop, LoopHandle};
 use calloop_wayland_source::WaylandSource;
 use cosmic_text::SwashCache;
-use manifold_core::{Core, IntentOutcome, Key, NamedKey, VisibilityReport};
+use manifold_core::{Core, Intent, IntentOutcome, Key, NamedKey, VisibilityReport};
 use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel, PresentedSection};
 use manifold_vocab::IntegratorEvent;
 use smithay_client_toolkit::{
@@ -167,9 +167,22 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
             let Some(intent) = core.resolve_key(key) else {
                 continue;
             };
+            let edits_text = is_text_edit(&intent);
             if core.handle_intent(intent) == IntentOutcome::Exited {
                 frontend.closed = true;
                 break;
+            }
+            // Keys pile up behind a slow frame. Only the text after the last
+            // edit is worth searching for; anything else waiting, an
+            // activation or a Cursor move, must first see these results.
+            if edits_text
+                && frontend
+                    .keys
+                    .front()
+                    .and_then(|next| core.resolve_key(*next))
+                    .is_some_and(|next| is_text_edit(&next))
+            {
+                continue;
             }
             present_and_report(&mut core, &mut frontend);
         }
@@ -356,6 +369,11 @@ impl Frontend for WaylandFrontend {
         }
         self.redraw();
     }
+}
+
+/// Edits to the Entry that need no results to act on.
+fn is_text_edit(intent: &Intent) -> bool {
+    matches!(intent, Intent::Insert(_) | Intent::DeleteBackward)
 }
 
 fn slot_size(height: u32) -> usize {
