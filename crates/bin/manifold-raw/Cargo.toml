@@ -23,3 +23,8 @@ manifold-integrator-mpd = { path = "../../integrators/mpd" }
 manifold-core = { path = "../../core" }
 manifold-provider-counter = { path = "../../providers/counter" }
 manifold-provider-music = { path = "../../providers/music" }
+manifold-adapter-application = { path = "../../adapters/application" }
+manifold-adapter-window = { path = "../../adapters/window" }
+manifold-integrator-hyprland = { path = "../../integrators/hyprland" }
+manifold-integrator-process = { path = "../../integrators/process" }
+manifold-provider-applications = { path = "../../providers/applications" }

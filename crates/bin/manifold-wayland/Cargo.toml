@@ -22,3 +22,8 @@ manifold-provider-repository = { path = "../../providers/repository" }
 manifold-provider-stdin = { path = "../../providers/stdin" }
 manifold-provider-counter = { path = "../../providers/counter" }
 manifold-provider-music = { path = "../../providers/music" }
+manifold-adapter-application = { path = "../../adapters/application" }
+manifold-adapter-window = { path = "../../adapters/window" }
+manifold-integrator-hyprland = { path = "../../integrators/hyprland" }
+manifold-integrator-process = { path = "../../integrators/process" }
+manifold-provider-applications = { path = "../../providers/applications" }
