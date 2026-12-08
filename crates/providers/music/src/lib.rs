@@ -205,7 +205,12 @@ impl Provider for MusicProvider {
         }
     }
 
-    fn context_panel(&self, _: Option<&Item>) -> Option<PanelSpec> {
+    fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
+        // Core asks every Provider about a drilled container, so another
+        // domain's container is declined here (§9.4, §5.5).
+        if container.is_some_and(|container| container.provenance != PROVENANCE) {
+            return None;
+        }
         Some(PanelSpec {
             heading: PanelValue {
                 value: "Now playing".to_string(),
@@ -1242,5 +1247,17 @@ mod tests {
         ];
 
         assert_eq!(glyphs.iter().collect::<BTreeSet<_>>().len(), glyphs.len());
+    }
+
+    #[test]
+    fn another_domains_container_gets_no_now_playing_panel() {
+        let provider = MusicProvider::new();
+        let mine = container_item(LibraryContainer::Artists);
+        let mut theirs = mine.clone();
+        theirs.provenance = "files".to_string();
+
+        assert!(provider.context_panel(None).is_some());
+        assert!(provider.context_panel(Some(&mine)).is_some());
+        assert!(provider.context_panel(Some(&theirs)).is_none());
     }
 }

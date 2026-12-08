@@ -52,7 +52,11 @@ impl Provider for CounterProvider {
         Some(SectionId("system-counter".to_string()))
     }
 
-    fn context_panel(&self, _: Option<&Item>) -> Option<PanelSpec> {
+    fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
+        // This domain has no containers, so every one is another's (§9.4).
+        if container.is_some() {
+            return None;
+        }
         Some(PanelSpec {
             heading: PanelValue {
                 value: "Counter".to_string(),
