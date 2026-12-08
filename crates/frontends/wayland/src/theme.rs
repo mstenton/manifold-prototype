@@ -1,0 +1,56 @@
+//! This Frontend's theme (§10.3): what roles look like in pixels. Nothing
+//! upstream of here knows any of these values.
+
+use cosmic_text::Color as TextColor;
+use tiny_skia::Color as FillColor;
+
+pub(crate) const WIDTH: u32 = 980;
+/// Where the Entry sits on screen. It never moves (§9.3).
+pub(crate) const ENTRY_SCREEN_Y: i32 = 264;
+/// Space between the window edge and its content.
+pub(crate) const PADDING: u32 = 10;
+pub(crate) const SURFACE_MARGIN: i32 = ENTRY_SCREEN_Y - PADDING as i32;
+
+pub(crate) const ENTRY_HEIGHT: u32 = 40;
+/// Holds the separator between the Entry and everything below it.
+pub(crate) const SEPARATOR_GAP: u32 = 9;
+/// Every card is exactly this tall, whatever it contains: the §10.2 one-line
+/// floor, so no value can reflow its row (§10.5).
+pub(crate) const ROW_HEIGHT: u32 = 32;
+pub(crate) const ROW_GAP: u32 = 2;
+pub(crate) const HEADING_HEIGHT: u32 = 24;
+pub(crate) const PANEL_PADDING: u32 = 6;
+pub(crate) const MAX_VISIBLE_CARDS: usize = 10;
+
+pub(crate) const TEXT_SIZE: f32 = 16.0;
+pub(crate) const SMALL_TEXT_SIZE: f32 = 13.0;
+pub(crate) const LINE_HEIGHT: f32 = 22.0;
+
+pub(crate) const WINDOW_RADIUS: f32 = 12.0;
+pub(crate) const RADIUS: f32 = 7.0;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Rgba(pub u8, pub u8, pub u8, pub u8);
+
+impl Rgba {
+    /// tiny-skia writes R,G,B,A bytes, while `wl_shm` ARGB8888 is read as
+    /// B,G,R,A, so fills hand it red and blue exchanged.
+    pub(crate) fn fill(self) -> FillColor {
+        FillColor::from_rgba8(self.2, self.1, self.0, self.3)
+    }
+
+    /// Glyph pixels are converted where they are blended, so no exchange here.
+    pub(crate) fn text(self) -> TextColor {
+        TextColor::rgba(self.0, self.1, self.2, self.3)
+    }
+}
+
+pub(crate) const BACKGROUND: Rgba = Rgba(20, 20, 20, 245);
+pub(crate) const RAISED: Rgba = Rgba(32, 32, 32, 255);
+pub(crate) const ACCENT: Rgba = Rgba(73, 92, 116, 255);
+pub(crate) const RULE: Rgba = Rgba(48, 48, 48, 255);
+pub(crate) const TEXT: Rgba = Rgba(238, 238, 238, 255);
+pub(crate) const TOKEN_TEXT: Rgba = Rgba(203, 214, 230, 255);
+pub(crate) const PANEL_TEXT: Rgba = Rgba(210, 210, 210, 255);
+pub(crate) const MUTED: Rgba = Rgba(142, 142, 142, 255);
+pub(crate) const GHOST: Rgba = Rgba(150, 150, 150, 150);

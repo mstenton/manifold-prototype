@@ -1,0 +1,472 @@
+//! Pixels. Takes a `Frame` and its `Layout` and fills a `wl_shm` canvas; it
+//! decides nothing about where things go.
+
+use std::borrow::Cow;
+
+use cosmic_text::{
+    Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping,
+    SwashCache, Wrap,
+};
+use manifold_frontend::{PresentedCard, PresentedPanel};
+use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform};
+
+use crate::{
+    Frame,
+    layout::{CardLayout, Layout, Rect},
+    theme::*,
+};
+
+const GLYPH_COLUMN: i32 = 14;
+const GLYPH_WIDTH: i32 = 24;
+const PRIMARY_COLUMN: i32 = 48;
+const INSET: i32 = 14;
+const PANEL_LABEL_WIDTH: i32 = 160;
+
+pub(crate) struct Painter<'a> {
+    pub canvas: &'a mut [u8],
+    pub height: u32,
+    pub fonts: &'a mut FontSystem,
+    pub swash: &'a mut SwashCache,
+}
+
+/// A run of text and where it may appear.
+#[derive(Clone, Copy)]
+struct Style {
+    size: f32,
+    color: Rgba,
+    /// Horizontal span outside which pixels are discarded.
+    clip: (i32, i32),
+}
+
+impl Style {
+    fn new(color: Rgba) -> Self {
+        Self {
+            size: TEXT_SIZE,
+            color,
+            clip: (0, WIDTH as i32),
+        }
+    }
+
+    fn small(color: Rgba) -> Self {
+        Self {
+            size: SMALL_TEXT_SIZE,
+            ..Self::new(color)
+        }
+    }
+}
+
+impl Painter<'_> {
+    pub(crate) fn paint(&mut self, layout: &Layout, frame: &Frame) {
+        self.window();
+        self.entry(layout.entry, frame);
+        if let Some(rule) = layout.separator {
+            self.rounded(rule, 0.0, RULE);
+        }
+        if let (Some(panel), Some(rect)) = (&frame.panel, layout.panel) {
+            self.panel(rect, panel);
+        }
+        for (notice, rect) in frame.notices.iter().zip(&layout.notices) {
+            self.line(*rect, INSET, notice, Style::small(MUTED));
+        }
+        for (card, card_layout) in frame
+            .cards
+            .iter()
+            .skip(layout.first_card)
+            .zip(&layout.cards)
+        {
+            if let (Some(heading), Some(rect)) =
+                (frame.section_headings.get(&card.key), card_layout.heading)
+            {
+                self.line(rect, INSET, heading, Style::small(MUTED));
+            }
+            self.card(card, *card_layout);
+        }
+        if let Some(thumb) = layout.scrollbar {
+            self.rounded(thumb, 1.5, ACCENT);
+        }
+    }
+
+    fn window(&mut self) {
+        self.canvas.fill(0);
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: WIDTH,
+            height: self.height,
+        };
+        self.rounded(whole, WINDOW_RADIUS, BACKGROUND);
+        // Half a pixel in, so a one-pixel stroke lands on whole pixels.
+        if let Some(border) = rounded_path(
+            0.5,
+            0.5,
+            WIDTH as f32 - 1.0,
+            self.height as f32 - 1.0,
+            WINDOW_RADIUS,
+        ) {
+            let mut paint = Paint::default();
+            paint.set_color(ACCENT.fill());
+            self.pixmap().stroke_path(
+                &border,
+                &paint,
+                &Stroke::default(),
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+
+    /// Committed tokens, the editable tail, ghost text and the text cursor.
+    /// The whole line slides left as needed to keep the cursor in view.
+    fn entry(&mut self, rect: Rect, frame: &Frame) {
+        self.rounded(rect, RADIUS, RAISED);
+        let left = rect.x + INSET;
+        let right = rect.x + rect.width as i32 - INSET;
+        let text_y = rect.y + (rect.height as i32 - LINE_HEIGHT as i32) / 2;
+
+        let tokens: Vec<(String, i32)> = frame
+            .tokens
+            .iter()
+            .map(|(glyph, label)| {
+                let text = format!("{glyph} {label}");
+                let width = self.width(&text, TEXT_SIZE);
+                (text, width)
+            })
+            .collect();
+        let tokens_width: i32 = tokens.iter().map(|(_, width)| width + 24).sum();
+        let cursor_bytes = frame.text_cursor.min(frame.tail.len());
+        let before_cursor = self.width(&frame.tail[..cursor_bytes], TEXT_SIZE);
+        let scroll = (left + tokens_width + before_cursor + 2 - right).max(0);
+
+        let clipped = |color| Style {
+            clip: (left, right),
+            ..Style::new(color)
+        };
+        let mut x = left - scroll;
+        for (text, width) in &tokens {
+            let chip_left = x.max(left);
+            let chip_right = (x + width + 16).min(right);
+            if chip_right > chip_left {
+                let chip = Rect {
+                    x: chip_left,
+                    y: rect.y + 7,
+                    width: (chip_right - chip_left) as u32,
+                    height: rect.height - 14,
+                };
+                self.rounded(chip, 5.0, ACCENT);
+            }
+            self.text(x + 8, text_y, text, clipped(TOKEN_TEXT), None);
+            x += width + 24;
+        }
+
+        let cursor_x = x + before_cursor;
+        if frame.tokens.is_empty() && frame.tail.is_empty() && frame.ghost.is_none() {
+            self.text(x + 4, text_y, "Search", clipped(MUTED), None);
+        }
+        x += self.text(x, text_y, &frame.tail, clipped(TEXT), None);
+        if let Some(ghost) = &frame.ghost {
+            self.text(x, text_y, ghost, clipped(GHOST), None);
+        }
+        let caret = Rect {
+            x: cursor_x,
+            y: text_y + 1,
+            width: 2,
+            height: LINE_HEIGHT as u32 - 2,
+        };
+        self.rounded(caret, 0.0, TEXT);
+    }
+
+    /// One line: selection mark, glyph, primary, then trailing accessories
+    /// flush right (§10.2).
+    fn card(&mut self, card: &PresentedCard, layout: CardLayout) {
+        let rect = layout.rect;
+        let text_y = rect.y + (rect.height as i32 - LINE_HEIGHT as i32) / 2;
+        let right = rect.x + rect.width as i32 - INSET;
+        if card.cursor {
+            self.rounded(rect, RADIUS, ACCENT);
+        }
+        let quiet = if card.cursor { TOKEN_TEXT } else { MUTED };
+        // A mark rather than a tint: selection is never colour alone (§10.4).
+        if card.selected {
+            self.text(rect.x + 4, text_y, "•", Style::new(TOKEN_TEXT), None);
+        }
+
+        let glyph = one_line(&card.spec.glyph);
+        let glyph_width = self.width(&glyph, TEXT_SIZE).min(GLYPH_WIDTH);
+        let glyph_x = rect.x + GLYPH_COLUMN + (GLYPH_WIDTH - glyph_width) / 2;
+        let color = if card.unavailable.is_some() {
+            quiet
+        } else {
+            TEXT
+        };
+        self.text(glyph_x, text_y, &glyph, Style::new(color), None);
+
+        let primary_x = rect.x + PRIMARY_COLUMN;
+        let mut primary_right = right;
+        let trailing = trailing(card);
+        if !trailing.is_empty() {
+            let room = (right - primary_x) * 3 / 5;
+            let width = self.width(&trailing, SMALL_TEXT_SIZE).min(room);
+            self.text(
+                right - width,
+                text_y,
+                &trailing,
+                Style::small(quiet),
+                Some(width),
+            );
+            primary_right = right - width - INSET;
+        }
+        self.text(
+            primary_x,
+            text_y,
+            &card.spec.primary,
+            Style::new(color),
+            Some(primary_right - primary_x),
+        );
+    }
+
+    fn panel(&mut self, rect: Rect, panel: &PresentedPanel) {
+        self.rounded(rect, RADIUS, RAISED);
+        let mut line = Rect {
+            y: rect.y + PANEL_PADDING as i32,
+            height: LINE_HEIGHT as u32,
+            ..rect
+        };
+        let heading = match &panel.spec.visual {
+            Some(visual) => format!("{} {}", visual.glyph, panel.spec.heading.value),
+            None => panel.spec.heading.value.clone(),
+        };
+        self.line(line, INSET, &heading, Style::new(TEXT));
+        for field in &panel.spec.fields {
+            line.y += LINE_HEIGHT as i32;
+            let label = Rect {
+                width: (PANEL_LABEL_WIDTH + INSET) as u32,
+                ..line
+            };
+            self.line(label, INSET, &field.label, Style::small(MUTED));
+            self.line(
+                line,
+                INSET + PANEL_LABEL_WIDTH + INSET,
+                &field.value.value,
+                Style::new(PANEL_TEXT),
+            );
+        }
+    }
+
+    /// Text vertically centred in `rect`, starting `indent` in, ellipsized
+    /// before it would leave.
+    fn line(&mut self, rect: Rect, indent: i32, text: &str, style: Style) {
+        let y = rect.y + (rect.height as i32 - LINE_HEIGHT as i32) / 2;
+        let room = rect.width as i32 - indent - INSET;
+        self.text(rect.x + indent, y, text, style, Some(room));
+    }
+
+    fn width(&mut self, text: &str, size: f32) -> i32 {
+        advance(&shape(self.fonts, text, size, None))
+    }
+
+    /// Draws one line and returns its advance. `max_width` ellipsizes.
+    fn text(&mut self, x: i32, y: i32, text: &str, style: Style, max_width: Option<i32>) -> i32 {
+        let buffer = shape(self.fonts, text, style.size, max_width);
+        let width = advance(&buffer);
+        let canvas = &mut *self.canvas;
+        let (left, right) = (style.clip.0.max(0), style.clip.1.min(WIDTH as i32));
+        let mut buffer = buffer;
+        buffer.draw(
+            self.fonts,
+            self.swash,
+            style.color.text(),
+            |glyph_x, glyph_y, _, _, glyph_color| {
+                let pixel_x = x + glyph_x;
+                let pixel_y = y + glyph_y;
+                if pixel_x < left || pixel_x >= right || pixel_y < 0 {
+                    return;
+                }
+                let offset = (pixel_y as usize * WIDTH as usize + pixel_x as usize) * 4;
+                if offset + 3 < canvas.len() {
+                    // wl_shm's ARGB8888 is premultiplied, and glyph passes can
+                    // overlap, so this composites rather than copies.
+                    let source = premultiplied_bgra(glyph_color.as_rgba());
+                    blend_premultiplied_bgra(&mut canvas[offset..offset + 4], source);
+                }
+            },
+        );
+        width
+    }
+
+    fn pixmap(&mut self) -> PixmapMut<'_> {
+        PixmapMut::from_bytes(self.canvas, WIDTH, self.height)
+            .expect("surface dimensions fit canvas")
+    }
+
+    fn rounded(&mut self, rect: Rect, radius: f32, color: Rgba) {
+        let Some(path) = rounded_path(
+            rect.x as f32,
+            rect.y as f32,
+            rect.width as f32,
+            rect.height as f32,
+            radius,
+        ) else {
+            return;
+        };
+        let mut paint = Paint::default();
+        paint.set_color(color.fill());
+        self.pixmap().fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
+/// tiny-skia has no rounded rectangle; a quadratic per corner is close enough
+/// at these radii.
+fn rounded_path(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Option<Path> {
+    let radius = radius.min(width / 2.0).min(height / 2.0);
+    let (right, bottom) = (x + width, y + height);
+    let mut path = PathBuilder::new();
+    path.move_to(x + radius, y);
+    path.line_to(right - radius, y);
+    path.quad_to(right, y, right, y + radius);
+    path.line_to(right, bottom - radius);
+    path.quad_to(right, bottom, right - radius, bottom);
+    path.line_to(x + radius, bottom);
+    path.quad_to(x, bottom, x, bottom - radius);
+    path.line_to(x, y + radius);
+    path.quad_to(x, y, x + radius, y);
+    path.close();
+    path.finish()
+}
+
+/// A file name or stdin line may hold newlines or tabs; a row is one line.
+fn one_line(text: &str) -> Cow<'_, str> {
+    if text.contains(char::is_control) {
+        Cow::Owned(text.replace(char::is_control, " "))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Markers, then the reason an unavailable card cannot run (§5.10).
+fn trailing(card: &PresentedCard) -> String {
+    let mut parts = card.spec.markers.clone();
+    if let Some(reason) = &card.unavailable {
+        parts.push(format!("unavailable: {}", reason.text()));
+    }
+    parts.join("  ")
+}
+
+fn shape(fonts: &mut FontSystem, text: &str, size: f32, max_width: Option<i32>) -> Buffer {
+    let mut buffer = Buffer::new(fonts, Metrics::new(size, LINE_HEIGHT));
+    buffer.set_wrap(Wrap::None);
+    if let Some(width) = max_width {
+        buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
+        buffer.set_size(Some(width.max(0) as f32), None);
+    }
+    buffer.set_text(
+        &one_line(text),
+        &Attrs::new().family(family(text)),
+        Shaping::Advanced,
+        None,
+    );
+    buffer.shape_until_scroll(fonts, false);
+    buffer
+}
+
+/// System fonts are loaded beside the named faces, and some map private-use
+/// codepoints to unrelated shapes, so icons ask for the symbol face by name.
+fn family(text: &str) -> Family<'static> {
+    match text.chars().next() {
+        Some('\u{e000}'..='\u{f8ff}') => Family::Name("Symbols Nerd Font"),
+        _ => Family::Name("Noto Sans"),
+    }
+}
+
+fn advance(buffer: &Buffer) -> i32 {
+    buffer
+        .layout_runs()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| glyph.x + glyph.w)
+        .fold(0.0, f32::max)
+        .round() as i32
+}
+
+fn premultiplied_bgra([red, green, blue, alpha]: [u8; 4]) -> [u8; 4] {
+    let premultiply = |component| component as u16 * alpha as u16 / 255;
+    [
+        premultiply(blue) as u8,
+        premultiply(green) as u8,
+        premultiply(red) as u8,
+        alpha,
+    ]
+}
+
+fn blend_premultiplied_bgra(destination: &mut [u8], source: [u8; 4]) {
+    let inverse_alpha = u16::from(255 - source[3]);
+    for component in 0..4 {
+        destination[component] = source[component]
+            .saturating_add((u16::from(destination[component]) * inverse_alpha / 255) as u8);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::card;
+
+    #[test]
+    fn fills_are_written_in_wl_shm_byte_order() {
+        let mut canvas = [0_u8; 4];
+        let mut pixmap = PixmapMut::from_bytes(&mut canvas, 1, 1).unwrap();
+        pixmap.fill(Rgba(73, 92, 116, 255).fill());
+        assert_eq!(canvas, [116, 92, 73, 255]);
+    }
+
+    #[test]
+    fn glyph_pixels_are_premultiplied_and_composited_source_over() {
+        assert_eq!(premultiplied_bgra([255, 255, 255, 0]), [0, 0, 0, 0]);
+        let mut card_background = [24, 24, 24, 235];
+        let source = premultiplied_bgra([238, 238, 238, 128]);
+
+        blend_premultiplied_bgra(&mut card_background, source);
+
+        assert_ne!(card_background, source);
+        assert_eq!(card_background[3], 245);
+        assert!(
+            card_background[..3]
+                .iter()
+                .all(|component| *component > source[0])
+        );
+
+        let before = card_background;
+        blend_premultiplied_bgra(&mut card_background, [0, 0, 0, 0]);
+        assert_eq!(card_background, before);
+    }
+
+    #[test]
+    fn long_text_is_ellipsized_inside_its_width() {
+        let mut fonts = FontSystem::new();
+        let text = "a-very-long-file-name".repeat(20);
+        assert!(advance(&shape(&mut fonts, &text, TEXT_SIZE, None)) > 200);
+        assert!(advance(&shape(&mut fonts, &text, TEXT_SIZE, Some(200))) <= 200);
+    }
+
+    #[test]
+    fn control_characters_cannot_add_lines_to_a_row() {
+        assert_eq!(one_line("two\nlines\there"), "two lines here");
+    }
+
+    #[test]
+    fn private_use_glyphs_ask_for_the_symbol_face() {
+        assert_eq!(family("\u{f001}"), Family::Name("Symbols Nerd Font"));
+        assert_eq!(family("notes.txt"), Family::Name("Noto Sans"));
+    }
+
+    #[test]
+    fn markers_trail_the_card() {
+        let mut card = card("a");
+        card.spec.markers = vec!["M".to_string(), "↑".to_string()];
+        assert_eq!(trailing(&card), "M  ↑");
+    }
+}
