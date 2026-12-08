@@ -1,0 +1,193 @@
+//! The clipboard domain (§4): what was copied before, newest first.
+
+use std::collections::BTreeSet;
+
+use manifold_protocols::{Clipping, ClippingContent, ClippingListRequest};
+use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess};
+use manifold_vocab::{
+    Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, Modifier,
+    ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
+    Unavailable,
+};
+
+const PROVENANCE: &str = "clipboard";
+const CLIPPING_FACET: &str = "clipping";
+const TYPABLE_FACET: &str = "typable";
+const ID_ATTRIBUTE: &str = "clipping-id";
+const KINDS: [(&str, ClippingContent); 2] = [
+    ("text", ClippingContent::Text),
+    ("image", ClippingContent::Binary),
+];
+
+pub struct ClipboardProvider;
+
+fn history(source: &dyn SourceAccess) -> Result<Vec<Clipping>, Unavailable> {
+    source
+        .source(&SourceRequest {
+            kind: RequestKind("clipping-list".into()),
+            payload: Box::new(ClippingListRequest),
+        })?
+        .payload
+        .downcast::<Vec<Clipping>>()
+        .map(|entries| *entries)
+        .map_err(|_| Unavailable::Failed)
+}
+
+fn item(clipping: Clipping) -> Item {
+    let mut facets = BTreeSet::from([Facet(CLIPPING_FACET.to_string())]);
+    let (glyph, primary) = match clipping.content {
+        ClippingContent::Text => {
+            facets.insert(Facet(TYPABLE_FACET.to_string()));
+            ("\u{f0ea}", clipping.preview)
+        }
+        ClippingContent::Binary => ("\u{f03e}", format!("Binary · {}", clipping.preview)),
+    };
+    Item {
+        identity: ItemId::from_str(&format!("clipping:{}", clipping.id)),
+        kind: "Clipping".to_string(),
+        facets,
+        attributes: [(
+            AttributeName::new(ID_ATTRIBUTE),
+            Attribute::Text(clipping.id),
+        )]
+        .into(),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            glyph: glyph.to_string(),
+            primary,
+            supporting: Vec::new(),
+            bound_slots: Vec::new(),
+        },
+    }
+}
+
+fn modifier_id(name: &str) -> ModifierId {
+    ModifierId::from_str(&format!("{PROVENANCE}:{name}"))
+}
+
+impl Provider for ClipboardProvider {
+    fn registrations(&self) -> Registrations {
+        Registrations {
+            facets: vec![
+                (Facet(CLIPPING_FACET.to_string()), FacetContract::None),
+                (Facet(TYPABLE_FACET.to_string()), FacetContract::None),
+            ],
+            attribute_names: vec![(AttributeName::new(ID_ATTRIBUTE), AttributeShape::Text)],
+            scope: Some(ScopeName(PROVENANCE.to_string())),
+            // Whatever was copied, secrets included, is not for a passing
+            // search to show (§8.5).
+            addressed_only: true,
+            ..Registrations::default()
+        }
+    }
+
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        KINDS
+            .iter()
+            .filter(|(name, _)| name.starts_with(partial))
+            .map(|(name, _)| {
+                SigilCandidate::Modifier(Modifier {
+                    id: modifier_id(name),
+                    label: format!("#{name}"),
+                    glyph: "#".to_string(),
+                })
+            })
+            .collect()
+    }
+
+    fn search(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        source: &dyn SourceAccess,
+    ) -> SearchResult {
+        self.search_limited(query, modifiers, source, usize::MAX)
+    }
+
+    fn search_limited(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        let mut wanted = Vec::new();
+        for modifier in modifiers {
+            let Some((_, content)) = KINDS
+                .iter()
+                .find(|(name, _)| modifier_id(name) == *modifier)
+            else {
+                return SearchResult::default();
+            };
+            wanted.push(*content);
+        }
+        let entries = match history(source) {
+            Ok(entries) => entries,
+            Err(reason) => {
+                return SearchResult {
+                    items: Vec::new(),
+                    reason: Some(reason),
+                };
+            }
+        };
+        let query = query.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        SearchResult {
+            items: entries
+                .into_iter()
+                .filter(|entry| wanted.is_empty() || wanted.contains(&entry.content))
+                .filter(|entry| {
+                    let preview = entry.preview.to_lowercase();
+                    words.iter().all(|word| preview.contains(word))
+                })
+                .take(limit)
+                .map(item)
+                .collect(),
+            reason: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_vocab::SourceResponse;
+
+    struct History;
+
+    impl SourceAccess for History {
+        fn source(&self, _: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+            let entry = |id: &str, preview: &str, content| Clipping {
+                id: id.to_string(),
+                preview: preview.to_string(),
+                content,
+            };
+            Ok(SourceResponse {
+                payload: Box::new(vec![
+                    entry("3", "Newest note", ClippingContent::Text),
+                    entry("2", "3 KiB png 4x4", ClippingContent::Binary),
+                    entry("1", "older note", ClippingContent::Text),
+                ]),
+            })
+        }
+    }
+
+    fn primaries(query: &str, modifiers: &[ModifierId]) -> Vec<String> {
+        ClipboardProvider
+            .search(query, modifiers, &History)
+            .items
+            .into_iter()
+            .map(|item| item.presentation_hints.primary)
+            .collect()
+    }
+
+    #[test]
+    fn matches_stay_newest_first_and_a_kind_narrows_them() {
+        assert_eq!(primaries("note", &[]), ["Newest note", "older note"]);
+        assert_eq!(
+            primaries("", &[modifier_id("image")]),
+            ["Binary · 3 KiB png 4x4"]
+        );
+        assert!(primaries("", &[ModifierId::from_str("files:lua")]).is_empty());
+    }
+}

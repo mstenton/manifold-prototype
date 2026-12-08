@@ -1,6 +1,7 @@
 //! Shared request payloads for capabilities implemented by separate roles.
 
 mod application;
+mod clipboard;
 mod copy_file;
 mod delete_file;
 mod filesystem_enumeration;
@@ -15,6 +16,10 @@ mod worktree;
 
 pub use application::{
     CloseWindowRequest, FocusWindowRequest, LaunchApplicationRequest, Window, WindowListRequest,
+};
+pub use clipboard::{
+    Clipping, ClippingContent, ClippingListRequest, DeleteClippingRequest, InsertClippingRequest,
+    RestoreClippingRequest,
 };
 pub use copy_file::CopyFileRequest;
 pub use delete_file::DeleteFileRequest;

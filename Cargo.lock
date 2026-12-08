@@ -1360,6 +1360,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-adapter-clipping"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-adapter-container"
 version = "0.1.0"
 dependencies = [
@@ -1608,6 +1617,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-provider-clipboard"
+version = "0.1.0"
+dependencies = [
+ "manifold-protocols",
+ "manifold-provider",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-provider-counter"
 version = "0.1.0"
 dependencies = [
@@ -1686,6 +1704,7 @@ version = "0.1.0"
 dependencies = [
  "manifold-adapter",
  "manifold-adapter-application",
+ "manifold-adapter-clipping",
  "manifold-adapter-container",
  "manifold-adapter-file",
  "manifold-adapter-media",
@@ -1703,6 +1722,7 @@ dependencies = [
  "manifold-integrator-process",
  "manifold-provider",
  "manifold-provider-applications",
+ "manifold-provider-clipboard",
  "manifold-provider-counter",
  "manifold-provider-emoji",
  "manifold-provider-files",
