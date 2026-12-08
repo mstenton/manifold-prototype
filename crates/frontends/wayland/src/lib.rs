@@ -15,6 +15,7 @@ mod fonts;
 mod layout;
 mod motion;
 mod paint;
+mod pointer;
 mod theme;
 
 use std::{
@@ -62,6 +63,7 @@ use crate::{
     layout::Layout,
     motion::{Glide, Pose},
     paint::Painter,
+    pointer::{Click, Mouse},
     theme::{BLINK, ENTRY_SCREEN_Y, SURFACE_HEIGHT, SURFACE_MARGIN, WIDTH},
 };
 
@@ -99,6 +101,14 @@ pub struct WaylandFrontend {
     frame: Frame,
     visible_cards: BTreeSet<manifold_vocab::CardKey>,
     viewport_start: usize,
+    /// The wheel moved the view, so it stays put until the Cursor moves.
+    scrolled: bool,
+    /// The Cursor's card in the last presentation.
+    cursor_card: Option<manifold_vocab::CardKey>,
+    mouse: Mouse,
+    clicks: VecDeque<Click>,
+    /// Scrolling changed which cards are visible and Core has not been told.
+    report_due: bool,
     compositor: CompositorState,
     /// The newest layout, drawn once the surface is configured.
     layout: Option<Layout>,
@@ -199,6 +209,11 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
         event_loop.dispatch(deadline.saturating_duration_since(now), &mut frontend)?;
         if !frontend.keys.is_empty() {
             frontend.blink_since = Instant::now();
+            // A key acts at the Cursor, so the view returns to it.
+            if std::mem::take(&mut frontend.scrolled) {
+                frontend.redraw();
+                frontend.report_due = true;
+            }
         }
         if core.run_due_live_reruns() {
             present_and_report(core, &mut frontend);
@@ -215,6 +230,18 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
             present_and_report,
         );
         frontend.closed |= exited;
+        while let Some(click) = frontend.clicks.pop_front() {
+            if frontend.closed {
+                break;
+            }
+            frontend.closed |= handle_click(core, click);
+            if !frontend.closed {
+                present_and_report(core, &mut frontend);
+            }
+        }
+        if std::mem::take(&mut frontend.report_due) {
+            report(core, &frontend);
+        }
         if !frontend.closed && frontend.caret != caret_shown(frontend.blink_since, Instant::now()) {
             frontend.draw();
         }
@@ -248,6 +275,11 @@ impl WaylandFrontend {
             frame: Frame::default(),
             visible_cards: BTreeSet::new(),
             viewport_start: 0,
+            scrolled: false,
+            cursor_card: None,
+            mouse: Mouse::default(),
+            clicks: VecDeque::new(),
+            report_due: false,
             compositor,
             layout: None,
             surface_height: None,
@@ -269,7 +301,17 @@ impl WaylandFrontend {
     }
 
     fn redraw(&mut self) {
-        let layout = layout::layout(&self.frame, self.viewport_start);
+        let cursor_card = self
+            .frame
+            .cards
+            .iter()
+            .find(|card| card.cursor)
+            .map(|card| card.key.clone());
+        if cursor_card != self.cursor_card {
+            self.cursor_card = cursor_card;
+            self.scrolled = false;
+        }
+        let layout = layout::layout(&self.frame, self.viewport_start, !self.scrolled);
         self.viewport_start = layout.first_card;
         let visible_cards: BTreeSet<_> = self.frame.cards[layout.first_card..]
             .iter()
@@ -317,6 +359,10 @@ impl WaylandFrontend {
             self.glide = None;
         }
         let height = pose.height;
+        let hover = self
+            .mouse
+            .position
+            .and_then(|position| pointer::card_at(layout, position));
         self.caret = caret_shown(self.blink_since, Instant::now());
         // The pool hands out memory the compositor is not still reading, and
         // grows if every buffer is busy. Fixed alternating slots could not,
@@ -336,6 +382,7 @@ impl WaylandFrontend {
             stale: self.painted_height,
             caret: self.caret,
             pose,
+            hover,
             fonts: &mut self.fonts,
             swash: &mut self.swash_cache,
         }
@@ -361,6 +408,53 @@ impl WaylandFrontend {
             self.shown_height = height;
             self.pose = Some(pose);
             self.painted_height = self.painted_height.max(height);
+        }
+    }
+
+    /// Moves the view by `cards`, leaving the Cursor where it is.
+    fn scroll(&mut self, cards: isize) {
+        let last = layout::last_start(self.frame.cards.len());
+        let start = self.viewport_start.saturating_add_signed(cards).min(last);
+        if start != self.viewport_start {
+            self.viewport_start = start;
+            self.scrolled = true;
+            self.report_due = true;
+            self.redraw();
+        }
+    }
+
+    fn card_under(&self, position: (f64, f64)) -> Option<usize> {
+        pointer::card_at(self.layout.as_ref()?, position)
+    }
+
+    fn window_pointer(&mut self, event: &PointerEvent) {
+        match event.kind {
+            PointerEventKind::Motion { .. } => {
+                let before = self.mouse.position.and_then(|at| self.card_under(at));
+                self.mouse.position = Some(event.position);
+                if before != self.card_under(event.position) {
+                    self.draw();
+                }
+            }
+            PointerEventKind::Leave { .. } => {
+                if self.mouse.position.take().is_some() {
+                    self.draw();
+                }
+            }
+            PointerEventKind::Press { button, time, .. } => {
+                let card = self.layout.as_ref().and_then(|layout| {
+                    let index = pointer::card_at(layout, event.position)?;
+                    let card = self.frame.cards.get(layout.first_card + index)?;
+                    Some(card.key.clone())
+                });
+                self.clicks
+                    .extend(self.mouse.press(button, card, self.modifiers.ctrl, time));
+            }
+            PointerEventKind::Axis { vertical, .. } => {
+                let cards = self.mouse.scroll(vertical);
+                self.scroll(cards);
+            }
+            _ => {}
         }
     }
 
@@ -441,6 +535,21 @@ fn handle_keys<S>(
     false
 }
 
+/// Returns whether the click ended the session. What follows the pointing
+/// happens only if the Cursor got there: keys handled first may have replaced
+/// the card, and acting on whatever took its place would be a misfire.
+fn handle_click(core: &mut Core, click: Click) -> bool {
+    if let Some(card) = click.card {
+        let _ = core.handle_intent(Intent::PointAt(card.clone()));
+        if core.cursor().current() != Some(&card) {
+            return false;
+        }
+    }
+    click
+        .then
+        .is_some_and(|intent| core.handle_intent(intent) == IntentOutcome::Exited)
+}
+
 /// The report follows `present`: Wayland's layout has selected the exact
 /// viewport it will paint, including the cursor-preserving scroll position.
 fn present_and_report(core: &mut Core, frontend: &mut WaylandFrontend) {
@@ -451,6 +560,10 @@ fn present_and_report(core: &mut Core, frontend: &mut WaylandFrontend) {
         presentation.cards,
         presentation.sections,
     );
+    report(core, frontend);
+}
+
+fn report(core: &mut Core, frontend: &WaylandFrontend) {
     core.report_visibility(VisibilityReport {
         cards: frontend.visible_cards.clone(),
         context_panel: frontend.frame.panel.is_some(),
@@ -750,8 +863,6 @@ impl KeyboardHandler for WaylandFrontend {
 }
 
 impl PointerHandler for WaylandFrontend {
-    /// A press outside the window dismisses it. Inside, the pointer does
-    /// nothing yet.
     fn pointer_frame(
         &mut self,
         _: &Connection,
@@ -759,13 +870,14 @@ impl PointerHandler for WaylandFrontend {
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
-        let Some(backdrop) = &self.backdrop else {
-            return;
-        };
-        self.closed |= events.iter().any(|event| {
-            matches!(event.kind, PointerEventKind::Press { .. })
-                && &event.surface == backdrop.layer.wl_surface()
-        });
+        for event in events {
+            if &event.surface == self.layer.wl_surface() {
+                self.window_pointer(event);
+            } else if matches!(event.kind, PointerEventKind::Press { .. }) {
+                // The only other surface is the backdrop: a press outside.
+                self.closed = true;
+            }
+        }
     }
 }
 

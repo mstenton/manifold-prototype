@@ -53,9 +53,15 @@ fn row(y: i32, height: u32) -> Rect {
     }
 }
 
-pub(crate) fn layout(frame: &Frame, current_start: usize) -> Layout {
+/// `follow` keeps the Cursor in view; without it the view stays where it was
+/// scrolled to.
+pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layout {
     let cursor = frame.cards.iter().position(|card| card.cursor).unwrap_or(0);
-    let first_card = viewport_start(current_start, frame.cards.len(), cursor);
+    let first_card = if follow {
+        viewport_start(current_start, frame.cards.len(), cursor)
+    } else {
+        current_start.min(last_start(frame.cards.len()))
+    };
     let entry = row(PADDING as i32, ENTRY_HEIGHT);
     let mut y = entry.bottom();
 
@@ -141,9 +147,14 @@ fn scrollbar(visible: &[CardLayout], first: usize, total: usize) -> Option<Rect>
     })
 }
 
+/// The furthest down the view can start.
+pub(crate) fn last_start(card_count: usize) -> usize {
+    card_count.saturating_sub(MAX_VISIBLE_CARDS)
+}
+
 /// Scrolls only when the Cursor would otherwise leave the viewport.
 fn viewport_start(current: usize, card_count: usize, cursor: usize) -> usize {
-    let current = current.min(card_count.saturating_sub(MAX_VISIBLE_CARDS));
+    let current = current.min(last_start(card_count));
     if cursor < current {
         cursor
     } else if cursor >= current + MAX_VISIBLE_CARDS {
@@ -163,7 +174,7 @@ mod tests {
         let mut with_panel = frame(3);
         with_panel.panel = Some(panel(4));
         for frame in [frame(0), frame(1), frame(20), with_panel] {
-            let layout = layout(&frame, 0);
+            let layout = layout(&frame, 0, true);
             assert_eq!(layout.entry, row(PADDING as i32, ENTRY_HEIGHT));
             assert_eq!(layout.anchor(), ENTRY_SCREEN_Y);
         }
@@ -171,7 +182,7 @@ mod tests {
 
     #[test]
     fn an_empty_view_is_the_entry_and_its_padding_alone() {
-        let layout = layout(&frame(0), 0);
+        let layout = layout(&frame(0), 0, true);
         assert_eq!(layout.height, ENTRY_HEIGHT + 2 * PADDING);
     }
 
@@ -180,15 +191,15 @@ mod tests {
         let absent = frame(1);
         let mut present = frame(1);
         present.panel = Some(panel(3));
-        let (absent, present) = (layout(&absent, 0), layout(&present, 0));
+        let (absent, present) = (layout(&absent, 0, true), layout(&present, 0, true));
         assert_eq!(absent.entry, present.entry);
         assert!(present.cards[0].rect.y > absent.cards[0].rect.y);
     }
 
     #[test]
     fn at_most_ten_cards_are_painted_and_the_rest_show_as_a_scrollbar() {
-        assert_eq!(layout(&frame(10), 0).scrollbar, None);
-        let layout = layout(&frame(12), 0);
+        assert_eq!(layout(&frame(10), 0, true).scrollbar, None);
+        let layout = layout(&frame(12), 0, true);
         assert_eq!(layout.cards.len(), MAX_VISIBLE_CARDS);
         assert!(layout.scrollbar.is_some());
     }
@@ -198,9 +209,16 @@ mod tests {
         let mut frame = frame(50);
         frame.cards[0].cursor = false;
         frame.cards[49].cursor = true;
-        let layout = layout(&frame, 0);
+        let layout = layout(&frame, 0, true);
         let thumb = layout.scrollbar.expect("more cards than rows");
         assert_eq!(thumb.bottom(), layout.cards[9].rect.bottom());
+    }
+
+    #[test]
+    fn a_scrolled_view_may_leave_the_cursor_behind() {
+        let scrolled = layout(&frame(30), 5, false);
+        assert_eq!((scrolled.first_card, scrolled.cursor), (5, None));
+        assert_eq!(layout(&frame(30), 99, false).first_card, 20);
     }
 
     #[test]
@@ -222,7 +240,7 @@ mod tests {
                 .section_headings
                 .insert(card(&index.to_string()).key, "Section".to_string());
         }
-        let layout = layout(&frame, 0);
+        let layout = layout(&frame, 0, true);
         let last = layout.cards.last().expect("cards are laid out");
         assert!(last.rect.bottom() + PADDING as i32 <= SURFACE_HEIGHT as i32);
     }
@@ -234,7 +252,7 @@ mod tests {
         rich.cards[0].spec.primary = "10\nand a very long tail ".repeat(40);
         rich.cards[1].spec.supporting = vec!["Size: 14 bytes".to_string()];
         rich.cards[2].spec.markers = vec!["*".to_string()];
-        assert_eq!(layout(&plain, 0), layout(&rich, 0));
+        assert_eq!(layout(&plain, 0, true), layout(&rich, 0, true));
     }
 
     #[test]
@@ -243,7 +261,7 @@ mod tests {
         frame
             .section_headings
             .insert(card("0").key, "Queue".to_string());
-        let layout = layout(&frame, 0);
+        let layout = layout(&frame, 0, true);
         let heading = layout.cards[0].heading.expect("heading row is laid out");
         assert!(heading.bottom() <= layout.cards[0].rect.y);
     }

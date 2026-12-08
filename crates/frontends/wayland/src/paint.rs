@@ -31,6 +31,8 @@ pub(crate) struct Painter<'a> {
     pub caret: bool,
     /// The window's height and highlight, which may still be on their way.
     pub pose: Pose,
+    /// Which of the layout's cards the pointer is over.
+    pub hover: Option<usize>,
     pub fonts: &'a mut Fonts,
     pub swash: &'a mut SwashCache,
 }
@@ -86,6 +88,13 @@ impl Painter<'_> {
             };
             if fits(rect) {
                 self.rounded(rect, RADIUS, ACCENT);
+            }
+        }
+        // Fainter than the Cursor's: pointing at a card does not move to it.
+        if let Some(index) = self.hover.filter(|index| Some(*index) != layout.cursor) {
+            let rect = layout.cards[index].rect;
+            if fits(rect) {
+                self.rounded(rect, RADIUS, RAISED);
             }
         }
         for (card, card_layout) in frame
@@ -422,13 +431,14 @@ mod tests {
         let mut canvas = vec![0; (WIDTH * SURFACE_HEIGHT * 4) as usize];
         let mut paint = |canvas: &mut [u8], cards, stale| {
             let frame = frame(cards);
-            let layout = layout(&frame, 0);
+            let layout = layout(&frame, 0, true);
             Painter {
                 canvas,
                 height: SURFACE_HEIGHT,
                 stale,
                 caret: true,
                 pose: Pose::of(&layout),
+                hover: None,
                 fonts: &mut fonts,
                 swash: &mut swash,
             }
