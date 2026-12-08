@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use manifold_integrator::Integrator;
 use manifold_protocols::{
     CopyFileRequest, DeleteFileRequest, FilesystemBatch, FilesystemEntry, FilesystemExclusion,
-    FilesystemSnapshot, FilesystemSnapshotReadRequest, PathsExistRequest,
+    FilesystemSnapshot, FilesystemSnapshotReadRequest, PathsExistRequest, RecordUseRequest,
 };
 use manifold_vocab::{
     InvocationRequest, Outcome, PremiseRequest, RequestKind, SourceRequest, SourceResponse,
@@ -59,6 +59,7 @@ impl Integrator for FilesystemIntegrator {
         vec![
             RequestKind("delete-file".into()),
             RequestKind("copy-file".into()),
+            RequestKind("use-record".into()),
             RequestKind("filesystem-snapshot-read".into()),
         ]
     }
@@ -105,6 +106,12 @@ impl Integrator for FilesystemIntegrator {
         if let Some(request) = request.payload.downcast_ref::<CopyFileRequest>() {
             return copy_file(&request.from, &request.to);
         }
+        if let Some(request) = request.payload.downcast_ref::<RecordUseRequest>() {
+            // Bookkeeping beside an action that has already happened: failing
+            // to write it must not report that action as failed.
+            let _ = record_use(&request.list, &request.value);
+            return Ok(Outcome::Succeeded);
+        }
         Err(Unavailable::Failed)
     }
 
@@ -128,6 +135,33 @@ impl Integrator for FilesystemIntegrator {
     fn probe_freshness(&self, _kind: RequestKind) -> Duration {
         Duration::ZERO
     }
+}
+
+/// How many values a most-recently-used list keeps.
+const RECENT_CAP: usize = 24;
+
+/// Moves `value` to the front of the list at `list`. Written beside it and
+/// renamed over it, so a reader never sees half a list.
+fn record_use(list: &Path, value: &str) -> std::io::Result<()> {
+    if value.is_empty() || value.contains('\n') {
+        return Ok(());
+    }
+    let previous = std::fs::read_to_string(list).unwrap_or_default();
+    let mut next = format!("{value}\n");
+    for line in previous
+        .lines()
+        .filter(|line| *line != value)
+        .take(RECENT_CAP - 1)
+    {
+        next.push_str(line);
+        next.push('\n');
+    }
+    if let Some(parent) = list.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let draft = list.with_extension("new");
+    std::fs::write(&draft, next)?;
+    std::fs::rename(draft, list)
 }
 
 struct Batch {
@@ -327,6 +361,16 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[test]
+    fn a_used_value_moves_to_the_front_once() {
+        let dir = temp_dir("record-use");
+        let list = dir.join("state").join("recent");
+        for value in ["a", "b", "a"] {
+            record_use(&list, value).unwrap();
+        }
+        assert_eq!(fs::read_to_string(&list).unwrap(), "a\nb\n");
+    }
+
     fn temp_dir(label: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "manifold-integrator-filesystem-{label}-{}-{}",
@@ -421,6 +465,7 @@ mod tests {
             vec![
                 RequestKind("delete-file".into()),
                 RequestKind("copy-file".into()),
+                RequestKind("use-record".into()),
                 RequestKind("filesystem-snapshot-read".into())
             ]
         );

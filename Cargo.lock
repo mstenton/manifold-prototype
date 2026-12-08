@@ -1395,6 +1395,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-adapter-text"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-adapter-window"
 version = "0.1.0"
 dependencies = [
@@ -1512,6 +1521,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-clipboard"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-integrator-counter"
 version = "0.1.0"
 dependencies = [
@@ -1598,6 +1616,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-provider-emoji"
+version = "0.1.0"
+dependencies = [
+ "manifold-provider",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-provider-files"
 version = "0.1.0"
 dependencies = [
@@ -1664,9 +1690,11 @@ dependencies = [
  "manifold-adapter-file",
  "manifold-adapter-media",
  "manifold-adapter-repository",
+ "manifold-adapter-text",
  "manifold-adapter-window",
  "manifold-core",
  "manifold-integrator",
+ "manifold-integrator-clipboard",
  "manifold-integrator-counter",
  "manifold-integrator-filesystem",
  "manifold-integrator-git",
@@ -1676,6 +1704,7 @@ dependencies = [
  "manifold-provider",
  "manifold-provider-applications",
  "manifold-provider-counter",
+ "manifold-provider-emoji",
  "manifold-provider-files",
  "manifold-provider-music",
  "manifold-provider-repository",
