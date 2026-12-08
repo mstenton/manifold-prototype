@@ -7,7 +7,7 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     net::{TcpStream, ToSocketAddrs},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         mpsc::{self, Sender},
     },
     thread,
@@ -36,6 +36,10 @@ const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
 const CONNECT_DEADLINE: Duration = Duration::from_millis(200);
 const IO_DEADLINE: Duration = Duration::from_millis(200);
 const SOURCE_SNAPSHOT_FRESHNESS: Duration = Duration::from_millis(100);
+/// How long a Provider read waits for the worker (§1.2, §6.2). A local server
+/// answers a library search in about a millisecond; one that does not answer
+/// inside this is reported as timed out.
+const SOURCE_WAIT: Duration = Duration::from_millis(20);
 
 #[derive(Clone)]
 enum SourceSnapshot {
@@ -58,6 +62,18 @@ impl SourceSnapshot {
     }
 }
 
+#[derive(Default)]
+struct SourceCache {
+    snapshots: BTreeMap<String, CachedSourceSnapshot>,
+    pending: BTreeSet<String>,
+    failures: BTreeMap<String, Unavailable>,
+}
+
+/// The condition variable is signalled whenever the worker finishes a job, so
+/// a waiting read wakes as soon as its answer lands rather than after the
+/// whole deadline.
+type SharedSourceCache = Arc<(Mutex<SourceCache>, Condvar)>;
+
 enum SourceJob {
     Queue {
         key: String,
@@ -71,8 +87,7 @@ enum SourceJob {
 pub struct MpdIntegrator {
     address: String,
     command: Arc<Mutex<Option<BufReader<TcpStream>>>>,
-    source_snapshots: Arc<Mutex<BTreeMap<String, CachedSourceSnapshot>>>,
-    source_pending: Arc<Mutex<BTreeSet<String>>>,
+    sources: SharedSourceCache,
     source_jobs: Sender<SourceJob>,
     leases: Arc<Mutex<BTreeSet<Lease>>>,
     sender: Mutex<Option<Sender<IntegratorEvent>>>,
@@ -88,20 +103,13 @@ impl MpdIntegrator {
     }
 
     fn at(address: String) -> Self {
-        let source_snapshots = Arc::new(Mutex::new(BTreeMap::new()));
-        let source_pending = Arc::new(Mutex::new(BTreeSet::new()));
+        let sources = SharedSourceCache::default();
         let (source_jobs, source_receiver) = mpsc::channel();
-        start_source_worker(
-            address.clone(),
-            source_receiver,
-            Arc::clone(&source_snapshots),
-            Arc::clone(&source_pending),
-        );
+        start_source_worker(address.clone(), source_receiver, Arc::clone(&sources));
         Self {
             address,
             command: Arc::new(Mutex::new(None)),
-            source_snapshots,
-            source_pending,
+            sources,
             source_jobs,
             leases: Arc::new(Mutex::new(BTreeSet::new())),
             sender: Mutex::new(None),
@@ -125,26 +133,35 @@ impl MpdIntegrator {
         result
     }
 
+    /// Answers from a fresh snapshot, or asks the worker and waits up to
+    /// `SOURCE_WAIT`. The socket stays on the worker, so a stalled server
+    /// costs the deadline and no more. Past it, an older snapshot is better
+    /// than none.
     fn source_snapshot(&self, job: SourceJob, key: String) -> Result<SourceResponse, Unavailable> {
-        let snapshot = self
-            .source_snapshots
-            .lock()
-            .unwrap()
+        let (cache, landed) = &*self.sources;
+        let mut cache = cache.lock().unwrap();
+        let fresh = cache
+            .snapshots
             .get(&key)
-            .map(|snapshot| {
-                (
-                    snapshot.snapshot.response(),
-                    snapshot.sampled_at.elapsed() >= SOURCE_SNAPSHOT_FRESHNESS,
-                )
-            });
-        if (snapshot.is_none() || snapshot.as_ref().is_some_and(|(_, stale)| *stale))
-            && self.source_pending.lock().unwrap().insert(key)
-        {
-            // Source reads are never allowed to put MPD protocol I/O on the
-            // key-to-frame path; the worker fills a snapshot for the next render.
-            let _ = self.source_jobs.send(job);
+            .is_some_and(|cached| cached.sampled_at.elapsed() < SOURCE_SNAPSHOT_FRESHNESS);
+        if !fresh {
+            if cache.pending.insert(key.clone()) {
+                cache.failures.remove(&key);
+                let _ = self.source_jobs.send(job);
+            }
+            cache = landed
+                .wait_timeout_while(cache, SOURCE_WAIT, |cache| cache.pending.contains(&key))
+                .unwrap()
+                .0;
         }
-        snapshot.map_or(Err(Unavailable::TimedOut), |(response, _)| Ok(response))
+        match cache.snapshots.get(&key) {
+            Some(cached) => Ok(cached.snapshot.response()),
+            None => Err(cache
+                .failures
+                .get(&key)
+                .cloned()
+                .unwrap_or(Unavailable::TimedOut)),
+        }
     }
 
     fn start_idle_if_needed(&self) {
@@ -319,8 +336,7 @@ fn connect(address: &str) -> Result<BufReader<TcpStream>, Unavailable> {
 fn start_source_worker(
     address: String,
     receiver: mpsc::Receiver<SourceJob>,
-    snapshots: Arc<Mutex<BTreeMap<String, CachedSourceSnapshot>>>,
-    pending: Arc<Mutex<BTreeSet<String>>>,
+    sources: SharedSourceCache,
 ) {
     thread::spawn(move || {
         while let Ok(job) = receiver.recv() {
@@ -338,18 +354,26 @@ fn start_source_worker(
                     read_library(&mut stream, &request).map(SourceSnapshot::Library)
                 }
             });
-            if let Ok(snapshot) = result {
-                snapshots.lock().unwrap().insert(
-                    key.clone(),
-                    CachedSourceSnapshot {
-                        snapshot,
-                        sampled_at: Instant::now(),
-                    },
-                );
+            let (cache, landed) = &*sources;
+            let mut cache = cache.lock().unwrap();
+            // A failed attempt remains retryable: its reason is kept only
+            // until the next read schedules a fresh connection.
+            cache.pending.remove(&key);
+            match result {
+                Ok(snapshot) => {
+                    cache.snapshots.insert(
+                        key,
+                        CachedSourceSnapshot {
+                            snapshot,
+                            sampled_at: Instant::now(),
+                        },
+                    );
+                }
+                Err(reason) => {
+                    cache.failures.insert(key, reason);
+                }
             }
-            // A failed attempt remains retryable. The next render schedules a
-            // fresh connection rather than preserving a permanent failure latch.
-            pending.lock().unwrap().remove(&key);
+            landed.notify_all();
         }
     });
 }
@@ -877,16 +901,6 @@ mod tests {
     use std::{net::TcpListener, thread};
 
     #[test]
-    fn absent_mpd_schedules_a_retry_without_blocking_the_source_path() {
-        let integrator = MpdIntegrator::at("127.0.0.1:9".to_string());
-        let result = integrator.source(&SourceRequest {
-            kind: RequestKind(QUEUE_REQUEST.to_string()),
-            payload: Box::new(MusicQueueRequest),
-        });
-        assert_eq!(result.err(), Some(Unavailable::TimedOut));
-    }
-
-    #[test]
     fn command_connection_recovers_after_a_failed_greeting() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -907,11 +921,10 @@ mod tests {
         server.join().unwrap();
     }
 
-    #[test]
-    fn source_reads_return_a_worker_snapshot_without_waiting_for_mpd() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let (requested, request_seen) = mpsc::channel();
+    /// A server that answers one `playlistinfo` after `delay`.
+    fn queue_server(delay: Duration) -> (String, thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream.write_all(b"OK MPD 0.24.0\n").unwrap();
@@ -919,38 +932,62 @@ mod tests {
             let mut command = String::new();
             reader.read_line(&mut command).unwrap();
             assert_eq!(command, "playlistinfo\n");
-            requested.send(()).unwrap();
+            thread::sleep(delay);
             stream
                 .write_all(b"file: song.flac\nTitle: Song\nId: 1\nOK\n")
                 .unwrap();
         });
-        let integrator = MpdIntegrator::at(address.to_string());
-        let request = SourceRequest {
+        (address, server)
+    }
+
+    fn queue_request() -> SourceRequest {
+        SourceRequest {
             kind: RequestKind(QUEUE_REQUEST.to_string()),
             payload: Box::new(MusicQueueRequest),
-        };
+        }
+    }
+
+    #[test]
+    fn the_first_read_answers_when_the_server_is_prompt() {
+        let (address, server) = queue_server(Duration::ZERO);
+        let integrator = MpdIntegrator::at(address);
+
+        let response = integrator.source(&queue_request()).unwrap();
+
+        let queue = response.payload.downcast::<MusicQueue>().unwrap();
+        assert_eq!(queue.tracks[0].title, "Song");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_slow_server_costs_the_deadline_and_answers_a_later_read() {
+        let (address, server) = queue_server(Duration::from_millis(100));
+        let integrator = MpdIntegrator::at(address);
 
         let started = Instant::now();
         assert_eq!(
-            integrator.source(&request).err(),
+            integrator.source(&queue_request()).err(),
             Some(Unavailable::TimedOut)
         );
-        assert!(started.elapsed() < Duration::from_millis(50));
-        request_seen.recv_timeout(Duration::from_secs(1)).unwrap();
-        server.join().unwrap();
+        assert!(started.elapsed() < Duration::from_millis(80));
 
-        let response = (0..100)
-            .find_map(|_| match integrator.source(&request) {
-                Ok(response) => Some(response),
-                Err(Unavailable::TimedOut) => {
-                    thread::sleep(Duration::from_millis(1));
-                    None
-                }
-                Err(reason) => panic!("worker failed: {reason:?}"),
-            })
-            .expect("worker did not publish a snapshot");
-        let queue = response.payload.downcast::<MusicQueue>().unwrap();
-        assert_eq!(queue.tracks[0].title, "Song");
+        server.join().unwrap();
+        assert!(integrator.source(&queue_request()).is_ok());
+    }
+
+    #[test]
+    fn an_absent_server_is_reported_as_not_running() {
+        let address = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .to_string();
+        let integrator = MpdIntegrator::at(address);
+
+        assert_eq!(
+            integrator.source(&queue_request()).err(),
+            Some(Unavailable::NotRunning)
+        );
     }
 
     #[test]
