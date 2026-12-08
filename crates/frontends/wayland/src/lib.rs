@@ -112,6 +112,10 @@ pub struct WaylandFrontend {
     clicks: VecDeque<Click>,
     /// Scrolling changed which cards are visible and Core has not been told.
     report_due: bool,
+    /// The cards Core was last told are visible, and whether the frame was
+    /// rendered before it knew about some of them.
+    reported: BTreeSet<manifold_vocab::CardKey>,
+    details_due: bool,
     compositor: CompositorState,
     /// The newest layout, drawn once the surface is configured.
     layout: Option<Layout>,
@@ -183,7 +187,7 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
     frontend.backdrop = backdrop;
     present_and_report(core, &mut frontend);
 
-    WaylandSource::new(conn, event_queue)
+    WaylandSource::new(conn.clone(), event_queue)
         .insert(event_loop.handle())
         .map_err(|_| "insert Wayland source")?;
     let receiver = core
@@ -217,6 +221,17 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
         .map_err(|_| "insert preview source")?;
 
     while !frontend.closed {
+        // Core resolves a card's lazy details only once told it is visible,
+        // and a report never renders (§9.1). Rendering once more is this
+        // loop's own choice, made after the first frame is up and no key is
+        // waiting, so neither pays for it (§1.2).
+        if frontend.details_due && frontend.pose.is_some() && frontend.keys.is_empty() {
+            // The frame already drawn goes out before this work starts.
+            conn.flush()?;
+            present_and_report(core, &mut frontend);
+            // The same cards, now with their details: nothing more is owed.
+            frontend.details_due = false;
+        }
         // Sleeps until whichever is due first: a live re-run or the blink.
         let now = Instant::now();
         let blink = next_blink(frontend.blink_since, now);
@@ -255,7 +270,7 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
             }
         }
         if std::mem::take(&mut frontend.report_due) {
-            report(core, &frontend);
+            report(core, &mut frontend);
         }
         if !frontend.closed && frontend.caret != caret_shown(frontend.blink_since, Instant::now()) {
             frontend.draw();
@@ -296,6 +311,8 @@ impl WaylandFrontend {
             previews: Previews::default(),
             clicks: VecDeque::new(),
             report_due: false,
+            reported: BTreeSet::new(),
+            details_due: false,
             compositor,
             layout: None,
             surface_height: None,
@@ -588,7 +605,11 @@ fn present_and_report(core: &mut Core, frontend: &mut WaylandFrontend) {
     report(core, frontend);
 }
 
-fn report(core: &mut Core, frontend: &WaylandFrontend) {
+fn report(core: &mut Core, frontend: &mut WaylandFrontend) {
+    if !frontend.visible_cards.is_subset(&frontend.reported) {
+        frontend.details_due = true;
+    }
+    frontend.reported.clone_from(&frontend.visible_cards);
     core.report_visibility(VisibilityReport {
         cards: frontend.visible_cards.clone(),
         context_panel: frontend.frame.panel.is_some(),
