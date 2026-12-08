@@ -60,9 +60,12 @@ impl Rgba {
     }
 }
 
-pub(crate) const BACKGROUND: Rgba = Rgba(20, 20, 20, 245);
-pub(crate) const RAISED: Rgba = Rgba(32, 32, 32, 255);
-pub(crate) const ACCENT: Rgba = Rgba(73, 92, 116, 255);
+// Translucent so a compositor that blurs behind layer surfaces shows through.
+// The window stays opaque enough for text to read where none does.
+pub(crate) const BACKGROUND: Rgba = Rgba(16, 16, 18, 168);
+/// A wash of white, lifting the Entry and panel off the window.
+pub(crate) const RAISED: Rgba = Rgba(255, 255, 255, 16);
+pub(crate) const ACCENT: Rgba = Rgba(92, 120, 156, 180);
 pub(crate) const TEXT: Rgba = Rgba(238, 238, 238, 255);
 pub(crate) const TOKEN_TEXT: Rgba = Rgba(203, 214, 230, 255);
 pub(crate) const PANEL_TEXT: Rgba = Rgba(210, 210, 210, 255);
