@@ -1497,6 +1497,7 @@ dependencies = [
  "cosmic-text",
  "manifold-core",
  "manifold-frontend",
+ "manifold-provider",
  "manifold-vocab",
  "smithay-client-toolkit",
  "tiny-skia",

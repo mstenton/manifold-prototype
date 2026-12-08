@@ -99,7 +99,7 @@ pub struct WaylandFrontend {
     shown_height: u32,
     /// The tallest the window has been, so how far down a buffer may be painted.
     painted_height: u32,
-    keys: VecDeque<Key>,
+    keys: VecDeque<Press>,
     events: VecDeque<IntegratorEvent>,
     fonts: Fonts,
     swash_cache: SwashCache,
@@ -179,29 +179,13 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
                 present_and_report(core, &mut frontend);
             }
         }
-        while let Some(key) = frontend.keys.pop_front() {
-            let Some(intent) = core.resolve_key(key) else {
-                continue;
-            };
-            let edits_text = is_text_edit(&intent);
-            if core.handle_intent(intent) == IntentOutcome::Exited {
-                frontend.closed = true;
-                break;
-            }
-            // Keys pile up behind a slow frame. Only the text after the last
-            // edit is worth searching for; anything else waiting, an
-            // activation or a Cursor move, must first see these results.
-            if edits_text
-                && frontend
-                    .keys
-                    .front()
-                    .and_then(|next| core.resolve_key(*next))
-                    .is_some_and(|next| is_text_edit(&next))
-            {
-                continue;
-            }
-            present_and_report(core, &mut frontend);
-        }
+        let exited = handle_keys(
+            core,
+            &mut frontend,
+            |frontend| &mut frontend.keys,
+            present_and_report,
+        );
+        frontend.closed |= exited;
     }
     Ok(())
 }
@@ -313,15 +297,67 @@ impl WaylandFrontend {
     /// Enter must not activate twice, nor a held Escape unwind every Layer.
     fn queue_repeat(&mut self, event: KeyEvent) {
         if repeats(event.keysym) {
-            self.queue_key(event);
+            self.queue_key(event, true);
         }
     }
 
-    fn queue_key(&mut self, event: KeyEvent) {
+    fn queue_key(&mut self, event: KeyEvent, held: bool) {
         if let Some(key) = neutral_key(event, self.modifiers) {
-            self.keys.push_back(key);
+            self.keys.push_back(Press { key, held });
         }
     }
+}
+
+/// A key as it arrived. Only here is a held key told from a pressed one.
+#[derive(Clone, Copy)]
+struct Press {
+    key: Key,
+    held: bool,
+}
+
+/// A held Backspace clears typed text and stops at the last commitment;
+/// removing that takes a press of its own (§12). Asked as each key is handled,
+/// since the keys queued ahead of it decide whether text is left.
+fn stops_at_commitment(core: &Core, press: Press, intent: &Intent) -> bool {
+    press.held && *intent == Intent::DeleteBackward && core.entry().buffer().is_empty()
+}
+
+/// Applies the queued keys, calling `present` wherever a frame is owed.
+/// Returns whether one of them ended the session.
+fn handle_keys<S>(
+    core: &mut Core,
+    state: &mut S,
+    queue: impl Fn(&mut S) -> &mut VecDeque<Press>,
+    mut present: impl FnMut(&mut Core, &mut S),
+) -> bool {
+    while let Some(press) = queue(state).pop_front() {
+        let Some(intent) = core.resolve_key(press.key) else {
+            continue;
+        };
+        if stops_at_commitment(core, press, &intent) {
+            continue;
+        }
+        let edits_text = is_text_edit(&intent);
+        if core.handle_intent(intent) == IntentOutcome::Exited {
+            return true;
+        }
+        // Keys pile up behind a slow frame. Only the text after the last edit
+        // is worth searching for; anything else waiting, an activation or a
+        // Cursor move, must first see these results. An edit that is about to
+        // be ignored will not draw, so it does not count.
+        let next = queue(state).front().copied();
+        if edits_text
+            && next.is_some_and(|next| {
+                core.resolve_key(next.key).is_some_and(|intent| {
+                    is_text_edit(&intent) && !stops_at_commitment(core, next, &intent)
+                })
+            })
+        {
+            continue;
+        }
+        present(core, state);
+    }
+    false
 }
 
 /// The report follows `present`: Wayland's layout has selected the exact
@@ -578,7 +614,7 @@ impl KeyboardHandler for WaylandFrontend {
         _: u32,
         event: KeyEvent,
     ) {
-        self.queue_key(event);
+        self.queue_key(event, false);
     }
     fn repeat_key(
         &mut self,
@@ -687,6 +723,102 @@ mod fixtures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess};
+    use manifold_vocab::{Modifier, ModifierId, Registrations, ScopeName};
+
+    /// A Provider with one Modifier, enough to make a commitment.
+    struct Lua;
+
+    impl Provider for Lua {
+        fn registrations(&self) -> Registrations {
+            Registrations {
+                scope: Some(ScopeName("files".to_string())),
+                ..Registrations::default()
+            }
+        }
+
+        fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+            ["lua"]
+                .iter()
+                .filter(|name| name.starts_with(partial))
+                .map(|name| {
+                    SigilCandidate::Modifier(Modifier {
+                        id: ModifierId::from_str(name),
+                        label: format!("#{name}"),
+                        glyph: "#".to_string(),
+                    })
+                })
+                .collect()
+        }
+
+        fn search(&self, _: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+            SearchResult::default()
+        }
+    }
+
+    fn committed_then_typed(text: &str) -> Core {
+        let mut core = Core::new(vec![Box::new(Lua)], Vec::new(), Vec::new()).unwrap();
+        for character in "#lua ".chars().chain(text.chars()) {
+            core.handle_intent(Intent::Insert(character));
+            core.render();
+        }
+        assert_eq!(core.committed_tokens().len(), 1);
+        core
+    }
+
+    /// Runs the queued Backspaces, returning the tail as each frame showed it.
+    fn backspaces(core: &mut Core, held: &[bool]) -> Vec<String> {
+        let mut keys: VecDeque<Press> = held
+            .iter()
+            .map(|&held| Press {
+                key: Key::named(NamedKey::Backspace),
+                held,
+            })
+            .collect();
+        let mut frames = Vec::new();
+        handle_keys(
+            core,
+            &mut (&mut keys, &mut frames),
+            |state| state.0,
+            |core, state| {
+                core.render();
+                state.1.push(core.entry().buffer().to_string());
+            },
+        );
+        frames
+    }
+
+    #[test]
+    fn a_held_backspace_clears_text_and_stops_at_the_chip() {
+        let mut core = committed_then_typed("ab");
+
+        let frames = backspaces(&mut core, &[false, true, true, true]);
+
+        assert_eq!(core.entry().buffer(), "");
+        assert_eq!(core.committed_tokens().len(), 1);
+        // The ignored repeats must not swallow the frame showing the cleared
+        // text.
+        assert_eq!(frames.last().map(String::as_str), Some(""));
+    }
+
+    #[test]
+    fn a_fresh_press_after_the_hold_removes_the_chip() {
+        let mut core = committed_then_typed("a");
+        backspaces(&mut core, &[false, true]);
+
+        backspaces(&mut core, &[false]);
+
+        assert!(core.committed_tokens().is_empty());
+    }
+
+    #[test]
+    fn with_nothing_typed_one_press_removes_the_chip() {
+        let mut core = committed_then_typed("");
+
+        backspaces(&mut core, &[false]);
+
+        assert!(core.committed_tokens().is_empty());
+    }
 
     fn press(keysym: Keysym, utf8: Option<&str>) -> KeyEvent {
         KeyEvent {

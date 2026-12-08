@@ -19,7 +19,7 @@ A sigil is token-initial, not query-initial. It addresses a vocabulary and does 
 
 A user shortcut contributes no semantic state; its expansion does. It expands into canonical Entry syntax rather than remaining an opaque token.
 
-An expression is candidate when incomplete or ambiguous, resolved when it denotes one card, and closed when the cursor has moved beyond it. A resolved expression affects the request whether completed with Tab or typed in full. A space that closes a resolved Modifier expression commits it as a token, as Tab would; Backspace with the tail empty removes the last commitment — a Modifier, a container or an action menu — and returns to the Layer beneath as it was left. It never exits.
+An expression is candidate when incomplete or ambiguous, resolved when it denotes one card, and closed when the cursor has moved beyond it. A resolved expression affects the request whether completed with Tab or typed in full. A space that closes a resolved Modifier expression commits it as a token, as Tab would; Backspace with the tail empty removes the last commitment — a Modifier, a container or an action menu — and returns to the Layer beneath as it was left. It never exits. A held Backspace stops once the tail is empty, so removing a commitment always takes a press of its own; a Frontend that cannot tell a held key from a pressed one need not.
 
 Completion draws on names roles propose and registries that already exist — scopes, qualifiers, actions, containers, items — so a new Provider's scope and qualifiers complete automatically without separate registration. Core selects applicable sources from the active Layer, Scope, parsed token, interaction state, and subject.
 
