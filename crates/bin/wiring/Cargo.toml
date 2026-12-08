@@ -13,6 +13,7 @@ manifold-adapter-media = { path = "../../adapters/media" }
 manifold-adapter-repository = { path = "../../adapters/repository" }
 manifold-adapter-secret = { path = "../../adapters/secret" }
 manifold-adapter-text = { path = "../../adapters/text" }
+manifold-adapter-web = { path = "../../adapters/web" }
 manifold-adapter-window = { path = "../../adapters/window" }
 manifold-core = { path = "../../core" }
 manifold-integrator = { path = "../../integrator" }
@@ -24,8 +25,10 @@ manifold-integrator-hyprland = { path = "../../integrators/hyprland" }
 manifold-integrator-mpd = { path = "../../integrators/mpd" }
 manifold-integrator-pass = { path = "../../integrators/pass" }
 manifold-integrator-process = { path = "../../integrators/process" }
+manifold-integrator-qutebrowser = { path = "../../integrators/qutebrowser" }
 manifold-provider = { path = "../../provider" }
 manifold-provider-applications = { path = "../../providers/applications" }
+manifold-provider-browser = { path = "../../providers/browser" }
 manifold-provider-clipboard = { path = "../../providers/clipboard" }
 manifold-provider-counter = { path = "../../providers/counter" }
 manifold-provider-emoji = { path = "../../providers/emoji" }

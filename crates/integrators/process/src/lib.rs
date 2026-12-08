@@ -1,4 +1,5 @@
-//! Starting programs (§4, §5.1): the one place an application is spawned.
+//! Starting programs (§4, §5.1): applications, and whatever the desktop opens
+//! a file with.
 
 use std::{
     os::unix::process::CommandExt,
@@ -7,17 +8,23 @@ use std::{
 
 use manifold_desktop_entry::DesktopEntry;
 use manifold_integrator::Integrator;
-use manifold_protocols::LaunchApplicationRequest;
+use manifold_protocols::{LaunchApplicationRequest, OpenPathRequest};
 use manifold_vocab::{InvocationRequest, Outcome, RequestKind, Unavailable};
 
 pub struct ProcessIntegrator;
 
 impl Integrator for ProcessIntegrator {
     fn serves(&self) -> Vec<RequestKind> {
-        vec![RequestKind("application-launch".into())]
+        vec![
+            RequestKind("application-launch".into()),
+            RequestKind("path-open".into()),
+        ]
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        if let Some(request) = request.payload.downcast_ref::<OpenPathRequest>() {
+            return open(&request.path);
+        }
         let Some(request) = request.payload.downcast_ref::<LaunchApplicationRequest>() else {
             return Err(Unavailable::Failed);
         };
@@ -32,6 +39,24 @@ impl Integrator for ProcessIntegrator {
         )?;
         spawn(&entry, &argv)
     }
+}
+
+fn open(path: &std::path::Path) -> Result<Outcome, Unavailable> {
+    if !path.exists() {
+        return Err(Unavailable::NotApplicable);
+    }
+    Command::new("xdg-open")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map(|_| Outcome::Succeeded)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => Unavailable::NotInstalled,
+            _ => Unavailable::Failed,
+        })
 }
 
 fn argv(

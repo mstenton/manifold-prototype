@@ -1,0 +1,624 @@
+//! The browser domain (§4): open tabs, saved and visited pages, and what has
+//! been downloaded.
+
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::SystemTime,
+};
+
+use manifold_protocols::{
+    BrowserHistoryRequest, BrowserPages, BrowserPagesRequest, BrowserPrepareRequest, Page, Tab,
+    Window, WindowListRequest,
+};
+use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess};
+use manifold_vocab::{
+    Attribute, AttributeName, AttributeShape, CommittedToken, CommittedTokenKind, Facet,
+    FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
+    RequestKind, ScopeName, SourceRequest, Unavailable, Unit,
+};
+
+const PROVENANCE: &str = "browser";
+const URL: &str = "url";
+const TAB: &str = "tab";
+const HOST: &str = "browser-host";
+const SOLE_WINDOW: &str = "sole-window";
+const TAB_INDEX: &str = "tab-index";
+const WINDOW_ID: &str = "window-id";
+const PATH: &str = "path";
+const CONTAINER: &str = "container";
+const OPENABLE: &str = "openable";
+const DOWNLOADS_ID: &str = "browser:downloads";
+const SEPARATOR: &str = " · ";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Tabs,
+    Quickmarks,
+    Bookmarks,
+    History,
+}
+
+const SOURCES: [(&str, Source); 4] = [
+    ("tabs", Source::Tabs),
+    ("quickmarks", Source::Quickmarks),
+    ("bookmarks", Source::Bookmarks),
+    ("history", Source::History),
+];
+
+pub struct BrowserProvider {
+    downloads: PathBuf,
+    /// Lower-cased once, since every keystroke searches all of it.
+    history: OnceLock<Vec<(String, Page)>>,
+}
+
+impl BrowserProvider {
+    pub fn from_environment() -> Self {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        Self::new(home.join("Downloads"))
+    }
+
+    pub fn new(downloads: PathBuf) -> Self {
+        Self {
+            downloads,
+            history: OnceLock::new(),
+        }
+    }
+}
+
+fn ask<T: 'static>(
+    source: &dyn SourceAccess,
+    kind: &str,
+    payload: impl std::any::Any + Send + Sync,
+) -> Result<T, Unavailable> {
+    source
+        .source(&SourceRequest {
+            kind: RequestKind(kind.into()),
+            payload: Box::new(payload),
+        })?
+        .payload
+        .downcast::<T>()
+        .map(|answer| *answer)
+        .map_err(|_| Unavailable::Failed)
+}
+
+fn haystack(page: &Page) -> String {
+    format!("{} {}", page.title, page.url).to_lowercase()
+}
+
+fn matches(haystack: &str, words: &[&str]) -> bool {
+    words.iter().all(|word| haystack.contains(word))
+}
+
+fn facets(names: &[&str]) -> BTreeSet<Facet> {
+    names.iter().map(|name| Facet(name.to_string())).collect()
+}
+
+fn hints(glyph: &str, primary: String) -> PresentationHints {
+    PresentationHints {
+        glyph: glyph.to_string(),
+        primary,
+        supporting: Vec::new(),
+        bound_slots: Vec::new(),
+    }
+}
+
+/// The address without what every address has, so a title can share its line.
+fn short(url: &str) -> &str {
+    let url = url.split_once("://").map_or(url, |(_, rest)| rest);
+    url.strip_prefix("www.")
+        .unwrap_or(url)
+        .trim_end_matches('/')
+}
+
+fn described(page: &Page) -> String {
+    if page.title == page.url {
+        short(&page.url).to_string()
+    } else {
+        format!("{}{SEPARATOR}{}", page.title, short(&page.url))
+    }
+}
+
+fn page_item(identity: &str, glyph: &str, page: &Page) -> Item {
+    Item {
+        identity: ItemId::from_str(identity),
+        kind: "Page".to_string(),
+        facets: facets(&[URL]),
+        attributes: [(AttributeName::new(URL), Attribute::Text(page.url.clone()))].into(),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: hints(glyph, described(page)),
+    }
+}
+
+/// The compositor window showing a browser window. With one of each there is
+/// nothing to decide; otherwise the title says which tab each is showing.
+fn compositor_window<'a>(
+    tab: &Tab,
+    all: &[Tab],
+    open: &[&'a Window],
+    browser_windows: usize,
+) -> Option<&'a Window> {
+    if browser_windows == 1 && open.len() == 1 {
+        return Some(open[0]);
+    }
+    let showing = all
+        .iter()
+        .find(|other| other.window == tab.window && other.current)?;
+    open.iter()
+        .find(|window| window.title.contains(&showing.page.title))
+        .copied()
+}
+
+fn tab_item(tab: &Tab, window: Option<&Window>, sole: bool) -> Item {
+    let mut item = page_item(
+        &format!("tab:{}:{}", tab.window, tab.index),
+        "\u{f2d0}",
+        &tab.page,
+    );
+    item.kind = "Tab".to_string();
+    item.facets.insert(Facet(TAB.to_string()));
+    item.attributes.insert(
+        AttributeName::new(TAB_INDEX),
+        Attribute::Integer {
+            value: tab.index.into(),
+            unit: Unit::new("position"),
+        },
+    );
+    if let Some(window) = window {
+        item.attributes.insert(
+            AttributeName::new(WINDOW_ID),
+            Attribute::Text(window.id.clone()),
+        );
+    }
+    if sole {
+        item.facets.insert(Facet(SOLE_WINDOW.to_string()));
+    }
+    item
+}
+
+fn downloads_item() -> Item {
+    Item {
+        identity: ItemId::from_str(DOWNLOADS_ID),
+        kind: "Directory".to_string(),
+        facets: facets(&[CONTAINER]),
+        attributes: Default::default(),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: hints("\u{f019}", "Downloads".to_string()),
+    }
+}
+
+fn host_item() -> Item {
+    Item {
+        identity: ItemId::from_str("browser:host"),
+        kind: "BrowserHost".to_string(),
+        facets: facets(&[HOST]),
+        attributes: Default::default(),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: hints("\u{f0ac}", "Start browser".to_string()),
+    }
+}
+
+/// Typed text that reads as an address: a host with a dot, and no spaces.
+fn typed_address(query: &str) -> Option<Page> {
+    if query.contains(char::is_whitespace) {
+        return None;
+    }
+    let url = if query.contains("://") {
+        query.to_string()
+    } else {
+        let host = query.split(['/', '?']).next()?;
+        let (name, ending) = host.rsplit_once('.')?;
+        if name.is_empty() || ending.len() < 2 || !ending.chars().all(char::is_alphabetic) {
+            return None;
+        }
+        format!("https://{query}")
+    };
+    Some(Page {
+        title: url.clone(),
+        url,
+    })
+}
+
+impl BrowserProvider {
+    fn history(&self, source: &dyn SourceAccess) -> &[(String, Page)] {
+        self.history.get_or_init(|| {
+            ask::<Arc<Vec<Page>>>(source, "browser-history", BrowserHistoryRequest)
+                .map(|pages| {
+                    pages
+                        .iter()
+                        .map(|page| (haystack(page), page.clone()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+}
+
+fn modifier_id(name: &str) -> ModifierId {
+    ModifierId::from_str(&format!("{PROVENANCE}:{name}"))
+}
+
+impl Provider for BrowserProvider {
+    /// Asks for the open tabs to be recorded before anyone wants them.
+    fn initialize(&self, source: Arc<dyn SourceAccess>) {
+        let _ = ask::<()>(source.as_ref(), "browser-prepare", BrowserPrepareRequest);
+    }
+
+    fn registrations(&self) -> Registrations {
+        let requires = |name: &str, shape| FacetContract::RequiresAttribute {
+            name: AttributeName::new(name),
+            shape,
+        };
+        Registrations {
+            facets: vec![
+                (Facet(URL.to_string()), requires(URL, AttributeShape::Text)),
+                (
+                    Facet(TAB.to_string()),
+                    requires(TAB_INDEX, AttributeShape::Integer),
+                ),
+                (Facet(HOST.to_string()), FacetContract::None),
+                (Facet(SOLE_WINDOW.to_string()), FacetContract::None),
+                (Facet(OPENABLE.to_string()), FacetContract::None),
+                (Facet(CONTAINER.to_string()), FacetContract::None),
+                (
+                    Facet(PATH.to_string()),
+                    requires(PATH, AttributeShape::Path),
+                ),
+            ],
+            attribute_names: vec![
+                (AttributeName::new(URL), AttributeShape::Text),
+                (AttributeName::new(TAB_INDEX), AttributeShape::Integer),
+                (AttributeName::new(WINDOW_ID), AttributeShape::Text),
+                (AttributeName::new(PATH), AttributeShape::Path),
+            ],
+            scope: Some(ScopeName(PROVENANCE.to_string())),
+            ..Registrations::default()
+        }
+    }
+
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        SOURCES
+            .iter()
+            .filter(|(name, _)| name.starts_with(partial))
+            .map(|(name, _)| {
+                SigilCandidate::Modifier(Modifier {
+                    id: modifier_id(name),
+                    label: format!("#{name}"),
+                    glyph: "#".to_string(),
+                })
+            })
+            .collect()
+    }
+
+    fn search(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        source: &dyn SourceAccess,
+    ) -> SearchResult {
+        self.search_limited(query, modifiers, source, usize::MAX)
+    }
+
+    /// Tabs, then chosen pages, then visited ones, each address once.
+    fn search_limited(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        let mut wanted = Vec::new();
+        for modifier in modifiers {
+            let Some((_, from)) = SOURCES
+                .iter()
+                .find(|(name, _)| modifier_id(name) == *modifier)
+            else {
+                return SearchResult::default();
+            };
+            wanted.push(*from);
+        }
+        let wants = |from| wanted.is_empty() || wanted.contains(&from);
+        let (pages, reason) =
+            match ask::<Arc<BrowserPages>>(source, "browser-pages", BrowserPagesRequest) {
+                Ok(pages) => (pages, None),
+                Err(reason) => (Arc::default(), Some(reason)),
+            };
+        let typed = query.trim();
+        let query = typed.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let mut items = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+
+        if wants(Source::Tabs) {
+            let windows: Vec<Window> = if pages.tabs.is_empty() {
+                Vec::new()
+            } else {
+                ask(source, "window-list", WindowListRequest).unwrap_or_default()
+            };
+            let ours: Vec<&Window> = windows
+                .iter()
+                .filter(|window| pages.window_applications.contains(&window.application))
+                .collect();
+            let browser_windows = pages
+                .tabs
+                .iter()
+                .map(|tab| tab.window)
+                .collect::<BTreeSet<_>>()
+                .len();
+            for tab in &pages.tabs {
+                if matches(&haystack(&tab.page), &words) {
+                    seen.insert(&tab.page.url);
+                    let window = compositor_window(tab, &pages.tabs, &ours, browser_windows);
+                    items.push(tab_item(tab, window, browser_windows == 1));
+                }
+            }
+        }
+        for (from, marks, name, glyph) in [
+            (
+                Source::Quickmarks,
+                &pages.quickmarks,
+                "quickmark",
+                "\u{f0e7}",
+            ),
+            (Source::Bookmarks, &pages.bookmarks, "bookmark", "\u{f02e}"),
+        ] {
+            if !wants(from) {
+                continue;
+            }
+            for page in marks {
+                if matches(&haystack(page), &words) && seen.insert(&page.url) {
+                    items.push(page_item(&format!("{name}:{}", page.url), glyph, page));
+                }
+            }
+        }
+        if wanted.is_empty() && matches("downloads", &words) {
+            items.push(downloads_item());
+        }
+        if wants(Source::History) {
+            let room = limit.saturating_sub(items.len());
+            items.extend(
+                self.history(source)
+                    .iter()
+                    .filter(|(text, page)| matches(text, &words) && !seen.contains(&*page.url))
+                    .take(room)
+                    .map(|(_, page)| page_item(&format!("history:{}", page.url), "\u{f1da}", page)),
+            );
+        }
+        items.truncate(limit);
+
+        if wanted.is_empty() {
+            if let Some(page) = typed_address(typed) {
+                items.truncate(limit.saturating_sub(1));
+                items.push(page_item("typed", "\u{f0ac}", &page));
+            }
+            if !pages.running && reason.is_none() && matches("start browser", &words) {
+                items.truncate(limit.saturating_sub(1));
+                items.insert(0, host_item());
+            }
+        }
+        SearchResult { items, reason }
+    }
+
+    /// Ranked below applications and repositories for as good a match, and
+    /// what was only visited below everything chosen.
+    fn weight(&self, item: &Item, query: &str) -> i64 {
+        let query = query.trim().to_lowercase();
+        let primary = item.presentation_hints.primary.to_lowercase();
+        let title = primary.split(SEPARATOR).next().unwrap_or_default();
+        let tier = if query.is_empty() {
+            0
+        } else if title == query {
+            3
+        } else if primary
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word.starts_with(&query))
+        {
+            2
+        } else {
+            1
+        };
+        let visited = item
+            .identity
+            .eq(&ItemId::from_str(&format!("history:{}", url_of(item))));
+        tier * 10
+            + match item.kind.as_str() {
+                "Tab" => 3,
+                _ if visited => 0,
+                _ => 2,
+            }
+    }
+
+    /// What has been downloaded, newest first (§8.2). Files only: a folder
+    /// here is usually something unpacked, which the files domain browses.
+    fn children(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[ModifierId],
+    ) -> Option<SearchResult> {
+        self.children_limited(container, query, modifiers, usize::MAX)
+    }
+
+    fn children_limited(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[ModifierId],
+        limit: usize,
+    ) -> Option<SearchResult> {
+        if container.identity != ItemId::from_str(DOWNLOADS_ID) {
+            return None;
+        }
+        if !modifiers.is_empty() {
+            return Some(SearchResult::default());
+        }
+        let Ok(listing) = std::fs::read_dir(&self.downloads) else {
+            return Some(SearchResult {
+                items: Vec::new(),
+                reason: Some(Unavailable::Failed),
+            });
+        };
+        let query = query.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let mut files: Vec<(SystemTime, PathBuf, String)> = listing
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') || !matches(&name.to_lowercase(), &words) {
+                    return None;
+                }
+                let file = entry.metadata().ok().filter(|file| file.is_file())?;
+                Some((file.modified().ok()?, entry.path(), name))
+            })
+            .collect();
+        files.sort_by_key(|(modified, ..)| std::cmp::Reverse(*modified));
+        Some(SearchResult {
+            items: files
+                .into_iter()
+                .take(limit)
+                .map(|(_, path, name)| Item {
+                    identity: ItemId::from_str(&format!("download:{}", path.display())),
+                    kind: "Download".to_string(),
+                    facets: facets(&[PATH, OPENABLE]),
+                    attributes: [(AttributeName::new(PATH), Attribute::Path(path))].into(),
+                    provenance: PROVENANCE.to_string(),
+                    presentation_hints: hints("\u{f15b}", name),
+                })
+                .collect(),
+            reason: None,
+        })
+    }
+
+    fn commit(&self, item: &Item) -> Option<CommittedToken> {
+        (item.identity == ItemId::from_str(DOWNLOADS_ID)).then(|| CommittedToken {
+            key: manifold_vocab::CardKey::Item(item.identity.clone()),
+            label: item.presentation_hints.primary.clone(),
+            glyph: item.presentation_hints.glyph.clone(),
+            kind: CommittedTokenKind::Container,
+        })
+    }
+}
+
+fn url_of(item: &Item) -> &str {
+    match item.attributes.get(&AttributeName::new(URL)) {
+        Some(Attribute::Text(url)) => url,
+        _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_vocab::SourceResponse;
+
+    fn page(title: &str, url: &str) -> Page {
+        Page {
+            title: title.to_string(),
+            url: url.to_string(),
+        }
+    }
+
+    /// Two windows, each showing one of two tabs.
+    struct Browser {
+        running: bool,
+    }
+
+    impl SourceAccess for Browser {
+        fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+            let tab = |window, index, current, title: &str| Tab {
+                window,
+                index,
+                current,
+                page: page(title, &format!("https://{title}.example/")),
+            };
+            let payload: Box<dyn std::any::Any + Send + Sync> = match request.kind.0.as_str() {
+                "browser-pages" => Box::new(Arc::new(BrowserPages {
+                    running: self.running,
+                    window_applications: vec!["web".to_string()],
+                    tabs: if self.running {
+                        vec![tab(0, 1, true, "alpha"), tab(1, 1, true, "beta")]
+                    } else {
+                        Vec::new()
+                    },
+                    quickmarks: vec![page("docs", "https://docs.example/")],
+                    bookmarks: vec![page("Docs again", "https://docs.example/")],
+                })),
+                "browser-history" => Box::new(Arc::new(vec![
+                    page("alpha", "https://alpha.example/"),
+                    page("visited", "https://visited.example/"),
+                ])),
+                "window-list" => Box::new(vec![Window {
+                    id: "0xb".to_string(),
+                    title: "beta - web".to_string(),
+                    application: "web".to_string(),
+                    workspace: "1".to_string(),
+                }]),
+                _ => Box::new(()),
+            };
+            Ok(SourceResponse { payload })
+        }
+    }
+
+    fn search(query: &str, modifiers: &[ModifierId], running: bool) -> Vec<Item> {
+        BrowserProvider::new("/nonexistent".into())
+            .search_limited(query, modifiers, &Browser { running }, 50)
+            .items
+    }
+
+    fn primaries(items: &[Item]) -> Vec<&str> {
+        items
+            .iter()
+            .map(|item| item.presentation_hints.primary.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn each_address_appears_once_tabs_first() {
+        assert_eq!(
+            primaries(&search("example", &[], true)),
+            [
+                "alpha · alpha.example",
+                "beta · beta.example",
+                "docs · docs.example",
+                "visited · visited.example",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tab_knows_its_window_by_what_the_window_is_showing() {
+        let items = search("", &[modifier_id("tabs")], true);
+        assert!(!items[0].facets.contains(&Facet(SOLE_WINDOW.to_string())));
+        let window = AttributeName::new(WINDOW_ID);
+        assert_eq!(items[0].attributes.get(&window), None);
+        assert_eq!(
+            items[1].attributes.get(&window),
+            Some(&Attribute::Text("0xb".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_closed_browser_can_be_started_and_an_address_can_be_typed() {
+        assert_eq!(primaries(&search("", &[], false))[0], "Start browser");
+        let typed = search("rust-lang.org/learn", &[], true);
+        assert_eq!(url_of(&typed[0]), "https://rust-lang.org/learn");
+        assert!(search("not an address", &[], true).is_empty());
+    }
+
+    #[test]
+    fn downloads_are_files_newest_first() {
+        let dir = std::env::temp_dir().join(format!("manifold-dl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("unpacked")).unwrap();
+        for (name, age) in [("old.zip", 60), ("new.pdf", 0), (".part", 0)] {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            file.set_modified(SystemTime::now() - std::time::Duration::from_secs(age))
+                .unwrap();
+        }
+        let provider = BrowserProvider::new(dir.clone());
+        let found = provider.children(&downloads_item(), "", &[]).unwrap();
+        assert_eq!(primaries(&found.items), ["new.pdf", "old.zip"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

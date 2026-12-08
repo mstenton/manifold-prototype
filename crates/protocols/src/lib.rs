@@ -1,6 +1,7 @@
 //! Shared request payloads for capabilities implemented by separate roles.
 
 mod application;
+mod browser;
 mod clipboard;
 mod copy_file;
 mod delete_file;
@@ -17,6 +18,11 @@ mod worktree;
 
 pub use application::{
     CloseWindowRequest, FocusWindowRequest, LaunchApplicationRequest, Window, WindowListRequest,
+};
+pub use browser::{
+    BrowserHistoryRequest, BrowserPages, BrowserPagesRequest, BrowserPrepareRequest,
+    LaunchBrowserRequest, OpenPathRequest, OpenTarget, OpenUrlRequest, Page, Tab, TabOperation,
+    TabRequest,
 };
 pub use clipboard::{
     Clipping, ClippingContent, ClippingListRequest, DeleteClippingRequest, InsertClippingRequest,

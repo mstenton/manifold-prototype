@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use manifold_adapter::Adapter;
-use manifold_protocols::{CopyFileRequest, DeleteFileRequest, PathsExistRequest};
+use manifold_protocols::{CopyFileRequest, DeleteFileRequest, OpenPathRequest, PathsExistRequest};
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, Attribute, AttributeName, AttributeShape, Disposition,
     Exposure, Facet, FacetContract, InvocationRequest, Item, Performer, PremiseFailure,
@@ -21,6 +21,9 @@ const CONTAINER_FACET: &str = "container";
 const PATH_ATTRIBUTE: &str = "path";
 const COPY_ACTION: &str = "copy";
 const DELETE_ACTION: &str = "delete";
+/// Declared by a path its emitter expects to be opened as it is.
+const OPENABLE_FACET: &str = "openable";
+const OPEN_ACTION: &str = "open-file";
 
 /// Copy's argument requirement (§11.3, this crate's own task brief): a
 /// destination carrying both `path` and `container` — `path` alone is any
@@ -120,10 +123,28 @@ impl Adapter for FileAdapter {
                     argument: Some(ArgumentRequirement::Confirmation),
                 });
             }
+            let openable = Facet(OPENABLE_FACET.to_string());
+            if subject.iter().all(|item| item.facets.contains(&openable)) {
+                actions.push(Action {
+                    id: ActionId::from_str(OPEN_ACTION),
+                    label: "Open".to_string(),
+                    glyph: "\u{f08e}".to_string(),
+                    performer: Performer::Integrator,
+                    disposition: Disposition::DismissOnSuccess,
+                    exposure: Exposure::ActionLayer,
+                    premises: Vec::new(),
+                    unavailable: None,
+                    argument: None,
+                });
+            }
             actions
         } else {
             Vec::new()
         }
+    }
+
+    fn default_for_kinds(&self) -> Vec<(String, ActionId)> {
+        vec![("Download".to_string(), ActionId::from_str(OPEN_ACTION))]
     }
 
     /// Produces one delete request per subject member (§4.2, multi-item-
@@ -166,6 +187,19 @@ impl Adapter for FileAdapter {
             return Vec::new();
         }
         let path_attribute = AttributeName::new(PATH_ATTRIBUTE);
+
+        if action_id == &ActionId::from_str(OPEN_ACTION) {
+            return subject
+                .iter()
+                .filter_map(|item| match item.attributes.get(&path_attribute) {
+                    Some(Attribute::Path(path)) => Some(InvocationRequest {
+                        kind: RequestKind("path-open".into()),
+                        payload: Box::new(OpenPathRequest { path: path.clone() }),
+                    }),
+                    _ => None,
+                })
+                .collect();
+        }
 
         if action_id == &ActionId::from_str(DELETE_ACTION) {
             return subject

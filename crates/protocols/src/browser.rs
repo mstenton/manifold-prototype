@@ -1,0 +1,75 @@
+use std::path::PathBuf;
+
+/// Ask the browser, if it is running, to record what it has open. Sent early so
+/// that the answer is ready by the time tabs are wanted. Answers `()`.
+pub struct BrowserPrepareRequest;
+
+/// Read open tabs and saved pages. The answer is an `Arc<BrowserPages>`.
+pub struct BrowserPagesRequest;
+
+/// Read visited pages, most recent first. The answer is an `Arc<Vec<Page>>`.
+pub struct BrowserHistoryRequest;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    /// Which browser window, counting from zero in the browser's own listing.
+    pub window: u32,
+    /// Position within its window, counting from one.
+    pub index: u32,
+    /// Whether its window is showing it.
+    pub current: bool,
+    pub page: Page,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrowserPages {
+    pub running: bool,
+    /// The application identities this browser's windows declare, so that they
+    /// can be told apart in a window list.
+    pub window_applications: Vec<String>,
+    pub tabs: Vec<Tab>,
+    /// Named shortcuts a person chose.
+    pub quickmarks: Vec<Page>,
+    pub bookmarks: Vec<Page>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenTarget {
+    NewTab,
+    CurrentTab,
+    NewWindow,
+}
+
+pub struct OpenUrlRequest {
+    pub url: String,
+    pub target: OpenTarget,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabOperation {
+    Focus,
+    Reload,
+    Close,
+}
+
+pub struct TabRequest {
+    pub operation: TabOperation,
+    pub index: u32,
+    /// Names the tab where its index alone cannot: with several windows, an
+    /// index does not say which.
+    pub url: Option<String>,
+}
+
+/// Start the browser with nothing in particular to open.
+pub struct LaunchBrowserRequest;
+
+/// Open a file or folder with whatever the desktop uses for it.
+pub struct OpenPathRequest {
+    pub path: PathBuf,
+}
