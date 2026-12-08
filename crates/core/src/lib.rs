@@ -12,13 +12,13 @@ use manifold_adapter::Adapter;
 use manifold_integrator::Integrator;
 use manifold_provider::{Provider, SourceAccess};
 use manifold_vocab::{
-    Action, ActionId, ArgumentRequirement, Attribute, AttributeName, BindValue, CardKey, CardSlot, CardSpec, CommittedToken,
-    CommittedTokenKind, Control, ControlEmphasis, ControlId, CoreEffect, Disposition, EntryView,
-    Exposure, IntegratorEvent, Item, ItemId, Lease, LeaseElement, LiveOrdering, LiveResultSet,
-    Modifier, ModifierId, Outcome, PanelField, PanelSpec, PanelValue, Performer, PremiseFailure,
-    PremiseRequest, PresentationHints, PresentedCard, PresentedPanel, PresentedSection, Registry,
-    RegistryError, RelationName, RelationOffer, Section, SectionId, SourceRequest, SourceResponse,
-    SubscriptionName, Unavailable,
+    Action, ActionId, ArgumentRequirement, Attribute, AttributeName, BindValue, CardKey, CardSlot,
+    CardSpec, CommittedToken, CommittedTokenKind, Control, ControlEmphasis, ControlId, CoreEffect,
+    Disposition, EntryView, Exposure, IntegratorEvent, Item, ItemId, Lease, LeaseElement,
+    LiveOrdering, LiveResultSet, Modifier, ModifierId, Outcome, PanelField, PanelSpec, PanelValue,
+    Performer, PremiseFailure, PremiseRequest, PresentationHints, PresentedCard, PresentedPanel,
+    PresentedSection, Registry, RegistryError, RelationName, RelationOffer, Section, SectionId,
+    SourceRequest, SourceResponse, SubscriptionName, Unavailable,
 };
 
 /// Core's ordinary result budget (§1.2). A Provider receives this limit so it
@@ -2861,7 +2861,11 @@ impl Core {
                 item: item.identity.clone(),
                 name: name.clone(),
             };
-            match self.attribute_cache.entry(key).or_insert(AttributeResolution::Unresolved) {
+            match self
+                .attribute_cache
+                .entry(key)
+                .or_insert(AttributeResolution::Unresolved)
+            {
                 AttributeResolution::Value(value) => {
                     attributes.insert(name, value.clone());
                 }
@@ -2872,7 +2876,11 @@ impl Core {
     }
 
     fn item_card_spec(&mut self, author: usize, item: &Item, markers: Vec<String>) -> CardSpec {
-        let hints = if self.visibility.cards.contains(&CardKey::Item(item.identity.clone())) {
+        let hints = if self
+            .visibility
+            .cards
+            .contains(&CardKey::Item(item.identity.clone()))
+        {
             let attributes = self.attributes_for_presented_item(author, item);
             self.providers[author].presentation_hints(item, &attributes)
         } else {
@@ -4404,14 +4412,24 @@ mod tests {
 
         let card_count = core.set_buffer("lazy").cards.len();
         assert_eq!(card_count, RESULT_BUDGET);
-        assert_eq!(calls.load(Ordering::Relaxed), 0, "constructing 1,000 cards must not resolve attributes");
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            0,
+            "constructing 1,000 cards must not resolve attributes"
+        );
         core.report_visibility(VisibilityReport {
-            cards: [CardKey::Item(ItemId::from_str("lazy-0"))].into_iter().collect(),
+            cards: [CardKey::Item(ItemId::from_str("lazy-0"))]
+                .into_iter()
+                .collect(),
             context_panel: false,
         });
         let _ = core.render();
         let _ = core.render();
-        assert_eq!(calls.load(Ordering::Relaxed), 1, "a missing lazy value is resolved once");
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            1,
+            "a missing lazy value is resolved once"
+        );
     }
 
     struct ResolvedRelationProvider;
