@@ -95,8 +95,12 @@ fn main() {
         let _ = core.set_buffer(&query.to_string_lossy());
     }
 
-    if let Err(err) = manifold_frontend_wayland::run(core) {
+    if let Err(err) = manifold_frontend_wayland::run(&mut core) {
         eprintln!("Wayland frontend exited with an error: {err}");
         std::process::exit(1);
     }
+    // Exit without dropping Core: freeing a home directory's worth of names
+    // takes milliseconds with the surface still up, and the kernel reclaims it
+    // all anyway (§1.2).
+    std::process::exit(0);
 }

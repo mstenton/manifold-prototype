@@ -107,7 +107,9 @@ pub struct WaylandFrontend {
 
 /// Runs the Wayland event loop. The loop, rather than Core, owns the ordering
 /// of neutral key resolution, intent dispatch, render, and present (§9.1).
-pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
+/// Core is borrowed, leaving the caller to decide whether the session's state
+/// is worth destroying before the surface goes.
+pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
     let conn = Connection::connect_to_env()?;
     let (globals, event_queue) = registry_queue_init(&conn)?;
     let qh = event_queue.handle();
@@ -127,7 +129,7 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
     let mut event_loop: EventLoop<'static, WaylandFrontend> = EventLoop::try_new()?;
     let mut frontend = WaylandFrontend::new(&globals, &qh, shm, layer, pool, event_loop.handle())?;
     frontend.queue = Some(qh);
-    present_and_report(&mut core, &mut frontend);
+    present_and_report(core, &mut frontend);
 
     WaylandSource::new(conn, event_queue)
         .insert(event_loop.handle())
@@ -156,11 +158,11 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
             .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()));
         event_loop.dispatch(timeout, &mut frontend)?;
         if core.run_due_live_reruns() {
-            present_and_report(&mut core, &mut frontend);
+            present_and_report(core, &mut frontend);
         }
         while let Some(event) = frontend.events.pop_front() {
             if core.handle_event(event) || core.run_due_live_reruns() {
-                present_and_report(&mut core, &mut frontend);
+                present_and_report(core, &mut frontend);
             }
         }
         while let Some(key) = frontend.keys.pop_front() {
@@ -184,7 +186,7 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
             {
                 continue;
             }
-            present_and_report(&mut core, &mut frontend);
+            present_and_report(core, &mut frontend);
         }
     }
     Ok(())
