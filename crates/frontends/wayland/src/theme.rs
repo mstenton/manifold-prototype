@@ -1,6 +1,8 @@
 //! This Frontend's theme (§10.3): what roles look like in pixels. Nothing
 //! upstream of here knows any of these values.
 
+use std::time::Duration;
+
 use cosmic_text::Color as TextColor;
 use tiny_skia::Color as FillColor;
 
@@ -27,6 +29,9 @@ pub(crate) const ROW_GAP: u32 = 2;
 pub(crate) const HEADING_HEIGHT: u32 = 24;
 pub(crate) const PANEL_PADDING: u32 = 6;
 pub(crate) const MAX_VISIBLE_CARDS: usize = 10;
+
+/// How long the text cursor spends shown, then hidden.
+pub(crate) const BLINK: Duration = Duration::from_millis(530);
 
 pub(crate) const TEXT_SIZE: f32 = 16.0;
 pub(crate) const SMALL_TEXT_SIZE: f32 = 13.0;

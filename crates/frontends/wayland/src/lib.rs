@@ -19,6 +19,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     error::Error,
     num::NonZeroU32,
+    time::Instant,
 };
 
 use calloop::{EventLoop, LoopHandle};
@@ -56,7 +57,7 @@ use crate::{
     fonts::Fonts,
     layout::Layout,
     paint::Painter,
-    theme::{ENTRY_SCREEN_Y, SURFACE_HEIGHT, SURFACE_MARGIN, WIDTH},
+    theme::{BLINK, ENTRY_SCREEN_Y, SURFACE_HEIGHT, SURFACE_MARGIN, WIDTH},
 };
 
 #[derive(Default)]
@@ -100,6 +101,11 @@ pub struct WaylandFrontend {
     shown_height: u32,
     /// The tallest the window has been, so how far down a buffer may be painted.
     painted_height: u32,
+    /// When the text cursor last started a blink, restarted by every key so it
+    /// stays solid while typing.
+    blink_since: Instant,
+    /// Whether the frame on screen shows the text cursor.
+    caret: bool,
     keys: VecDeque<Press>,
     events: VecDeque<IntegratorEvent>,
     fonts: Fonts,
@@ -168,10 +174,14 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
         .map_err(|_| "insert BindValue source")?;
 
     while !frontend.closed {
-        let timeout = core
-            .next_live_rerun()
-            .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()));
-        event_loop.dispatch(timeout, &mut frontend)?;
+        // Sleeps until whichever is due first: a live re-run or the blink.
+        let now = Instant::now();
+        let blink = next_blink(frontend.blink_since, now);
+        let deadline = core.next_live_rerun().map_or(blink, |live| live.min(blink));
+        event_loop.dispatch(deadline.saturating_duration_since(now), &mut frontend)?;
+        if !frontend.keys.is_empty() {
+            frontend.blink_since = Instant::now();
+        }
         if core.run_due_live_reruns() {
             present_and_report(core, &mut frontend);
         }
@@ -187,6 +197,9 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
             present_and_report,
         );
         frontend.closed |= exited;
+        if !frontend.closed && frontend.caret != caret_shown(frontend.blink_since, Instant::now()) {
+            frontend.draw();
+        }
     }
     Ok(())
 }
@@ -220,6 +233,8 @@ impl WaylandFrontend {
             surface_height: None,
             shown_height: 0,
             painted_height: 0,
+            blink_since: Instant::now(),
+            caret: true,
             keys: VecDeque::new(),
             events: VecDeque::new(),
             fonts: Fonts::named()?,
@@ -255,6 +270,7 @@ impl WaylandFrontend {
             return;
         };
         let height = layout.height.min(surface_height);
+        self.caret = caret_shown(self.blink_since, Instant::now());
         // The pool hands out memory the compositor is not still reading, and
         // grows if every buffer is busy. Fixed alternating slots could not,
         // and repeating keys can outrun buffer release.
@@ -271,6 +287,7 @@ impl WaylandFrontend {
             canvas,
             height: surface_height,
             stale: self.painted_height,
+            caret: self.caret,
             fonts: &mut self.fonts,
             swash: &mut self.swash_cache,
         }
@@ -307,6 +324,16 @@ impl WaylandFrontend {
             self.keys.push_back(Press { key, held });
         }
     }
+}
+
+/// The text cursor is shown for one `BLINK` and hidden for the next.
+fn caret_shown(since: Instant, now: Instant) -> bool {
+    (now.duration_since(since).as_millis() / BLINK.as_millis()).is_multiple_of(2)
+}
+
+fn next_blink(since: Instant, now: Instant) -> Instant {
+    let phases = now.duration_since(since).as_millis() / BLINK.as_millis();
+    since + BLINK * (phases as u32 + 1)
 }
 
 /// A key as it arrived. Only here is a held key told from a pressed one.

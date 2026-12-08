@@ -26,6 +26,8 @@ pub(crate) struct Painter<'a> {
     pub height: u32,
     /// Rows from the top that any buffer may hold paint in.
     pub stale: u32,
+    /// Whether the text cursor is in the shown half of its blink.
+    pub caret: bool,
     pub fonts: &'a mut Fonts,
     pub swash: &'a mut SwashCache,
 }
@@ -158,7 +160,9 @@ impl Painter<'_> {
             width: 2,
             height: LINE_HEIGHT as u32 - 2,
         };
-        self.rounded(caret, 0.0, TEXT);
+        if self.caret {
+            self.rounded(caret, 0.0, TEXT);
+        }
     }
 
     /// One line: selection mark, glyph, primary, then trailing accessories
@@ -401,6 +405,7 @@ mod tests {
                 canvas,
                 height: SURFACE_HEIGHT,
                 stale,
+                caret: true,
                 fonts: &mut fonts,
                 swash: &mut swash,
             }
