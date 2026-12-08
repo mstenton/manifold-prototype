@@ -10,15 +10,6 @@ use manifold_integrator::Integrator;
 use manifold_protocols::LaunchApplicationRequest;
 use manifold_vocab::{InvocationRequest, Outcome, RequestKind, Unavailable};
 
-/// Terminals tried in order when `$TERMINAL` is unset, with the arguments that
-/// precede the command. Stands in for a config binding (§4.1).
-const TERMINALS: [(&str, &[&str]); 4] = [
-    ("xdg-terminal-exec", &[]),
-    ("kitty", &["-e"]),
-    ("foot", &[]),
-    ("alacritty", &["-e"]),
-];
-
 pub struct ProcessIntegrator;
 
 impl Integrator for ProcessIntegrator {
@@ -51,23 +42,8 @@ fn argv(
     if !entry.terminal {
         return Ok(entry.command.clone());
     }
-    let mut argv: Vec<String> = match preferred_terminal.filter(|value| !value.trim().is_empty()) {
-        Some(terminal) => terminal
-            .split_whitespace()
-            .chain(["-e"])
-            .map(str::to_string)
-            .collect(),
-        None => {
-            let (program, arguments) = TERMINALS
-                .iter()
-                .find(|(program, _)| installed(program))
-                .ok_or(Unavailable::NotInstalled)?;
-            std::iter::once(program)
-                .chain(*arguments)
-                .map(|part| part.to_string())
-                .collect()
-        }
-    };
+    let mut argv = manifold_desktop_entry::terminal_prefix(preferred_terminal, installed)
+        .ok_or(Unavailable::NotInstalled)?;
     argv.extend(entry.command.iter().cloned());
     Ok(argv)
 }

@@ -132,6 +132,39 @@ fn parse(path: &Path, text: &str, desktop: &str) -> Option<DesktopEntry> {
     })
 }
 
+/// Terminals tried in order when none is preferred, with the arguments that
+/// precede the command. Stands in for a config binding (§4.1).
+const TERMINALS: [(&str, &[&str]); 4] = [
+    ("xdg-terminal-exec", &[]),
+    ("kitty", &["-e"]),
+    ("foot", &[]),
+    ("alacritty", &["-e"]),
+];
+
+/// The words to put before a command to run it in a terminal, preferring what
+/// `$TERMINAL` names. `None` if there is no terminal to be had.
+pub fn terminal_prefix(
+    preferred: Option<&str>,
+    installed: impl Fn(&str) -> bool,
+) -> Option<Vec<String>> {
+    if let Some(terminal) = preferred.filter(|value| !value.trim().is_empty()) {
+        return Some(
+            terminal
+                .split_whitespace()
+                .chain(["-e"])
+                .map(str::to_string)
+                .collect(),
+        );
+    }
+    let (program, arguments) = TERMINALS.iter().find(|(program, _)| installed(program))?;
+    Some(
+        std::iter::once(program)
+            .chain(*arguments)
+            .map(|part| part.to_string())
+            .collect(),
+    )
+}
+
 /// Whether `program` is an existing path or a name found on `PATH`.
 pub fn installed(program: &str) -> bool {
     if program.contains('/') {
