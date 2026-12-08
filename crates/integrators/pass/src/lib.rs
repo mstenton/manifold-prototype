@@ -29,6 +29,8 @@ const DEFAULT_CLIP_SECONDS: &str = "45";
 pub struct PassIntegrator {
     store: PathBuf,
     clip_seconds: String,
+    /// What `pass edit` will open. Unset, it would fall back to vi.
+    editor: Option<String>,
     /// Prepended to `PATH` for what is run; tests put stand-ins there.
     tools: Option<PathBuf>,
     listed: OnceLock<SecretStore>,
@@ -47,6 +49,9 @@ impl PassIntegrator {
         Self {
             store,
             clip_seconds,
+            editor: std::env::var("EDITOR")
+                .ok()
+                .filter(|editor| !editor.trim().is_empty()),
             tools: None,
             listed: OnceLock::new(),
         }
@@ -103,11 +108,21 @@ impl PassIntegrator {
         let (program, arguments) = prefix.split_first().ok_or(Unavailable::Failed)?;
         let mut command = Command::new(program);
         command.args(arguments).args(words);
-        // `pass edit` would otherwise fall back to vi.
-        if std::env::var_os("EDITOR").is_none() && manifold_desktop_entry::installed("micro") {
-            command.env("EDITOR", "micro");
-        }
         self.detach(command)
+    }
+
+    /// Opens the entry in the person's editor. The window stays if that fails,
+    /// so the editor's complaint can be read.
+    fn edit(&self, entry: &str) -> Result<Outcome, Unavailable> {
+        if self.editor.is_none() {
+            // The reason set is closed (§11.5), so the words go separately.
+            let mut say = Command::new("notify-send");
+            say.args(["-a", "Manifold", "Manifold", "EDITOR is not set"]);
+            let _ = self.detach(say);
+            return Err(Unavailable::Disabled);
+        }
+        let script = "\"$@\" || { printf '\\nEnter to close '; read -r _; }";
+        self.in_terminal(&["sh", "-c", script, "sh", "pass", "edit", "--", entry])
     }
 
     fn holds(&self, entry: &str) -> bool {
@@ -205,7 +220,7 @@ impl Integrator for PassIntegrator {
             return self.fetch(&request.entry, "open");
         }
         if let Some(request) = payload.downcast_ref::<EditSecretRequest>() {
-            return self.in_terminal(&["pass", "edit", "--", &request.entry]);
+            return self.edit(&request.entry);
         }
         if let Some(request) = payload.downcast_ref::<ShowSecretRequest>() {
             let show = if request.password {
@@ -264,6 +279,7 @@ mod tests {
         PassIntegrator {
             store: root.join("store"),
             clip_seconds: "0".to_string(),
+            editor: None,
             tools: Some(root.join("bin")),
             listed: OnceLock::new(),
         }
@@ -341,5 +357,26 @@ mod tests {
         for refused in ["web/a", "web", "", "web/", "a//b", "../a", ".git/x", "a\nb"] {
             assert!(integrator.vacant(refused).is_err(), "{refused:?}");
         }
+    }
+
+    #[test]
+    fn editing_without_an_editor_is_refused_and_said() {
+        let root = root("editor");
+        let log = root.join("log");
+        let path = root.join("bin/notify-send");
+        fs::write(
+            &path,
+            format!("#!/bin/sh\necho \"$4\" > '{}'\n", log.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(integrator(&root).edit("web/a"), Err(Unavailable::Disabled));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while fs::read_to_string(&log).unwrap_or_default().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fs::read_to_string(&log).unwrap(), "EDITOR is not set\n");
     }
 }
