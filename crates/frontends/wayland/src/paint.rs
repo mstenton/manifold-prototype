@@ -107,7 +107,7 @@ impl Painter<'_> {
             .tokens
             .iter()
             .map(|(glyph, label)| {
-                let text = format!("{glyph} {label}");
+                let text = chip_text(glyph, label);
                 let width = self.width(&text, TEXT_SIZE);
                 (text, width)
             })
@@ -337,6 +337,14 @@ fn trailing(card: &PresentedCard) -> String {
     parts.join("  ")
 }
 
+fn chip_text(glyph: &str, label: &str) -> String {
+    if label.starts_with(glyph) {
+        label.to_string()
+    } else {
+        format!("{glyph} {label}")
+    }
+}
+
 fn shape(fonts: &mut Fonts, text: &str, size: f32, max_width: Option<i32>) -> Buffer {
     fonts.shape(&one_line(text), size, LINE_HEIGHT, max_width)
 }
@@ -413,6 +421,12 @@ mod tests {
     #[test]
     fn control_characters_cannot_add_lines_to_a_row() {
         assert_eq!(one_line("two\nlines\there"), "two lines here");
+    }
+
+    #[test]
+    fn a_label_carrying_its_own_sigil_is_not_prefixed_twice() {
+        assert_eq!(chip_text("@", "@files"), "@files");
+        assert_eq!(chip_text("#", "lua"), "# lua");
     }
 
     #[test]

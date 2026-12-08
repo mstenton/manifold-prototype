@@ -19,7 +19,9 @@ A sigil is token-initial, not query-initial. It addresses a vocabulary and does 
 
 A user shortcut contributes no semantic state; its expansion does. It expands into canonical Entry syntax rather than remaining an opaque token.
 
-An expression is candidate when incomplete or ambiguous, resolved when it denotes one card, and closed when the cursor has moved beyond it. A resolved expression affects the request whether completed with Tab or typed in full.
+**Decision — scope shortcuts need no sigil.** The user may bind a single character to a scope. Typed into an empty global Entry, it commits that scope at once, as completing `@name` would; anywhere else it is ordinary text, and Backspace returns to the empty global Entry. This reverses the rule that `!` is the only route for user vocabulary: reaching a scope is frequent enough that a sigil, a name and a space is too much typing. The four sigils cannot be rebound, Providers still define no syntax (§12.3), and Core knows no scope by name. *Cost:* a global query cannot begin with a bound character.
+
+An expression is candidate when incomplete or ambiguous, resolved when it denotes one card, and closed when the cursor has moved beyond it. A resolved expression affects the request whether completed with Tab or typed in full. A space that closes a resolved Modifier expression commits it as a token, as Tab would; Backspace against a committed Modifier removes it.
 
 Completion draws on names roles propose and registries that already exist — scopes, qualifiers, actions, containers, items — so a new Provider's scope and qualifiers complete automatically without separate registration. Core selects applicable sources from the active Layer, Scope, parsed token, interaction state, and subject.
 

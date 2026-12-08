@@ -116,6 +116,8 @@ pub struct Core {
     /// Core-authored Provider-selection Modifiers (§4.2, §9.1, §10.1).
     /// The index is Core routing metadata and never reaches Provider search.
     scope_modifiers: Vec<(usize, Modifier)>,
+    /// User shortcuts into a scope (§12): one character, one scope Modifier.
+    scope_shortcuts: Vec<(char, Modifier)>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -331,7 +333,31 @@ impl Core {
                 sigil::Sigil::new('@', vec![sigil::SigilAuthority::Scopes]),
             ],
             scope_modifiers,
+            scope_shortcuts: Vec::new(),
         })
+    }
+
+    /// Installs the user's scope shortcuts (§12): typing the character into
+    /// an empty global Entry commits that scope, exactly as completing
+    /// `@name` would. The vocabulary is the user's, supplied by whoever wires
+    /// the session; Core knows no scope by name. A shortcut for a scope that
+    /// is not loaded is dropped, so its character stays ordinary text, and
+    /// Core's own sigils cannot be taken.
+    pub fn set_scope_shortcuts<'a>(
+        &mut self,
+        shortcuts: impl IntoIterator<Item = (char, &'a str)>,
+    ) {
+        self.scope_shortcuts = shortcuts
+            .into_iter()
+            .filter(|(character, _)| !matches!(character, '@' | '#' | ':' | '!' | ' '))
+            .filter_map(|(character, scope)| {
+                let label = format!("@{scope}");
+                self.scope_modifiers
+                    .iter()
+                    .find(|(_, modifier)| modifier.label == label)
+                    .map(|(_, modifier)| (character, modifier.clone()))
+            })
+            .collect();
     }
 
     /// When construction finished, including registration (§1.2).
@@ -578,6 +604,8 @@ impl Core {
             Intent::TextCursorRight => self.advance(),
             Intent::TextCursorLeft => self.retreat(),
             Intent::Complete => self.complete(),
+            Intent::Insert(character) => self.insert(character),
+            Intent::DeleteBackward => self.delete_backward(),
             _ => {
                 self.interaction.handle(intent);
                 IntentOutcome::Continue
@@ -588,6 +616,81 @@ impl Core {
             .is_some_and(|before| before != self.interaction.layers.top().tail().buffer());
 
         outcome
+    }
+
+    /// Typing, plus the two ways it commits without Tab (§12): a shortcut
+    /// into an empty global Entry, and a space closing an expression that
+    /// already denotes exactly one Modifier.
+    fn insert(&mut self, character: char) -> IntentOutcome {
+        let layers = &self.interaction.layers;
+        let top = layers.top();
+        if matches!(top.kind(), LayerKind::Scope { .. }) {
+            if layers.depth() == 1
+                && top.tail().buffer().is_empty()
+                && let Some((_, modifier)) = self
+                    .scope_shortcuts
+                    .iter()
+                    .find(|(shortcut, _)| *shortcut == character)
+            {
+                return self.commit_modifier(modifier.clone());
+            }
+            if character == ' '
+                && let Some((modifier, rest)) = self.closed_modifier()
+            {
+                let outcome = self.commit_modifier(modifier);
+                // Search text typed before the expression is still wanted.
+                if !rest.is_empty() {
+                    self.interaction
+                        .layers
+                        .top_mut()
+                        .tail_mut()
+                        .set_buffer(&format!("{rest} "));
+                }
+                return outcome;
+            }
+        }
+        self.interaction.handle(Intent::Insert(character));
+        IntentOutcome::Continue
+    }
+
+    /// The Modifier a space typed now would close, with the rest of the tail.
+    /// Only at the end of the tail, and only when the token is a full label
+    /// naming one card: ambiguous text stays a candidate (§12.3).
+    fn closed_modifier(&self) -> Option<(Modifier, String)> {
+        let tail = self.interaction.layers.top().tail();
+        let buffer = tail.buffer();
+        if tail.text_cursor() != buffer.len() || buffer.ends_with(char::is_whitespace) {
+            return None;
+        }
+        let (range, token) = sigil::token_ranges(buffer).last()?;
+        let mut exact: Vec<_> = self
+            .modifier_candidates(token)
+            .or_else(|| self.scope_candidates(token))?
+            .into_iter()
+            .filter(|candidate| candidate.label == token)
+            .collect();
+        exact.dedup_by(|a, b| a.id == b.id);
+        match exact.as_slice() {
+            [modifier] => Some((modifier.clone(), buffer[..range.start].trim().to_string())),
+            _ => None,
+        }
+    }
+
+    /// Backspace deletes what is behind the text cursor. With an empty tail
+    /// that is the committed Modifier, so it is removed and the Layer beneath
+    /// returns as it was left, its expression editable again (§10.1, §12.4).
+    fn delete_backward(&mut self) -> IntentOutcome {
+        let top = self.interaction.layers.top();
+        let behind_is_a_modifier = top.tail().buffer().is_empty()
+            && top
+                .committed_token()
+                .is_some_and(|token| token.kind == CommittedTokenKind::Modifier);
+        if !behind_is_a_modifier {
+            self.interaction.handle(Intent::DeleteBackward);
+        } else if matches!(self.interaction.layers.pop(), PopOutcome::Popped) {
+            self.evict_probe_cache();
+        }
+        IntentOutcome::Continue
     }
 
     /// Dispatches `Activate` by what kind of Layer is on top (§9.1):
