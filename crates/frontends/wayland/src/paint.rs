@@ -12,6 +12,7 @@ use crate::{
     fonts::Fonts,
     layout::{CardLayout, Layout, Rect},
     motion::Pose,
+    preview::{Previews, Thumbnail},
     theme::*,
 };
 
@@ -33,6 +34,7 @@ pub(crate) struct Painter<'a> {
     pub pose: Pose,
     /// Which of the layout's cards the pointer is over.
     pub hover: Option<usize>,
+    pub previews: &'a Previews,
     pub fonts: &'a mut Fonts,
     pub swash: &'a mut SwashCache,
 }
@@ -199,16 +201,17 @@ impl Painter<'_> {
         }
     }
 
-    /// One line: selection mark, glyph, primary, then trailing accessories
-    /// flush right (§10.2).
+    /// Selection mark, glyph, any visual, then the primary line with its
+    /// supporting line beneath, and trailing accessories flush right (§10.2).
+    /// Only the first supporting line is shown; a card has room for one.
     fn card(&mut self, card: &PresentedCard, layout: CardLayout) {
         let rect = layout.rect;
-        let text_y = rect.y + (rect.height as i32 - LINE_HEIGHT as i32) / 2;
+        let middle = rect.y + (rect.height as i32 - LINE_HEIGHT as i32) / 2;
         let right = rect.x + rect.width as i32 - INSET;
         let quiet = if card.cursor { TOKEN_TEXT } else { MUTED };
         // A mark rather than a tint: selection is never colour alone (§10.4).
         if card.selected {
-            self.text(rect.x + 4, text_y, "•", Style::new(TOKEN_TEXT), None);
+            self.text(rect.x + 4, middle, "•", Style::new(TOKEN_TEXT), None);
         }
 
         let glyph = one_line(&card.spec.glyph);
@@ -219,9 +222,25 @@ impl Painter<'_> {
         } else {
             TEXT
         };
-        self.text(glyph_x, text_y, &glyph, Style::new(color), None);
+        self.text(glyph_x, middle, &glyph, Style::new(color), None);
 
-        let primary_x = rect.x + PRIMARY_COLUMN;
+        let mut primary_x = rect.x + PRIMARY_COLUMN;
+        if let Some(visual) = &card.spec.visual
+            && rect.height >= VISUAL_ROW_HEIGHT
+        {
+            let well = Rect {
+                x: primary_x,
+                y: rect.y + (rect.height - THUMBNAIL_HEIGHT) as i32 / 2,
+                width: THUMBNAIL_WIDTH,
+                height: THUMBNAIL_HEIGHT,
+            };
+            match self.previews.get(&visual.image) {
+                Some(thumbnail) => self.picture(well, thumbnail),
+                None => self.rounded(well, 4.0, RAISED),
+            }
+            primary_x += THUMBNAIL_WIDTH as i32 + INSET;
+        }
+
         let mut primary_right = right;
         let trailing = trailing(card);
         if !trailing.is_empty() {
@@ -229,20 +248,47 @@ impl Painter<'_> {
             let width = self.width(&trailing, SMALL_TEXT_SIZE).min(room);
             self.text(
                 right - width,
-                text_y,
+                middle,
                 &trailing,
                 Style::small(quiet),
                 Some(width),
             );
             primary_right = right - width - INSET;
         }
+
+        let room = Some(primary_right - primary_x);
+        let below = card.spec.supporting.first();
+        let primary_y = match below {
+            Some(_) => rect.y + (rect.height as i32 - 2 * LINE_HEIGHT as i32) / 2,
+            None => middle,
+        };
         self.text(
             primary_x,
-            text_y,
+            primary_y,
             &card.spec.primary,
             Style::new(color),
-            Some(primary_right - primary_x),
+            room,
         );
+        if let Some(line) = below {
+            let y = primary_y + LINE_HEIGHT as i32;
+            self.text(primary_x, y, line, Style::small(quiet), room);
+        }
+    }
+
+    /// A thumbnail centred in its well.
+    fn picture(&mut self, well: Rect, thumbnail: &Thumbnail) {
+        let left = well.x + (well.width.saturating_sub(thumbnail.width) / 2) as i32;
+        let top = well.y + (well.height.saturating_sub(thumbnail.height) / 2) as i32;
+        let rows = thumbnail.bgra.chunks_exact(thumbnail.width as usize * 4);
+        for (row, pixels) in rows.enumerate() {
+            let y = top as usize + row;
+            for (column, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                let offset = (y * WIDTH as usize + left as usize + column) * 4;
+                if let Some(under) = self.canvas.get_mut(offset..offset + 4) {
+                    blend_premultiplied_bgra(under, *pixel);
+                }
+            }
+        }
     }
 
     fn panel(&mut self, rect: Rect, panel: &PresentedPanel) {
@@ -432,7 +478,9 @@ mod tests {
         let mut paint = |canvas: &mut [u8], cards, stale| {
             let frame = frame(cards);
             let layout = layout(&frame, 0, true);
+            let previews = Previews::default();
             Painter {
+                previews: &previews,
                 canvas,
                 height: SURFACE_HEIGHT,
                 stale,

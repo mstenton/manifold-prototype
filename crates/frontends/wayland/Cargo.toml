@@ -7,6 +7,7 @@ edition = "2024"
 calloop = "0.14.4"
 calloop-wayland-source = "0.4"
 cosmic-text = { version = "0.19.0", features = ["swash"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 manifold-core = { path = "../../core" }
 manifold-frontend = { path = "../../frontend" }
 manifold-vocab = { path = "../../vocab" }

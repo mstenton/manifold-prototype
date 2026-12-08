@@ -16,6 +16,7 @@ mod layout;
 mod motion;
 mod paint;
 mod pointer;
+mod preview;
 mod theme;
 
 use std::{
@@ -64,10 +65,11 @@ use crate::{
     motion::{Glide, Pose},
     paint::Painter,
     pointer::{Click, Mouse},
+    preview::Previews,
     theme::{BLINK, ENTRY_SCREEN_Y, SURFACE_HEIGHT, SURFACE_MARGIN, WIDTH},
 };
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Frame {
     tokens: Vec<(String, String)>,
     tail: String,
@@ -106,6 +108,7 @@ pub struct WaylandFrontend {
     /// The Cursor's card in the last presentation.
     cursor_card: Option<manifold_vocab::CardKey>,
     mouse: Mouse,
+    previews: Previews,
     clicks: VecDeque<Click>,
     /// Scrolling changed which cards are visible and Core has not been told.
     report_due: bool,
@@ -201,6 +204,18 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
         })
         .map_err(|_| "insert BindValue source")?;
 
+    let (decoded, pictures) = calloop::channel::channel();
+    frontend.previews = Previews::new(decoded);
+    event_loop
+        .handle()
+        .insert_source(pictures, |event, _, frontend| {
+            if let calloop::channel::Event::Msg(picture) = event {
+                frontend.previews.insert(picture);
+                frontend.draw();
+            }
+        })
+        .map_err(|_| "insert preview source")?;
+
     while !frontend.closed {
         // Sleeps until whichever is due first: a live re-run or the blink.
         let now = Instant::now();
@@ -278,6 +293,7 @@ impl WaylandFrontend {
             scrolled: false,
             cursor_card: None,
             mouse: Mouse::default(),
+            previews: Previews::default(),
             clicks: VecDeque::new(),
             report_due: false,
             compositor,
@@ -359,6 +375,14 @@ impl WaylandFrontend {
             self.glide = None;
         }
         let height = pose.height;
+        for card in self.frame.cards[layout.first_card..]
+            .iter()
+            .take(layout.cards.len())
+        {
+            if let Some(visual) = &card.spec.visual {
+                self.previews.request(&visual.image);
+            }
+        }
         let hover = self
             .mouse
             .position
@@ -383,6 +407,7 @@ impl WaylandFrontend {
             caret: self.caret,
             pose,
             hover,
+            previews: &self.previews,
             fonts: &mut self.fonts,
             swash: &mut self.swash_cache,
         }
@@ -413,7 +438,7 @@ impl WaylandFrontend {
 
     /// Moves the view by `cards`, leaving the Cursor where it is.
     fn scroll(&mut self, cards: isize) {
-        let last = layout::last_start(self.frame.cards.len());
+        let last = layout::scroll_limit(&self.frame);
         let start = self.viewport_start.saturating_add_signed(cards).min(last);
         if start != self.viewport_start {
             self.viewport_start = start;

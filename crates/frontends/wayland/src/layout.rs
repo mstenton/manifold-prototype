@@ -1,5 +1,8 @@
-//! Geometry only. Every height is a theme constant multiplied by a count, so
-//! layout needs no fonts and no value can move anything (§10.5).
+//! Geometry only. Every height is a theme constant chosen by what a card
+//! declares, so layout needs no fonts and no value can move anything (§10.5).
+
+use manifold_frontend::PresentedCard;
+use manifold_vocab::VisualProminence;
 
 use crate::{Frame, theme::*};
 
@@ -57,10 +60,11 @@ fn row(y: i32, height: u32) -> Rect {
 /// scrolled to.
 pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layout {
     let cursor = frame.cards.iter().position(|card| card.cursor).unwrap_or(0);
+    let costs = costs(frame);
     let first_card = if follow {
-        viewport_start(current_start, frame.cards.len(), cursor)
+        viewport_start(current_start, &costs, cursor)
     } else {
-        current_start.min(last_start(frame.cards.len()))
+        current_start.min(last_start(&costs))
     };
     let entry = row(PADDING as i32, ENTRY_HEIGHT);
     let mut y = entry.bottom();
@@ -92,14 +96,14 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
         .cards
         .iter()
         .skip(first_card)
-        .take(MAX_VISIBLE_CARDS)
+        .take(fitting(&costs[first_card..]))
         .map(|card| {
             let heading = frame.section_headings.contains_key(&card.key).then(|| {
                 let rect = row(y, HEADING_HEIGHT);
                 y = rect.bottom() + ROW_GAP as i32;
                 rect
             });
-            let rect = row(y, ROW_HEIGHT);
+            let rect = row(y, height(card));
             y = rect.bottom() + ROW_GAP as i32;
             CardLayout { rect, heading }
         })
@@ -147,27 +151,76 @@ fn scrollbar(visible: &[CardLayout], first: usize, total: usize) -> Option<Rect>
     })
 }
 
+fn height(card: &PresentedCard) -> u32 {
+    let prominent = card
+        .spec
+        .visual
+        .as_ref()
+        .is_some_and(|visual| visual.prominence != VisualProminence::Accessory);
+    if prominent {
+        VISUAL_ROW_HEIGHT
+    } else if card.spec.supporting.is_empty() {
+        ROW_HEIGHT
+    } else {
+        TALL_ROW_HEIGHT
+    }
+}
+
+/// How far down the list each card takes the next, its heading included.
+fn costs(frame: &Frame) -> Vec<u32> {
+    frame
+        .cards
+        .iter()
+        .map(|card| {
+            let heading = if frame.section_headings.contains_key(&card.key) {
+                HEADING_HEIGHT + ROW_GAP
+            } else {
+                0
+            };
+            heading + height(card) + ROW_GAP
+        })
+        .collect()
+}
+
+/// How many cards from the start of `costs` the list holds.
+fn fitting(costs: &[u32]) -> usize {
+    let mut used = 0;
+    costs
+        .iter()
+        .take(MAX_VISIBLE_CARDS)
+        .take_while(|cost| {
+            used += **cost;
+            used <= LIST_HEIGHT + ROW_GAP
+        })
+        .count()
+}
+
 /// The furthest down the view can start.
-pub(crate) fn last_start(card_count: usize) -> usize {
-    card_count.saturating_sub(MAX_VISIBLE_CARDS)
+pub(crate) fn last_start(costs: &[u32]) -> usize {
+    (0..costs.len())
+        .find(|start| start + fitting(&costs[*start..]) == costs.len())
+        .unwrap_or(0)
+}
+
+/// `last_start` for the cards of `frame`.
+pub(crate) fn scroll_limit(frame: &Frame) -> usize {
+    last_start(&costs(frame))
 }
 
 /// Scrolls only when the Cursor would otherwise leave the viewport.
-fn viewport_start(current: usize, card_count: usize, cursor: usize) -> usize {
-    let current = current.min(last_start(card_count));
-    if cursor < current {
-        cursor
-    } else if cursor >= current + MAX_VISIBLE_CARDS {
-        cursor + 1 - MAX_VISIBLE_CARDS
-    } else {
-        current
+fn viewport_start(current: usize, costs: &[u32], cursor: usize) -> usize {
+    let mut start = current.min(last_start(costs)).min(cursor);
+    while start < cursor && cursor >= start + fitting(&costs[start..]) {
+        start += 1;
     }
+    start
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixtures::{card, frame, panel};
+    use manifold_vocab::CardVisual;
 
     #[test]
     fn entry_anchor_is_invariant_whatever_follows_it() {
@@ -223,11 +276,12 @@ mod tests {
 
     #[test]
     fn viewport_scrolls_only_when_cursor_crosses_an_edge() {
-        let down_past_tenth = viewport_start(0, 20, 10);
+        let costs = [ROW_HEIGHT + ROW_GAP; 20];
+        let down_past_tenth = viewport_start(0, &costs, 10);
         assert_eq!(down_past_tenth, 1);
-        assert_eq!(viewport_start(down_past_tenth, 20, 9), 1);
-        assert_eq!(viewport_start(down_past_tenth, 20, 1), 1);
-        assert_eq!(viewport_start(down_past_tenth, 20, 0), 0);
+        assert_eq!(viewport_start(down_past_tenth, &costs, 9), 1);
+        assert_eq!(viewport_start(down_past_tenth, &costs, 1), 1);
+        assert_eq!(viewport_start(down_past_tenth, &costs, 0), 0);
     }
 
     #[test]
@@ -246,13 +300,40 @@ mod tests {
     }
 
     #[test]
-    fn card_content_never_changes_geometry() {
-        let plain = frame(3);
-        let mut rich = frame(3);
+    fn card_values_never_change_geometry() {
+        let mut plain = frame(3);
+        plain.cards[1].spec.supporting = vec!["x".to_string()];
+        let mut rich = plain.clone();
         rich.cards[0].spec.primary = "10\nand a very long tail ".repeat(40);
-        rich.cards[1].spec.supporting = vec!["Size: 14 bytes".to_string()];
+        rich.cards[1].spec.supporting = vec!["a much longer line ".repeat(40)];
         rich.cards[2].spec.markers = vec!["*".to_string()];
         assert_eq!(layout(&plain, 0, true), layout(&rich, 0, true));
+    }
+
+    #[test]
+    fn declared_shape_sets_height_and_tall_cards_still_fit_the_surface() {
+        let mut frame = frame(30);
+        frame.cards[1].spec.supporting = vec!["where".to_string()];
+        let mixed = layout(&frame, 0, true);
+        assert_eq!(
+            [mixed.cards[0].rect.height, mixed.cards[1].rect.height],
+            [ROW_HEIGHT, TALL_ROW_HEIGHT]
+        );
+
+        for card in &mut frame.cards {
+            card.spec.visual = Some(CardVisual {
+                image: "a.png".into(),
+                prominence: VisualProminence::Prominent,
+            });
+        }
+        frame.panel = Some(panel(6));
+        frame.cards[0].cursor = false;
+        frame.cards[29].cursor = true;
+        let tall = layout(&frame, 0, true);
+        assert!(tall.cards.len() < MAX_VISIBLE_CARDS);
+        assert_eq!(tall.first_card + tall.cards.len(), 30);
+        let last = tall.cards.last().unwrap().rect;
+        assert!(last.bottom() + PADDING as i32 <= SURFACE_HEIGHT as i32);
     }
 
     #[test]

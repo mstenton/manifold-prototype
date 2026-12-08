@@ -22,9 +22,18 @@ pub(crate) const SURFACE_HEIGHT: u32 = 900;
 pub(crate) const ENTRY_HEIGHT: u32 = 40;
 /// Between the Entry and everything below it.
 pub(crate) const ENTRY_GAP: u32 = 8;
-/// Every card is exactly this tall, whatever it contains: the §10.2 one-line
-/// floor, so no value can reflow its row (§10.5).
+// A card's height follows its declared shape and never its values, so nothing
+// arriving late can reflow it (§10.5).
+/// The §10.2 one-line floor.
 pub(crate) const ROW_HEIGHT: u32 = 32;
+/// A card with a supporting line.
+pub(crate) const TALL_ROW_HEIGHT: u32 = 50;
+/// A card with a prominent visual.
+pub(crate) const VISUAL_ROW_HEIGHT: u32 = 64;
+pub(crate) const THUMBNAIL_WIDTH: u32 = 88;
+pub(crate) const THUMBNAIL_HEIGHT: u32 = 56;
+/// The most the cards and their headings may take together.
+pub(crate) const LIST_HEIGHT: u32 = 560;
 pub(crate) const ROW_GAP: u32 = 2;
 pub(crate) const HEADING_HEIGHT: u32 = 24;
 pub(crate) const PANEL_PADDING: u32 = 6;
