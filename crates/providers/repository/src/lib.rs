@@ -3,12 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use manifold_protocols::{
-    FilesystemSnapshot, FilesystemSnapshotReadRequest, RepositoryDescription,
-    RepositoryDescriptionRequest,
+    FilesystemEntry, FilesystemExclusion, FilesystemSnapshot, FilesystemSnapshotReadRequest,
+    RepositoryDescription, RepositoryDescriptionRequest,
 };
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
@@ -28,6 +28,26 @@ const REPOSITORY_RELATION: &str = "repository";
 // As the files Provider: wait this long from the start of the walk, then
 // answer with what has been reached (§1.2, §6.2).
 const WALK_WAIT: Duration = Duration::from_millis(20);
+
+/// Where no worktree of the user's is found: inside git's own storage, and in
+/// build and dependency output. `.git` itself is kept, as it marks a worktree.
+fn holds_no_worktree(entry: &FilesystemEntry) -> bool {
+    let inside_git = entry
+        .path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|parent| parent == ".git");
+    inside_git
+        || (entry.is_directory
+            && entry
+                .path
+                .file_name()
+                .is_some_and(|name| name == "target" || name == "node_modules"))
+}
+
+/// One policy for the process, so that every read finds the same collection.
+static POLICY: LazyLock<Arc<dyn FilesystemExclusion>> =
+    LazyLock::new(|| Arc::new(holds_no_worktree));
 
 pub struct RepositoryProvider {
     root: PathBuf,
@@ -212,7 +232,9 @@ fn read_snapshot(
     source
         .source(&SourceRequest {
             kind: RequestKind("filesystem-snapshot-read".into()),
-            payload: Box::new(FilesystemSnapshotReadRequest::unfiltered(root).waiting(wait)),
+            payload: Box::new(
+                FilesystemSnapshotReadRequest::new(root, Arc::clone(&POLICY)).waiting(wait),
+            ),
         })
         .ok()?
         .payload
@@ -276,7 +298,6 @@ fn item_from_description(description: RepositoryDescription) -> Item {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_protocols::FilesystemEntry;
 
     struct FixtureSource {
         entries: Result<Vec<FilesystemEntry>, Unavailable>,
@@ -323,6 +344,16 @@ mod tests {
         let provider = RepositoryProvider::from_root("/projects");
         provider.initialize(source);
         provider
+    }
+
+    #[test]
+    fn the_walk_keeps_the_git_marker_but_not_what_is_inside_it() {
+        assert!(!holds_no_worktree(&entry("/p/app/.git", true)));
+        assert!(holds_no_worktree(&entry("/p/app/.git/objects", true)));
+        assert!(holds_no_worktree(&entry("/p/app/target", true)));
+        assert!(holds_no_worktree(&entry("/p/app/node_modules", true)));
+        assert!(!holds_no_worktree(&entry("/p/app/target", false)));
+        assert!(!holds_no_worktree(&entry("/p/app/src", true)));
     }
 
     #[test]
