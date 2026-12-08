@@ -298,7 +298,7 @@ fn drilled_in_music_listing_has_no_section_heading() {
             .map(|card| card.spec.primary.as_str())
             .collect::<Vec<_>>(),
         [
-            "Aria - Queued track",
+            "Queued track",
             "MPD",
             "Artists",
             "Albums",
@@ -334,6 +334,7 @@ fn track(id: &str, album: &str, title: &str) -> MusicTrack {
         title: title.to_string(),
         artist: Some("Aria".to_string()),
         album: Some(album.to_string()),
+        year: None,
         duration_seconds: None,
     }
 }
@@ -376,11 +377,11 @@ fn root_search_replaces_sections_ranks_the_merged_list_and_preserves_the_panel_l
                 .collect::<Vec<_>>(),
             [
                 "Aria",
-                "Aria - Aria Song",
+                "Aria Song",
                 "BAria",
                 "Aria Playlist",
                 "Artist album",
-                "Aria - Descendant",
+                "Descendant",
             ],
             "direct matches rank above descendants; prefix artist and track outrank the substring album"
         );
@@ -452,11 +453,11 @@ fn editing_a_music_modifier_removes_its_root_search_filter() {
             .collect::<Vec<_>>(),
         [
             "Aria",
-            "Aria - Aria Song",
+            "Aria Song",
             "BAria",
             "Aria Playlist",
             "Artist album",
-            "Aria - Descendant",
+            "Descendant",
         ]
     );
 }

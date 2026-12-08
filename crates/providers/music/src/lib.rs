@@ -160,7 +160,7 @@ impl Provider for MusicProvider {
     fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
         [
             (ARTIST_MODIFIER, "#artist", "\u{f2bd}"),
-            (ALBUM_MODIFIER, "#album", "\u{f51f}"),
+            (ALBUM_MODIFIER, "#album", "\u{f0025}"),
             (TRACK_MODIFIER, "#track", "\u{f001}"),
             (PLAYLIST_MODIFIER, "#playlist", "\u{f03a}"),
         ]
@@ -479,7 +479,7 @@ impl Provider for MusicProvider {
             }
             _ => return 0,
         };
-        match_quality(match_field(item), query) * 10 + kind
+        match_quality(&item.presentation_hints.primary, query) * 10 + kind
     }
 
     fn commit(&self, item: &Item) -> Option<CommittedToken> {
@@ -522,14 +522,29 @@ fn albums(tracks: Vec<MusicTrack>) -> SearchResult {
     }
 }
 
+/// One card per album the tracks belong to, saying whose it is, when it is
+/// from and how many songs it holds.
 fn album_items(tracks: Vec<MusicTrack>) -> Vec<Item> {
-    let albums = tracks
-        .into_iter()
-        .filter_map(|track| track.album.map(|album| (track.artist, album)))
-        .collect::<BTreeSet<_>>();
+    let mut albums = BTreeMap::<(Option<String>, String), (usize, Option<String>)>::new();
+    for track in tracks {
+        let Some(album) = track.album else { continue };
+        let (songs, year) = albums.entry((track.artist, album)).or_default();
+        *songs += 1;
+        *year = year.take().or(track.year);
+    }
     albums
         .into_iter()
-        .map(|(artist, album)| container_item(LibraryContainer::Album { artist, album }))
+        .map(|((artist, album), (songs, year))| {
+            let mut item = container_item(LibraryContainer::Album {
+                artist: artist.clone(),
+                album,
+            });
+            let hints = &mut item.presentation_hints;
+            hints.supporting = joined([artist, year]);
+            let count = format!("{songs} track{}", if songs == 1 { "" } else { "s" });
+            hints.trailing.insert(0, count);
+            item
+        })
         .collect()
 }
 
@@ -569,17 +584,6 @@ fn match_quality(value: &str, query: &str) -> i64 {
         2
     } else {
         1
-    }
-}
-
-fn match_field(item: &Item) -> &str {
-    if item.kind == "Track" {
-        item.presentation_hints
-            .primary
-            .rsplit_once(" - ")
-            .map_or(&item.presentation_hints.primary, |(_, title)| title)
-    } else {
-        &item.presentation_hints.primary
     }
 }
 
@@ -645,9 +649,9 @@ fn container_item(binding: LibraryContainer) -> Item {
     let (glyph, primary, supporting) = match &binding {
         LibraryContainer::Artists => ("\u{f2bd}", "Artists".to_string(), Vec::new()),
         LibraryContainer::Artist { artist } => ("\u{f2bd}", artist.clone(), Vec::new()),
-        LibraryContainer::Albums => ("\u{f51f}", "Albums".to_string(), Vec::new()),
+        LibraryContainer::Albums => ("\u{f0025}", "Albums".to_string(), Vec::new()),
         LibraryContainer::Album { artist, album } => (
-            "\u{f51f}",
+            "\u{f0025}",
             album.clone(),
             artist.clone().into_iter().collect(),
         ),
@@ -770,14 +774,8 @@ fn decode_part(value: &str) -> Option<(String, &str)> {
 }
 
 fn item_for_track(track: MusicTrack, source: &str) -> Item {
-    let primary = match &track.artist {
-        Some(artist) => format!("{artist} - {}", track.title),
-        None => track.title.clone(),
-    };
-    let mut supporting = Vec::new();
-    if let Some(album) = track.album {
-        supporting.push(album);
-    }
+    let primary = track.title.clone();
+    let supporting = joined([track.artist, track.album]);
     let trailing = track
         .duration_seconds
         .map(|seconds| format!("\u{f017} {}", format_duration(seconds)))
@@ -813,6 +811,12 @@ fn item_for_track(track: MusicTrack, source: &str) -> Item {
             visual: None,
         },
     }
+}
+
+/// Whichever parts are known, as one supporting line.
+fn joined<const N: usize>(parts: [Option<String>; N]) -> Vec<String> {
+    let line = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    (!line.is_empty()).then_some(line).into_iter().collect()
 }
 
 fn item_for_player() -> Item {
@@ -898,6 +902,7 @@ mod tests {
                 title: "Sunset".to_string(),
                 artist: Some("Aurora".to_string()),
                 album: Some("Dawn".to_string()),
+                year: None,
                 duration_seconds: Some(180),
             };
             let result = match request {
@@ -942,6 +947,7 @@ mod tests {
                 title: title.to_string(),
                 artist: Some("Maphra".to_string()),
                 album: Some(album.to_string()),
+                year: None,
                 duration_seconds: None,
             };
             let result = match query.as_str() {
@@ -996,10 +1002,7 @@ mod tests {
         let album = item_named(&albums_listing.items, "Dawn");
         let tracks = provider.children(album, "", &[]).unwrap();
 
-        assert_eq!(
-            tracks.items[0].presentation_hints.primary,
-            "Aurora - Sunset"
-        );
+        assert_eq!(tracks.items[0].presentation_hints.primary, "Sunset");
         assert_ne!(container_binding(artists), container_binding(artist));
         assert_eq!(
             container_binding(artist),
@@ -1070,6 +1073,7 @@ mod tests {
                 title: "Track".to_string(),
                 artist: None,
                 album: None,
+                year: None,
                 duration_seconds: None,
             },
             "queue",
@@ -1105,10 +1109,7 @@ mod tests {
         let narrowed = provider.children(tracks, "sun", &[]).unwrap();
 
         assert_eq!(narrowed.items.len(), 1);
-        assert_eq!(
-            narrowed.items[0].presentation_hints.primary,
-            "Aurora - Sunset"
-        );
+        assert_eq!(narrowed.items[0].presentation_hints.primary, "Sunset");
     }
 
     #[test]
@@ -1141,12 +1142,7 @@ mod tests {
                 .iter()
                 .map(|item| item.presentation_hints.primary.as_str())
                 .collect::<Vec<_>>(),
-            [
-                "Maphra",
-                "Maphra - Maphra song",
-                "Tide",
-                "Maphra - Other song"
-            ]
+            ["Maphra", "Maphra song", "Tide", "Other song"]
         );
         assert!(
             provider.weight(&result.items[1], "maphra")
@@ -1167,7 +1163,7 @@ mod tests {
                 .iter()
                 .map(|item| item.presentation_hints.primary.as_str())
                 .collect::<Vec<_>>(),
-            ["Tide", "Maphra - First song", "Maphra - Second song"]
+            ["Tide", "First song", "Second song"]
         );
     }
 
@@ -1185,10 +1181,7 @@ mod tests {
 
         assert_eq!(names(&[ModifierId::from_str(ARTIST_MODIFIER)]), ["Aurora"]);
         assert_eq!(names(&[ModifierId::from_str(ALBUM_MODIFIER)]), ["Dawn"]);
-        assert_eq!(
-            names(&[ModifierId::from_str(TRACK_MODIFIER)]),
-            ["Aurora - Sunset"]
-        );
+        assert_eq!(names(&[ModifierId::from_str(TRACK_MODIFIER)]), ["Sunset"]);
         assert_eq!(
             names(&[ModifierId::from_str(PLAYLIST_MODIFIER)]),
             ["Favourites"]
@@ -1268,6 +1261,7 @@ mod tests {
                     title: "Song".to_string(),
                     artist: None,
                     album: None,
+                    year: None,
                     duration_seconds: None,
                 },
                 "library",

@@ -60,6 +60,7 @@ pub struct MusicTrack {
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
+    pub year: Option<String>,
     pub duration_seconds: Option<u64>,
 }
 

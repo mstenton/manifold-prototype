@@ -955,11 +955,19 @@ fn track_from_fields(fields: &BTreeMap<String, String>) -> Option<MusicTrack> {
         title,
         artist: fields.get("Artist").cloned(),
         album: fields.get("Album").cloned(),
+        year: fields.get("Date").and_then(|date| year(date)),
         duration_seconds: fields
             .get("duration")
             .or_else(|| fields.get("Time"))
             .and_then(|value| value.parse().ok()),
     })
+}
+
+/// A date tag begins with its year, whatever else it carries.
+fn year(date: &str) -> Option<String> {
+    date.get(..4)
+        .filter(|year| year.bytes().all(|byte| byte.is_ascii_digit()))
+        .map(str::to_string)
 }
 
 fn library_command(request: &MusicLibraryRequest) -> String {
