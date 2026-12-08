@@ -112,6 +112,10 @@ impl Adapter for SecretAdapter {
             Some(Argument::Text(text)) => Some(text.to_string()),
             _ => None,
         };
+        let unlock = match argument {
+            Some(Argument::Secret(passphrase)) => Some(passphrase.to_string()),
+            _ => None,
+        };
         if is(ADD_ACTION) && is_store(item) {
             return typed.map_or_else(Vec::new, |entry| {
                 request("secret-add", Box::new(AddSecretRequest { entry }))
@@ -126,6 +130,7 @@ impl Adapter for SecretAdapter {
                 Box::new(CopySecretRequest {
                     entry: entry.clone(),
                     field,
+                    unlock: unlock.clone(),
                 }),
             )
         };
@@ -138,12 +143,19 @@ impl Adapter for SecretAdapter {
         } else if is("copy-secret-url") {
             copy(SecretField::Url)
         } else if is("open-secret-url") {
-            request("secret-open-url", Box::new(OpenSecretUrlRequest { entry }))
+            request(
+                "secret-open-url",
+                Box::new(OpenSecretUrlRequest { entry, unlock }),
+            )
         } else if is("show-secret") || is("show-whole-secret") {
             let password = is("show-whole-secret");
             request(
                 "secret-show",
-                Box::new(ShowSecretRequest { entry, password }),
+                Box::new(ShowSecretRequest {
+                    entry,
+                    password,
+                    unlock,
+                }),
             )
         } else if is(RENAME_ACTION) {
             typed.map_or_else(Vec::new, |to| {
@@ -152,7 +164,7 @@ impl Adapter for SecretAdapter {
         } else if is(DELETE_ACTION) {
             request("secret-delete", Box::new(DeleteSecretRequest { entry }))
         } else if is("edit-secret") {
-            request("secret-edit", Box::new(EditSecretRequest { entry }))
+            request("secret-edit", Box::new(EditSecretRequest { entry, unlock }))
         } else {
             Vec::new()
         }

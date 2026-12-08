@@ -16,25 +16,32 @@ pub enum SecretField {
     OneTimeCode,
 }
 
+// A request that reads an entry carries `unlock`, the passphrase, once the
+// store has answered that it needs one.
+
 /// Put one field of an entry on the clipboard, for a short while only.
 pub struct CopySecretRequest {
     pub entry: String,
     pub field: SecretField,
+    pub unlock: Option<String>,
 }
 
 /// Open the address an entry records.
 pub struct OpenSecretUrlRequest {
     pub entry: String,
+    pub unlock: Option<String>,
 }
 
 pub struct EditSecretRequest {
     pub entry: String,
+    pub unlock: Option<String>,
 }
 
 /// Show an entry to the person, with or without the password itself.
 pub struct ShowSecretRequest {
     pub entry: String,
     pub password: bool,
+    pub unlock: Option<String>,
 }
 
 /// Create an entry; the person supplies its contents. `entry` is as typed,

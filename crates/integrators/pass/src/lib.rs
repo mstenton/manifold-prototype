@@ -2,7 +2,7 @@
 //! Nothing here holds a decrypted secret.
 
 use std::{
-    io::ErrorKind,
+    io::{ErrorKind, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -72,13 +72,61 @@ impl PassIntegrator {
             .clone())
     }
 
-    /// Starts something that outlives the launcher, in its own process group
-    /// with no inherited streams.
-    fn detach(&self, mut command: Command) -> Result<Outcome, Unavailable> {
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
         if let Some(tools) = &self.tools {
             let path = std::env::var("PATH").unwrap_or_default();
             command.env("PATH", format!("{}:{path}", tools.display()));
         }
+        command
+    }
+
+    /// Runs `then` once the key agent can open `entry`, so that nothing
+    /// detached ever has to prompt. Without a passphrase this only asks the
+    /// agent; with one, opening the entry leaves the agent remembering it.
+    fn unlocked(
+        &self,
+        entry: &str,
+        passphrase: Option<&str>,
+        then: impl FnOnce() -> Result<Outcome, Unavailable>,
+    ) -> Result<Outcome, Unavailable> {
+        // An entry that is not there is for `pass` to complain about.
+        if !self.holds(entry) {
+            return then();
+        }
+        let mut command = self.command("gpg");
+        command.args(["--batch", "--quiet", "--pinentry-mode"]);
+        match passphrase {
+            // Over a pipe: never an argument or the environment.
+            Some(_) => command.args(["loopback", "--passphrase-fd", "0"]),
+            None => command.arg("error"),
+        };
+        let mut child = command
+            .arg("--decrypt")
+            .arg(self.store.join(format!("{entry}.gpg")))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| match error.kind() {
+                ErrorKind::NotFound => Unavailable::NotInstalled,
+                _ => Unavailable::Failed,
+            })?;
+        if let (Some(passphrase), Some(mut stdin)) = (passphrase, child.stdin.take()) {
+            // A gpg that has already given up reports it in its status.
+            let _ = writeln!(stdin, "{passphrase}");
+        }
+        let opened = child.wait().map_err(|_| Unavailable::Failed)?.success();
+        match (opened, passphrase) {
+            (true, _) => then(),
+            (false, None) => Ok(Outcome::NeedsSecret),
+            (false, Some(_)) => Err(Unavailable::Failed),
+        }
+    }
+
+    /// Starts something that outlives the launcher, in its own process group
+    /// with no inherited streams.
+    fn detach(&self, mut command: Command) -> Result<Outcome, Unavailable> {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -94,7 +142,7 @@ impl PassIntegrator {
 
     /// Fetches one field in the background; `field` is the script's word for it.
     fn fetch(&self, entry: &str, field: &str) -> Result<Outcome, Unavailable> {
-        let mut command = Command::new("sh");
+        let mut command = self.command("sh");
         command.args(["-c", COPY_SCRIPT, "sh", entry, field, &self.clip_seconds]);
         self.detach(command)
     }
@@ -106,7 +154,7 @@ impl PassIntegrator {
         )
         .ok_or(Unavailable::NotInstalled)?;
         let (program, arguments) = prefix.split_first().ok_or(Unavailable::Failed)?;
-        let mut command = Command::new(program);
+        let mut command = self.command(program);
         command.args(arguments).args(words);
         self.detach(command)
     }
@@ -116,7 +164,7 @@ impl PassIntegrator {
     fn edit(&self, entry: &str) -> Result<Outcome, Unavailable> {
         if self.editor.is_none() {
             // The reason set is closed (§11.5), so the words go separately.
-            let mut say = Command::new("notify-send");
+            let mut say = self.command("notify-send");
             say.args(["-a", "Manifold", "Manifold", "EDITOR is not set"]);
             let _ = self.detach(say);
             return Err(Unavailable::Disabled);
@@ -143,7 +191,7 @@ impl PassIntegrator {
 
     /// Changes the store in the background and says how it went.
     fn change(&self, done: &str, failed: &str, words: &[&str]) -> Result<Outcome, Unavailable> {
-        let mut command = Command::new("sh");
+        let mut command = self.command("sh");
         command
             .args(["-c", CHANGE_SCRIPT, "sh", done, failed])
             .args(words);
@@ -215,13 +263,23 @@ impl Integrator for PassIntegrator {
                 SecretField::Url => "url",
                 SecretField::OneTimeCode => "code",
             };
-            return self.fetch(&request.entry, field);
+            return self.unlocked(&request.entry, request.unlock.as_deref(), || {
+                self.fetch(&request.entry, field)
+            });
         }
         if let Some(request) = payload.downcast_ref::<OpenSecretUrlRequest>() {
-            return self.fetch(&request.entry, "open");
+            return self.unlocked(&request.entry, request.unlock.as_deref(), || {
+                self.fetch(&request.entry, "open")
+            });
         }
         if let Some(request) = payload.downcast_ref::<EditSecretRequest>() {
-            return self.edit(&request.entry);
+            // Say there is no editor before asking for a passphrase.
+            if self.editor.is_none() {
+                return self.edit(&request.entry);
+            }
+            return self.unlocked(&request.entry, request.unlock.as_deref(), || {
+                self.edit(&request.entry)
+            });
         }
         if let Some(request) = payload.downcast_ref::<ShowSecretRequest>() {
             let show = if request.password {
@@ -230,7 +288,9 @@ impl Integrator for PassIntegrator {
                 "pass show -- \"$1\" | tail -n +2"
             };
             let script = format!("{show}; printf '\\nEnter to close '; read -r _");
-            return self.in_terminal(&["sh", "-c", &script, "sh", &request.entry]);
+            return self.unlocked(&request.entry, request.unlock.as_deref(), || {
+                self.in_terminal(&["sh", "-c", &script, "sh", &request.entry])
+            });
         }
         if let Some(request) = payload.downcast_ref::<AddSecretRequest>() {
             let name = self.vacant(&request.entry)?;
@@ -335,6 +395,7 @@ mod tests {
                 payload: Box::new(CopySecretRequest {
                     entry: "web/example.org".to_string(),
                     field: SecretField::Username,
+                    unlock: None,
                 }),
             })
             .unwrap();
@@ -379,5 +440,41 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(fs::read_to_string(&log).unwrap(), "EDITOR is not set\n");
+    }
+
+    /// The stand-in opens only for the right passphrase on its input, and
+    /// records its arguments, where a passphrase must never be.
+    #[test]
+    fn a_locked_entry_asks_and_the_passphrase_goes_by_pipe() {
+        let root = root("unlock");
+        let log = root.join("log");
+        fs::create_dir_all(root.join("store")).unwrap();
+        fs::write(root.join("store/a.gpg"), "").unwrap();
+        let gpg = root.join("bin/gpg");
+        fs::write(
+            &gpg,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nIFS= read -r given\n[ \"$given\" = 'made up' ]\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&gpg, fs::Permissions::from_mode(0o755)).unwrap();
+        let integrator = integrator(&root);
+        let ran = std::cell::Cell::new(0);
+        let open = |passphrase| {
+            integrator.unlocked("a", passphrase, || {
+                ran.set(ran.get() + 1);
+                Ok(Outcome::Succeeded)
+            })
+        };
+
+        assert_eq!(open(None), Ok(Outcome::NeedsSecret));
+        assert_eq!(open(Some("wrong")), Err(Unavailable::Failed));
+        assert_eq!(ran.get(), 0);
+        assert_eq!(open(Some("made up")), Ok(Outcome::Succeeded));
+        assert_eq!(ran.get(), 1);
+        let arguments = fs::read_to_string(&log).unwrap();
+        assert!(!arguments.contains("made up") && !arguments.contains("wrong"));
     }
 }
