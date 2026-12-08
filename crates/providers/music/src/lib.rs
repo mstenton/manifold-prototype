@@ -18,6 +18,8 @@ use manifold_vocab::{
 const PROVENANCE: &str = "music";
 /// Marks a card that opens onto more.
 const CHEVRON: &str = "\u{f105}";
+/// How many upcoming songs the idle view lists.
+const QUEUE_SHOWN: usize = 3;
 const PLAYBACK_SECTION: &str = "playback";
 const QUEUE_SECTION: &str = "music-queue";
 const LIBRARY_SECTION: &str = "music-library";
@@ -181,10 +183,17 @@ impl Provider for MusicProvider {
                 subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
                 ordering: LiveOrdering::Stable,
             },
+            // What is next follows the song as well as the queue, and its
+            // order is the point of it.
             LiveResultSet {
                 section: SectionId(QUEUE_SECTION.to_string()),
                 subscription: SubscriptionName(PLAYLIST_SUBSCRIPTION.to_string()),
-                ordering: LiveOrdering::Stable,
+                ordering: LiveOrdering::Volatile,
+            },
+            LiveResultSet {
+                section: SectionId(QUEUE_SECTION.to_string()),
+                subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
+                ordering: LiveOrdering::Volatile,
             },
         ]
     }
@@ -369,6 +378,7 @@ impl Provider for MusicProvider {
                     queue
                         .tracks
                         .into_iter()
+                        .take(QUEUE_SHOWN)
                         .map(|track| item_for_track(track, "queue")),
                 )
                 .chain(query.is_empty().then(library_roots).into_iter().flatten())

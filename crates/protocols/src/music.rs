@@ -45,7 +45,8 @@ pub enum MusicLibraryResult {
     Tracks(Vec<MusicTrack>),
 }
 
-/// The current queue, as supplied by the music Integrator.
+/// What will play after the current song, in order, as far as the player can
+/// say. With nothing current, the queue from its start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MusicQueue {
     pub tracks: Vec<MusicTrack>,

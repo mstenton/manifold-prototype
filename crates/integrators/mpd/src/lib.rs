@@ -350,8 +350,11 @@ fn start_source_worker(
             let result = connect(&address).and_then(|mut stream| match job {
                 SourceJob::Queue { .. } => {
                     write_command(&mut stream, "playlistinfo")?;
+                    let queue = parse_queue(read_response(&mut stream)?);
+                    write_command(&mut stream, "status")?;
+                    let status = response_fields(read_response(&mut stream)?);
                     Ok(SourceSnapshot::Queue(MusicQueue {
-                        tracks: parse_queue(read_response(&mut stream)?),
+                        tracks: upcoming(queue, &status),
                     }))
                 }
                 SourceJob::Library { request, .. } => {
@@ -893,6 +896,33 @@ fn response_fields(lines: Vec<String>) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// The queue from the song after the current one. Shuffled, the server names
+/// only the next; repeating, the start follows the end.
+fn upcoming(mut queue: Vec<MusicTrack>, status: &BTreeMap<String, String>) -> Vec<MusicTrack> {
+    let position = |name: &str| {
+        status
+            .get(name)
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|position| *position < queue.len())
+    };
+    let Some(current) = position("song") else {
+        return queue;
+    };
+    let enabled = |name: &str| status.get(name).is_some_and(|value| value == "1");
+    if enabled("random") {
+        return position("nextsong")
+            .map(|next| queue.swap_remove(next))
+            .into_iter()
+            .collect();
+    }
+    let mut next = queue.split_off(current + 1);
+    if enabled("repeat") {
+        queue.truncate(current);
+        next.append(&mut queue);
+    }
+    next
+}
+
 fn parse_queue(lines: Vec<String>) -> Vec<MusicTrack> {
     let mut tracks = Vec::new();
     let mut fields = BTreeMap::new();
@@ -1017,6 +1047,10 @@ mod tests {
             stream
                 .write_all(b"file: song.flac\nTitle: Song\nId: 1\nOK\n")
                 .unwrap();
+            command.clear();
+            reader.read_line(&mut command).unwrap();
+            assert_eq!(command, "status\n");
+            stream.write_all(b"state: stop\nOK\n").unwrap();
         });
         (address, server)
     }
@@ -1340,5 +1374,33 @@ mod tests {
         // The server has gone, so this can only be the saved file.
         assert_eq!(save_picture(&address, "a b.flac", &directory), Some(path));
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn the_queue_answered_is_what_plays_next() {
+        let queue = || {
+            parse_queue(
+                ["a", "b", "c", "d"]
+                    .map(|name| format!("file: {name}"))
+                    .to_vec(),
+            )
+        };
+        let next = |status: &[(&str, &str)]| {
+            let status = status
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect();
+            upcoming(queue(), &status)
+                .into_iter()
+                .map(|track| track.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(next(&[("song", "1")]), ["c", "d"]);
+        assert_eq!(next(&[("song", "2"), ("repeat", "1")]), ["d", "a", "b"]);
+        assert_eq!(
+            next(&[("song", "1"), ("random", "1"), ("nextsong", "0")]),
+            ["a"]
+        );
+        assert_eq!(next(&[]), ["a", "b", "c", "d"]);
     }
 }
