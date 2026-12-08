@@ -43,10 +43,7 @@ use smithay_client_toolkit::{
             LayerSurfaceConfigure,
         },
     },
-    shm::{
-        Shm, ShmHandler,
-        slot::{Slot, SlotPool},
-    },
+    shm::{Shm, ShmHandler, slot::SlotPool},
 };
 use tiny_skia::{Color, Paint, PixmapMut, Rect as SkiaRect, Transform};
 use wayland_client::{
@@ -61,7 +58,9 @@ const TOP_CHROME: u32 = 20;
 const SURFACE_MARGIN: i32 = ENTRY_SCREEN_Y - TOP_CHROME as i32;
 const ENTRY_HEIGHT: u32 = 40;
 const BOTTOM_CHROME: u32 = 20;
-const INITIAL_SLOT_HEIGHT: u32 = TOP_CHROME + ENTRY_HEIGHT + BOTTOM_CHROME;
+/// Room for two full-height buffers up front, so ordinary resizes never grow
+/// the pool (`docs/notes/resize-model-measurement.md`).
+const POOL_HEIGHT: u32 = 600;
 const CARD_GAP: u32 = 2;
 const MAX_VISIBLE_CARDS: usize = 10;
 /// Two premeasured cards cover the next cursor steps without measuring the
@@ -148,8 +147,6 @@ pub struct WaylandFrontend {
     shm: Shm,
     layer: LayerSurface,
     pool: SlotPool,
-    slots: [Slot; 2],
-    slot_size: usize,
     queue: Option<QueueHandle<Self>>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     loop_handle: LoopHandle<'static, Self>,
@@ -157,10 +154,10 @@ pub struct WaylandFrontend {
     frame: Frame,
     visible_cards: BTreeSet<manifold_vocab::CardKey>,
     viewport_start: usize,
-    geometry: Option<Geometry>,
-    awaiting: Option<Layout>,
+    /// The newest layout, drawn once the surface has its height.
+    layout: Option<Layout>,
+    requested_height: Option<u32>,
     acknowledged: Option<(u32, u32)>,
-    next_slot: usize,
     keys: VecDeque<Key>,
     events: VecDeque<IntegratorEvent>,
     font_system: FontSystem,
@@ -186,26 +183,10 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
 
-    // The slots begin at the entry-only size. `request_layout` grows them from
-    // measured content before a newly configured surface can be drawn.
-    let slot_size = slot_size(INITIAL_SLOT_HEIGHT);
-    let mut pool = SlotPool::new(slot_size * 2, &shm)?;
-    let first = pool.new_slot(slot_size)?;
-    pool.raw_data_mut(&first).fill(0);
-    let second = pool.new_slot(slot_size)?;
-    pool.raw_data_mut(&second).fill(0);
+    let pool = SlotPool::new(slot_size(POOL_HEIGHT) * 2, &shm)?;
 
     let mut event_loop: EventLoop<'static, WaylandFrontend> = EventLoop::try_new()?;
-    let mut frontend = WaylandFrontend::new(
-        &globals,
-        &qh,
-        shm,
-        layer,
-        pool,
-        [first, second],
-        slot_size,
-        event_loop.handle(),
-    )?;
+    let mut frontend = WaylandFrontend::new(&globals, &qh, shm, layer, pool, event_loop.handle())?;
     frontend.queue = Some(qh);
     present_and_report(&mut core, &mut frontend);
 
@@ -264,8 +245,6 @@ impl WaylandFrontend {
         shm: Shm,
         layer: LayerSurface,
         pool: SlotPool,
-        slots: [Slot; 2],
-        slot_size: usize,
         loop_handle: LoopHandle<'static, Self>,
     ) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
@@ -275,8 +254,6 @@ impl WaylandFrontend {
             shm,
             layer,
             pool,
-            slots,
-            slot_size,
             queue: None,
             keyboard: None,
             loop_handle,
@@ -284,10 +261,9 @@ impl WaylandFrontend {
             frame: Frame::default(),
             visible_cards: BTreeSet::new(),
             viewport_start: 0,
-            geometry: None,
-            awaiting: None,
+            layout: None,
+            requested_height: None,
             acknowledged: None,
-            next_slot: 0,
             keys: VecDeque::new(),
             events: VecDeque::new(),
             font_system: explicit_font_system()?,
@@ -295,34 +271,6 @@ impl WaylandFrontend {
             exit_after_first_frame: std::env::var_os("MANIFOLD_WAYLAND_ONESHOT").is_some(),
             closed: false,
         })
-    }
-
-    fn request_layout(&mut self, layout: Layout) {
-        assert_eq!(
-            layout.anchor(),
-            ENTRY_SCREEN_Y,
-            "Entry screen anchor must remain invariant"
-        );
-        let geometry = layout.geometry;
-        self.ensure_slot_size(geometry.height)
-            .expect("Wayland shm pool must grow for measured card content");
-        self.awaiting = Some(layout);
-        self.layer.set_size(WIDTH, geometry.height);
-        self.layer.commit();
-    }
-
-    fn ensure_slot_size(&mut self, height: u32) -> std::io::Result<()> {
-        let required = slot_size(height);
-        if required <= self.slot_size {
-            return Ok(());
-        }
-        let first = self.pool.new_slot(required)?;
-        self.pool.raw_data_mut(&first).fill(0);
-        let second = self.pool.new_slot(required)?;
-        self.pool.raw_data_mut(&second).fill(0);
-        self.slots = [first, second];
-        self.slot_size = required;
-        Ok(())
     }
 
     fn redraw(&mut self) {
@@ -346,16 +294,26 @@ impl WaylandFrontend {
             .take(layout.cards.len())
             .map(|card| card.key.clone())
             .collect();
-        let geometry = layout.geometry;
-        if self.geometry == Some(geometry) && self.acknowledged == Some((WIDTH, geometry.height)) {
-            self.draw(&layout);
+        assert_eq!(
+            layout.anchor(),
+            ENTRY_SCREEN_Y,
+            "Entry screen anchor must remain invariant"
+        );
+        let height = layout.geometry.height;
+        self.layout = Some(layout);
+        // Compare against what was last *requested*: a configure still in
+        // flight for an older height must not win over this layout.
+        if self.requested_height != Some(height) {
+            self.requested_height = Some(height);
+            self.layer.set_size(WIDTH, height);
+            self.layer.commit();
         } else {
-            self.request_layout(layout);
+            self.draw();
         }
     }
 
-    fn draw(&mut self, layout: &Layout) {
-        let Some(qh) = self.queue.clone() else {
+    fn draw(&mut self) {
+        let (Some(qh), Some(layout)) = (self.queue.clone(), self.layout.as_ref()) else {
             return;
         };
         let geometry = layout.geometry;
@@ -364,21 +322,18 @@ impl WaylandFrontend {
         if self.acknowledged != Some((WIDTH, geometry.height)) {
             return;
         }
-        let slot = &self.slots[self.next_slot];
-        let buffer = self
+        // The pool hands out memory the compositor is not still reading, and
+        // grows if every buffer is busy. Fixed alternating slots could not,
+        // and repeating keys can outrun buffer release.
+        let (buffer, canvas) = self
             .pool
-            .create_buffer_in(
-                slot,
+            .create_buffer(
                 WIDTH as i32,
                 geometry.height as i32,
                 (WIDTH * 4) as i32,
                 wl_shm::Format::Argb8888,
             )
-            .expect("measured layout must fit its resized shm slot");
-        self.next_slot = (self.next_slot + 1) % self.slots.len();
-        let Some(canvas) = buffer.canvas(&mut self.pool) else {
-            return;
-        };
+            .expect("Wayland shm pool must hold the surface");
         paint_surface(
             canvas,
             layout,
@@ -1034,19 +989,15 @@ impl LayerShellHandler for WaylandFrontend {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        let Some(layout) = self.awaiting.take() else {
+        let Some(height) = self.requested_height else {
             return;
         };
-        let geometry = layout.geometry;
+        // Zero means the size is the client's to choose.
         let width = NonZeroU32::new(configure.new_size.0).map_or(WIDTH, NonZeroU32::get);
-        let height = NonZeroU32::new(configure.new_size.1).map_or(geometry.height, NonZeroU32::get);
+        let height = NonZeroU32::new(configure.new_size.1).map_or(height, NonZeroU32::get);
         self.acknowledged = Some((width, height));
-        if (width, height) == (WIDTH, geometry.height) {
-            self.geometry = Some(geometry);
-            self.draw(&layout);
-        } else {
-            self.request_layout(layout);
-        }
+        // A mismatch is an answer to an older request; `draw` ignores it.
+        self.draw();
     }
 }
 
