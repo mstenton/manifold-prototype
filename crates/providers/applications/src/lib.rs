@@ -115,9 +115,9 @@ fn window_item(window: Window) -> Item {
         presentation_hints: PresentationHints {
             glyph: "\u{f2d0}".to_string(),
             primary,
-            supporting: vec![format!("Workspace {}", window.workspace)],
+            supporting: Vec::new(),
             bound_slots: Vec::new(),
-            trailing: Vec::new(),
+            trailing: vec![format!("\u{f24d} {}", window.workspace)],
             visual: None,
         },
     }

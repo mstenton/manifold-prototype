@@ -14,9 +14,10 @@ use manifold_protocols::{
 };
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
-    FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
-    RelationName, RelationOffer, ScopeName, SourceRequest, Unavailable, Unit,
+    Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
+    CommittedTokenKind, Facet, FacetContract, Item, ItemId, Modifier, ModifierId,
+    PresentationHints, Registrations, RelationName, RelationOffer, ScopeName, SourceRequest,
+    Unavailable, Unit, VisualProminence,
 };
 
 const PARENT_GLYPH: &str = "\u{f060}";
@@ -25,6 +26,8 @@ const PARENT_LABEL: &str = "..";
 const PROVENANCE: &str = "files";
 const DIRECTORY_GLYPH: &str = "\u{f07b}";
 const FILE_GLYPH: &str = "\u{f15b}";
+/// Marks a card that opens onto more.
+const CHEVRON: &str = "\u{f105}";
 
 const PATH_ATTRIBUTE: &str = "path";
 const SIZE_ATTRIBUTE: &str = "size";
@@ -794,7 +797,15 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&Mi
             Attribute::Text(mime_type.to_string()),
         );
     }
-    let supporting = supporting_lines(&attributes, is_directory);
+    let image = (!is_directory && named_as_previewable_image(&path)).then(|| CardVisual {
+        image: path.clone(),
+        prominence: VisualProminence::Prominent,
+    });
+    let glyph = if is_directory {
+        DIRECTORY_GLYPH
+    } else {
+        file_glyph(&path)
+    };
     Item {
         identity,
         // Placeholder: kind's only mechanical job is supplying a
@@ -806,64 +817,101 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&Mi
         attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
-            glyph: if is_directory {
-                DIRECTORY_GLYPH
-            } else {
-                FILE_GLYPH
-            }
-            .to_string(),
+            glyph: glyph.to_string(),
             primary: name,
-            supporting,
+            trailing: trailing_details(&BTreeMap::new(), is_directory, SystemTime::now()),
+            supporting: Vec::new(),
+            visual: image,
             bound_slots: Vec::new(),
-            trailing: Vec::new(),
-            visual: None,
         },
     }
 }
 
-/// Files owns the display order and units for its metadata. Directories keep
-/// their path and modification time, but not `metadata.len()`: that byte count
-/// describes the directory entry rather than a useful directory size.
-fn supporting_lines(
+/// Files owns the order and units of its metadata. A directory shows no size:
+/// `metadata.len()` describes its entry, not what is in it.
+fn trailing_details(
     attributes: &BTreeMap<AttributeName, Attribute>,
     is_directory: bool,
+    now: SystemTime,
 ) -> Vec<String> {
-    let attribute = |name| attributes.get(&AttributeName::new(name));
-    let mut lines = Vec::new();
-    if let Some(Attribute::Path(path)) = attribute(PATH_ATTRIBUTE) {
-        lines.push(format!("Path: {}", path.display()));
+    let integer = |name| match attributes.get(&AttributeName::new(name)) {
+        Some(Attribute::Integer { value, .. }) => Some(*value),
+        _ => None,
+    };
+    let mut details = Vec::new();
+    if !is_directory {
+        if let (Some(width), Some(height)) = (integer(WIDTH_ATTRIBUTE), integer(HEIGHT_ATTRIBUTE)) {
+            details.push(format!("{width}×{height}"));
+        }
+        details.extend(integer(SIZE_ATTRIBUTE).map(readable_size));
     }
-    if let Some(Attribute::Text(mime_type)) = attribute(MIME_TYPE_ATTRIBUTE) {
-        lines.push(format!("Type: {mime_type}"));
+    details.extend(integer(MODIFIED_ATTRIBUTE).and_then(|seconds| age(seconds, now)));
+    if is_directory {
+        details.push(CHEVRON.to_string());
     }
-    if !is_directory && let Some(Attribute::Integer { value, .. }) = attribute(SIZE_ATTRIBUTE) {
-        lines.push(format!("Size: {value} bytes"));
-    }
-    if !is_directory
-        && let (
-            Some(Attribute::Integer { value: width, .. }),
-            Some(Attribute::Integer { value: height, .. }),
-        ) = (attribute(WIDTH_ATTRIBUTE), attribute(HEIGHT_ATTRIBUTE))
-    {
-        lines.push(format!("Dimensions: {width} x {height} px"));
-    }
-    if let Some(Attribute::Integer { value, .. }) = attribute(MODIFIED_ATTRIBUTE) {
-        lines.push(modified_line(*value, SystemTime::now()));
-    }
-    lines
+    details
 }
 
-fn modified_line(seconds_since_epoch: i64, now: SystemTime) -> String {
-    let Some(modified) = u64::try_from(seconds_since_epoch)
-        .ok()
-        .and_then(|seconds| std::time::UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
-    else {
-        return "Modified: unavailable".to_string();
-    };
-    match now.duration_since(modified) {
-        Ok(age) => format!("Modified: {} ago", relative_duration(age)),
-        Err(error) => format!("Modified: in {}", relative_duration(error.duration())),
+fn readable_size(bytes: i64) -> String {
+    let mut size = bytes as f64;
+    for unit in ["B", "kB", "MB", "GB"] {
+        if size < 1000.0 {
+            return if unit == "B" || size >= 100.0 {
+                format!("{size:.0} {unit}")
+            } else {
+                format!("{size:.1} {unit}")
+            };
+        }
+        size /= 1000.0;
     }
+    format!("{size:.1} TB")
+}
+
+fn age(seconds_since_epoch: i64, now: SystemTime) -> Option<String> {
+    let modified = std::time::UNIX_EPOCH.checked_add(Duration::from_secs(
+        u64::try_from(seconds_since_epoch).ok()?,
+    ))?;
+    Some(match now.duration_since(modified) {
+        Ok(age) if age.as_secs() == 0 => "just now".to_string(),
+        Ok(age) => format!("{} ago", relative_duration(age)),
+        Err(error) => format!("in {}", relative_duration(error.duration())),
+    })
+}
+
+/// A directory with the home directory abbreviated.
+fn location(directory: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.and_then(|home| directory.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.to_string_lossy()),
+        None => directory.to_string_lossy().into_owned(),
+    }
+}
+
+/// What the name claims the file holds. A claim is enough for a glyph.
+fn file_glyph(path: &Path) -> &'static str {
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_lowercase());
+    match extension.as_deref() {
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg") => "\u{f1c5}",
+        Some("mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a") => "\u{f1c7}",
+        Some("mp4" | "mkv" | "webm" | "mov" | "avi") => "\u{f1c8}",
+        Some("zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar") => "\u{f1c6}",
+        Some("pdf") => "\u{f1c1}",
+        Some("rs" | "py" | "lua" | "js" | "ts" | "c" | "h" | "cpp" | "go" | "sh") => "\u{f1c9}",
+        Some("txt" | "md" | "org" | "log") => "\u{f15c}",
+        _ => FILE_GLYPH,
+    }
+}
+
+/// Formats a Frontend can be expected to decode.
+fn named_as_previewable_image(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        ["png", "jpg", "jpeg", "gif", "webp"]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    })
 }
 
 fn relative_duration(duration: Duration) -> String {
@@ -1250,11 +1298,15 @@ impl Provider for FilesProvider {
         )
         .into_iter()
         .map(|found| {
-            item_from_path(
+            let mut item = item_from_path(
                 found.path.to_path_buf(),
                 found.is_directory,
                 self.mime.as_ref(),
-            )
+            );
+            // Found anywhere in the tree, so say where. A listing need not.
+            item.presentation_hints.supporting =
+                found.path.parent().map(location).into_iter().collect();
+            item
         })
         .collect();
 
@@ -1398,9 +1450,10 @@ impl Provider for FilesProvider {
         attributes: &BTreeMap<AttributeName, Attribute>,
     ) -> PresentationHints {
         let mut hints = item.presentation_hints.clone();
-        hints.supporting = supporting_lines(
+        hints.trailing = trailing_details(
             attributes,
             item.facets.contains(&Facet(CONTAINER_FACET.to_string())),
+            SystemTime::now(),
         );
         hints
     }
@@ -2839,17 +2892,12 @@ mod tests {
         let item = item_named(&result.items, "image.png");
 
         let hints = rendered_hints(&provider, item);
-        assert_eq!(
-            hints.supporting[..4],
-            [
-                format!("Path: {}", image.display()),
-                "Type: image/png".to_string(),
-                "Size: 24 bytes".to_string(),
-                "Dimensions: 2 x 3 px".to_string(),
-            ]
-        );
-        assert!(hints.supporting[4].starts_with("Modified: "));
-        assert!(!hints.supporting[4].contains("Unix epoch"));
+        assert_eq!(hints.trailing[..2], ["2×3", "24 B"]);
+        assert!(hints.trailing[2].ends_with("just now") || hints.trailing[2].ends_with("ago"));
+        // Details arriving late must not change the card's shape (§10.5).
+        assert_eq!(hints.visual, item.presentation_hints.visual);
+        assert_eq!(hints.supporting, item.presentation_hints.supporting);
+        assert_eq!(hints.visual.map(|visual| visual.image), Some(image));
     }
 
     #[test]
@@ -2861,19 +2909,20 @@ mod tests {
         let item = item_from_path(folder.clone(), true, None);
 
         let hints = rendered_hints(&FilesProvider::from_dir(&dir.path).unwrap(), &item);
-        assert_eq!(hints.supporting[0], format!("Path: {}", folder.display()));
-        assert_eq!(hints.supporting.len(), 2);
-        assert!(hints.supporting[1].starts_with("Modified: "));
+        assert_eq!(hints.trailing.len(), 2);
+        assert_eq!(hints.trailing[1], CHEVRON);
+        assert!(hints.visual.is_none());
     }
 
     #[test]
-    fn modified_timestamps_use_readable_relative_time() {
+    fn details_use_readable_units() {
         let now = std::time::UNIX_EPOCH + Duration::from_secs(2 * 60 * 60);
 
-        assert_eq!(modified_line(0, now), "Modified: 2 hours ago");
+        assert_eq!(age(0, now).as_deref(), Some("2 hours ago"));
+        assert_eq!(age(2 * 60 * 60 + 60, now).as_deref(), Some("in 1 minute"));
         assert_eq!(
-            modified_line(2 * 60 * 60 + 60, now),
-            "Modified: in 1 minute"
+            [999, 1_500, 250_000_000].map(readable_size),
+            ["999 B", "1.5 kB", "250 MB"]
         );
     }
 

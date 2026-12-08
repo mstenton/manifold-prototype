@@ -260,6 +260,15 @@ fn describe_candidate(path: &Path, source: &dyn SourceAccess) -> Option<Reposito
         .map(|description| *description)
 }
 
+/// Where it is, with the home directory abbreviated.
+fn location(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) => format!("~/{}", rest.to_string_lossy()),
+        None => path.to_string_lossy().into_owned(),
+    }
+}
+
 fn item_from_description(description: RepositoryDescription) -> Item {
     let path = description.worktree;
     let name = path
@@ -271,6 +280,12 @@ fn item_from_description(description: RepositoryDescription) -> Item {
         AttributeName::new(PATH_ATTRIBUTE),
         Attribute::Path(path.clone()),
     )]);
+    let trailing = description
+        .branch
+        .iter()
+        .map(|branch| format!("\u{e725} {branch}"))
+        .collect();
+    let location = location(&path);
     if let Some(branch) = description.branch {
         attributes.insert(
             AttributeName::new(BRANCH_ATTRIBUTE),
@@ -290,9 +305,9 @@ fn item_from_description(description: RepositoryDescription) -> Item {
         presentation_hints: PresentationHints {
             glyph: REPOSITORY_GLYPH.to_string(),
             primary: name,
-            supporting: Vec::new(),
+            supporting: vec![location],
             bound_slots: Vec::new(),
-            trailing: Vec::new(),
+            trailing,
             visual: None,
         },
     }

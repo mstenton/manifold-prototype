@@ -16,6 +16,8 @@ use manifold_vocab::{
 };
 
 const PROVENANCE: &str = "music";
+/// Marks a card that opens onto more.
+const CHEVRON: &str = "\u{f105}";
 const PLAYBACK_SECTION: &str = "playback";
 const QUEUE_SECTION: &str = "music-queue";
 const LIBRARY_SECTION: &str = "music-library";
@@ -668,7 +670,7 @@ fn container_item(binding: LibraryContainer) -> Item {
             primary,
             supporting,
             bound_slots: Vec::new(),
-            trailing: Vec::new(),
+            trailing: vec![CHEVRON.to_string()],
             visual: None,
         },
     }
@@ -756,9 +758,11 @@ fn item_for_track(track: MusicTrack, source: &str) -> Item {
     if let Some(album) = track.album {
         supporting.push(album);
     }
-    if let Some(seconds) = track.duration_seconds {
-        supporting.push(format_duration(seconds));
-    }
+    let trailing = track
+        .duration_seconds
+        .map(|seconds| format!("\u{f017} {}", format_duration(seconds)))
+        .into_iter()
+        .collect();
     let library_track = source != "queue";
     let mut facets = BTreeSet::from([Facet(QUEUE_ENTRY_FACET.to_string())]);
     let mut attributes = BTreeMap::new();
@@ -785,7 +789,7 @@ fn item_for_track(track: MusicTrack, source: &str) -> Item {
             primary,
             supporting,
             bound_slots: Vec::new(),
-            trailing: Vec::new(),
+            trailing,
             visual: None,
         },
     }

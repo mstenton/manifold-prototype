@@ -30,7 +30,6 @@ const PATH: &str = "path";
 const CONTAINER: &str = "container";
 const OPENABLE: &str = "openable";
 const DOWNLOADS_ID: &str = "browser:downloads";
-const SEPARATOR: &str = " · ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -114,11 +113,14 @@ fn short(url: &str) -> &str {
         .trim_end_matches('/')
 }
 
-fn described(page: &Page) -> String {
+/// The title, with the address beneath it unless the title is the address.
+fn described(glyph: &str, page: &Page) -> PresentationHints {
     if page.title == page.url {
-        short(&page.url).to_string()
-    } else {
-        format!("{}{SEPARATOR}{}", page.title, short(&page.url))
+        return hints(glyph, short(&page.url).to_string());
+    }
+    PresentationHints {
+        supporting: vec![short(&page.url).to_string()],
+        ..hints(glyph, page.title.clone())
     }
 }
 
@@ -129,7 +131,7 @@ fn page_item(identity: &str, glyph: &str, page: &Page) -> Item {
         facets: facets(&[URL]),
         attributes: [(AttributeName::new(URL), Attribute::Text(page.url.clone()))].into(),
         provenance: PROVENANCE.to_string(),
-        presentation_hints: hints(glyph, described(page)),
+        presentation_hints: described(glyph, page),
     }
 }
 
@@ -407,12 +409,12 @@ impl Provider for BrowserProvider {
     fn weight(&self, item: &Item, query: &str) -> i64 {
         let query = query.trim().to_lowercase();
         let primary = item.presentation_hints.primary.to_lowercase();
-        let title = primary.split(SEPARATOR).next().unwrap_or_default();
+        let address = item.presentation_hints.supporting.join(" ").to_lowercase();
         let tier = if query.is_empty() {
             0
-        } else if title == query {
+        } else if primary == query {
             3
-        } else if primary
+        } else if format!("{primary} {address}")
             .split(|c: char| !c.is_alphanumeric())
             .any(|word| word.starts_with(&query))
         {
@@ -579,12 +581,7 @@ mod tests {
     fn each_address_appears_once_tabs_first() {
         assert_eq!(
             primaries(&search("example", &[], true)),
-            [
-                "alpha · alpha.example",
-                "beta · beta.example",
-                "docs · docs.example",
-                "visited · visited.example",
-            ]
+            ["alpha", "beta", "docs", "visited"]
         );
     }
 
