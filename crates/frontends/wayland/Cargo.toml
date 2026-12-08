@@ -13,6 +13,7 @@ manifold-vocab = { path = "../../vocab" }
 smithay-client-toolkit = "0.21.1"
 tiny-skia = "0.12.0"
 wayland-client = "0.31.13"
+wayland-protocols = { version = "0.32.9", features = ["client"] }
 
 [dev-dependencies]
 manifold-provider = { path = "../../provider" }

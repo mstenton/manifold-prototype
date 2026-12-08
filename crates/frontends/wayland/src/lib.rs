@@ -10,6 +10,7 @@
 //! This file is the Wayland plumbing; `theme`, `layout` and `paint` are the
 //! presentation.
 
+mod backdrop;
 mod fonts;
 mod layout;
 mod motion;
@@ -38,6 +39,7 @@ use smithay_client_toolkit::{
     seat::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers as SeatModifiers, RawModifiers},
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
     },
     shell::{
         WaylandSurface,
@@ -51,10 +53,11 @@ use smithay_client_toolkit::{
 use wayland_client::{
     Connection, QueueHandle,
     globals::registry_queue_init,
-    protocol::{wl_keyboard, wl_output, wl_seat, wl_shm, wl_surface},
+    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
 };
 
 use crate::{
+    backdrop::Backdrop,
     fonts::Fonts,
     layout::Layout,
     motion::{Glide, Pose},
@@ -89,6 +92,8 @@ pub struct WaylandFrontend {
     pool: SlotPool,
     queue: Option<QueueHandle<Self>>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<wl_pointer::WlPointer>,
+    backdrop: Option<Backdrop>,
     loop_handle: LoopHandle<'static, Self>,
     modifiers: SeatModifiers,
     frame: Frame,
@@ -135,6 +140,8 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
     let compositor = CompositorState::bind(&globals, &qh)?;
     let layer_shell = LayerShell::bind(&globals, &qh)?;
     let shm = Shm::bind(&globals, &qh)?;
+    // First, so the window stacks above it.
+    let backdrop = Backdrop::new(&globals, &qh, &compositor, &layer_shell, &shm)?;
     let surface = compositor.create_surface(&qh);
     let layer =
         layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("manifold"), None);
@@ -160,6 +167,7 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
         event_loop.handle(),
     )?;
     frontend.queue = Some(qh);
+    frontend.backdrop = backdrop;
     present_and_report(core, &mut frontend);
 
     WaylandSource::new(conn, event_queue)
@@ -233,6 +241,8 @@ impl WaylandFrontend {
             pool,
             queue: None,
             keyboard: None,
+            pointer: None,
+            backdrop: None,
             loop_handle,
             modifiers: SeatModifiers::default(),
             frame: Frame::default(),
@@ -589,10 +599,16 @@ impl LayerShellHandler for WaylandFrontend {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &LayerSurface,
+        layer: &LayerSurface,
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
+        if let Some(backdrop) = &self.backdrop
+            && backdrop.layer.wl_surface() == layer.wl_surface()
+        {
+            backdrop.configure(configure.new_size);
+            return;
+        }
         // Zero means the size is the client's to choose.
         let height = NonZeroU32::new(configure.new_size.1).map_or(SURFACE_HEIGHT, NonZeroU32::get);
         if self.surface_height != Some(height) {
@@ -644,6 +660,9 @@ impl SeatHandler for WaylandFrontend {
                 )
                 .ok();
         }
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+        }
     }
     fn remove_capability(
         &mut self,
@@ -656,6 +675,11 @@ impl SeatHandler for WaylandFrontend {
             && let Some(keyboard) = self.keyboard.take()
         {
             keyboard.release();
+        }
+        if capability == Capability::Pointer
+            && let Some(pointer) = self.pointer.take()
+        {
+            pointer.release();
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
@@ -722,6 +746,26 @@ impl KeyboardHandler for WaylandFrontend {
         _: u32,
     ) {
         self.modifiers = modifiers;
+    }
+}
+
+impl PointerHandler for WaylandFrontend {
+    /// A press outside the window dismisses it. Inside, the pointer does
+    /// nothing yet.
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        let Some(backdrop) = &self.backdrop else {
+            return;
+        };
+        self.closed |= events.iter().any(|event| {
+            matches!(event.kind, PointerEventKind::Press { .. })
+                && &event.surface == backdrop.layer.wl_surface()
+        });
     }
 }
 
