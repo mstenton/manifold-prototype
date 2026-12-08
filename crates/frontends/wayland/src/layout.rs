@@ -1,7 +1,7 @@
 //! Geometry only. Every height is a theme constant chosen by what a card
 //! declares, so layout needs no fonts and no value can move anything (§10.5).
 
-use manifold_frontend::PresentedCard;
+use manifold_frontend::{PresentedCard, PresentedPanel};
 use manifold_vocab::VisualProminence;
 
 use crate::{Frame, theme::*};
@@ -74,10 +74,16 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
         y += ENTRY_GAP as i32;
     }
 
-    // Sized from the declared field count, never from their values (§10.5).
+    // Sized from what is declared, never from the values (§10.5).
     let panel = frame.panel.as_ref().map(|panel| {
         let lines = 1 + panel.spec.fields.len() as u32;
-        let rect = row(y, lines * LINE_HEIGHT as u32 + 2 * PANEL_PADDING);
+        let text = lines * LINE_HEIGHT as u32;
+        let visual = if has_visual_well(panel) {
+            PANEL_VISUAL
+        } else {
+            0
+        };
+        let rect = row(y, text.max(visual) + 2 * PANEL_PADDING);
         y = rect.bottom() + ROW_GAP as i32;
         rect
     });
@@ -151,6 +157,15 @@ fn scrollbar(visible: &[CardLayout], first: usize, total: usize) -> Option<Rect>
     })
 }
 
+/// Whether the panel sets a square aside for a picture.
+pub(crate) fn has_visual_well(panel: &PresentedPanel) -> bool {
+    panel
+        .spec
+        .visual
+        .as_ref()
+        .is_some_and(|visual| visual.prominence != VisualProminence::Accessory)
+}
+
 fn height(card: &PresentedCard) -> u32 {
     let prominent = card
         .spec
@@ -220,7 +235,7 @@ fn viewport_start(current: usize, costs: &[u32], cursor: usize) -> usize {
 mod tests {
     use super::*;
     use crate::fixtures::{card, frame, panel};
-    use manifold_vocab::CardVisual;
+    use manifold_vocab::{CardVisual, PanelValue, PanelVisual};
 
     #[test]
     fn entry_anchor_is_invariant_whatever_follows_it() {
@@ -334,6 +349,31 @@ mod tests {
         assert_eq!(tall.first_card + tall.cards.len(), 30);
         let last = tall.cards.last().unwrap().rect;
         assert!(last.bottom() + PADDING as i32 <= SURFACE_HEIGHT as i32);
+    }
+
+    #[test]
+    fn a_panel_picture_takes_its_room_before_it_arrives() {
+        let mut waiting = frame(1);
+        let mut with_visual = panel(2);
+        with_visual.spec.visual = Some(PanelVisual {
+            glyph: "m".to_string(),
+            prominence: VisualProminence::Prominent,
+            image: PanelValue {
+                value: String::new(),
+                binding: None,
+            },
+        });
+        waiting.panel = Some(with_visual);
+        let mut arrived = waiting.clone();
+        if let Some(visual) = &mut arrived.panel.as_mut().unwrap().spec.visual {
+            visual.image.value = "/cover".to_string();
+        }
+        let waiting = layout(&waiting, 0, true);
+        assert_eq!(
+            waiting.panel.unwrap().height,
+            PANEL_VISUAL + 2 * PANEL_PADDING
+        );
+        assert_eq!(waiting, layout(&arrived, 0, true));
     }
 
     #[test]

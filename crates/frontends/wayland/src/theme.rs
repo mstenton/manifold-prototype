@@ -32,6 +32,8 @@ pub(crate) const TALL_ROW_HEIGHT: u32 = 50;
 pub(crate) const VISUAL_ROW_HEIGHT: u32 = 64;
 pub(crate) const THUMBNAIL_WIDTH: u32 = 88;
 pub(crate) const THUMBNAIL_HEIGHT: u32 = 56;
+/// The side of the square a panel's prominent visual takes.
+pub(crate) const PANEL_VISUAL: u32 = 96;
 /// The most the cards and their headings may take together.
 pub(crate) const LIST_HEIGHT: u32 = 560;
 pub(crate) const ROW_GAP: u32 = 2;

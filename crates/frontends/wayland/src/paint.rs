@@ -10,7 +10,7 @@ use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Transform};
 use crate::{
     Frame,
     fonts::Fonts,
-    layout::{CardLayout, Layout, Rect},
+    layout::{CardLayout, Layout, Rect, has_visual_well},
     motion::Pose,
     preview::{Previews, Thumbnail},
     theme::*,
@@ -300,10 +300,31 @@ impl Painter<'_> {
             height: LINE_HEIGHT as u32,
             ..rect
         };
-        let heading = match &panel.spec.visual {
-            Some(visual) => format!("{} {}", visual.glyph, panel.spec.heading.value),
-            None => panel.spec.heading.value.clone(),
-        };
+        let mut heading = panel.spec.heading.value.clone();
+        match &panel.spec.visual {
+            Some(visual) if has_visual_well(panel) => {
+                let well = Rect {
+                    x: rect.x + PANEL_PADDING as i32,
+                    y: line.y,
+                    width: PANEL_VISUAL,
+                    height: PANEL_VISUAL,
+                };
+                match self.previews.get(std::path::Path::new(&visual.image.value)) {
+                    Some(thumbnail) => self.picture(well, thumbnail),
+                    None => {
+                        self.rounded(well, 4.0, RAISED);
+                        let x = well.x + (PANEL_VISUAL as i32 - GLYPH_WIDTH) / 2;
+                        let y = well.y + (PANEL_VISUAL as i32 - LINE_HEIGHT as i32) / 2;
+                        self.text(x, y, &visual.glyph, Style::new(MUTED), None);
+                    }
+                }
+                let taken = (PANEL_VISUAL + PANEL_PADDING) as i32;
+                line.x += taken;
+                line.width -= taken as u32;
+            }
+            Some(visual) => heading = format!("{} {heading}", visual.glyph),
+            None => {}
+        }
         self.line(line, INSET, &heading, Style::new(TEXT));
         for field in &panel.spec.fields {
             line.y += LINE_HEIGHT as i32;

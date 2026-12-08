@@ -66,7 +66,10 @@ use crate::{
     paint::Painter,
     pointer::{Click, Mouse},
     preview::Previews,
-    theme::{BLINK, ENTRY_SCREEN_Y, SURFACE_HEIGHT, SURFACE_MARGIN, WIDTH},
+    theme::{
+        BLINK, ENTRY_SCREEN_Y, PANEL_VISUAL, SURFACE_HEIGHT, SURFACE_MARGIN, THUMBNAIL_HEIGHT,
+        THUMBNAIL_WIDTH, WIDTH,
+    },
 };
 
 #[derive(Default, Clone)]
@@ -397,8 +400,19 @@ impl WaylandFrontend {
             .take(layout.cards.len())
         {
             if let Some(visual) = &card.spec.visual {
-                self.previews.request(&visual.image);
+                self.previews
+                    .request(&visual.image, (THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT));
             }
+        }
+        if let Some(visual) = self
+            .frame
+            .panel
+            .as_ref()
+            .and_then(|p| p.spec.visual.as_ref())
+            && !visual.image.value.is_empty()
+        {
+            let path = std::path::Path::new(&visual.image.value);
+            self.previews.request(path, (PANEL_VISUAL, PANEL_VISUAL));
         }
         let hover = self
             .mouse
