@@ -180,7 +180,10 @@ impl Registry {
 
     /// Marks a registered name lazy. The name, rather than an individual
     /// value, defines when its values may be resolved.
-    pub fn register_lazy_attribute_name(&mut self, name: AttributeName) -> Result<(), RegistryError> {
+    pub fn register_lazy_attribute_name(
+        &mut self,
+        name: AttributeName,
+    ) -> Result<(), RegistryError> {
         self.lookup_attribute_name(&name)?;
         self.lazy_attribute_names.insert(name, ());
         Ok(())

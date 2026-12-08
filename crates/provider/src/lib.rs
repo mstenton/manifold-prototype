@@ -188,10 +188,11 @@ pub trait Provider {
         modifiers: &[manifold_vocab::ModifierId],
         limit: usize,
     ) -> Option<SearchResult> {
-        self.children(container, query, modifiers).map(|mut result| {
-            result.items.truncate(limit);
-            result
-        })
+        self.children(container, query, modifiers)
+            .map(|mut result| {
+                result.items.truncate(limit);
+                result
+            })
     }
 
     /// How `item` — one this Provider emitted — commits into the Entry
