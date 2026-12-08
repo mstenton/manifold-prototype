@@ -226,6 +226,7 @@ impl Adapter for FileAdapter {
             lazy_attribute_names: Vec::new(),
             relation_names: Vec::new(),
             scope: None,
+            ..Registrations::default()
         }
     }
 }

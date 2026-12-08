@@ -116,6 +116,8 @@ pub struct Core {
     /// Core-authored Provider-selection Modifiers (§4.2, §9.1, §10.1).
     /// The index is Core routing metadata and never reaches Provider search.
     scope_modifiers: Vec<(usize, Modifier)>,
+    /// Parallel to `providers`: which sit out the global scope (§8.5).
+    addressed_only: Vec<bool>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -219,6 +221,12 @@ impl Core {
                 registry.register_scope_name(scope)?;
             }
         }
+
+        // A session of one Provider is already addressed to it.
+        let addressed_only = providers
+            .iter()
+            .map(|provider| providers.len() > 1 && provider.registrations().addressed_only)
+            .collect();
 
         let scope_modifiers = providers
             .iter()
@@ -331,6 +339,7 @@ impl Core {
                 sigil::Sigil::new('@', vec![sigil::SigilAuthority::Scopes]),
             ],
             scope_modifiers,
+            addressed_only,
         })
     }
 
@@ -1744,7 +1753,9 @@ impl Core {
                         .providers
                         .iter()
                         .enumerate()
-                        .filter(|(author, _)| Self::scope_allows(*author, &scope_authors))
+                        .filter(|(author, _)| {
+                            Self::scope_allows(&self.addressed_only, *author, &scope_authors)
+                        })
                         .flat_map(|(_, provider)| provider.modifier_candidates(partial))
                         .collect(),
                     sigil::SigilAuthority::Scopes => self.scope_sigil_candidates(partial),
@@ -2139,8 +2150,9 @@ impl Core {
                 None => {
                     let scope_authors =
                         self.scope_authors(&self.interaction.layers.committed_modifiers());
-                    let mut authors = (0..self.providers.len())
-                        .filter(|author| Self::scope_allows(*author, &scope_authors));
+                    let mut authors = (0..self.providers.len()).filter(|author| {
+                        Self::scope_allows(&self.addressed_only, *author, &scope_authors)
+                    });
                     match (authors.next(), authors.next()) {
                         (Some(only), None) => self.providers[only].context_panel(None),
                         _ => None,
@@ -2328,7 +2340,7 @@ impl Core {
             };
             live_authors
                 .into_iter()
-                .filter(|author| Self::scope_allows(*author, &scope_authors))
+                .filter(|author| Self::scope_allows(&self.addressed_only, *author, &scope_authors))
                 .map(|author| {
                     let ordering = self
                         .live_result_sets
@@ -2689,7 +2701,7 @@ impl Core {
             .providers
             .iter()
             .enumerate()
-            .filter(|(author, _)| Self::scope_allows(*author, scope_authors))
+            .filter(|(author, _)| Self::scope_allows(&self.addressed_only, *author, scope_authors))
             .flat_map(|(author, provider)| {
                 let result = provider.search_limited(query, modifiers, &source, RESULT_BUDGET);
                 if let Some(reason) = result.reason {
@@ -2808,8 +2820,14 @@ impl Core {
             .collect()
     }
 
-    fn scope_allows(author: usize, scope_authors: &[usize]) -> bool {
-        scope_authors.iter().all(|scope| *scope == author)
+    /// Whether the Provider at `author` takes part in a request addressed to
+    /// `scope_authors`; none addressed means the global scope (§8.5).
+    fn scope_allows(addressed_only: &[bool], author: usize, scope_authors: &[usize]) -> bool {
+        if scope_authors.is_empty() {
+            !addressed_only[author]
+        } else {
+            scope_authors.iter().all(|scope| *scope == author)
+        }
     }
 
     fn render_modifier_candidates(
@@ -4636,6 +4654,7 @@ mod tests {
                 lazy_attribute_names: Vec::new(),
                 relation_names: Vec::new(),
                 scope: None,
+                ..manifold_vocab::Registrations::default()
             }
         }
     }
@@ -4664,6 +4683,7 @@ mod tests {
                 lazy_attribute_names: Vec::new(),
                 relation_names: Vec::new(),
                 scope: None,
+                ..manifold_vocab::Registrations::default()
             }
         }
     }
@@ -4681,6 +4701,7 @@ mod tests {
                 lazy_attribute_names: Vec::new(),
                 relation_names: Vec::new(),
                 scope: None,
+                ..manifold_vocab::Registrations::default()
             }
         }
     }

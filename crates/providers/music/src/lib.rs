@@ -132,6 +132,7 @@ impl Provider for MusicProvider {
             lazy_attribute_names: Vec::new(),
             relation_names: Vec::new(),
             scope: Some(ScopeName("music".to_string())),
+            ..Registrations::default()
         }
     }
 

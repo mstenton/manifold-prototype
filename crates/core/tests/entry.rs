@@ -2,7 +2,9 @@
 
 use manifold_core::{Core, Intent};
 use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess};
-use manifold_vocab::{Modifier, ModifierId, Registrations, ScopeName};
+use manifold_vocab::{
+    Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations, ScopeName,
+};
 
 /// A Provider with one scope and the Modifier names it is given.
 struct Names(&'static str, &'static [&'static str]);
@@ -110,4 +112,67 @@ fn backspace_reopens_the_expression_a_space_committed() {
     type_in(&mut core, "#lua ");
     core.handle_intent(Intent::DeleteBackward);
     assert_eq!(entry(&mut core), state(&[], "#lua"));
+}
+
+/// A Provider that must be addressed, holding one item.
+struct Private;
+
+impl Provider for Private {
+    fn registrations(&self) -> Registrations {
+        Registrations {
+            scope: Some(ScopeName("private".to_string())),
+            addressed_only: true,
+            ..Registrations::default()
+        }
+    }
+
+    fn search(&self, _: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+        SearchResult {
+            items: vec![Item {
+                identity: ItemId::from_str("secret"),
+                kind: "Secret".to_string(),
+                facets: Default::default(),
+                attributes: Default::default(),
+                provenance: "private".to_string(),
+                presentation_hints: PresentationHints {
+                    primary: "secret".to_string(),
+                    ..Default::default()
+                },
+            }],
+            reason: None,
+        }
+    }
+}
+
+fn shown(core: &mut Core) -> usize {
+    core.render()
+        .cards
+        .iter()
+        .filter(|card| card.spec.primary == "secret")
+        .count()
+}
+
+#[test]
+fn a_domain_that_must_be_addressed_stays_out_of_the_global_scope() {
+    let mut core = Core::new(
+        vec![Box::new(Private), Box::new(Names("files", &[]))],
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
+
+    type_in(&mut core, "secret");
+    assert_eq!(shown(&mut core), 0);
+
+    for _ in 0.."secret".len() {
+        core.handle_intent(Intent::DeleteBackward);
+    }
+    type_in(&mut core, "@private ");
+    assert_eq!(shown(&mut core), 1);
+}
+
+#[test]
+fn alone_in_a_session_it_is_already_addressed() {
+    let mut core = Core::new(vec![Box::new(Private)], Vec::new(), Vec::new()).unwrap();
+    assert_eq!(shown(&mut core), 1);
 }

@@ -91,6 +91,9 @@ pub struct Registrations {
     pub lazy_attribute_names: Vec<AttributeName>,
     pub relation_names: Vec<RelationName>,
     pub scope: Option<ScopeName>,
+    /// This domain answers only once addressed by its scope (§8.5). For
+    /// content that must not surface in a search for something else.
+    pub addressed_only: bool,
 }
 
 /// The registry itself (§3.2): a symbol table. It knows a name has been

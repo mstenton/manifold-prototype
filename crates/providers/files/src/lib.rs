@@ -1321,6 +1321,7 @@ impl Provider for FilesProvider {
             ],
             relation_names: vec![RelationName::new(PARENT_RELATION)],
             scope: Some(ScopeName("files".to_string())),
+            ..Registrations::default()
         }
     }
 

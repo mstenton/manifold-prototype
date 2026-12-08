@@ -29,3 +29,9 @@ Attachment facts describe a window manager, which is an external program, so the
 A Provider may need items it does not own — a browser scope showing its recent downloads, a game showing its install directory. It never calls another Provider. It declares a **reference**, and Core materialises it (§13.3).
 
 This is one mechanism whether the result is a single item or a set: a Section sourced this way is not a Layer change and not a scope change.
+
+### 8.5 Domains that must be addressed
+
+A Provider may declare that its domain answers only once addressed by its scope. It then contributes nothing to the global scope — no items and no Modifiers — and behaves as any other when addressed, or when it is the session's only Provider.
+
+The declaration is for content that must not surface while someone is looking for something else: secrets, clipboard history, and sets so large and so loosely named that they would match nearly any query. It is a property of the domain, stated by its owner, not a ranking: a weight low enough to hide a card would still show it whenever nothing else matched.
