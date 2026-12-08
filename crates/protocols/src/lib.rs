@@ -1,5 +1,6 @@
 //! Shared request payloads for capabilities implemented by separate roles.
 
+mod application;
 mod copy_file;
 mod delete_file;
 mod filesystem_enumeration;
@@ -11,6 +12,9 @@ mod repository_description_request;
 mod repository_state;
 mod worktree;
 
+pub use application::{
+    CloseWindowRequest, FocusWindowRequest, LaunchApplicationRequest, Window, WindowListRequest,
+};
 pub use copy_file::CopyFileRequest;
 pub use delete_file::DeleteFileRequest;
 pub use filesystem_enumeration::{FilesystemEntry, FilesystemEnumerationRequest};

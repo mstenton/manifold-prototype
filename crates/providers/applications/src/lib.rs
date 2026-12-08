@@ -1,0 +1,302 @@
+//! The applications domain (§4): what is installed, and what is already open.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::OnceLock,
+};
+
+use manifold_desktop_entry::DesktopEntry;
+use manifold_protocols::{Window, WindowListRequest};
+use manifold_provider::{Provider, SearchResult, SourceAccess};
+use manifold_vocab::{
+    Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, ModifierId,
+    PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest, Unavailable,
+};
+
+const PROVENANCE: &str = "applications";
+const APPLICATION: &str = "Application";
+const WINDOW: &str = "Window";
+const LAUNCHABLE_FACET: &str = "launchable";
+const WINDOW_FACET: &str = "window";
+const ENTRY_ATTRIBUTE: &str = "desktop-entry";
+const ID_ATTRIBUTE: &str = "window-id";
+const SEPARATOR: &str = " · ";
+
+pub struct ApplicationsProvider {
+    dirs: Vec<PathBuf>,
+    /// Read on the first search, not at start-up (§1.2).
+    entries: OnceLock<Vec<DesktopEntry>>,
+}
+
+impl ApplicationsProvider {
+    pub fn from_environment() -> Self {
+        Self::new(manifold_desktop_entry::application_dirs())
+    }
+
+    pub fn new(dirs: Vec<PathBuf>) -> Self {
+        Self {
+            dirs,
+            entries: OnceLock::new(),
+        }
+    }
+
+    fn entries(&self) -> &[DesktopEntry] {
+        self.entries.get_or_init(|| {
+            let mut entries = manifold_desktop_entry::discover(&self.dirs);
+            entries.sort_by_cached_key(|entry| entry.name.to_lowercase());
+            entries
+        })
+    }
+}
+
+fn open_windows(source: &dyn SourceAccess) -> Result<Vec<Window>, Unavailable> {
+    source
+        .source(&SourceRequest {
+            kind: RequestKind("window-list".into()),
+            payload: Box::new(WindowListRequest),
+        })?
+        .payload
+        .downcast::<Vec<Window>>()
+        .map(|windows| *windows)
+        .map_err(|_| Unavailable::Failed)
+}
+
+/// How well `query` names `name`: 3 exactly, 2 at the start of a word, 1
+/// inside one, 0 not at all. `query` is already lower case.
+fn tier(name: &str, query: &str) -> i64 {
+    let name = name.to_lowercase();
+    if name == query {
+        3
+    } else if name.starts_with(query)
+        || name
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word.starts_with(query))
+    {
+        2
+    } else if name.contains(query) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Names a person might type for an application besides its title.
+fn also_matches(entry: &DesktopEntry, query: &str) -> bool {
+    entry
+        .generic_name
+        .iter()
+        .chain(&entry.keywords)
+        .map(String::as_str)
+        .chain(
+            entry
+                .command
+                .first()
+                .and_then(|program| program.rsplit('/').next()),
+        )
+        .any(|name| name.to_lowercase().contains(query))
+}
+
+fn window_item(window: Window) -> Item {
+    let primary = match (window.title.is_empty(), window.application.is_empty()) {
+        (false, false) => format!("{}{SEPARATOR}{}", window.title, window.application),
+        (false, true) => window.title,
+        _ => window.application,
+    };
+    Item {
+        identity: ItemId::from_str(&format!("window:{}", window.id)),
+        kind: WINDOW.to_string(),
+        facets: BTreeSet::from([Facet(WINDOW_FACET.to_string())]),
+        attributes: BTreeMap::from([(
+            AttributeName::new(ID_ATTRIBUTE),
+            Attribute::Text(window.id),
+        )]),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            glyph: "\u{f2d0}".to_string(),
+            primary,
+            supporting: vec![format!("Workspace {}", window.workspace)],
+            bound_slots: Vec::new(),
+        },
+    }
+}
+
+fn application_item(entry: &DesktopEntry) -> Item {
+    Item {
+        identity: ItemId::from_str(&format!("application:{}", entry.path.display())),
+        kind: APPLICATION.to_string(),
+        facets: BTreeSet::from([Facet(LAUNCHABLE_FACET.to_string())]),
+        attributes: BTreeMap::from([(
+            AttributeName::new(ENTRY_ATTRIBUTE),
+            Attribute::Path(entry.path.clone()),
+        )]),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            glyph: "\u{f135}".to_string(),
+            primary: entry.name.clone(),
+            supporting: entry.generic_name.iter().cloned().collect(),
+            bound_slots: Vec::new(),
+        },
+    }
+}
+
+impl Provider for ApplicationsProvider {
+    fn registrations(&self) -> Registrations {
+        Registrations {
+            facets: vec![
+                (Facet(LAUNCHABLE_FACET.to_string()), FacetContract::None),
+                (Facet(WINDOW_FACET.to_string()), FacetContract::None),
+            ],
+            attribute_names: vec![
+                (AttributeName::new(ENTRY_ATTRIBUTE), AttributeShape::Path),
+                (AttributeName::new(ID_ATTRIBUTE), AttributeShape::Text),
+            ],
+            scope: Some(ScopeName("apps".to_string())),
+            ..Registrations::default()
+        }
+    }
+
+    /// Open windows, then applications. This Provider declares no Modifiers,
+    /// so under one it contributes nothing (§10.1).
+    fn search(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        source: &dyn SourceAccess,
+    ) -> SearchResult {
+        if !modifiers.is_empty() {
+            return SearchResult::default();
+        }
+        let query = query.trim().to_lowercase();
+        // A window list that cannot be read costs the windows, not the
+        // applications, and says why (§11.5).
+        let (windows, reason) = match open_windows(source) {
+            Ok(windows) => (windows, None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        };
+        let windows = windows
+            .into_iter()
+            .filter(|window| {
+                window.title.to_lowercase().contains(&query)
+                    || window.application.to_lowercase().contains(&query)
+            })
+            .map(window_item);
+
+        let mut applications: Vec<(i64, &DesktopEntry)> = self
+            .entries()
+            .iter()
+            .map(|entry| (tier(&entry.name, &query), entry))
+            .filter(|(tier, entry)| *tier > 0 || also_matches(entry, &query))
+            .collect();
+        // Best first, so a result budget drops the weakest. Stable, so names
+        // stay alphabetical within a tier.
+        applications.sort_by_key(|(tier, _)| std::cmp::Reverse(*tier));
+
+        SearchResult {
+            items: windows
+                .chain(
+                    applications
+                        .into_iter()
+                        .map(|(_, entry)| application_item(entry)),
+                )
+                .collect(),
+            reason,
+        }
+    }
+
+    /// Match tier in tens, as the other Providers weigh, so a global result
+    /// set interleaves; the unit breaks ties in favour of things to run.
+    fn weight(&self, item: &Item, query: &str) -> i64 {
+        let query = query.trim().to_lowercase();
+        let best = item
+            .presentation_hints
+            .primary
+            .split(SEPARATOR)
+            .map(|name| tier(name, &query))
+            .max()
+            .unwrap_or(0);
+        best * 10 + if item.kind == WINDOW { 6 } else { 5 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_vocab::SourceResponse;
+    use std::fs;
+
+    struct Windows(Vec<Window>);
+
+    impl SourceAccess for Windows {
+        fn source(&self, _: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+            Ok(SourceResponse {
+                payload: Box::new(self.0.clone()),
+            })
+        }
+    }
+
+    struct NoWindows;
+
+    impl SourceAccess for NoWindows {
+        fn source(&self, _: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+            Err(Unavailable::NotRunning)
+        }
+    }
+
+    fn provider(test: &str, names: &[&str]) -> ApplicationsProvider {
+        let dir = std::env::temp_dir().join(format!("manifold-apps-{}-{test}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for name in names {
+            fs::write(
+                dir.join(format!("{name}.desktop")),
+                format!("[Desktop Entry]\nType=Application\nName={name}\nExec=run-{name}\n"),
+            )
+            .unwrap();
+        }
+        ApplicationsProvider::new(vec![dir])
+    }
+
+    fn primaries(result: &SearchResult) -> Vec<&str> {
+        result
+            .items
+            .iter()
+            .map(|item| item.presentation_hints.primary.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn windows_come_first_and_better_matches_lead_applications() {
+        let provider = provider("order", &["Unfire", "Firefox"]);
+        let windows = Windows(vec![Window {
+            id: "0x1".to_string(),
+            title: "News".to_string(),
+            application: "firefox".to_string(),
+            workspace: "1".to_string(),
+        }]);
+        let result = provider.search("fire", &[], &windows);
+        assert_eq!(primaries(&result), ["News · firefox", "Firefox", "Unfire"]);
+        let weights: Vec<_> = result
+            .items
+            .iter()
+            .map(|item| provider.weight(item, "fire"))
+            .collect();
+        assert_eq!(weights, [26, 25, 15]);
+    }
+
+    #[test]
+    fn applications_survive_an_unreadable_window_list_and_say_why() {
+        let result = provider("reason", &["Editor"]).search("edit", &[], &NoWindows);
+        assert_eq!(primaries(&result), ["Editor"]);
+        assert_eq!(result.reason, Some(Unavailable::NotRunning));
+    }
+
+    #[test]
+    fn a_foreign_modifier_removes_every_contribution() {
+        let result = provider("modifier", &["Editor"]).search(
+            "edit",
+            &[ModifierId::from_str("files:lua")],
+            &NoWindows,
+        );
+        assert!(result.items.is_empty());
+    }
+}
