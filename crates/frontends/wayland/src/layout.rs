@@ -70,18 +70,14 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
     let mut y = entry.bottom();
 
     let has_body = frame.panel.is_some() || !frame.notices.is_empty() || !frame.cards.is_empty();
-    // A heading's row already has air above its text, so it needs less space
-    // before it for the gap to look the same as the one before a box.
-    let starts_with_heading = frame.notices.is_empty()
-        && frame
+    // A heading's or notice's row already has air above its text, so it needs
+    // less space before it for the gap to look like the one before a box.
+    let starts_with_text = !frame.notices.is_empty()
+        || frame
             .cards
             .get(first_card)
             .is_some_and(|card| frame.section_headings.contains_key(&card.key));
-    let before_list = if starts_with_heading {
-        ROW_GAP
-    } else {
-        BLOCK_GAP
-    } as i32;
+    let before_list = if starts_with_text { ROW_GAP } else { BLOCK_GAP } as i32;
     if has_body {
         y += if frame.panel.is_some() {
             BLOCK_GAP as i32
