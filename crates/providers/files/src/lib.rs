@@ -2214,6 +2214,34 @@ mod tests {
         assert_eq!(found(Some(&endings)).len(), 2);
     }
 
+    /// The keystroke path over a large tree (§1.2). Meaningful only optimised:
+    /// `cargo test --release -p manifold-provider-files -- --ignored budget`.
+    #[test]
+    #[ignore = "latency budget: run with --release"]
+    fn name_search_over_200k_entries_stays_within_budget() {
+        let snapshot = FilesystemSnapshot::completed(
+            (0..200_000)
+                .map(|index| FilesystemEntry {
+                    path: PathBuf::from(format!("/tree/{}/entry-{index}.txt", index % 997)),
+                    is_directory: false,
+                })
+                .collect(),
+        );
+        // A rare query, and one every name contains.
+        for (query, budget) in [("-1234", 2), ("e", 15)] {
+            let mut times: Vec<_> = (0..21)
+                .map(|_| {
+                    let started = Instant::now();
+                    std::hint::black_box(search_names(&snapshot, query, None, 50, |_, _| true));
+                    started.elapsed()
+                })
+                .collect();
+            times.sort();
+            println!("{query:?}: median {:?}", times[10]);
+            assert!(times[10] < Duration::from_millis(budget), "{query:?}");
+        }
+    }
+
     #[test]
     fn an_unfinished_walk_answers_with_what_it_has_and_says_so() {
         let dir = TempDir::new();
