@@ -11,6 +11,7 @@ use crate::{
     Frame,
     fonts::Fonts,
     layout::{CardLayout, Layout, Rect},
+    motion::Pose,
     theme::*,
 };
 
@@ -28,6 +29,8 @@ pub(crate) struct Painter<'a> {
     pub stale: u32,
     /// Whether the text cursor is in the shown half of its blink.
     pub caret: bool,
+    /// The window's height and highlight, which may still be on their way.
+    pub pose: Pose,
     pub fonts: &'a mut Fonts,
     pub swash: &'a mut SwashCache,
 }
@@ -60,13 +63,30 @@ impl Style {
 
 impl Painter<'_> {
     pub(crate) fn paint(&mut self, layout: &Layout, frame: &Frame) {
-        self.window(layout.height);
+        self.window(self.pose.height);
         self.entry(layout.entry, frame);
-        if let (Some(panel), Some(rect)) = (&frame.panel, layout.panel) {
+        // A growing window reveals each block once it has room for it.
+        let floor = self.pose.height as i32 - PADDING as i32;
+        let fits = |rect: Rect| rect.bottom() <= floor;
+        if let (Some(panel), Some(rect)) = (&frame.panel, layout.panel)
+            && fits(rect)
+        {
             self.panel(rect, panel);
         }
         for (notice, rect) in frame.notices.iter().zip(&layout.notices) {
-            self.line(*rect, INSET, notice, Style::small(MUTED));
+            if fits(*rect) {
+                self.line(*rect, INSET, notice, Style::small(MUTED));
+            }
+        }
+        // Under the cards, so it can pass between them.
+        if let (Some(y), Some(index)) = (self.pose.highlight, layout.cursor) {
+            let rect = Rect {
+                y,
+                ..layout.cards[index].rect
+            };
+            if fits(rect) {
+                self.rounded(rect, RADIUS, ACCENT);
+            }
         }
         for (card, card_layout) in frame
             .cards
@@ -74,6 +94,9 @@ impl Painter<'_> {
             .skip(layout.first_card)
             .zip(&layout.cards)
         {
+            if !fits(card_layout.rect) {
+                break;
+            }
             if let (Some(heading), Some(rect)) =
                 (frame.section_headings.get(&card.key), card_layout.heading)
             {
@@ -81,7 +104,9 @@ impl Painter<'_> {
             }
             self.card(card, *card_layout);
         }
-        if let Some(thumb) = layout.scrollbar {
+        if let Some(thumb) = layout.scrollbar
+            && fits(thumb)
+        {
             self.rounded(thumb, 1.5, ACCENT);
         }
     }
@@ -171,9 +196,6 @@ impl Painter<'_> {
         let rect = layout.rect;
         let text_y = rect.y + (rect.height as i32 - LINE_HEIGHT as i32) / 2;
         let right = rect.x + rect.width as i32 - INSET;
-        if card.cursor {
-            self.rounded(rect, RADIUS, ACCENT);
-        }
         let quiet = if card.cursor { TOKEN_TEXT } else { MUTED };
         // A mark rather than a tint: selection is never colour alone (§10.4).
         if card.selected {
@@ -406,6 +428,7 @@ mod tests {
                 height: SURFACE_HEIGHT,
                 stale,
                 caret: true,
+                pose: Pose::of(&layout),
                 fonts: &mut fonts,
                 swash: &mut swash,
             }

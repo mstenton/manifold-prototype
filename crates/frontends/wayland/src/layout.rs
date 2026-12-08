@@ -32,6 +32,8 @@ pub(crate) struct Layout {
     pub notices: Vec<Rect>,
     pub first_card: usize,
     pub cards: Vec<CardLayout>,
+    /// Which of `cards` the Cursor is on.
+    pub cursor: Option<usize>,
     pub scrollbar: Option<Rect>,
 }
 
@@ -104,6 +106,12 @@ pub(crate) fn layout(frame: &Frame, current_start: usize) -> Layout {
     }
 
     let scrollbar = scrollbar(&cards, first_card, frame.cards.len());
+    let cursor = frame
+        .cards
+        .iter()
+        .skip(first_card)
+        .take(cards.len())
+        .position(|card| card.cursor);
     Layout {
         height: ((y + PADDING as i32) as u32).min(SURFACE_HEIGHT),
         entry,
@@ -111,6 +119,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize) -> Layout {
         notices,
         first_card,
         cards,
+        cursor,
         scrollbar,
     }
 }

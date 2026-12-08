@@ -33,6 +33,10 @@ pub(crate) const MAX_VISIBLE_CARDS: usize = 10;
 /// How long the text cursor spends shown, then hidden.
 pub(crate) const BLINK: Duration = Duration::from_millis(530);
 
+/// How long the window takes to change height, and the Cursor's highlight to
+/// change rows.
+pub(crate) const GLIDE: Duration = Duration::from_millis(90);
+
 pub(crate) const TEXT_SIZE: f32 = 16.0;
 pub(crate) const SMALL_TEXT_SIZE: f32 = 13.0;
 pub(crate) const LINE_HEIGHT: f32 = 22.0;

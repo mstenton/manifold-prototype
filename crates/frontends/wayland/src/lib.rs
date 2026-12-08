@@ -12,6 +12,7 @@
 
 mod fonts;
 mod layout;
+mod motion;
 mod paint;
 mod theme;
 
@@ -56,6 +57,7 @@ use wayland_client::{
 use crate::{
     fonts::Fonts,
     layout::Layout,
+    motion::{Glide, Pose},
     paint::Painter,
     theme::{BLINK, ENTRY_SCREEN_Y, SURFACE_HEIGHT, SURFACE_MARGIN, WIDTH},
 };
@@ -99,6 +101,14 @@ pub struct WaylandFrontend {
     surface_height: Option<u32>,
     /// The window's height in the frame on screen.
     shown_height: u32,
+    /// Where the animated parts stood in the frame on screen.
+    pose: Option<Pose>,
+    glide: Option<Glide>,
+    /// The height that currently takes clicks.
+    input_height: u32,
+    /// A frame callback is outstanding, so another must not be asked for: each
+    /// would start its own chain of redraws.
+    frame_pending: bool,
     /// The tallest the window has been, so how far down a buffer may be painted.
     painted_height: u32,
     /// When the text cursor last started a blink, restarted by every key so it
@@ -232,6 +242,10 @@ impl WaylandFrontend {
             layout: None,
             surface_height: None,
             shown_height: 0,
+            pose: None,
+            glide: None,
+            input_height: 0,
+            frame_pending: false,
             painted_height: 0,
             blink_since: Instant::now(),
             caret: true,
@@ -247,16 +261,29 @@ impl WaylandFrontend {
     fn redraw(&mut self) {
         let layout = layout::layout(&self.frame, self.viewport_start);
         self.viewport_start = layout.first_card;
-        self.visible_cards = self.frame.cards[layout.first_card..]
+        let visible_cards: BTreeSet<_> = self.frame.cards[layout.first_card..]
             .iter()
             .take(layout.cards.len())
             .map(|card| card.key.clone())
             .collect();
+        let same_cards = visible_cards == self.visible_cards;
+        self.visible_cards = visible_cards;
         assert_eq!(
             layout.anchor(),
             ENTRY_SCREEN_Y,
             "Entry screen anchor must remain invariant"
         );
+        // The first frame appears whole. A highlight glides only across an
+        // unchanged list; over new results it would point at the wrong rows.
+        self.glide = self.pose.map(|mut from| {
+            let same_list = self.layout.as_ref().is_some_and(|old| {
+                old.first_card == layout.first_card && old.cards == layout.cards
+            }) && same_cards;
+            if !same_list {
+                from.highlight = None;
+            }
+            Glide::new(from, Instant::now())
+        });
         self.layout = Some(layout);
         self.draw();
     }
@@ -269,7 +296,17 @@ impl WaylandFrontend {
         ) else {
             return;
         };
-        let height = layout.height.min(surface_height);
+        let target = Pose {
+            height: layout.height.min(surface_height),
+            ..Pose::of(layout)
+        };
+        let (pose, moving) = self
+            .glide
+            .map_or((target, false), |glide| glide.at(target, Instant::now()));
+        if !moving {
+            self.glide = None;
+        }
+        let height = pose.height;
         self.caret = caret_shown(self.blink_since, Instant::now());
         // The pool hands out memory the compositor is not still reading, and
         // grows if every buffer is busy. Fixed alternating slots could not,
@@ -288,6 +325,7 @@ impl WaylandFrontend {
             height: surface_height,
             stale: self.painted_height,
             caret: self.caret,
+            pose,
             fonts: &mut self.fonts,
             swash: &mut self.swash_cache,
         }
@@ -297,16 +335,21 @@ impl WaylandFrontend {
         let changed = height.max(self.shown_height);
         surface.damage_buffer(0, 0, WIDTH as i32, changed as i32);
         // Clicks on the transparent remainder belong to whatever is under it.
-        if height != self.shown_height
+        if target.height != self.input_height
             && let Ok(region) = Region::new(&self.compositor)
         {
-            region.add(0, 0, WIDTH as i32, height as i32);
+            region.add(0, 0, WIDTH as i32, target.height as i32);
             surface.set_input_region(Some(region.wl_region()));
+            self.input_height = target.height;
         }
-        surface.frame(&qh, FrameCallbackData(surface.clone()));
+        if !self.frame_pending {
+            surface.frame(&qh, FrameCallbackData(surface.clone()));
+            self.frame_pending = true;
+        }
         if buffer.attach_to(surface).is_ok() {
             self.layer.commit();
             self.shown_height = height;
+            self.pose = Some(pose);
             self.painted_height = self.painted_height.max(height);
         }
     }
@@ -513,6 +556,10 @@ impl CompositorHandler for WaylandFrontend {
         // acknowledged a presented frame, not merely after an attach.
         if self.exit_after_first_frame {
             self.closed = true;
+        }
+        self.frame_pending = false;
+        if self.glide.is_some() {
+            self.draw();
         }
     }
     fn surface_enter(
