@@ -929,6 +929,17 @@ fn compare_matches(
         .then_with(|| left_path.cmp(right_path))
 }
 
+/// False only when `name` cannot contain `lower_query` once lowercased. ASCII
+/// is compared in place; anything else is left to the full comparison.
+fn may_contain(name: &str, lower_query: &str) -> bool {
+    lower_query.is_empty()
+        || !name.is_ascii()
+        || name
+            .as_bytes()
+            .windows(lower_query.len())
+            .any(|window| window.eq_ignore_ascii_case(lower_query.as_bytes()))
+}
+
 impl FilesProvider {
     fn snapshot(
         &self,
@@ -1088,7 +1099,13 @@ impl Provider for FilesProvider {
             .filter_map(|entry| {
                 let path = &entry.path;
                 let is_directory = entry.is_directory;
-                let name = path.file_name()?.to_string_lossy().to_lowercase();
+                let name = path.file_name()?.to_string_lossy();
+                // Nearly every entry fails here, so this runs before anything
+                // that allocates.
+                if !may_contain(&name, &lower_query) {
+                    return None;
+                }
+                let name = name.to_lowercase();
                 ((hidden || !is_hidden(path))
                     && (!dirs || is_directory)
                     && (!files || !is_directory)
@@ -2007,6 +2024,21 @@ mod tests {
                 }),
             })
         }
+    }
+
+    #[test]
+    fn the_cheap_name_check_never_rejects_a_real_match() {
+        for (name, query) in [
+            ("README.md", "readme"),
+            ("notes", ""),
+            ("\u{c9}T\u{c9}.txt", "\u{e9}t\u{e9}"),
+            // The Kelvin sign lowercases to an ASCII k.
+            ("\u{212a}elvin", "kelvin"),
+        ] {
+            assert!(may_contain(name, query), "{name} should pass for {query}");
+        }
+        assert!(!may_contain("short", "much-longer"));
+        assert!(!may_contain("alpha", "beta"));
     }
 
     #[test]
