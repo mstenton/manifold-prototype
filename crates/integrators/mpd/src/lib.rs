@@ -402,6 +402,11 @@ fn idle_loop(
                 }
             }
         }
+        // `idle` reports only changes, so what is already playing is asked
+        // for once before the first wait.
+        if playback.is_none() {
+            playback = command_playback(&address, &command).ok();
+        }
         let idle_stream = idle.as_mut().expect("idle connection was installed");
         if write_command(idle_stream, "idle player playlist").is_err() {
             idle = None;
@@ -440,7 +445,7 @@ fn idle_loop(
         if idle.is_none() {
             continue;
         }
-        match command_playback(&command) {
+        match command_playback(&address, &command) {
             Ok(status) => {
                 send_playback(&sender, &leases, &status);
                 playback = Some(status);
@@ -453,9 +458,13 @@ fn idle_loop(
 }
 
 fn command_playback(
+    address: &str,
     command: &Mutex<Option<BufReader<TcpStream>>>,
 ) -> Result<Playback, Unavailable> {
     let mut command = command.lock().unwrap();
+    if command.is_none() {
+        *command = Some(connect(address)?);
+    }
     let stream = command.as_mut().ok_or(Unavailable::NotRunning)?;
     write_command(stream, "status")?;
     let fields = response_fields(read_response(stream)?);
@@ -1157,5 +1166,46 @@ mod tests {
         assert_eq!(stream.get_ref().read_timeout().unwrap(), Some(IO_DEADLINE));
         assert_eq!(stream.get_ref().write_timeout().unwrap(), Some(IO_DEADLINE));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_new_lease_is_told_what_is_playing_without_waiting_for_a_change() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = BufReader::new(stream.unwrap());
+                thread::spawn(move || {
+                    stream.get_mut().write_all(b"OK MPD 0.24\n").unwrap();
+                    while let Ok(line) = read_line(&mut stream) {
+                        let reply: &[u8] = match line.as_str() {
+                            "status" => b"state: play\nelapsed: 61\nOK\n",
+                            "currentsong" => b"file: a.flac\nTitle: Song\nOK\n",
+                            // Nothing ever changes.
+                            line if line.starts_with("idle") => continue,
+                            "" => break,
+                            _ => b"ACK [50@0] {} none\n",
+                        };
+                        let _ = stream.get_mut().write_all(reply);
+                    }
+                });
+            }
+        });
+        let integrator = MpdIntegrator::at(address);
+        let (sender, events) = mpsc::channel();
+        integrator.set_event_sender(sender);
+
+        integrator.grant_lease(&Lease {
+            element: LeaseElement::ContextPanel,
+            subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
+        });
+
+        let event = events
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the current track arrives");
+        assert!(matches!(
+            event,
+            IntegratorEvent::BindValue(BindValue { value: Ok(value), .. }) if value == "Song"
+        ));
     }
 }
