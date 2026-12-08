@@ -70,8 +70,24 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
     let mut y = entry.bottom();
 
     let has_body = frame.panel.is_some() || !frame.notices.is_empty() || !frame.cards.is_empty();
+    // A heading's row already has air above its text, so it needs less space
+    // before it for the gap to look the same as the one before a box.
+    let starts_with_heading = frame.notices.is_empty()
+        && frame
+            .cards
+            .get(first_card)
+            .is_some_and(|card| frame.section_headings.contains_key(&card.key));
+    let before_list = if starts_with_heading {
+        ROW_GAP
+    } else {
+        BLOCK_GAP
+    } as i32;
     if has_body {
-        y += BLOCK_GAP as i32;
+        y += if frame.panel.is_some() {
+            BLOCK_GAP as i32
+        } else {
+            before_list
+        };
     }
 
     // Sized from what is declared, never from the values (§10.5).
@@ -84,7 +100,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
             0
         };
         let rect = row(y, text.max(visual) + 2 * PANEL_PADDING);
-        y = rect.bottom() + BLOCK_GAP as i32;
+        y = rect.bottom() + before_list;
         rect
     });
 
@@ -121,7 +137,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
     if y != after_panel || !frame.notices.is_empty() {
         y -= ROW_GAP as i32;
     } else if panel.is_some() {
-        y -= BLOCK_GAP as i32;
+        y -= before_list;
     }
 
     let scrollbar = scrollbar(&cards, first_card, frame.cards.len());
@@ -387,6 +403,14 @@ mod tests {
         let panel = laid.panel.unwrap();
         assert_eq!(panel.y - laid.entry.bottom(), BLOCK_GAP as i32);
         assert_eq!(laid.cards[0].rect.y - panel.bottom(), BLOCK_GAP as i32);
+
+        let mut headed = with_panel.clone();
+        headed
+            .section_headings
+            .insert(card("0").key, "Queue".to_string());
+        let headed = layout(&headed, 0, true);
+        let heading = headed.cards[0].heading.unwrap();
+        assert_eq!(heading.y - headed.panel.unwrap().bottom(), ROW_GAP as i32);
 
         with_panel.cards.clear();
         let alone = layout(&with_panel, 0, true);
