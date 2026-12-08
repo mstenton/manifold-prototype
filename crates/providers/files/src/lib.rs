@@ -1290,11 +1290,18 @@ impl Provider for FilesProvider {
         };
         let requested = |name: &str| names.contains(&AttributeName::new(name));
         let mut attributes = BTreeMap::new();
-        if (requested(SIZE_ATTRIBUTE) || requested(MODIFIED_ATTRIBUTE)) && let Ok(metadata) = fs::metadata(path) {
-            if requested(SIZE_ATTRIBUTE) && !item.facets.contains(&Facet(CONTAINER_FACET.to_string())) {
+        if (requested(SIZE_ATTRIBUTE) || requested(MODIFIED_ATTRIBUTE))
+            && let Ok(metadata) = fs::metadata(path)
+        {
+            if requested(SIZE_ATTRIBUTE)
+                && !item.facets.contains(&Facet(CONTAINER_FACET.to_string()))
+            {
                 attributes.insert(
                     AttributeName::new(SIZE_ATTRIBUTE),
-                    Attribute::Integer { value: metadata.len() as i64, unit: Unit::new("bytes") },
+                    Attribute::Integer {
+                        value: metadata.len() as i64,
+                        unit: Unit::new("bytes"),
+                    },
                 );
             }
             if requested(MODIFIED_ATTRIBUTE)
@@ -1303,7 +1310,10 @@ impl Provider for FilesProvider {
             {
                 attributes.insert(
                     AttributeName::new(MODIFIED_ATTRIBUTE),
-                    Attribute::Integer { value: duration.as_secs() as i64, unit: Unit::new("seconds") },
+                    Attribute::Integer {
+                        value: duration.as_secs() as i64,
+                        unit: Unit::new("seconds"),
+                    },
                 );
             }
         }
@@ -1313,13 +1323,19 @@ impl Provider for FilesProvider {
             if requested(WIDTH_ATTRIBUTE) {
                 attributes.insert(
                     AttributeName::new(WIDTH_ATTRIBUTE),
-                    Attribute::Integer { value: i64::from(width), unit: Unit::new("pixels") },
+                    Attribute::Integer {
+                        value: i64::from(width),
+                        unit: Unit::new("pixels"),
+                    },
                 );
             }
             if requested(HEIGHT_ATTRIBUTE) {
                 attributes.insert(
                     AttributeName::new(HEIGHT_ATTRIBUTE),
-                    Attribute::Integer { value: i64::from(height), unit: Unit::new("pixels") },
+                    Attribute::Integer {
+                        value: i64::from(height),
+                        unit: Unit::new("pixels"),
+                    },
                 );
             }
         }
@@ -2776,10 +2792,7 @@ mod tests {
         let item = item_from_path(folder.clone(), true, None);
 
         let hints = rendered_hints(&FilesProvider::from_dir(&dir.path).unwrap(), &item);
-        assert_eq!(
-            hints.supporting[0],
-            format!("Path: {}", folder.display())
-        );
+        assert_eq!(hints.supporting[0], format!("Path: {}", folder.display()));
         assert_eq!(hints.supporting.len(), 2);
         assert!(hints.supporting[1].starts_with("Modified: "));
     }
