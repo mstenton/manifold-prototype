@@ -412,7 +412,7 @@ impl Provider for MusicProvider {
                 match self.library(MusicLibraryRequest::Artist {
                     artist: artist.clone(),
                 }) {
-                    Ok(MusicLibraryResult::Tracks(tracks)) => albums(tracks),
+                    Ok(MusicLibraryResult::Tracks(tracks)) => artist_contents(tracks, query),
                     Ok(_) => failed(),
                     Err(reason) => unavailable(reason),
                 }
@@ -546,6 +546,24 @@ fn album_items(tracks: Vec<MusicTrack>) -> Vec<Item> {
             item
         })
         .collect()
+}
+
+/// An artist's albums, joined by their matching songs once something is typed.
+fn artist_contents(tracks: Vec<MusicTrack>, query: &str) -> SearchResult {
+    let mut items = album_items(tracks.clone());
+    if !query.is_empty() {
+        let query = query.to_lowercase();
+        items.extend(
+            tracks
+                .into_iter()
+                .filter(|track| track.title.to_lowercase().contains(&query))
+                .map(|track| item_for_track(track, "library")),
+        );
+    }
+    SearchResult {
+        items,
+        reason: None,
+    }
 }
 
 fn track_items(tracks: Vec<MusicTrack>) -> SearchResult {
@@ -1283,5 +1301,34 @@ mod tests {
         assert!(provider.context_panel(None).is_some());
         assert!(provider.context_panel(Some(&mine)).is_some());
         assert!(provider.context_panel(Some(&theirs)).is_none());
+    }
+
+    #[test]
+    fn an_artist_lists_albums_and_a_query_reaches_their_songs() {
+        let track = |title: &str, album: &str| MusicTrack {
+            id: title.to_string(),
+            title: title.to_string(),
+            artist: Some("Aurora".to_string()),
+            album: Some(album.to_string()),
+            year: Some("2019".to_string()),
+            duration_seconds: None,
+        };
+        let tracks = vec![track("Sunset", "Dawn"), track("Noon", "Dawn")];
+        let primaries = |result: SearchResult| {
+            result
+                .items
+                .into_iter()
+                .map(|item| item.presentation_hints.primary)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(primaries(artist_contents(tracks.clone(), "")), ["Dawn"]);
+        assert_eq!(
+            primaries(filter_result(artist_contents(tracks.clone(), "sun"), "sun")),
+            ["Sunset"]
+        );
+        let album = &album_items(tracks)[0].presentation_hints;
+        assert_eq!(album.supporting, ["Aurora · 2019"]);
+        assert_eq!(album.trailing[0], "2 tracks");
     }
 }
