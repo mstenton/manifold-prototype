@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
 };
 
-use calloop::EventLoop;
+use calloop::{EventLoop, LoopHandle};
 use calloop_wayland_source::WaylandSource;
 use cosmic_text::{
     Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Wrap,
@@ -152,6 +152,7 @@ pub struct WaylandFrontend {
     slot_size: usize,
     queue: Option<QueueHandle<Self>>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    loop_handle: LoopHandle<'static, Self>,
     modifiers: SeatModifiers,
     frame: Frame,
     visible_cards: BTreeSet<manifold_vocab::CardKey>,
@@ -194,12 +195,20 @@ pub fn run(mut core: Core) -> Result<(), Box<dyn Error>> {
     let second = pool.new_slot(slot_size)?;
     pool.raw_data_mut(&second).fill(0);
 
-    let mut frontend =
-        WaylandFrontend::new(&globals, &qh, shm, layer, pool, [first, second], slot_size)?;
+    let mut event_loop: EventLoop<'static, WaylandFrontend> = EventLoop::try_new()?;
+    let mut frontend = WaylandFrontend::new(
+        &globals,
+        &qh,
+        shm,
+        layer,
+        pool,
+        [first, second],
+        slot_size,
+        event_loop.handle(),
+    )?;
     frontend.queue = Some(qh);
     present_and_report(&mut core, &mut frontend);
 
-    let mut event_loop: EventLoop<WaylandFrontend> = EventLoop::try_new()?;
     WaylandSource::new(conn, event_queue)
         .insert(event_loop.handle())
         .map_err(|_| "insert Wayland source")?;
@@ -257,6 +266,7 @@ impl WaylandFrontend {
         pool: SlotPool,
         slots: [Slot; 2],
         slot_size: usize,
+        loop_handle: LoopHandle<'static, Self>,
     ) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             registry_state: RegistryState::new(globals),
@@ -269,6 +279,7 @@ impl WaylandFrontend {
             slot_size,
             queue: None,
             keyboard: None,
+            loop_handle,
             modifiers: SeatModifiers::default(),
             frame: Frame::default(),
             visible_cards: BTreeSet::new(),
@@ -383,6 +394,14 @@ impl WaylandFrontend {
             .frame(&qh, FrameCallbackData(self.layer.wl_surface().clone()));
         if buffer.attach_to(self.layer.wl_surface()).is_ok() {
             self.layer.commit();
+        }
+    }
+
+    /// Holding a key repeats movement and editing, never a commitment: a held
+    /// Enter must not activate twice, nor a held Escape unwind every Layer.
+    fn queue_repeat(&mut self, event: KeyEvent) {
+        if repeats(event.keysym) {
+            self.queue_key(event);
         }
     }
 
@@ -932,6 +951,10 @@ fn fill_rect(pixmap: &mut PixmapMut<'_>, rect: Rect, paint: &Paint) {
     }
 }
 
+fn repeats(keysym: Keysym) -> bool {
+    !matches!(keysym, Keysym::Return | Keysym::KP_Enter | Keysym::Escape)
+}
+
 fn neutral_key(event: KeyEvent, modifiers: SeatModifiers) -> Option<Key> {
     let key = match event.keysym {
         Keysym::Up => Key::named(NamedKey::Up),
@@ -1049,7 +1072,18 @@ impl SeatHandler for WaylandFrontend {
         capability: Capability,
     ) {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
+            // The compositor only announces a repeat rate; the client owns the
+            // timer, which SCTK runs as a source on this loop.
+            self.keyboard = self
+                .seat_state
+                .get_keyboard_with_repeat(
+                    qh,
+                    &seat,
+                    None,
+                    self.loop_handle.clone(),
+                    Box::new(|frontend, _, event| frontend.queue_repeat(event)),
+                )
+                .ok();
         }
     }
     fn remove_capability(
@@ -1107,7 +1141,7 @@ impl KeyboardHandler for WaylandFrontend {
         _: u32,
         event: KeyEvent,
     ) {
-        self.queue_key(event);
+        self.queue_repeat(event);
     }
     fn release_key(
         &mut self,
@@ -1194,7 +1228,10 @@ mod tests {
 
     #[test]
     fn measurement_is_limited_to_the_viewport_and_two_card_overscan() {
-        assert_eq!(measurement_end(0, 1_000), MAX_VISIBLE_CARDS + LAYOUT_OVERSCAN);
+        assert_eq!(
+            measurement_end(0, 1_000),
+            MAX_VISIBLE_CARDS + LAYOUT_OVERSCAN
+        );
         assert_eq!(measurement_end(995, 1_000), 1_000);
     }
 
@@ -1234,6 +1271,13 @@ mod tests {
             neutral_key(press(Keysym::Delete, Some("\u{7f}")), none),
             None
         );
+    }
+
+    #[test]
+    fn only_movement_and_editing_keys_repeat() {
+        assert!(repeats(Keysym::Down) && repeats(Keysym::BackSpace) && repeats(Keysym::a));
+        assert!(!repeats(Keysym::Return) && !repeats(Keysym::KP_Enter));
+        assert!(!repeats(Keysym::Escape));
     }
 
     #[test]
