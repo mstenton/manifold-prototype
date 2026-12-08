@@ -6,10 +6,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 
-use manifold_protocols::{FilesystemEntry, FilesystemSnapshotReadRequest};
+use manifold_protocols::{
+    FilesystemEntry, FilesystemExclusion, FilesystemSnapshot, FilesystemSnapshotReadRequest,
+};
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
@@ -42,6 +44,9 @@ const PARENT_RELATION: &str = "parent";
 // This is intentionally only a disambiguation layer over the installed MIME
 // database: an override may name only a MIME type the database already has.
 const MIME_NAME_OVERRIDES: &[(&str, &str)] = &[];
+// How long after the walk begins a search will wait for it to finish (§1.2).
+// Past that, the answer is whatever has been reached, marked partial (§6.2).
+const WALK_WAIT: Duration = Duration::from_millis(20);
 #[cfg(test)]
 const TEST_RESULT_BUDGET: usize = 50;
 // PNG needs 24 bytes. JPEG frame markers can follow metadata segments, but
@@ -57,6 +62,9 @@ const IMAGE_HEADER_READ_LIMIT: u64 = 8 * 1024;
 pub struct FilesProvider {
     dir: std::path::PathBuf,
     mime: Option<MimeIndex>,
+    // Built on first use and then kept: the Integrator knows a collection by
+    // its root and this policy, so every read must pass the same one.
+    policy: OnceLock<Option<Arc<IgnorePolicy>>>,
 }
 
 #[derive(Default)]
@@ -93,39 +101,99 @@ struct ResolvedType {
     known_extensions: Arc<HashSet<String>>,
 }
 
-#[derive(Default)]
-struct MatcherIndex {
-    by_root: HashMap<PathBuf, Vec<ignore::gitignore::Gitignore>>,
+/// What recursive search leaves out: the derived cache and trash locations,
+/// the shipped baseline, and each directory's own ignore files.
+///
+/// Rules are read when the first entry beneath a directory is asked about, so
+/// the answer does not depend on the order a walk happens to take.
+struct IgnorePolicy {
+    root: PathBuf,
+    baseline: Option<ignore::gitignore::Gitignore>,
+    excluded: Vec<PathBuf>,
+    per_volume_trash: Option<std::ffi::OsString>,
+    // The walk asks from several threads at once, and nearly every question
+    // finds its directory already read: many readers, rare writers.
+    by_directory: RwLock<HashMap<PathBuf, Arc<Vec<ignore::gitignore::Gitignore>>>>,
 }
 
-impl MatcherIndex {
-    fn add(&mut self, matcher: ignore::gitignore::Gitignore) {
-        self.by_root
-            .entry(matcher.path().to_path_buf())
-            .or_default()
-            .push(matcher);
+impl IgnorePolicy {
+    fn load(root: &Path) -> io::Result<Self> {
+        let baseline = match write_default_ignore()? {
+            Some(path) => {
+                let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
+                builder.add(path);
+                Some(builder.build().map_err(io::Error::other)?)
+            }
+            None => None,
+        };
+        Ok(Self {
+            root: root.to_path_buf(),
+            baseline,
+            excluded: [cache_home(), trash_home()].into_iter().flatten().collect(),
+            per_volume_trash: per_volume_trash(),
+            by_directory: RwLock::default(),
+        })
     }
 
-    fn matches(&self, path: &Path, is_directory: bool) -> bool {
-        // Walking ancestors finds only roots that structurally contain `path`.
-        // This preserves Gitignore's precondition without scanning unrelated
-        // matchers elsewhere in the tree.
-        path.ancestors()
-            .filter_map(|ancestor| self.by_root.get(ancestor))
-            .flat_map(|matchers| matchers.iter())
-            .find_map(|matcher| {
-                let matched = matcher.matched_path_or_any_parents(path, is_directory);
-                (!matched.is_none()).then_some(matched.is_ignore())
+    fn rules_in(&self, directory: &Path) -> Arc<Vec<ignore::gitignore::Gitignore>> {
+        if let Some(rules) = self
+            .by_directory
+            .read()
+            .expect("ignore rules lock poisoned")
+            .get(directory)
+        {
+            return Arc::clone(rules);
+        }
+        let rules = [".ignore", ".gitignore"]
+            .into_iter()
+            .map(|name| directory.join(name))
+            .filter(|file| file.is_file())
+            .filter_map(|file| {
+                let mut builder = ignore::gitignore::GitignoreBuilder::new(directory);
+                builder.add(file);
+                builder.build().ok()
             })
-            .unwrap_or(false)
+            .collect();
+        Arc::clone(
+            self.by_directory
+                .write()
+                .expect("ignore rules lock poisoned")
+                .entry(directory.to_path_buf())
+                .or_insert_with(|| Arc::new(rules)),
+        )
     }
+}
 
-    #[cfg(test)]
-    fn matcher_count_for(&self, path: &Path) -> usize {
-        path.ancestors()
-            .filter_map(|ancestor| self.by_root.get(ancestor))
-            .map(Vec::len)
-            .sum()
+impl FilesystemExclusion for IgnorePolicy {
+    fn excludes(&self, entry: &FilesystemEntry) -> bool {
+        if self
+            .excluded
+            .iter()
+            .any(|excluded| entry.path.starts_with(excluded))
+            || (self.per_volume_trash.is_some()
+                && entry.path.file_name() == self.per_volume_trash.as_deref())
+        {
+            return true;
+        }
+        // Nearest directory first; the first rule with an opinion decides. The
+        // entry's ancestors were admitted already, so only the entry itself is
+        // matched.
+        for directory in entry
+            .path
+            .ancestors()
+            .skip(1)
+            .take_while(|directory| directory.starts_with(&self.root))
+        {
+            let rules = self.rules_in(directory);
+            let baseline = self.baseline.iter().filter(|_| directory == self.root);
+            for matcher in baseline.chain(rules.iter()) {
+                let matched = matcher.matched(&entry.path, entry.is_directory);
+                if !matched.is_none() {
+                    return matched.is_ignore();
+                }
+            }
+        }
+        false
     }
 }
 
@@ -158,7 +226,11 @@ impl FilesProvider {
         let dir = dir.as_ref().to_path_buf();
         list_dir(&dir)?; // validate now, at construction, not silently deferred to the first search
         let mime = MimeIndex::load(mime_dir, overrides)?;
-        Ok(Self { dir, mime })
+        Ok(Self {
+            dir,
+            mime,
+            policy: OnceLock::new(),
+        })
     }
 
     /// Lists the user's home directory. Fixed, not configurable, and not
@@ -561,56 +633,6 @@ fn glob_matches(pattern: &str, value: &str) -> bool {
     states[value.len()]
 }
 
-fn filter_walk_entries(
-    root: &Path,
-    entries: Vec<FilesystemEntry>,
-    mut publish: impl FnMut(FilesystemEntry),
-) -> Result<(), Unavailable> {
-    let default_ignore = write_default_ignore().map_err(|_| Unavailable::Failed)?;
-    let mut matchers = MatcherIndex::default();
-    if let Some(path) = default_ignore {
-        let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
-        builder.add(path);
-        matchers.add(builder.build().map_err(|_| Unavailable::Failed)?);
-    }
-    for entry in &entries {
-        if !matches!(
-            entry.path.file_name().and_then(|name| name.to_str()),
-            Some(".gitignore" | ".ignore")
-        ) {
-            continue;
-        }
-        let Some(parent) = entry.path.parent() else {
-            continue;
-        };
-        let mut builder = ignore::gitignore::GitignoreBuilder::new(parent);
-        builder.add(&entry.path);
-        if let Ok(matcher) = builder.build() {
-            matchers.add(matcher);
-        }
-    }
-    let cache_home = cache_home();
-    let trash_home = trash_home();
-    let per_volume_trash = per_volume_trash();
-    for entry in entries {
-        let keep = [cache_home.as_ref(), trash_home.as_ref()]
-            .into_iter()
-            .flatten()
-            .all(|excluded| !entry.path.starts_with(excluded))
-            && !per_volume_trash.as_ref().is_some_and(|name| {
-                entry
-                    .path
-                    .ancestors()
-                    .any(|ancestor| ancestor.file_name() == Some(name))
-            })
-            && !matchers.matches(&entry.path, entry.is_directory);
-        if keep {
-            publish(entry);
-        }
-    }
-    Ok(())
-}
-
 fn config_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -907,7 +929,38 @@ fn compare_matches(
         .then_with(|| left_path.cmp(right_path))
 }
 
+impl FilesProvider {
+    fn snapshot(
+        &self,
+        source: &dyn SourceAccess,
+        wait: Duration,
+    ) -> Result<FilesystemSnapshot, Unavailable> {
+        let policy = self
+            .policy
+            .get_or_init(|| IgnorePolicy::load(&self.dir).ok().map(Arc::new))
+            .clone()
+            .ok_or(Unavailable::Failed)?;
+        source
+            .source(&SourceRequest {
+                kind: manifold_vocab::RequestKind("filesystem-snapshot-read".into()),
+                payload: Box::new(
+                    FilesystemSnapshotReadRequest::new(self.dir.clone(), policy).waiting(wait),
+                ),
+            })?
+            .payload
+            .downcast::<FilesystemSnapshot>()
+            .map(|snapshot| *snapshot)
+            .map_err(|_| Unavailable::Failed)
+    }
+}
+
 impl Provider for FilesProvider {
+    /// Starts the walk at launch, so that it is under way, and usually done,
+    /// by the time anything is typed.
+    fn initialize(&self, source: Arc<dyn SourceAccess>) {
+        let _ = self.snapshot(source.as_ref(), Duration::ZERO);
+    }
+
     fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
         let mut candidates: Vec<_> = [
             (HIDDEN_MODIFIER, "#hidden", "\u{f070}"),
@@ -1023,34 +1076,15 @@ impl Provider for FilesProvider {
             };
         }
 
-        let entries = source
-            .source(&SourceRequest {
-                kind: manifold_vocab::RequestKind("filesystem-snapshot-read".into()),
-                payload: Box::new(FilesystemSnapshotReadRequest::unfiltered(self.dir.clone())),
-            })
-            .and_then(|response| {
-                response
-                    .payload
-                    .downcast::<Vec<FilesystemEntry>>()
-                    .map(|entries| *entries)
-                    .map_err(|_| Unavailable::Failed)
-            });
-        let Ok(entries) = entries else {
+        let Ok(snapshot) = self.snapshot(source, WALK_WAIT) else {
             return SearchResult {
                 items: Vec::new(),
                 reason: Some(Unavailable::Failed),
             };
         };
-        let mut visible = Vec::new();
-        if filter_walk_entries(&self.dir, entries, |entry| visible.push(entry)).is_err() {
-            return SearchResult {
-                items: Vec::new(),
-                reason: Some(Unavailable::Failed),
-            };
-        }
         let lower_query = query.to_lowercase();
-        let mut matches: Vec<_> = visible
-            .iter()
+        let mut matches: Vec<_> = snapshot
+            .entries()
             .filter_map(|entry| {
                 let path = &entry.path;
                 let is_directory = entry.is_directory;
@@ -1081,7 +1115,7 @@ impl Provider for FilesProvider {
 
         SearchResult {
             items,
-            reason: None,
+            reason: (!snapshot.complete).then_some(Unavailable::TimedOut),
         }
     }
 
@@ -1428,9 +1462,9 @@ mod tests {
                 return Err(Unavailable::Failed);
             };
             let mut entries = Vec::new();
-            collect_test_entries(&request.root, &mut entries)?;
+            collect_test_entries(&request.root, request.exclusion.as_ref(), &mut entries)?;
             Ok(manifold_vocab::SourceResponse {
-                payload: Box::new(entries),
+                payload: Box::new(FilesystemSnapshot::completed(entries)),
             })
         }
     }
@@ -1444,6 +1478,7 @@ mod tests {
 
     fn collect_test_entries(
         dir: &Path,
+        exclusion: &dyn FilesystemExclusion,
         entries: &mut Vec<FilesystemEntry>,
     ) -> Result<(), Unavailable> {
         for entry in std::fs::read_dir(dir).map_err(|_| Unavailable::Failed)? {
@@ -1453,8 +1488,11 @@ mod tests {
                 path: entry.path(),
                 is_directory: file_type.is_dir(),
             };
+            if exclusion.excludes(&entry) {
+                continue;
+            }
             if entry.is_directory {
-                collect_test_entries(&entry.path, entries)?;
+                collect_test_entries(&entry.path, exclusion, entries)?;
             }
             entries.push(entry);
         }
@@ -1930,21 +1968,57 @@ mod tests {
     }
 
     #[test]
-    fn matcher_lookup_visits_only_roots_on_an_entries_ancestor_path() {
+    fn the_nearest_ignore_rule_decides_and_only_beneath_its_directory() {
         let dir = TempDir::new();
-        let nested = dir.path.join("one").join("two");
-        let unrelated = dir.path.join("elsewhere");
-        let mut index = MatcherIndex::default();
-        for root in [&dir.path, nested.as_path(), unrelated.as_path()] {
-            index.add(
-                ignore::gitignore::GitignoreBuilder::new(root)
-                    .build()
-                    .expect("an empty matcher must build"),
-            );
-        }
+        let nested = dir.path.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(dir.path.join(".ignore"), "*.log\n").unwrap();
+        std::fs::write(nested.join(".ignore"), "!kept.log\n").unwrap();
+        let policy = IgnorePolicy::load(&dir.path).unwrap();
+        let excludes = |path: PathBuf| {
+            policy.excludes(&FilesystemEntry {
+                path,
+                is_directory: false,
+            })
+        };
 
-        assert_eq!(index.matcher_count_for(&nested.join("entry.txt")), 2);
-        assert_eq!(index.matcher_count_for(&unrelated.join("entry.txt")), 2);
+        assert!(excludes(dir.path.join("kept.log")));
+        assert!(!excludes(nested.join("kept.log")));
+        assert!(excludes(nested.join("other.log")));
+    }
+
+    struct UnfinishedSource;
+
+    impl manifold_provider::SourceAccess for UnfinishedSource {
+        fn source(
+            &self,
+            _request: &manifold_vocab::SourceRequest,
+        ) -> Result<manifold_vocab::SourceResponse, Unavailable> {
+            Ok(manifold_vocab::SourceResponse {
+                payload: Box::new(FilesystemSnapshot {
+                    batches: vec![
+                        vec![FilesystemEntry {
+                            path: PathBuf::from("/reached/needle.txt"),
+                            is_directory: false,
+                        }]
+                        .into(),
+                    ],
+                    complete: false,
+                }),
+            })
+        }
+    }
+
+    #[test]
+    fn an_unfinished_walk_answers_with_what_it_has_and_says_so() {
+        let dir = TempDir::new();
+        let provider = FilesProvider::from_dir(&dir.path).unwrap();
+
+        let result =
+            <FilesProvider as Provider>::search(&provider, "needle", &[], &UnfinishedSource);
+
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.reason, Some(Unavailable::TimedOut));
     }
 
     #[test]

@@ -18,7 +18,7 @@ pub use application::{
 pub use copy_file::CopyFileRequest;
 pub use delete_file::DeleteFileRequest;
 pub use filesystem_enumeration::{
-    FilesystemEntry, FilesystemExclusion, FilesystemSnapshotReadRequest,
+    FilesystemEntry, FilesystemExclusion, FilesystemSnapshot, FilesystemSnapshotReadRequest,
 };
 pub use music::{
     MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicLibraryRequest, MusicLibraryResult,

@@ -3,17 +3,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use manifold_protocols::{
-    FilesystemEntry, FilesystemSnapshotReadRequest, RepositoryDescription,
+    FilesystemSnapshot, FilesystemSnapshotReadRequest, RepositoryDescription,
     RepositoryDescriptionRequest,
 };
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId,
     PresentationHints, Registrations, RelationName, RelationOffer, RequestKind, ScopeName,
-    SourceRequest,
+    SourceRequest, Unavailable,
 };
 
 const PROVENANCE: &str = "repository";
@@ -24,9 +25,22 @@ const REPOSITORY_FACET: &str = "repository";
 const PATH_ATTRIBUTE: &str = "path";
 const BRANCH_ATTRIBUTE: &str = "branch";
 const REPOSITORY_RELATION: &str = "repository";
+// As the files Provider: wait this long from the start of the walk, then
+// answer with what has been reached (§1.2, §6.2).
+const WALK_WAIT: Duration = Duration::from_millis(20);
 
 pub struct RepositoryProvider {
     root: PathBuf,
+    described: Mutex<Described>,
+}
+
+/// What has been learned from the snapshot so far. Its batches are only ever
+/// appended, so each one is examined, and each worktree described, once.
+#[derive(Default)]
+struct Described {
+    batches: usize,
+    // `None` records a candidate that could not be described.
+    worktrees: BTreeMap<PathBuf, Option<Item>>,
 }
 
 impl RepositoryProvider {
@@ -42,18 +56,17 @@ impl RepositoryProvider {
     }
 
     pub fn from_root(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            described: Mutex::default(),
+        }
     }
 }
 
 impl Provider for RepositoryProvider {
     fn initialize(&self, source: Arc<dyn SourceAccess>) {
-        // Start the shared snapshot without retaining an asynchronous Provider
-        // lifecycle. Searches always read that same snapshot synchronously.
-        let _ = source.source(&SourceRequest {
-            kind: RequestKind("filesystem-snapshot-read".into()),
-            payload: Box::new(FilesystemSnapshotReadRequest::unfiltered(self.root.clone())),
-        });
+        // Starts the walk without waiting for it.
+        let _ = read_snapshot(&self.root, source.as_ref(), Duration::ZERO);
     }
 
     fn search(
@@ -65,21 +78,35 @@ impl Provider for RepositoryProvider {
         if !modifiers.is_empty() {
             return SearchResult::default();
         }
+        let Some(snapshot) = read_snapshot(&self.root, source, WALK_WAIT) else {
+            return SearchResult::default();
+        };
+        let mut described = self
+            .described
+            .lock()
+            .expect("repository descriptions mutex poisoned");
+        for path in candidates(&snapshot, described.batches) {
+            described.worktrees.entry(path).or_insert_with_key(|path| {
+                describe_candidate(path, source).map(item_from_description)
+            });
+        }
+        described.batches = snapshot.batches.len();
         let query = query.to_lowercase();
-        let items = enumerate_candidates(&self.root, source)
-            .into_iter()
-            .filter_map(|path| describe_candidate(&path, source))
-            .map(item_from_description)
+        let items = described
+            .worktrees
+            .values()
+            .flatten()
             .filter(|item| {
                 item.presentation_hints
                     .primary
                     .to_lowercase()
                     .contains(&query)
             })
+            .cloned()
             .collect();
         SearchResult {
             items,
-            reason: None,
+            reason: (!snapshot.complete).then_some(Unavailable::TimedOut),
         }
     }
 
@@ -166,25 +193,32 @@ impl Provider for RepositoryProvider {
 /// Candidate selection is deliberately based on the raw enumeration, not git:
 /// every directory with a `.git` entry is checked. This includes nested
 /// worktrees, which are emitted independently rather than pruned by ancestry.
-fn enumerate_candidates(root: &Path, source: &dyn SourceAccess) -> Vec<PathBuf> {
-    let Ok(response) = source.source(&SourceRequest {
-        kind: RequestKind("filesystem-snapshot-read".into()),
-        payload: Box::new(FilesystemSnapshotReadRequest::unfiltered(
-            root.to_path_buf(),
-        )),
-    }) else {
-        return Vec::new();
-    };
-    let Ok(entries) = response.payload.downcast::<Vec<FilesystemEntry>>() else {
-        return Vec::new();
-    };
-    entries
+fn candidates(snapshot: &FilesystemSnapshot, seen: usize) -> BTreeSet<PathBuf> {
+    snapshot
+        .batches
         .iter()
+        .skip(seen)
+        .flat_map(|batch| batch.iter())
         .filter(|entry| entry.path.file_name().is_some_and(|name| name == ".git"))
         .filter_map(|entry| entry.path.parent().map(Path::to_path_buf))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
         .collect()
+}
+
+fn read_snapshot(
+    root: &Path,
+    source: &dyn SourceAccess,
+    wait: Duration,
+) -> Option<FilesystemSnapshot> {
+    source
+        .source(&SourceRequest {
+            kind: RequestKind("filesystem-snapshot-read".into()),
+            payload: Box::new(FilesystemSnapshotReadRequest::unfiltered(root).waiting(wait)),
+        })
+        .ok()?
+        .payload
+        .downcast::<FilesystemSnapshot>()
+        .ok()
+        .map(|snapshot| *snapshot)
 }
 
 fn describe_candidate(path: &Path, source: &dyn SourceAccess) -> Option<RepositoryDescription> {
@@ -242,8 +276,7 @@ fn item_from_description(description: RepositoryDescription) -> Item {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_vocab::Unavailable;
-    use std::sync::{Arc, Mutex};
+    use manifold_protocols::FilesystemEntry;
 
     struct FixtureSource {
         entries: Result<Vec<FilesystemEntry>, Unavailable>,
@@ -261,7 +294,7 @@ mod tests {
                     .entries
                     .clone()
                     .map(|entries| manifold_vocab::SourceResponse {
-                        payload: Box::new(entries),
+                        payload: Box::new(FilesystemSnapshot::completed(entries)),
                     });
             }
             let request = request

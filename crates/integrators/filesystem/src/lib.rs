@@ -15,34 +15,40 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    CopyFileRequest, DeleteFileRequest, FilesystemEntry, FilesystemSnapshotReadRequest,
-    PathsExistRequest,
+    CopyFileRequest, DeleteFileRequest, FilesystemEntry, FilesystemExclusion, FilesystemSnapshot,
+    FilesystemSnapshotReadRequest, PathsExistRequest,
 };
 use manifold_vocab::{
     InvocationRequest, Outcome, PremiseRequest, RequestKind, SourceRequest, SourceResponse,
     Unavailable,
 };
 
+/// Entries a walk thread gathers before publishing them.
+const BATCH_SIZE: usize = 1_024;
+
+#[derive(Default)]
 pub struct FilesystemIntegrator {
-    snapshots: Mutex<HashMap<PathBuf, FilesystemSnapshot>>,
+    /// Keyed by root and by the address of the policy. `Collection` holds the
+    /// policy, so that address cannot be reused while the key exists.
+    collections: Mutex<HashMap<(PathBuf, usize), Collection>>,
 }
 
-struct FilesystemSnapshot {
-    entries: Vec<FilesystemEntry>,
-    batches: mpsc::Receiver<Vec<FilesystemEntry>>,
+struct Collection {
+    _exclusion: Arc<dyn FilesystemExclusion>,
+    started: Instant,
+    shared: Arc<SharedSnapshot>,
 }
 
-impl Default for FilesystemIntegrator {
-    fn default() -> Self {
-        Self {
-            snapshots: Mutex::new(HashMap::new()),
-        }
-    }
+/// The condition variable is signalled once, when the walk finishes.
+#[derive(Default)]
+struct SharedSnapshot {
+    snapshot: Mutex<FilesystemSnapshot>,
+    finished: Condvar,
 }
 
 impl Integrator for FilesystemIntegrator {
@@ -61,30 +67,31 @@ impl Integrator for FilesystemIntegrator {
         else {
             return Err(Unavailable::Failed);
         };
-        let mut snapshots = self.snapshots.lock().map_err(|_| Unavailable::Failed)?;
-        let snapshot = snapshots
-            .entry(request.root.clone())
-            .or_insert_with(|| FilesystemSnapshot::start(request.root.clone()));
-        // A non-live query gets no completion event to cause a second search.
-        // Its first read therefore receives one bounded worker batch; later
-        // reads only drain what is already available.
-        if snapshot.entries.is_empty()
-            && let Ok(batch) = snapshot.batches.recv()
-        {
-            snapshot.entries.extend(batch);
-        }
-        while let Ok(batch) = snapshot.batches.try_recv() {
-            snapshot.entries.extend(batch);
-        }
+        let (shared, deadline) = {
+            let mut collections = self.collections.lock().map_err(|_| Unavailable::Failed)?;
+            let key = (
+                request.root.clone(),
+                Arc::as_ptr(&request.exclusion).cast::<()>() as usize,
+            );
+            let collection = collections.entry(key).or_insert_with(|| {
+                Collection::start(request.root.clone(), Arc::clone(&request.exclusion))
+            });
+            (
+                Arc::clone(&collection.shared),
+                collection.started + request.wait,
+            )
+        };
+        let snapshot = shared.snapshot.lock().map_err(|_| Unavailable::Failed)?;
+        let (snapshot, _) = shared
+            .finished
+            .wait_timeout_while(
+                snapshot,
+                deadline.saturating_duration_since(Instant::now()),
+                |snapshot| !snapshot.complete,
+            )
+            .map_err(|_| Unavailable::Failed)?;
         Ok(SourceResponse {
-            payload: Box::new(
-                snapshot
-                    .entries
-                    .iter()
-                    .filter(|entry| !request.exclusion.excludes(entry))
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            ),
+            payload: Box::new(snapshot.clone()),
         })
     }
 
@@ -120,46 +127,59 @@ impl Integrator for FilesystemIntegrator {
     }
 }
 
-/// Reads every accessible descendant without following links. Ignore files and
-/// visibility policy are intentionally disabled: this reports filesystem facts
-/// for a Provider to judge, rather than deciding what a person should see.
-struct SnapshotBatch {
-    sender: mpsc::SyncSender<Vec<FilesystemEntry>>,
+struct Batch {
+    shared: Arc<SharedSnapshot>,
     entries: Vec<FilesystemEntry>,
 }
 
-impl SnapshotBatch {
-    fn push(&mut self, entry: FilesystemEntry) -> bool {
+impl Batch {
+    fn push(&mut self, entry: FilesystemEntry) {
         self.entries.push(entry);
-        self.entries.len() < 256 || self.flush()
+        if self.entries.len() == BATCH_SIZE {
+            self.publish();
+        }
     }
 
-    fn flush(&mut self) -> bool {
-        !self.entries.is_empty() && self.sender.send(std::mem::take(&mut self.entries)).is_ok()
-    }
-}
-
-impl Drop for SnapshotBatch {
-    fn drop(&mut self) {
-        let _ = self.flush();
-    }
-}
-
-impl FilesystemSnapshot {
-    fn start(root: PathBuf) -> Self {
-        let (sender, receiver) = mpsc::sync_channel(8);
-        std::thread::Builder::new()
-            .name("manifold-filesystem-snapshot".to_string())
-            .spawn(move || collect_snapshot(root, sender))
-            .expect("filesystem snapshot worker must start");
-        Self {
-            entries: Vec::new(),
-            batches: receiver,
+    fn publish(&mut self) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let batch = std::mem::take(&mut self.entries).into();
+        if let Ok(mut snapshot) = self.shared.snapshot.lock() {
+            snapshot.batches.push(batch);
         }
     }
 }
 
-fn collect_snapshot(root: PathBuf, sender: mpsc::SyncSender<Vec<FilesystemEntry>>) {
+/// Publishes a walk thread's remainder when the walker drops its closure.
+impl Drop for Batch {
+    fn drop(&mut self) {
+        self.publish();
+    }
+}
+
+impl Collection {
+    fn start(root: PathBuf, exclusion: Arc<dyn FilesystemExclusion>) -> Self {
+        let shared = Arc::new(SharedSnapshot::default());
+        let worker = Arc::clone(&shared);
+        let policy = Arc::clone(&exclusion);
+        let started = Instant::now();
+        std::thread::Builder::new()
+            .name("manifold-filesystem-snapshot".to_string())
+            .spawn(move || collect(root, policy.as_ref(), worker))
+            .expect("filesystem snapshot worker must start");
+        Self {
+            _exclusion: exclusion,
+            started,
+            shared,
+        }
+    }
+}
+
+/// Reads every accessible descendant the caller's policy admits, without
+/// following links. The walker's own ignore and visibility rules are disabled:
+/// what a person should see is the Provider's judgement, not this crate's.
+fn collect(root: PathBuf, exclusion: &dyn FilesystemExclusion, shared: Arc<SharedSnapshot>) {
     let mut builder = ignore::WalkBuilder::new(root);
     builder
         .follow_links(false)
@@ -170,9 +190,9 @@ fn collect_snapshot(root: PathBuf, sender: mpsc::SyncSender<Vec<FilesystemEntry>
         .ignore(false)
         .parents(false);
     builder.build_parallel().run(|| {
-        let mut entries = SnapshotBatch {
-            sender: sender.clone(),
-            entries: Vec::with_capacity(256),
+        let mut batch = Batch {
+            shared: Arc::clone(&shared),
+            entries: Vec::with_capacity(BATCH_SIZE),
         };
         Box::new(move |entry| {
             let Ok(entry) = entry else {
@@ -181,19 +201,26 @@ fn collect_snapshot(root: PathBuf, sender: mpsc::SyncSender<Vec<FilesystemEntry>
             if entry.depth() == 0 {
                 return ignore::WalkState::Continue;
             }
-            let Ok(metadata) = entry.metadata() else {
+            // The type comes from the directory read; asking for metadata
+            // would cost a further system call per entry.
+            let Some(file_type) = entry.file_type() else {
                 return ignore::WalkState::Continue;
             };
-            if entries.push(FilesystemEntry {
+            let entry = FilesystemEntry {
+                is_directory: file_type.is_dir(),
                 path: entry.into_path(),
-                is_directory: metadata.is_dir(),
-            }) {
-                ignore::WalkState::Continue
-            } else {
-                ignore::WalkState::Quit
+            };
+            if exclusion.excludes(&entry) {
+                return ignore::WalkState::Skip;
             }
+            batch.push(entry);
+            ignore::WalkState::Continue
         })
     });
+    if let Ok(mut snapshot) = shared.snapshot.lock() {
+        snapshot.complete = true;
+    }
+    shared.finished.notify_all();
 }
 
 /// Deletes the file at `path` (§17). Files only — a directory delete is
@@ -401,22 +428,12 @@ mod tests {
         fs::create_dir(&nested).unwrap();
         fs::write(nested.join("entry.txt"), b"").unwrap();
 
-        let integrator = FilesystemIntegrator::default();
-        let entries = std::iter::repeat_with(|| {
-            integrator.source(&SourceRequest {
-                kind: RequestKind("filesystem-snapshot-read".into()),
-                payload: Box::new(FilesystemSnapshotReadRequest::unfiltered(dir.clone())),
-            })
-        })
-        .map(|response| {
-            *response
-                .expect("the readable directory must enumerate")
-                .payload
-                .downcast::<Vec<FilesystemEntry>>()
-                .expect("filesystem snapshot must return filesystem entries")
-        })
-        .find(|entries| entries.len() == 2)
-        .expect("the worker must publish both entries");
+        let snapshot = read(
+            &FilesystemIntegrator::default(),
+            FilesystemSnapshotReadRequest::unfiltered(dir.clone()),
+        );
+        let entries: Vec<_> = snapshot.entries().collect();
+        assert!(snapshot.complete);
 
         assert!(
             entries
@@ -431,37 +448,74 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn read(
+        integrator: &FilesystemIntegrator,
+        request: FilesystemSnapshotReadRequest,
+    ) -> FilesystemSnapshot {
+        *integrator
+            .source(&SourceRequest {
+                kind: RequestKind("filesystem-snapshot-read".into()),
+                payload: Box::new(request.waiting(Duration::from_secs(10))),
+            })
+            .expect("the readable directory must enumerate")
+            .payload
+            .downcast::<FilesystemSnapshot>()
+            .expect("filesystem snapshot read must return a snapshot")
+    }
+
     #[test]
-    fn snapshot_reads_share_one_root_and_apply_each_callers_exclusion() {
-        let dir = temp_dir("shared-snapshot");
+    fn an_excluded_directory_is_neither_listed_nor_descended_into() {
+        let dir = temp_dir("pruned-snapshot");
+        fs::create_dir(dir.join("skip")).unwrap();
+        fs::write(dir.join("skip").join("inside.txt"), b"").unwrap();
         fs::write(dir.join("keep.txt"), b"").unwrap();
-        fs::write(dir.join("hidden.txt"), b"").unwrap();
+        let policy: Arc<dyn FilesystemExclusion> = Arc::new(|entry: &FilesystemEntry| {
+            entry.path.file_name().is_some_and(|name| name == "skip")
+        });
+
+        let integrator = FilesystemIntegrator::default();
+        let snapshot = read(
+            &integrator,
+            FilesystemSnapshotReadRequest::new(dir.clone(), policy),
+        );
+        let paths: Vec<_> = snapshot.entries().map(|entry| entry.path.clone()).collect();
+
+        assert_eq!(paths, [dir.join("keep.txt")]);
+        // A different policy over the same root is its own collection.
+        let everything = read(
+            &integrator,
+            FilesystemSnapshotReadRequest::unfiltered(dir.clone()),
+        );
+        assert_eq!(everything.entries().count(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Nothing reads in between, so a walk that only advanced when read would
+    /// never finish.
+    #[test]
+    fn a_collection_finishes_without_being_read() {
+        let dir = temp_dir("unread-snapshot");
+        let count = BATCH_SIZE * 12;
+        for index in 0..count {
+            fs::write(dir.join(format!("{index}")), b"").unwrap();
+        }
         let integrator = FilesystemIntegrator::default();
         let request = || SourceRequest {
             kind: RequestKind("filesystem-snapshot-read".into()),
-            payload: Box::new(FilesystemSnapshotReadRequest::new(
-                dir.clone(),
-                std::sync::Arc::new(|entry: &FilesystemEntry| {
-                    entry
-                        .path
-                        .file_name()
-                        .is_some_and(|name| name == "hidden.txt")
-                }),
-            )),
+            payload: Box::new(FilesystemSnapshotReadRequest::unfiltered(dir.clone())),
         };
-        let entries = std::iter::repeat_with(|| integrator.source(&request()))
-            .map(|response| {
-                *response
-                    .unwrap()
-                    .payload
-                    .downcast::<Vec<FilesystemEntry>>()
-                    .unwrap()
-            })
-            .find(|entries| !entries.is_empty())
-            .expect("the worker must publish the root snapshot");
+        integrator.source(&request()).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
 
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].path, dir.join("keep.txt"));
+        let snapshot = integrator
+            .source(&request())
+            .unwrap()
+            .payload
+            .downcast::<FilesystemSnapshot>()
+            .unwrap();
+
+        assert!(snapshot.complete);
+        assert_eq!(snapshot.entries().count(), count);
         let _ = fs::remove_dir_all(&dir);
     }
 
