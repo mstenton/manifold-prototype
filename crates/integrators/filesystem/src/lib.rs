@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    CopyFileRequest, DeleteFileRequest, FilesystemEntry, FilesystemExclusion, FilesystemSnapshot,
-    FilesystemSnapshotReadRequest, PathsExistRequest,
+    CopyFileRequest, DeleteFileRequest, FilesystemBatch, FilesystemEntry, FilesystemExclusion,
+    FilesystemSnapshot, FilesystemSnapshotReadRequest, PathsExistRequest,
 };
 use manifold_vocab::{
     InvocationRequest, Outcome, PremiseRequest, RequestKind, SourceRequest, SourceResponse,
@@ -147,7 +147,8 @@ impl Batch {
         if self.entries.is_empty() {
             return;
         }
-        let batch = std::mem::take(&mut self.entries).into();
+        // Indexed before taking the lock: the work belongs to this thread.
+        let batch = Arc::new(FilesystemBatch::new(std::mem::take(&mut self.entries)));
         if let Ok(mut snapshot) = self.shared.snapshot.lock() {
             snapshot.batches.push(batch);
         }

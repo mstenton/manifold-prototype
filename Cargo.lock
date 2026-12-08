@@ -1604,6 +1604,7 @@ dependencies = [
  "manifold-protocols",
  "manifold-provider",
  "manifold-vocab",
+ "memchr",
 ]
 
 [[package]]

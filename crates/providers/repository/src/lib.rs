@@ -198,7 +198,7 @@ fn candidates(snapshot: &FilesystemSnapshot, seen: usize) -> BTreeSet<PathBuf> {
         .batches
         .iter()
         .skip(seen)
-        .flat_map(|batch| batch.iter())
+        .flat_map(|batch| batch.entries())
         .filter(|entry| entry.path.file_name().is_some_and(|name| name == ".git"))
         .filter_map(|entry| entry.path.parent().map(Path::to_path_buf))
         .collect()

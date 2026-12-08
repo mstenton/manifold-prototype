@@ -98,6 +98,9 @@ enum MimeName {
 
 struct ResolvedType {
     extensions: HashSet<String>,
+    // The last dot-separated part of each extension, so a name that cannot
+    // match is rejected with one lookup.
+    tails: HashSet<String>,
     known_extensions: Arc<HashSet<String>>,
 }
 
@@ -457,7 +460,7 @@ impl MimeIndex {
         }
 
         let name = self.ids.get(id)?;
-        let extensions = self
+        let extensions: HashSet<String> = self
             .extensions
             .iter()
             .filter_map(|(extension, mime)| {
@@ -465,8 +468,18 @@ impl MimeIndex {
                     .then_some(extension.clone())
             })
             .collect();
+        let tails = extensions
+            .iter()
+            .map(|extension: &String| {
+                extension
+                    .rsplit_once('.')
+                    .map_or(extension.as_str(), |(_, tail)| tail)
+                    .to_string()
+            })
+            .collect();
         let resolved = Arc::new(ResolvedType {
             extensions,
+            tails,
             known_extensions: Arc::clone(&self.known_extensions),
         });
         self.resolved
@@ -521,6 +534,12 @@ impl MimeIndex {
 
 impl ResolvedType {
     fn matches(&self, lower_basename: &str) -> bool {
+        if !lower_basename
+            .rsplit_once('.')
+            .is_some_and(|(_, tail)| self.tails.contains(tail))
+        {
+            return false;
+        }
         lower_basename
             .match_indices('.')
             .map(|(index, _)| &lower_basename[index + 1..])
@@ -914,30 +933,140 @@ fn matches_query(name: &str, lower_query: &str) -> bool {
 
 /// Deliberate first-pass ordering only. Real weight may need Integrator and
 /// reference input, so it cannot remain a comparator baked into this Provider.
-fn compare_matches(
-    left_name: &str,
-    left_path: &Path,
-    right_name: &str,
-    right_path: &Path,
-    lower_query: &str,
-) -> std::cmp::Ordering {
-    right_name
-        .starts_with(lower_query)
-        .cmp(&left_name.starts_with(lower_query))
-        .then_with(|| left_name.len().cmp(&right_name.len()))
-        .then_with(|| left_name.cmp(right_name))
-        .then_with(|| left_path.cmp(right_path))
+/// One name that matched, borrowed from the snapshot. The derived ordering is
+/// the ranking: prefix matches, then shorter names, then by name and path.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Match<'a> {
+    not_prefix: bool,
+    length: usize,
+    name: &'a str,
+    path: &'a Path,
+    is_directory: bool,
 }
 
-/// False only when `name` cannot contain `lower_query` once lowercased. ASCII
-/// is compared in place; anything else is left to the full comparison.
-fn may_contain(name: &str, lower_query: &str) -> bool {
-    lower_query.is_empty()
-        || !name.is_ascii()
-        || name
-            .as_bytes()
-            .windows(lower_query.len())
-            .any(|window| window.eq_ignore_ascii_case(lower_query.as_bytes()))
+/// The best `limit` matches seen so far. A common letter matches most of a
+/// tree, so matches are discarded as they arrive rather than all kept and
+/// then sorted.
+struct Best<'a> {
+    limit: usize,
+    matches: Vec<Match<'a>>,
+    /// Anything not ahead of this cannot make the cut.
+    cutoff: Option<(bool, usize)>,
+}
+
+impl<'a> Best<'a> {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            matches: Vec::new(),
+            cutoff: None,
+        }
+    }
+
+    fn admits(&self, not_prefix: bool, length: usize) -> bool {
+        self.limit > 0
+            && self
+                .cutoff
+                .is_none_or(|cutoff| (not_prefix, length) <= cutoff)
+    }
+
+    fn push(&mut self, found: Match<'a>) {
+        self.matches.push(found);
+        if self.matches.len() >= self.limit.saturating_mul(4).max(64) {
+            self.trim();
+        }
+    }
+
+    fn trim(&mut self) {
+        if self.matches.len() > self.limit {
+            self.matches.select_nth_unstable(self.limit);
+            self.matches.truncate(self.limit);
+            self.cutoff = self
+                .matches
+                .iter()
+                .max()
+                .map(|worst| (worst.not_prefix, worst.length));
+        }
+    }
+
+    fn into_sorted(mut self) -> Vec<Match<'a>> {
+        self.trim();
+        self.matches.sort_unstable();
+        self.matches
+    }
+}
+
+/// A type filter with no text can be scanned for by how its names end, as long
+/// as there are few enough endings that one pass each beats visiting everything.
+const SCANNABLE_ENDINGS: usize = 8;
+
+/// Every name in the snapshot that contains `lower_query` and satisfies
+/// `admit`, best first. `endings`, when given, names the only ways an admitted
+/// name can end.
+fn search_names<'a>(
+    snapshot: &'a FilesystemSnapshot,
+    lower_query: &str,
+    endings: Option<&HashSet<String>>,
+    limit: usize,
+    admit: impl Fn(&str, bool) -> bool,
+) -> Vec<Match<'a>> {
+    // Each needle's matches are disjoint from the others': a query is one
+    // needle, and a name has only one ending.
+    let needles: Vec<String> = match endings {
+        _ if !lower_query.is_empty() => vec![lower_query.to_string()],
+        Some(endings) if endings.len() <= SCANNABLE_ENDINGS => endings
+            .iter()
+            // The NUL that closes every name anchors the match to its end.
+            .map(|ending| format!(".{ending}\0"))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let finders: Vec<_> = needles
+        .iter()
+        .map(|needle| memchr::memmem::Finder::new(needle.as_bytes()))
+        .collect();
+    let visit_all = lower_query.is_empty()
+        && !endings.is_some_and(|endings| endings.len() <= SCANNABLE_ENDINGS);
+    let mut best = Best::new(limit);
+    for batch in &snapshot.batches {
+        let mut consider = |index: usize| {
+            let name = batch.name(index);
+            let not_prefix = !name.starts_with(lower_query);
+            // Cheapest test first: once `limit` good matches are held, nearly
+            // everything else is rejected here.
+            if !best.admits(not_prefix, name.len()) {
+                return;
+            }
+            let entry = &batch.entries()[index];
+            if admit(name, entry.is_directory) {
+                best.push(Match {
+                    not_prefix,
+                    length: name.len(),
+                    name,
+                    path: &entry.path,
+                    is_directory: entry.is_directory,
+                });
+            }
+        };
+        if visit_all {
+            (0..batch.entries().len()).for_each(&mut consider);
+            continue;
+        }
+        for finder in &finders {
+            let mut next = 0;
+            for offset in finder.find_iter(batch.names().as_bytes()) {
+                // A name may contain the query more than once.
+                if next < batch.entries().len() {
+                    let index = batch.index_at(next.saturating_sub(1), offset);
+                    if index >= next {
+                        consider(index);
+                        next = index + 1;
+                    }
+                }
+            }
+        }
+    }
+    best.into_sorted()
 }
 
 impl FilesProvider {
@@ -1094,41 +1223,28 @@ impl Provider for FilesProvider {
             };
         };
         let lower_query = query.to_lowercase();
-        let mut matches: Vec<_> = snapshot
-            .entries()
-            .filter_map(|entry| {
-                let path = &entry.path;
-                let is_directory = entry.is_directory;
-                let name = path.file_name()?.to_string_lossy();
-                // Nearly every entry fails here, so this runs before anything
-                // that allocates.
-                if !may_contain(&name, &lower_query) {
-                    return None;
-                }
-                let name = name.to_lowercase();
-                ((hidden || !is_hidden(path))
+        let endings = type_filters.first().map(|filter| &filter.tails);
+        let items = search_names(
+            &snapshot,
+            &lower_query,
+            endings,
+            limit,
+            |name, is_directory| {
+                (hidden || !name.starts_with('.'))
                     && (!dirs || is_directory)
                     && (!files || !is_directory)
-                    && type_filters.iter().all(|filter| filter.matches(&name))
-                    && name.contains(&lower_query))
-                .then_some((path, is_directory, name))
-            })
-            .collect();
-        if matches.len() > limit {
-            matches.select_nth_unstable_by(limit, |left, right| {
-                compare_matches(&left.2, left.0, &right.2, right.0, &lower_query)
-            });
-            matches.truncate(limit);
-        }
-        matches.sort_unstable_by(|left, right| {
-            compare_matches(&left.2, left.0, &right.2, right.0, &lower_query)
-        });
-        let items = matches
-            .into_iter()
-            .map(|(path, is_directory, _)| {
-                item_from_path(path.clone(), is_directory, self.mime.as_ref())
-            })
-            .collect();
+                    && type_filters.iter().all(|filter| filter.matches(name))
+            },
+        )
+        .into_iter()
+        .map(|found| {
+            item_from_path(
+                found.path.to_path_buf(),
+                found.is_directory,
+                self.mime.as_ref(),
+            )
+        })
+        .collect();
 
         SearchResult {
             items,
@@ -1399,7 +1515,11 @@ impl Provider for FilesProvider {
                     // Directories lead only in an unfiltered listing; with a query,
                     // match quality must outrank navigability.
                     matches.sort_unstable_by(|left, right| {
-                        compare_matches(&left.2, &left.0, &right.2, &right.0, &lower_query)
+                        let order = |name: &str| (!name.starts_with(&lower_query), name.len());
+                        order(&left.2)
+                            .cmp(&order(&right.2))
+                            .then_with(|| left.2.cmp(&right.2))
+                            .then_with(|| left.0.cmp(&right.0))
                     });
                     matches
                         .into_iter()
@@ -2013,32 +2133,74 @@ mod tests {
         ) -> Result<manifold_vocab::SourceResponse, Unavailable> {
             Ok(manifold_vocab::SourceResponse {
                 payload: Box::new(FilesystemSnapshot {
-                    batches: vec![
-                        vec![FilesystemEntry {
-                            path: PathBuf::from("/reached/needle.txt"),
-                            is_directory: false,
-                        }]
-                        .into(),
-                    ],
                     complete: false,
+                    ..FilesystemSnapshot::completed(vec![FilesystemEntry {
+                        path: PathBuf::from("/reached/needle.txt"),
+                        is_directory: false,
+                    }])
                 }),
             })
         }
     }
 
+    /// The bounded selection must give exactly what ranking everything would.
     #[test]
-    fn the_cheap_name_check_never_rejects_a_real_match() {
-        for (name, query) in [
-            ("README.md", "readme"),
-            ("notes", ""),
-            ("\u{c9}T\u{c9}.txt", "\u{e9}t\u{e9}"),
-            // The Kelvin sign lowercases to an ASCII k.
-            ("\u{212a}elvin", "kelvin"),
-        ] {
-            assert!(may_contain(name, query), "{name} should pass for {query}");
-        }
-        assert!(!may_contain("short", "much-longer"));
-        assert!(!may_contain("alpha", "beta"));
+    fn keeping_only_the_best_matches_gives_the_same_answer_as_ranking_them_all() {
+        let entries: Vec<_> = (0..2_000)
+            .map(|index| {
+                // Lengths and prefixes vary, so later entries displace earlier.
+                let name = match index % 3 {
+                    0 => format!("ab-{index:0width$}", width = 1 + index % 7),
+                    1 => format!("x-ab-ab-{}", index % 11),
+                    _ => format!("unrelated-{index}"),
+                };
+                FilesystemEntry {
+                    path: PathBuf::from(format!("/d{index}/{name}")),
+                    is_directory: false,
+                }
+            })
+            .collect();
+        let snapshot = FilesystemSnapshot::completed(entries);
+        let ranked = |limit| {
+            search_names(&snapshot, "ab", None, limit, |_, _| true)
+                .into_iter()
+                .map(|found| found.path.to_path_buf())
+                .collect::<Vec<_>>()
+        };
+
+        let everything = ranked(usize::MAX);
+
+        assert_eq!(everything.len(), 1_334);
+        assert_eq!(ranked(50), everything[..50]);
+        assert_eq!(ranked(1), everything[..1]);
+        assert!(ranked(0).is_empty());
+    }
+
+    #[test]
+    fn scanning_by_ending_finds_what_visiting_everything_would() {
+        let entries = [
+            "/a/x.lua",
+            "/a/lua",
+            "/a/x.lua.bak",
+            "/b/y.luau",
+            "/b/z.lua",
+        ]
+        .map(|path| FilesystemEntry {
+            path: path.into(),
+            is_directory: false,
+        })
+        .into();
+        let snapshot = FilesystemSnapshot::completed(entries);
+        let endings = HashSet::from(["lua".to_string()]);
+        let found = |endings| {
+            search_names(&snapshot, "", endings, 50, |name, _| name.ends_with(".lua"))
+                .into_iter()
+                .map(|found| found.path.to_path_buf())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(found(Some(&endings)), found(None));
+        assert_eq!(found(Some(&endings)).len(), 2);
     }
 
     #[test]
