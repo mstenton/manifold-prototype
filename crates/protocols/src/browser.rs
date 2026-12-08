@@ -14,6 +14,9 @@ pub struct BrowserHistoryRequest;
 pub struct Page {
     pub title: String,
     pub url: String,
+    /// When it was last visited, in seconds since the Unix epoch, where the
+    /// source records that.
+    pub visited: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

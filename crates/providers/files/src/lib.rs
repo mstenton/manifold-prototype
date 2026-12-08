@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use manifold_protocols::{
     FilesystemEntry, FilesystemExclusion, FilesystemSnapshot, FilesystemSnapshotReadRequest,
 };
-use manifold_provider::{Provider, SearchResult, SourceAccess};
+use manifold_provider::{Provider, SearchResult, SourceAccess, age};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
     CommittedTokenKind, Facet, FacetContract, Item, ItemId, Modifier, ModifierId,
@@ -867,17 +867,6 @@ fn readable_size(bytes: i64) -> String {
     format!("{size:.1} TB")
 }
 
-fn age(seconds_since_epoch: i64, now: SystemTime) -> Option<String> {
-    let modified = std::time::UNIX_EPOCH.checked_add(Duration::from_secs(
-        u64::try_from(seconds_since_epoch).ok()?,
-    ))?;
-    Some(match now.duration_since(modified) {
-        Ok(age) if age.as_secs() == 0 => "just now".to_string(),
-        Ok(age) => format!("{} ago", relative_duration(age)),
-        Err(error) => format!("in {}", relative_duration(error.duration())),
-    })
-}
-
 /// A directory with the home directory abbreviated.
 fn location(directory: &Path) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -912,24 +901,6 @@ fn named_as_previewable_image(path: &Path) -> bool {
             .iter()
             .any(|known| extension.eq_ignore_ascii_case(known))
     })
-}
-
-fn relative_duration(duration: Duration) -> String {
-    for (unit, seconds) in [
-        ("year", 365 * 24 * 60 * 60),
-        ("month", 30 * 24 * 60 * 60),
-        ("day", 24 * 60 * 60),
-        ("hour", 60 * 60),
-        ("minute", 60),
-        ("second", 1),
-    ] {
-        let count = duration.as_secs() / seconds;
-        if count > 0 {
-            let suffix = if count == 1 { "" } else { "s" };
-            return format!("{count} {unit}{suffix}");
-        }
-    }
-    "just now".to_string()
 }
 
 /// Whether the name claims a format `image_dimensions` can read. Opening every

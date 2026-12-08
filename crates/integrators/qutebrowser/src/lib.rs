@@ -71,6 +71,7 @@ struct Visit {
 fn page(title: &str, url: &str) -> Page {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     Page {
+        visited: None,
         title: if title.is_empty() {
             url.to_string()
         } else {
@@ -136,13 +137,16 @@ fn read_history(path: &std::path::Path) -> rusqlite::Result<Vec<Page>> {
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     database.busy_timeout(Duration::from_millis(20))?;
     let mut statement = database.prepare(
-        "SELECT url, title FROM CompletionHistory WHERE url NOT LIKE 'qute://%' \
+        "SELECT url, title, last_atime FROM CompletionHistory WHERE url NOT LIKE 'qute://%' \
          ORDER BY last_atime DESC LIMIT ?1",
     )?;
     let rows = statement.query_map([HISTORY_LIMIT], |row| {
         let url: String = row.get(0)?;
         let title: Option<String> = row.get(1)?;
-        Ok(page(&title.unwrap_or_default(), &url))
+        Ok(Page {
+            visited: row.get(2)?,
+            ..page(&title.unwrap_or_default(), &url)
+        })
     })?;
     rows.collect()
 }

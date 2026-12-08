@@ -1,12 +1,46 @@
 //! The Provider role (§4, §7). Finds and describes items.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use manifold_vocab::{
     Attribute, AttributeName, CommittedToken, Control, Item, LiveResultSet, Modifier, PanelSpec,
     PresentationHints, Registrations, RelationName, RelationOffer, ScopeName, Section, SectionId,
     SourceRequest, SourceResponse, Unavailable,
 };
+
+/// How long before `now` a moment was, as a card says it: "3 days ago".
+pub fn age(seconds_since_epoch: i64, now: SystemTime) -> Option<String> {
+    let modified = std::time::UNIX_EPOCH.checked_add(Duration::from_secs(
+        u64::try_from(seconds_since_epoch).ok()?,
+    ))?;
+    Some(match now.duration_since(modified) {
+        Ok(age) if age.as_secs() == 0 => "just now".to_string(),
+        Ok(age) => format!("{} ago", relative_duration(age)),
+        Err(error) => format!("in {}", relative_duration(error.duration())),
+    })
+}
+
+fn relative_duration(duration: Duration) -> String {
+    for (unit, seconds) in [
+        ("year", 365 * 24 * 60 * 60),
+        ("month", 30 * 24 * 60 * 60),
+        ("day", 24 * 60 * 60),
+        ("hour", 60 * 60),
+        ("minute", 60),
+        ("second", 1),
+    ] {
+        let count = duration.as_secs() / seconds;
+        if count > 0 {
+            let suffix = if count == 1 { "" } else { "s" };
+            return format!("{count} {unit}{suffix}");
+        }
+    }
+    "just now".to_string()
+}
 
 /// A Provider's route to domain data held by an Integrator. Core implements
 /// this contract, so a Provider can request domain data without depending on

@@ -12,7 +12,7 @@ use manifold_protocols::{
     BrowserHistoryRequest, BrowserPages, BrowserPagesRequest, BrowserPrepareRequest, Page, Tab,
     Window, WindowListRequest,
 };
-use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess};
+use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess, age};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CommittedToken, CommittedTokenKind, Facet,
     FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
@@ -131,7 +131,14 @@ fn page_item(identity: &str, glyph: &str, page: &Page) -> Item {
         facets: facets(&[URL]),
         attributes: [(AttributeName::new(URL), Attribute::Text(page.url.clone()))].into(),
         provenance: PROVENANCE.to_string(),
-        presentation_hints: described(glyph, page),
+        presentation_hints: PresentationHints {
+            trailing: page
+                .visited
+                .and_then(|when| age(when, SystemTime::now()))
+                .into_iter()
+                .collect(),
+            ..described(glyph, page)
+        },
     }
 }
 
@@ -219,6 +226,7 @@ fn typed_address(query: &str) -> Option<Page> {
         format!("https://{query}")
     };
     Some(Page {
+        visited: None,
         title: url.clone(),
         url,
     })
@@ -518,6 +526,7 @@ mod tests {
 
     fn page(title: &str, url: &str) -> Page {
         Page {
+            visited: None,
             title: title.to_string(),
             url: url.to_string(),
         }
