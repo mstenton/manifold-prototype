@@ -490,51 +490,27 @@ fn read_library(
     library: &MusicLibraryRequest,
 ) -> Result<MusicLibraryResult, Unavailable> {
     if let MusicLibraryRequest::Search { query } = library {
-        let artists = parse_queue(search_command("artist", query, stream)?)
-            .into_iter()
-            .filter_map(|track| track.artist)
+        // The songs a tag search returns are the contents of everything it
+        // matched, so no artist or album is asked about again: the cost is
+        // four requests however much of the library matches.
+        let mut artist_descendants = parse_queue(search_command("artist", query, stream)?);
+        artist_descendants.sort_by(|left, right| left.artist.cmp(&right.artist));
+        let artists = artist_descendants
+            .iter()
+            .filter_map(|track| track.artist.clone())
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .collect::<Vec<_>>();
+            .collect();
         let albums = parse_queue(search_command("album", query, stream)?);
+        let mut album_descendants = albums.clone();
+        album_descendants
+            .sort_by(|left, right| (&left.artist, &left.album).cmp(&(&right.artist, &right.album)));
         write_command(stream, "listplaylists")?;
         let playlists = tag_values(read_response(stream)?, "playlist")
             .into_iter()
             .filter(|playlist| playlist.to_lowercase().contains(&query.to_lowercase()))
             .collect();
         let tracks = parse_queue(search_command("title", query, stream)?);
-        let artist_descendants = artists
-            .iter()
-            .map(|artist| {
-                find_tracks(
-                    stream,
-                    &MusicLibraryRequest::Artist {
-                        artist: artist.clone(),
-                    },
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .collect();
-        let album_matches = albums
-            .iter()
-            .filter_map(|track| {
-                track
-                    .album
-                    .as_ref()
-                    .map(|album| (track.artist.clone(), album.clone()))
-            })
-            .collect::<BTreeSet<_>>();
-        let album_descendants = album_matches
-            .into_iter()
-            .map(|(artist, album)| {
-                find_tracks(stream, &MusicLibraryRequest::Album { artist, album })
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .collect();
         return Ok(MusicLibraryResult::Search {
             artists,
             albums,
@@ -860,14 +836,6 @@ fn library_command(request: &MusicLibraryRequest) -> String {
     }
 }
 
-fn find_tracks(
-    stream: &mut BufReader<TcpStream>,
-    request: &MusicLibraryRequest,
-) -> Result<Vec<MusicTrack>, Unavailable> {
-    write_command(stream, &library_command(request))?;
-    Ok(parse_queue(read_response(stream)?))
-}
-
 fn search_command(
     tag: &str,
     query: &str,
@@ -945,6 +913,52 @@ mod tests {
             kind: RequestKind(QUEUE_REQUEST.to_string()),
             payload: Box::new(MusicQueueRequest),
         }
+    }
+
+    /// Two matching artists and albums still cost four requests.
+    #[test]
+    fn a_library_search_costs_the_same_however_much_matches() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"OK MPD 0.24.0\n").unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut commands = Vec::new();
+            let mut command = String::new();
+            while reader.read_line(&mut command).unwrap() > 0 {
+                let songs: &[u8] = if command.starts_with("listplaylists") {
+                    b"OK\n"
+                } else {
+                    b"file: b.flac\nArtist: B\nAlbum: Two\nfile: a.flac\nArtist: A\nAlbum: One\nOK\n"
+                };
+                commands.push(std::mem::take(&mut command));
+                stream.write_all(songs).unwrap();
+            }
+            commands.len()
+        });
+        let mut stream = connect(&address).unwrap();
+
+        let result = read_library(
+            &mut stream,
+            &MusicLibraryRequest::Search {
+                query: "a".to_string(),
+            },
+        )
+        .unwrap();
+        drop(stream);
+
+        let MusicLibraryResult::Search {
+            artists,
+            artist_descendants,
+            ..
+        } = result
+        else {
+            panic!("a search answers with search results");
+        };
+        assert_eq!(artists, ["A", "B"]);
+        assert_eq!(artist_descendants[0].artist.as_deref(), Some("A"));
+        assert_eq!(server.join().unwrap(), 4);
     }
 
     #[test]
