@@ -1736,8 +1736,20 @@ mod tests {
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/mime"))
     }
 
+    /// Walks the fixture to completion first. The walk publishes its last
+    /// entries before marking itself complete, so a search that merely starts
+    /// it can see them with `TimedOut`.
     fn provider_with_fixture(dir: &TempDir) -> FilesProvider {
-        FilesProvider::from_dir_with_mime_dir(&dir.path, fixture_mime_dir()).unwrap()
+        let provider =
+            FilesProvider::from_dir_with_mime_dir(&dir.path, fixture_mime_dir()).unwrap();
+        provider.initialize(Arc::new(NoSource));
+        let (state, ready) = &*provider.walk;
+        drop(
+            ready
+                .wait_while(state.lock().unwrap(), |state| !state.complete)
+                .unwrap(),
+        );
+        provider
     }
 
     #[test]
