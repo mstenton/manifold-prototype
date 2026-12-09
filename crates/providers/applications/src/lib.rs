@@ -8,7 +8,7 @@ use std::{
 
 use manifold_desktop_entry::{DesktopEntry, Icons};
 use manifold_protocols::{Window, WindowListRequest};
-use manifold_provider::{Provider, SearchResult, SourceAccess};
+use manifold_provider::{Provider, SearchResult, SourceAccess, name_tier};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardVisual, Facet, FacetContract, Item, ItemId,
     ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
@@ -90,25 +90,6 @@ fn open_windows(source: &dyn SourceAccess) -> Result<Vec<Window>, Unavailable> {
         .downcast::<Vec<Window>>()
         .map(|windows| *windows)
         .map_err(|_| Unavailable::Failed)
-}
-
-/// How well `query` names `name`: 3 exactly, 2 at the start of a word, 1
-/// inside one, 0 not at all. `query` is already lower case.
-fn tier(name: &str, query: &str) -> i64 {
-    let name = name.to_lowercase();
-    if name == query {
-        3
-    } else if name.starts_with(query)
-        || name
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word.starts_with(query))
-    {
-        2
-    } else if name.contains(query) {
-        1
-    } else {
-        0
-    }
 }
 
 /// Names a person might type for an application besides its title.
@@ -235,7 +216,7 @@ impl Provider for ApplicationsProvider {
         let mut applications: Vec<(i64, &Application)> = self
             .entries()
             .iter()
-            .map(|application| (tier(&application.entry.name, &query), application))
+            .map(|application| (name_tier(&application.entry.name, &query), application))
             .filter(|(tier, application)| *tier > 0 || also_matches(&application.entry, &query))
             .collect();
         // Best first, so a result budget drops the weakest. Stable, so names
@@ -262,7 +243,7 @@ impl Provider for ApplicationsProvider {
             .presentation_hints
             .primary
             .split(SEPARATOR)
-            .map(|name| tier(name, &query))
+            .map(|name| name_tier(name, &query))
             .max()
             .unwrap_or(0);
         best * 10 + if item.kind == WINDOW { 6 } else { 5 }

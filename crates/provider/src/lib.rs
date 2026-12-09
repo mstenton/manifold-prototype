@@ -12,6 +12,25 @@ use manifold_vocab::{
     SourceRequest, SourceResponse, Unavailable,
 };
 
+/// How well `query` names `name`: 3 exactly, 2 at the start of a word, 1
+/// inside one, 0 not at all. `query` is already lower case.
+pub fn name_tier(name: &str, query: &str) -> i64 {
+    let name = name.to_lowercase();
+    if name == query {
+        3
+    } else if name.starts_with(query)
+        || name
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word.starts_with(query))
+    {
+        2
+    } else if name.contains(query) {
+        1
+    } else {
+        0
+    }
+}
+
 /// How long before `now` a moment was, as a card says it: "3 days ago".
 pub fn age(seconds_since_epoch: i64, now: SystemTime) -> Option<String> {
     let modified = std::time::UNIX_EPOCH.checked_add(Duration::from_secs(
