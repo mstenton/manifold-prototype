@@ -79,12 +79,16 @@ impl Provider for CounterProvider {
         })
     }
 
+    /// Declares no Modifiers, so under one it contributes nothing (§10.1).
     fn search(
         &self,
         _: &str,
-        _: &[manifold_vocab::ModifierId],
+        modifiers: &[manifold_vocab::ModifierId],
         _: &dyn SourceAccess,
     ) -> SearchResult {
+        if !modifiers.is_empty() {
+            return SearchResult::default();
+        }
         let count = self.searches.fetch_add(1, Ordering::Relaxed);
         SearchResult {
             items: vec![Item {
@@ -110,5 +114,31 @@ impl Provider for CounterProvider {
             }],
             reason: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_vocab::{ModifierId, SourceRequest, SourceResponse, Unavailable};
+
+    struct NoSource;
+
+    impl SourceAccess for NoSource {
+        fn source(&self, _: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+            Err(Unavailable::NotApplicable)
+        }
+    }
+
+    #[test]
+    fn under_a_modifier_it_contributes_nothing() {
+        let counter = CounterProvider::new();
+        assert!(
+            counter
+                .search("", &[ModifierId::from_str("files:content")], &NoSource)
+                .items
+                .is_empty()
+        );
+        assert_eq!(counter.search("", &[], &NoSource).items.len(), 1);
     }
 }

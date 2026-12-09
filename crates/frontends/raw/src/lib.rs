@@ -40,6 +40,27 @@ impl RawFrontend {
     }
 }
 
+/// The committed tokens as text, ahead of the tail. What the session began
+/// with is the mode it is in, not something typed, so it is set apart in
+/// round brackets: `(glyph label)` against `[glyph label]`.
+fn token_prefix(tokens: &[manifold_vocab::CommittedToken], pinned: usize) -> String {
+    let mut prefix = String::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let (open, close) = if index < pinned {
+            ('(', ')')
+        } else {
+            ('[', ']')
+        };
+        prefix.push(open);
+        prefix.push_str(&token.glyph);
+        prefix.push(' ');
+        prefix.push_str(&token.label);
+        prefix.push(close);
+        prefix.push(' ');
+    }
+    prefix
+}
+
 impl Frontend for RawFrontend {
     fn present(
         &mut self,
@@ -63,14 +84,7 @@ impl Frontend for RawFrontend {
         // ASCII, no styling beyond the brackets themselves (task
         // instructions). The bracket is this Frontend's own choice of
         // separator; Core never constructs one (§10.3).
-        let mut prefix = String::new();
-        for token in entry.tokens {
-            prefix.push('[');
-            prefix.push_str(&token.glyph);
-            prefix.push(' ');
-            prefix.push_str(&token.label);
-            prefix.push_str("] ");
-        }
+        let prefix = token_prefix(entry.tokens, entry.pinned);
 
         // The real terminal cursor tracks the text cursor (§1.1, §12.3):
         // its column is the token prefix's own width plus however far
@@ -551,5 +565,20 @@ mod tests {
         }];
 
         assert_eq!(section_rows(&cards, &[]), card_rows(&cards));
+    }
+
+    #[test]
+    fn a_pinned_token_is_in_round_brackets_and_a_typed_one_in_square() {
+        use manifold_vocab::{CardKey, CommittedToken, CommittedTokenKind, ModifierId};
+        let token = |label: &str| CommittedToken {
+            key: CardKey::Modifier(ModifierId::from_str(label)),
+            label: label.to_string(),
+            glyph: "#".to_string(),
+            kind: CommittedTokenKind::Modifier,
+        };
+        let tokens = [token("Music"), token("running"), token("lua")];
+        assert_eq!(token_prefix(&tokens, 2), "(# Music) (# running) [# lua] ");
+        assert_eq!(token_prefix(&tokens, 0), "[# Music] [# running] [# lua] ");
+        assert_eq!(token_prefix(&[], 0), "");
     }
 }
