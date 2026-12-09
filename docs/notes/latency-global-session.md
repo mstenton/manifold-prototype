@@ -48,16 +48,19 @@ is generic; nothing found is printed.
 
 ## Findings
 
-1. **Editor is almost the whole warm keystroke cost.** Each `search` asks
-   the Emacs Integrator twice (`editor-state`, then `agenda-list` once the
-   query is 3+ characters), and each ask spawns `emacsclient`. A process
-   spawn per keystroke is 4-8 ms; the other twelve Providers together are
-   under 1 ms. Within budget today, but it scales with typing, and it is the
-   one Provider whose cost is not bounded by its own work. The fix is a
-   policy question (§6.2): how stale may editor state be within one launch?
-   A launch is its own process (§15), so a snapshot taken at first use and
-   held for that process is the cheapest answer; the cost is not seeing a
-   buffer saved while the launcher is open. Not changed here.
+1. **Editor was almost the whole warm keystroke cost (4-8 ms), and it was a
+   bug, not a policy question.** First diagnosis, that each search spawned
+   `emacsclient` for state, was wrong: state was already held per process.
+   The agenda read was failing on every call (`#("..." 0 3 (face ...))`:
+   a live Org buffer's strings carry text properties, Emacs prints those
+   as `#(...)`, and `unprint` rejects it, so the agenda had never loaded from
+   real Org files), and a failure was not held, so each keystroke of three
+   characters or more spawned the client again to fail again. Fixed in
+   the Integrator: fields are plain text from the Lisp side, and a read's
+   outcome, failure included, is held for the launch (`invoke` still
+   clears it). Measured after: editor warm keystroke 7.9 ms -> 36 µs,
+   first frame 7.9 ms -> 0.13 ms; global warm keystroke 3.9 ms -> 0.8 ms.
+   Editor construction (5 ms alone) is untouched.
 2. **Clipboard's first frame is 9.8 ms**, also unexplained by its warm cost;
    probably a first read of the history on its first call.
 3. **The cold keystroke is dominated by a deliberate wait** (`WALK_WAIT`,

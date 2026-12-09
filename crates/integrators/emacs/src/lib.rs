@@ -24,14 +24,21 @@ use manifold_vocab::{
 /// Seconds a daemon is given to answer.
 const PATIENCE: &str = "2";
 
-const CLEAN: &str = r#"(clean (lambda (s) (replace-regexp-in-string "[\t\n\r]" " " (or s ""))))"#;
+/// A Lisp function that makes a field one line of plain text. Plain matters:
+/// a live buffer's strings carry text properties (fontification), and Emacs
+/// prints those as `#("text" 0 4 (face ...))`, which is not a string literal
+/// and which `unprint` cannot read.
+const CLEAN: &str = r#"(clean (lambda (s) (substring-no-properties (replace-regexp-in-string "[\t\n\r]" " " (or s "")))))"#;
 
 pub struct EmacsIntegrator {
     /// The client program and any arguments that precede every call.
     client: Vec<String>,
-    /// What was last read, until something here changes it.
-    state: Mutex<Option<EditorState>>,
-    agenda: Mutex<Option<Vec<AgendaEntry>>>,
+    /// What this launch first read, until something here changes it. A
+    /// failure is held too: a launch is its own process (§15), and asking
+    /// again on every keystroke would spawn the client again to be refused
+    /// again.
+    state: Mutex<Option<Result<EditorState, Unavailable>>>,
+    agenda: Mutex<Option<Result<Vec<AgendaEntry>, Unavailable>>>,
 }
 
 impl Default for EmacsIntegrator {
@@ -355,21 +362,21 @@ impl Integrator for EmacsIntegrator {
         let payload = &request.payload;
         if payload.downcast_ref::<EditorStateRequest>().is_some() {
             let mut held = self.state.lock().map_err(|_| Unavailable::Failed)?;
-            if held.is_none() {
-                *held = Some(self.read_state()?);
-            }
-            return Ok(SourceResponse {
-                payload: Box::new(held.clone().unwrap_or_default()),
-            });
+            return held
+                .get_or_insert_with(|| self.read_state())
+                .clone()
+                .map(|state| SourceResponse {
+                    payload: Box::new(state),
+                });
         }
         if payload.downcast_ref::<AgendaRequest>().is_some() {
             let mut held = self.agenda.lock().map_err(|_| Unavailable::Failed)?;
-            if held.is_none() {
-                *held = Some(self.read_agenda()?);
-            }
-            return Ok(SourceResponse {
-                payload: Box::new(held.clone().unwrap_or_default()),
-            });
+            return held
+                .get_or_insert_with(|| self.read_agenda())
+                .clone()
+                .map(|agenda| SourceResponse {
+                    payload: Box::new(agenda),
+                });
         }
         if payload.downcast_ref::<CaptureTargetsRequest>().is_some() {
             return Ok(SourceResponse {
@@ -444,6 +451,50 @@ mod tests {
 
     /// Runs the real Lisp in a bare batch Emacs against made-up files, so
     /// that nothing of the person's own is read or written.
+    /// A client that evaluates the form in a bare batch Emacs.
+    fn batch_client(name: &str) -> EmacsIntegrator {
+        let root =
+            std::env::temp_dir().join(format!("manifold-emacs-{name}-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let script = root.join("client");
+        fs::write(
+            &script,
+            "for form; do :; done\nexec emacs -Q --batch --eval \"(prin1 $form)\" 2>/dev/null\n",
+        )
+        .unwrap();
+        EmacsIntegrator::new(vec!["sh".to_string(), script.display().to_string()])
+    }
+
+    #[test]
+    fn a_field_with_text_properties_prints_as_plain_text() {
+        if Command::new("emacs").arg("--version").output().is_err() {
+            return;
+        }
+        let emacs = batch_client("props");
+        let form = format!(r#"(let* ({CLEAN}) (funcall clean (propertize "a\tb" 'face 'bold)))"#);
+        assert_eq!(unprint(&emacs.eval(&form).unwrap()).as_deref(), Some("a b"));
+    }
+
+    #[test]
+    fn a_failed_read_is_not_asked_for_again_within_a_launch() {
+        let counted =
+            std::env::temp_dir().join(format!("manifold-emacs-fail-{}", std::process::id()));
+        fs::create_dir_all(&counted).unwrap();
+        let script = counted.join("client");
+        let log = counted.join("calls");
+        fs::write(&script, format!("echo x >> {}\nexit 1\n", log.display())).unwrap();
+        let emacs = EmacsIntegrator::new(vec!["sh".to_string(), script.display().to_string()]);
+        let ask = || {
+            emacs.source(&SourceRequest {
+                kind: RequestKind("agenda-list".into()),
+                payload: Box::new(AgendaRequest),
+            })
+        };
+        assert!(ask().is_err());
+        assert!(ask().is_err());
+        assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+    }
+
     #[test]
     fn captured_entries_are_listed_and_can_be_completed() {
         if Command::new("emacs").arg("--version").output().is_err() {
