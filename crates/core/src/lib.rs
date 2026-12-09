@@ -131,6 +131,9 @@ pub struct Core {
     scope_modifiers: Vec<(usize, Modifier)>,
     /// Parallel to `providers`: which sit out the global scope (§8.5).
     addressed_only: Vec<bool>,
+    /// The user's `!` names and the scope each expands to (§12). Supplied by
+    /// the session, so Core names no scope.
+    bangs: Vec<(String, String)>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -369,6 +372,7 @@ impl Core {
             ],
             scope_modifiers,
             addressed_only,
+            bangs: Vec::new(),
         })
     }
 
@@ -714,11 +718,13 @@ impl Core {
             return None;
         }
         let (range, token) = sigil::token_ranges(buffer).last()?;
+        let expansion = self.expansion(token);
+        let label = expansion.as_deref().unwrap_or(token);
         let mut exact: Vec<_> = self
             .modifier_candidates(token)
             .or_else(|| self.scope_candidates(token))?
             .into_iter()
-            .filter(|candidate| candidate.label == token)
+            .filter(|candidate| candidate.label == label)
             .collect();
         exact.dedup_by(|a, b| a.id == b.id);
         match exact.as_slice() {
@@ -2045,7 +2051,38 @@ impl Core {
             .collect()
     }
 
+    /// The scopes a `!` token could expand to. `None` where no name of the
+    /// user's starts that way, so that the token stays ordinary text.
+    fn bang_candidates(&self, partial: &str) -> Option<Vec<Modifier>> {
+        let candidates: Vec<_> = self
+            .bangs
+            .iter()
+            .filter(|(name, _)| name.starts_with(partial))
+            .filter_map(|(_, scope)| self.scope_modifier(scope))
+            .collect();
+        (!candidates.is_empty()).then_some(candidates)
+    }
+
+    fn scope_modifier(&self, scope: &str) -> Option<Modifier> {
+        self.scope_modifiers
+            .iter()
+            .find(|(_, modifier)| modifier.label[1..] == *scope)
+            .map(|(_, modifier)| modifier.clone())
+    }
+
+    /// The canonical Entry syntax a user's `!name` stands for (§12).
+    fn expansion(&self, token: &str) -> Option<String> {
+        let wanted = token.strip_prefix('!')?;
+        self.bangs
+            .iter()
+            .find(|(name, _)| name == wanted)
+            .map(|(_, scope)| format!("@{scope}"))
+    }
+
     fn scope_candidates(&self, token: &str) -> Option<Vec<Modifier>> {
+        if let Some(partial) = token.strip_prefix('!') {
+            return self.bang_candidates(partial);
+        }
         let (partial, answerers) = sigil::lex(token, &self.sigils)?;
         if !token.starts_with('@') {
             return None;
@@ -2163,6 +2200,11 @@ impl Core {
     /// this.
     pub fn reserve_key(&mut self, key: Key) {
         self.bindings.reserve(key);
+    }
+
+    /// Makes `!name` expand to `@scope` (§12).
+    pub fn add_bang(&mut self, name: &str, scope: &str) {
+        self.bangs.push((name.to_string(), scope.to_string()));
     }
 
     /// What `key` means (§9.5, §1.1): the fixed table, followed by

@@ -214,3 +214,21 @@ fn arrows_move_through_suggested_scopes_and_enter_takes_the_highlighted_one() {
     core.handle_intent(Intent::Activate);
     assert_eq!(entry(&mut core), state(&["@music"], ""));
 }
+
+#[test]
+fn a_bang_expands_to_its_scope_when_a_space_closes_it() {
+    let mut core = core();
+    core.add_bang("m", "music");
+    type_in(&mut core, "!m ");
+    assert_eq!(entry(&mut core), state(&["@music"], ""));
+}
+
+#[test]
+fn a_name_the_user_did_not_define_stays_text() {
+    for typed in ["!w ", "!mus ", "! m "] {
+        let mut core = core();
+        core.add_bang("music", "music");
+        type_in(&mut core, typed);
+        assert_eq!(entry(&mut core), state(&[], typed), "typed {typed:?}");
+    }
+}
