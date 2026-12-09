@@ -129,7 +129,7 @@ pub(crate) const SPARK_WIDTH: i32 = 56;
 pub(crate) const SPARK_HEIGHT: i32 = 18;
 /// A graph shows this many samples across its width, newest at the right, so
 /// one filling up grows in from the right and nothing rescales as it does.
-pub(crate) const GRAPH_SAMPLES: usize = 60;
+pub(crate) const GRAPH_SAMPLES: usize = 24;
 pub(crate) const GRAPH_PADDING: i32 = 4;
 /// How much of a graph's line the area beneath it keeps, of 255.
 pub(crate) const GRAPH_AREA_ALPHA: u8 = 56;
