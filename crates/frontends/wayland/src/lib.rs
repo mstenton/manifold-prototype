@@ -44,7 +44,9 @@ use smithay_client_toolkit::{
     seat::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers as SeatModifiers, RawModifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+        pointer::{
+            CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
+        },
     },
     shell::{
         WaylandSurface,
@@ -103,7 +105,7 @@ pub struct WaylandFrontend {
     pool: SlotPool,
     queue: Option<QueueHandle<Self>>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
-    pointer: Option<wl_pointer::WlPointer>,
+    pointer: Option<ThemedPointer>,
     backdrop: Option<Backdrop>,
     loop_handle: LoopHandle<'static, Self>,
     modifiers: SeatModifiers,
@@ -864,7 +866,17 @@ impl SeatHandler for WaylandFrontend {
                 .ok();
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            let image = self.compositor.create_surface(qh);
+            self.pointer = self
+                .seat_state
+                .get_pointer_with_theme::<_, ()>(
+                    qh,
+                    &seat,
+                    self.shm.wl_shm(),
+                    image,
+                    ThemeSpec::default(),
+                )
+                .ok();
         }
     }
     fn remove_capability(
@@ -879,10 +891,9 @@ impl SeatHandler for WaylandFrontend {
         {
             keyboard.release();
         }
-        if capability == Capability::Pointer
-            && let Some(pointer) = self.pointer.take()
-        {
-            pointer.release();
+        if capability == Capability::Pointer {
+            // Dropping it releases it.
+            self.pointer = None;
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
@@ -955,12 +966,19 @@ impl KeyboardHandler for WaylandFrontend {
 impl PointerHandler for WaylandFrontend {
     fn pointer_frame(
         &mut self,
-        _: &Connection,
+        conn: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
         for event in events {
+            // The pointer's image is the entered client's to set. Unset, it
+            // stays as the window beneath left it: a text beam, or hidden.
+            if matches!(event.kind, PointerEventKind::Enter { .. })
+                && let Some(pointer) = &self.pointer
+            {
+                let _ = pointer.set_cursor(conn, CursorIcon::Default);
+            }
             if &event.surface == self.layer.wl_surface() {
                 self.window_pointer(event);
             } else if matches!(event.kind, PointerEventKind::Press { .. }) {
