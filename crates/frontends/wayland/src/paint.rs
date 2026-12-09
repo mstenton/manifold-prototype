@@ -7,7 +7,10 @@ use std::{borrow::Cow, collections::BTreeMap};
 
 use cosmic_text::{Buffer, SwashCache};
 use manifold_frontend::{PresentedCard, PresentedPanel};
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Transform};
+use tiny_skia::{
+    FillRule, GradientStop, LinearGradient, Paint, Path, PathBuilder, PixmapMut, Point, SpreadMode,
+    Transform,
+};
 
 use crate::{
     Frame,
@@ -278,6 +281,18 @@ impl Painter<'_> {
             );
         }
 
+        // The picture a card shows, whether it is a well or an icon, tints
+        // the row behind it.
+        let tint = card
+            .spec
+            .visual
+            .as_ref()
+            .and_then(|visual| self.previews.get(&visual.image))
+            .and_then(|thumbnail| thumbnail.tint);
+        if let Some(tint) = tint {
+            self.wash(rect, tint, body);
+        }
+
         let glyph = one_line(&card.spec.glyph);
         let glyph_width = self.width(&glyph, Style::new(TEXT)).min(GLYPH_WIDTH);
         let glyph_x = rect.x + GLYPH_COLUMN + (GLYPH_WIDTH - glyph_width) / 2;
@@ -345,6 +360,47 @@ impl Painter<'_> {
             let y = primary_y + (index as i32 + 1) * LINE_HEIGHT as i32;
             self.text(primary_x, y, line, Style::small(quiet.faded(body)), room);
         }
+    }
+
+    /// A faint wash of `tint` from the card's left edge, fading out by
+    /// `WASH_REACH` of its width. Under the text, and weak enough that the
+    /// text keeps its contrast; it adds no meaning, so nothing is lost
+    /// without it (§10.4).
+    fn wash(&mut self, rect: Rect, tint: [u8; 3], strength: u8) {
+        let Some(path) = rounded_path(
+            rect.x as f32,
+            rect.y as f32,
+            rect.width as f32,
+            rect.height as f32,
+            RADIUS,
+        ) else {
+            return;
+        };
+        let start = Rgba(tint[0], tint[1], tint[2], WASH_ALPHA).faded(strength);
+        let end = Rgba(tint[0], tint[1], tint[2], 0);
+        let Some(shader) = LinearGradient::new(
+            Point::from_xy(rect.x as f32, 0.0),
+            Point::from_xy(rect.x as f32 + rect.width as f32 * WASH_REACH, 0.0),
+            vec![
+                GradientStop::new(0.0, start.fill()),
+                GradientStop::new(1.0, end.fill()),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) else {
+            return;
+        };
+        let paint = Paint {
+            shader,
+            ..Paint::default()
+        };
+        self.pixmap().fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 
     /// Lays accessories out from `right` leftward in the author's order, as
@@ -1009,6 +1065,57 @@ mod tests {
             best
         };
         assert!(ink(&arriving) < ink(&whole));
+    }
+
+    #[test]
+    fn a_card_with_a_red_picture_is_washed_red_from_the_left() {
+        let mut previews = Previews::default();
+        // Every opaque pixel red, in wl_shm order.
+        let bgra = [0, 0, 220, 255].repeat(24 * 24);
+        previews.insert(("cover.png".into(), Some(Thumbnail::new(24, 24, bgra))));
+        let mut card = card("album");
+        card.spec.visual = Some(manifold_vocab::CardVisual {
+            image: "cover.png".into(),
+            prominence: manifold_vocab::VisualProminence::Accessory,
+        });
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 40 * 4) as usize];
+        Painter {
+            canvas: &mut canvas,
+            width: DEFAULT_WIDTH,
+            height: 40,
+            stale: 0,
+            caret: 255,
+            opacity: 255,
+            arriving: &BTreeMap::new(),
+            pose: Pose {
+                height: 40,
+                highlight: None,
+            },
+            hover: None,
+            previews: &previews,
+            fonts: &mut fonts,
+            swash: &mut swash,
+        }
+        .card(
+            &card,
+            CardLayout {
+                rect: Rect {
+                    x: 0,
+                    y: 4,
+                    width: DEFAULT_WIDTH,
+                    height: ROW_HEIGHT,
+                },
+                heading: None,
+            },
+            255,
+        );
+        // Red sits third in a wl_shm pixel; the row is empty at these columns
+        // apart from the wash.
+        let red_at = |x: usize| canvas[(20 * DEFAULT_WIDTH as usize + x) * 4 + 2];
+        let (near, far) = (red_at(2), red_at(DEFAULT_WIDTH as usize - 20));
+        assert!(near > 0 && far == 0, "{near} then {far}");
     }
 
     #[test]

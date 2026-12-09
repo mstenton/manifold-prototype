@@ -22,7 +22,61 @@ pub(crate) struct Thumbnail {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    /// The picture's characteristic colour as red, green, blue; none for one
+    /// without any. Worked out here, on the decoding thread, so painting only
+    /// reads it.
+    pub tint: Option<[u8; 3]>,
 }
+
+impl Thumbnail {
+    pub(crate) fn new(width: u32, height: u32, bgra: Vec<u8>) -> Self {
+        let tint = characteristic_colour(&bgra);
+        Self {
+            width,
+            height,
+            bgra,
+            tint,
+        }
+    }
+}
+
+/// The colour a picture is remembered by: the average of its opaque pixels,
+/// weighted toward the vivid ones, so a cover with a grey border and a red
+/// figure is red. Brightened to a fixed strength, so a dark picture still
+/// gives a visible wash. None where the picture is grey throughout.
+fn characteristic_colour(bgra: &[u8]) -> Option<[u8; 3]> {
+    let (mut sum, mut weights, mut vividness) = ([0_u64; 3], 0_u64, 0_u64);
+    let mut counted = 0_u64;
+    for pixel in bgra.as_chunks::<4>().0 {
+        let alpha = u64::from(pixel[3]);
+        if alpha < 128 {
+            continue;
+        }
+        // Premultiplied back to plain colour.
+        let [blue, green, red] = [0, 1, 2].map(|i| (u64::from(pixel[i]) * 255 / alpha).min(255));
+        let spread = red.max(green).max(blue) - red.min(green).min(blue);
+        // The small constant keeps a grey picture from weighing nothing.
+        let weight = spread + 4;
+        sum[0] += red * weight;
+        sum[1] += green * weight;
+        sum[2] += blue * weight;
+        weights += weight;
+        vividness += spread;
+        counted += 1;
+    }
+    // On average barely off grey: no colour worth washing with.
+    if counted == 0 || vividness / counted < TINT_MIN_VIVIDNESS {
+        return None;
+    }
+    let mean = sum.map(|channel| (channel / weights) as f32);
+    let strongest = mean[0].max(mean[1]).max(mean[2]).max(1.0);
+    Some(mean.map(|channel| (channel * TINT_STRENGTH / strongest).round() as u8))
+}
+
+/// The least average spread between a picture's channels to have a tint.
+const TINT_MIN_VIVIDNESS: u64 = 24;
+/// The brightest channel of a tint.
+const TINT_STRENGTH: f32 = 210.0;
 
 /// The most a thumbnail may measure.
 type Size = (u32, u32);
@@ -102,11 +156,7 @@ fn decode(path: &Path, (width, height): Size) -> Option<Thumbnail> {
             ]
         })
         .collect();
-    Some(Thumbnail {
-        width,
-        height,
-        bgra,
-    })
+    Some(Thumbnail::new(width, height, bgra))
 }
 
 /// A drawing scaled to fit. A reference to another file is refused: the
@@ -132,11 +182,7 @@ fn decode_svg(data: &[u8], (width, height): Size) -> Option<Thumbnail> {
     for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
-    Some(Thumbnail {
-        width,
-        height,
-        bgra,
-    })
+    Some(Thumbnail::new(width, height, bgra))
 }
 
 #[cfg(test)]
@@ -170,5 +216,26 @@ mod tests {
         assert_eq!((drawn.width, drawn.height), (24, 24));
         assert_eq!(drawn.bgra[..4], [0, 0, 255, 255]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn solid(blue: u8, green: u8, red: u8, count: usize) -> Vec<u8> {
+        [blue, green, red, 255].repeat(count)
+    }
+
+    #[test]
+    fn a_picture_is_remembered_by_its_vivid_colour_and_grey_has_none() {
+        let tint = characteristic_colour(&solid(0, 0, 200, 64)).expect("red has a tint");
+        assert!(tint[0] > 150 && tint[1] < 30 && tint[2] < 30, "{tint:?}");
+        assert_eq!(characteristic_colour(&solid(90, 90, 90, 64)), None);
+        // A dark picture is brightened to the same strength.
+        let dark = characteristic_colour(&solid(0, 0, 40, 64)).unwrap();
+        assert_eq!(dark[0], TINT_STRENGTH as u8);
+        // Mostly grey with a little blue is still blue, not grey.
+        let mut mixed = solid(128, 128, 128, 56);
+        mixed.extend(solid(255, 20, 20, 8));
+        let tint = characteristic_colour(&mixed);
+        assert!(tint.is_some_and(|tint| tint[2] > tint[0]));
+        // Nothing opaque, nothing to go on.
+        assert_eq!(characteristic_colour(&[0; 16]), None);
     }
 }

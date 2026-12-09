@@ -98,6 +98,10 @@ pub(crate) const SUPPORTING_LINES: usize = 2;
 pub(crate) const ICON_SIZE: u32 = 24;
 /// The side of the square a panel's prominent visual takes.
 pub(crate) const PANEL_VISUAL: u32 = 110;
+/// How strong a picture's wash is where it starts, and how far across the
+/// card it reaches.
+pub(crate) const WASH_ALPHA: u8 = 46;
+pub(crate) const WASH_REACH: f32 = 0.55;
 /// A badge: a trailing marker set as a pill.
 pub(crate) const BADGE_HEIGHT: u32 = 18;
 pub(crate) const BADGE_PADDING: i32 = 6;
