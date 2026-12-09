@@ -58,6 +58,10 @@ pub struct ScopeName(pub String);
 pub struct Section {
     pub id: SectionId,
     pub heading: String,
+    /// This section's query policy (§9.2). Sections arrange what is browsed;
+    /// a typed query merges its matches into one ranked list unless the
+    /// section declares that it stays.
+    pub holds_in_search: bool,
 }
 
 /// A Card slot whose static fallback is live-bound (§10.5).

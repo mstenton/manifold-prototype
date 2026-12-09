@@ -62,6 +62,8 @@ pub struct Core {
     /// Parallel to `presented_cards`: a Provider assignment for scope cards,
     /// or `None` for Core cards and the implicit default section (§9.2).
     presented_card_sections: Vec<Option<SectionId>>,
+    /// Whether the last scope render answered typed text.
+    searching: bool,
     /// Provider index and declaration, preserving the only section order a
     /// Provider can author (§9.2). Provider construction order resolves the
     /// otherwise-unspecified cross-Provider case (§10.6).
@@ -329,6 +331,7 @@ impl Core {
             presented_cards: Vec::new(),
             presented_sections: Vec::new(),
             presented_card_sections: Vec::new(),
+            searching: false,
             declared_sections: Vec::new(),
             presented_panel: None,
             presented_hints: Vec::new(),
@@ -2382,9 +2385,8 @@ impl Core {
         let mut default = Vec::new();
         for index in self.ordered_card_indices() {
             let card = self.presented_cards[index].clone();
-            let assignment = &self.presented_card_sections[index];
-            match assignment
-                .as_ref()
+            match self
+                .shown_section(index)
                 .and_then(|id| sections.iter_mut().find(|section| &section.0 == id))
             {
                 Some(section) => section.2.push(card),
@@ -2417,13 +2419,24 @@ impl Core {
         presented
     }
 
+    /// The section a card is shown under (§9.2). It belongs to its section
+    /// either way, which is what keeps a live one updating during a search.
+    fn shown_section(&self, index: usize) -> Option<&SectionId> {
+        let id = self.presented_card_sections[index].as_ref()?;
+        let holds = !self.searching
+            || self
+                .declared_sections
+                .iter()
+                .any(|(_, section)| section.id == *id && section.holds_in_search);
+        holds.then_some(id)
+    }
+
     /// Section assembly is also the Scope cursor's traversal order. Keeping
     /// the grouping here prevents rendered and addressable order drifting.
     fn ordered_card_indices(&self) -> Vec<usize> {
         let mut indices: Vec<_> = (0..self.presented_cards.len()).collect();
         indices.sort_by_key(|index| {
-            self.presented_card_sections[*index]
-                .as_ref()
+            self.shown_section(*index)
                 .and_then(|id| {
                     self.declared_sections
                         .iter()
@@ -2692,6 +2705,7 @@ impl Core {
     fn render_scope(&mut self, query_changed: bool) -> QueryTimings {
         let buffer = self.interaction.layers.top().tail().buffer().to_string();
         let (query, mut modifiers) = self.modifier_request(&buffer);
+        self.searching = !query.is_empty();
         modifiers.extend(self.interaction.layers.committed_modifiers());
         if let Some(candidates) = self.suggestions() {
             return self.render_modifier_candidates(candidates, query_changed);
@@ -4143,6 +4157,7 @@ mod tests {
             vec![Section {
                 id: SectionId("live".to_string()),
                 heading: "Live".to_string(),
+                holds_in_search: false,
             }]
         }
 

@@ -147,10 +147,12 @@ impl Provider for MusicProvider {
             Section {
                 id: SectionId(QUEUE_SECTION.to_string()),
                 heading: "Queue".to_string(),
+                holds_in_search: false,
             },
             Section {
                 id: SectionId(LIBRARY_SECTION.to_string()),
                 heading: "Library".to_string(),
+                holds_in_search: false,
             },
         ]
     }

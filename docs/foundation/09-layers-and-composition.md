@@ -37,6 +37,8 @@ One flag distinguishes them, and it composes with Composition — a dmenu invoca
 
 Sections group cards and carry a heading, query policy, counts, persistence and their own notice. There is one layout — a vertical sequence of cards — so a section is a grouping and policy boundary rather than a geometric one.
 
+**A section arranges what is browsed, not what is searched.** A typed query merges matches into one list ranked by weight (§10.6), so the best match is at the top whichever section it would browse under. A section whose grouping still means something under a query declares that it holds.
+
 A Provider declares its own sections in order, and Core preserves that order among that Provider's sections. A Provider has no authority to place its sections relative to another Provider's, so cross-Provider ordering remains Core's deterministic fallback until a concrete case supplies the signal it needs.
 
 ### 9.3 Composition and the anchor

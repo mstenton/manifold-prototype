@@ -37,6 +37,7 @@ impl Provider for CounterProvider {
         vec![Section {
             id: SectionId("system-counter".to_string()),
             heading: "Counter".to_string(),
+            holds_in_search: false,
         }]
     }
 

@@ -151,6 +151,7 @@ impl Provider for GamesProvider {
         .map(|(id, heading)| Section {
             id: SectionId(id.to_string()),
             heading: heading.to_string(),
+            holds_in_search: false,
         })
         .to_vec()
     }

@@ -305,6 +305,7 @@ fn core_uses_provider_construction_order_for_cross_provider_sections() {
                 section: Section {
                     id: SectionId("z-last".to_string()),
                     heading: "Last".to_string(),
+                    holds_in_search: true,
                 },
                 items: items(&["z-card"]),
                 assigned: vec![ItemId::from_str("z-card")],
@@ -313,6 +314,7 @@ fn core_uses_provider_construction_order_for_cross_provider_sections() {
                 section: Section {
                     id: SectionId("a-first".to_string()),
                     heading: "First".to_string(),
+                    holds_in_search: true,
                 },
                 items: items(&["a-card"]),
                 assigned: vec![ItemId::from_str("a-card")],
@@ -358,10 +360,12 @@ impl Provider for OrderedSectionsProvider {
             Section {
                 id: SectionId("z-last".to_string()),
                 heading: "Last".to_string(),
+                holds_in_search: false,
             },
             Section {
                 id: SectionId("a-first".to_string()),
                 heading: "First".to_string(),
+                holds_in_search: false,
             },
         ]
     }
@@ -404,6 +408,7 @@ fn an_unassigned_card_lands_in_the_unheaded_default_section() {
             section: Section {
                 id: SectionId("declared".to_string()),
                 heading: "Declared".to_string(),
+                holds_in_search: false,
             },
             items: items(&["assigned", "default"]),
             assigned: vec![ItemId::from_str("assigned")],
@@ -3236,6 +3241,7 @@ fn promoted_actions_surface_and_invoke_their_own_subject_without_cursor_probes()
             section: Section {
                 id: SectionId("playback".to_string()),
                 heading: "Playback".to_string(),
+                holds_in_search: false,
             },
             items: vec![item("player"), item("queue-a"), item("queue-b")],
             assigned: vec![ItemId::from_str("player")],

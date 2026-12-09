@@ -82,3 +82,19 @@ fn a_game_offers_its_actions() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_typed_search_is_one_ranked_list_without_section_headings() {
+    let root = library("search");
+    let mut core = core(root.clone());
+
+    let found = core.set_buffer("made");
+    assert_eq!(found.cards[0].spec.primary, "Made Up");
+    assert!(
+        found
+            .sections
+            .iter()
+            .all(|section| section.heading.is_none())
+    );
+    fs::remove_dir_all(root).unwrap();
+}

@@ -76,10 +76,12 @@ impl Provider for PlaybackProvider {
             Section {
                 id: SectionId("playback".to_string()),
                 heading: "Playback".to_string(),
+                holds_in_search: false,
             },
             Section {
                 id: SectionId("queue".to_string()),
                 heading: "Queue".to_string(),
+                holds_in_search: false,
             },
         ]
     }
