@@ -21,6 +21,7 @@ use manifold_core::Core;
 use manifold_integrator::Integrator;
 use manifold_integrator_clipboard::ClipboardIntegrator;
 use manifold_integrator_counter::CounterIntegrator;
+use manifold_integrator_duckduckgo::DuckDuckGoIntegrator;
 use manifold_integrator_emacs::EmacsIntegrator;
 use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
@@ -131,6 +132,7 @@ pub fn core() -> Core {
         Box::new(QutebrowserIntegrator::from_environment()),
         Box::new(SteamIntegrator::from_environment()),
         Box::new(EmacsIntegrator::default()),
+        Box::new(DuckDuckGoIntegrator::default()),
     ];
     let mut core = Core::new(providers, adapters, integrators).unwrap_or_else(|conflict| {
         eprintln!("registration conflict at startup: {conflict:?}");

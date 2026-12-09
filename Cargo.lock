@@ -1777,6 +1777,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-duckduckgo"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-protocols",
+ "manifold-vocab",
+ "serde_json",
+]
+
+[[package]]
 name = "manifold-integrator-emacs"
 version = "0.1.0"
 dependencies = [
@@ -1999,6 +2009,7 @@ dependencies = [
 name = "manifold-provider-web"
 version = "0.1.0"
 dependencies = [
+ "manifold-protocols",
  "manifold-provider",
  "manifold-vocab",
 ]
@@ -2044,6 +2055,7 @@ dependencies = [
  "manifold-integrator",
  "manifold-integrator-clipboard",
  "manifold-integrator-counter",
+ "manifold-integrator-duckduckgo",
  "manifold-integrator-emacs",
  "manifold-integrator-filesystem",
  "manifold-integrator-git",

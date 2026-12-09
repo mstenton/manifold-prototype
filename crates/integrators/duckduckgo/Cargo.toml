@@ -1,0 +1,10 @@
+[package]
+name = "manifold-integrator-duckduckgo"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-integrator = { path = "../../integrator" }
+manifold-protocols = { path = "../../protocols" }
+manifold-vocab = { path = "../../vocab" }
+serde_json = "1"

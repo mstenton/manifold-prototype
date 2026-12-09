@@ -31,6 +31,7 @@ members = [
     "crates/integrators/steam",
     "crates/integrators/emacs",
     "crates/integrators/mpv",
+    "crates/integrators/duckduckgo",
     "crates/core",
     "crates/bin/manifold",
     "crates/frontend",

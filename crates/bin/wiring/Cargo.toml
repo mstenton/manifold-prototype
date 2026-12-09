@@ -22,6 +22,7 @@ manifold-adapter-window = { path = "../../adapters/window" }
 manifold-core = { path = "../../core" }
 manifold-integrator = { path = "../../integrator" }
 manifold-integrator-clipboard = { path = "../../integrators/clipboard" }
+manifold-integrator-duckduckgo = { path = "../../integrators/duckduckgo" }
 manifold-integrator-counter = { path = "../../integrators/counter" }
 manifold-integrator-filesystem = { path = "../../integrators/filesystem" }
 manifold-integrator-steam = { path = "../../integrators/steam" }
