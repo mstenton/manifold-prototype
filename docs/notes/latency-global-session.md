@@ -66,6 +66,27 @@ is generic; nothing found is printed.
 3. **The cold keystroke is dominated by a deliberate wait** (`WALK_WAIT`,
    20 ms) and is capped by it. It returns partial results marked partial.
    Working as designed; recorded so a later change to the cap is seen.
-4. **Not measured:** the Wayland first frame, and whether anything added
-   this session (gauges, chips, icon lookups for windows) cost anything on
-   the draw side. Core-side, none of it appears above.
+4. **The Wayland first frame is measured below** and is inside the budget.
+
+## The Wayland first frame
+
+Process start to the compositor acknowledging a presented frame, with
+`MANIFOLD_WAYLAND_ONESHOT=1` and `hyperfine -N --warmup 3 --runs 30` on the
+installed release binary (this includes process exit, so it is slightly
+generous to the budget). `MANIFOLD_INITIAL_QUERY` prefills a query before the
+first frame, as the benchmark hook intends.
+
+| Case | Wall time |
+|---|---|
+| global, empty query (what appears when the key is pressed) | 10.5 ms (σ 0.6) |
+| Alt+Tab (`apps`, `#running`) | 13.5 ms |
+| `MANIFOLD_PROVIDER=games`, nothing typed | 47.0 ms |
+| global, query `hy` or `a` | 56-58 ms |
+
+The first frame the person sees is the empty one, about a tenth of the
+budget. A typed query's frame is about 56 ms of which about 22 ms is the files
+walk wait (finding 3), so the remainder, about 25-30 ms, is Core's work plus
+drawing results (text shaping, icons). Games is the other outlier at 47 ms
+with nothing typed: it lists every game on open, and its cost has not been
+broken down. Neither is over budget; both are the places to look first if
+the budget tightens.
