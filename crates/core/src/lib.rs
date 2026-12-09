@@ -439,6 +439,23 @@ impl Core {
         }
     }
 
+    /// Starts the session with an expression already committed, as if each
+    /// of its tokens were typed and completed (`@files #hidden`). A token
+    /// that does not commit (nothing offers it, or its Provider is not
+    /// loaded) ends it there and is dropped, so a stale invocation opens
+    /// plainly and never activates whatever the Cursor happens to be on.
+    pub fn begin(&mut self, expression: &str) {
+        for token in expression.split_whitespace() {
+            let before = self.committed_tokens().len();
+            let _ = self.set_buffer(token);
+            self.handle_intent(Intent::Complete);
+            if self.committed_tokens().len() == before {
+                let _ = self.set_buffer("");
+                return;
+            }
+        }
+    }
+
     pub fn attachment(&self) -> Option<&Attachment> {
         self.attachment.as_ref()
     }

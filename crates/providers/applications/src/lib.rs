@@ -9,13 +9,13 @@ use std::{
 use manifold_desktop_entry::{DesktopEntry, Icons};
 use manifold_protocols::{Window, WindowListRequest};
 use manifold_provider::{
-    Provider, SearchResult, SourceAccess,
+    Provider, SearchResult, SigilCandidate, SourceAccess,
     score::{Score, Used, matched},
 };
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardVisual, Facet, FacetContract, IdentityKey, Item,
-    ItemId, ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, Sighting,
-    SourceRequest, Unavailable, VisualProminence,
+    ItemId, Modifier, ModifierId, PresentationHints, Registrations, RequestKind, ScopeName,
+    Sighting, SourceRequest, Unavailable, VisualProminence,
 };
 
 const PROVENANCE: &str = "applications";
@@ -23,6 +23,8 @@ const APPLICATION: &str = "Application";
 const WINDOW: &str = "Window";
 const LAUNCHABLE_FACET: &str = "launchable";
 const WINDOW_FACET: &str = "window";
+/// Narrows the list to what is open, and nothing that would open another.
+const RUNNING_MODIFIER: &str = "apps:running";
 const ENTRY_ATTRIBUTE: &str = "desktop-entry";
 const LINK_ATTRIBUTE: &str = "launch-link";
 const ID_ATTRIBUTE: &str = "window-id";
@@ -33,8 +35,6 @@ pub struct ApplicationsProvider {
     icons: Icons,
     /// Read on the first search, not at start-up (§1.2).
     entries: OnceLock<Vec<Application>>,
-    /// Lists open windows and nothing that would open another.
-    windows_only: bool,
 }
 
 struct Application {
@@ -68,16 +68,7 @@ impl ApplicationsProvider {
             dirs,
             icons,
             entries: OnceLock::new(),
-            windows_only: false,
         }
-    }
-
-    /// The open windows alone, in the order the window system gives them
-    /// (most recently focused first), for switching between them. The
-    /// applications are still read, but only for their icons.
-    pub fn windows_only(mut self) -> Self {
-        self.windows_only = true;
-        self
     }
 
     fn entries(&self) -> &[Application] {
@@ -225,17 +216,39 @@ impl Provider for ApplicationsProvider {
         }
     }
 
-    /// Open windows, then applications. This Provider declares no Modifiers,
-    /// so under one it contributes nothing (§10.1).
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        "running"
+            .starts_with(partial)
+            .then(|| {
+                SigilCandidate::Modifier(
+                    Modifier::new(
+                        ModifierId::from_str(RUNNING_MODIFIER),
+                        "#running",
+                        "\u{f2d0}",
+                    )
+                    .titled("running")
+                    .about("Open applications"),
+                )
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// Open windows, then applications. Under a Modifier it does not
+    /// understand it contributes nothing (§10.1).
     fn search(
         &self,
         query: &str,
         modifiers: &[ModifierId],
         source: &dyn SourceAccess,
     ) -> SearchResult {
-        if !modifiers.is_empty() {
+        // Only `#running` is understood, and it keeps the windows in the order
+        // the window system gives them (most recently focused first).
+        let running = ModifierId::from_str(RUNNING_MODIFIER);
+        if modifiers.iter().any(|modifier| *modifier != running) {
             return SearchResult::default();
         }
+        let running = !modifiers.is_empty();
         let query = query.trim().to_lowercase();
         // A window list that cannot be read costs the windows, not the
         // applications, and says why (§11.5).
@@ -260,7 +273,7 @@ impl Provider for ApplicationsProvider {
         let mut applications: Vec<(i64, &Application)> = self
             .entries()
             .iter()
-            .filter(|_| !self.windows_only)
+            .filter(|_| !running)
             .map(|application| (matched(&application.entry.name, &query), application))
             .filter(|(tier, application)| *tier > 0 || also_matches(&application.entry, &query))
             .collect();
@@ -379,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn a_switcher_lists_only_windows_in_the_order_it_was_given() {
+    fn running_lists_only_windows_in_the_order_it_was_given_and_other_modifiers_nothing() {
         let window = |id: &str, title: &str| Window {
             id: id.to_string(),
             title: title.to_string(),
@@ -387,17 +400,34 @@ mod tests {
             workspace: "1".to_string(),
         };
         let windows = Windows(vec![window("0x2", "Zed"), window("0x1", "Alpha")]);
-        let switcher = provider("switcher", &["Firefox", "Editor"]).windows_only();
+        let provider = provider("running", &["Firefox", "Editor"]);
+        let running = [ModifierId::from_str(RUNNING_MODIFIER)];
         // Not alphabetical: the order is the window system's (most recent
         // first), and no application is offered, even one that matches.
         assert_eq!(
-            primaries(&switcher.search("", &[], &windows)),
+            primaries(&provider.search("", &running, &windows)),
             ["Zed · firefox", "Alpha · firefox"]
         );
         assert_eq!(
-            primaries(&switcher.search("fire", &[], &windows)),
+            primaries(&provider.search("fire", &running, &windows)),
             ["Zed · firefox", "Alpha · firefox"]
         );
+        // Without it, the applications are there too; with another, nothing.
+        assert_eq!(provider.search("fire", &[], &windows).items.len(), 3);
+        let other = [ModifierId::from_str("files:hidden")];
+        assert!(provider.search("", &other, &windows).items.is_empty());
+    }
+
+    #[test]
+    fn running_is_offered_with_a_short_meaning() {
+        let provider = provider("offered", &[]);
+        let offered = provider.modifier_candidates("run");
+        let [SigilCandidate::Modifier(running)] = offered.as_slice() else {
+            panic!("one modifier: {offered:?}");
+        };
+        assert_eq!(running.label, "#running");
+        assert_eq!(running.detail.as_deref(), Some("Open applications"));
+        assert!(provider.modifier_candidates("x").is_empty());
     }
 
     #[test]

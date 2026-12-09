@@ -10,15 +10,15 @@ use std::{
 
 use manifold_protocols::{Contact, ContactListRequest, Game, GameListRequest};
 use manifold_provider::{
-    Provider, SearchResult, SourceAccess, age,
+    Provider, SearchResult, SigilCandidate, SourceAccess, age,
     score::{Score, Used, matched},
 };
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
-    CommittedTokenKind, Facet, FacetContract, Gauges, IdentityKey, Item, ItemId, ModifierId,
-    PanelField, PanelSpec, PanelValue, PanelVisual, PresentationHints, Registrations, RequestKind,
-    ScopeName, Section, SectionId, Sighting, SourceRequest, Status, StatusLevel, Unavailable, Unit,
-    VisualProminence,
+    CommittedTokenKind, Facet, FacetContract, Gauges, IdentityKey, Item, ItemId, Modifier,
+    ModifierId, PanelField, PanelSpec, PanelValue, PanelVisual, PresentationHints, Registrations,
+    RequestKind, ScopeName, Section, SectionId, Sighting, SourceRequest, Status, StatusLevel,
+    Unavailable, Unit, VisualProminence,
 };
 
 const PROVENANCE: &str = "games";
@@ -32,6 +32,7 @@ const PLAYED_ATTRIBUTE: &str = "game-last-played";
 const LINK_ATTRIBUTE: &str = "game-link";
 /// Marks a game that is running now.
 const RUNNING_FACET: &str = "running";
+const RUNNING_MODIFIER: &str = "games:running";
 const CONTACT_FACET: &str = "contact";
 const PLACE_FACET: &str = "game-place";
 /// The library as a whole: what its keys act on (§9.5).
@@ -482,17 +483,46 @@ impl Provider for GamesProvider {
 
     /// This Provider declares no Modifiers, so under one it contributes
     /// nothing (§10.1).
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        "running"
+            .starts_with(partial)
+            .then(|| {
+                SigilCandidate::Modifier(
+                    Modifier::new(
+                        ModifierId::from_str(RUNNING_MODIFIER),
+                        "#running",
+                        "\u{f11b}",
+                    )
+                    .titled("running")
+                    .about("Open games"),
+                )
+            })
+            .into_iter()
+            .collect()
+    }
+
     fn search(
         &self,
         query: &str,
         modifiers: &[ModifierId],
         source: &dyn SourceAccess,
     ) -> SearchResult {
-        if !modifiers.is_empty() {
+        // Only `#running` is understood: the games that are open now.
+        let running = ModifierId::from_str(RUNNING_MODIFIER);
+        if modifiers.iter().any(|modifier| *modifier != running) {
             return SearchResult::default();
         }
         let query = query.trim().to_lowercase();
         let now = SystemTime::now();
+        if !modifiers.is_empty() {
+            return found(installed_games(source).map(|games| {
+                ordered(games, &query)
+                    .into_iter()
+                    .filter(|game| game.running)
+                    .map(|game| item(game, false, now))
+                    .collect()
+            }));
+        }
         found(installed_games(source).map(|games| {
             // People are an extra: a library that cannot list them still
             // lists its games.
@@ -654,5 +684,87 @@ mod tests {
         );
         let featured = panel(games, SystemTime::now()).unwrap();
         assert_eq!(featured.heading.value, "Open");
+    }
+}
+
+#[cfg(test)]
+mod running_tests {
+    use super::*;
+    use manifold_vocab::SourceResponse;
+
+    /// A library of games, and nobody to play with.
+    struct Library(Vec<Game>);
+
+    impl SourceAccess for Library {
+        fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+            match request.kind.0.as_str() {
+                "game-list" => Ok(SourceResponse {
+                    payload: Box::new(self.0.clone()),
+                }),
+                _ => Err(Unavailable::NotApplicable),
+            }
+        }
+    }
+
+    fn game(name: &str, running: bool) -> Game {
+        Game {
+            source: "test".to_string(),
+            id: name.to_string(),
+            name: name.to_string(),
+            directory: "/games".into(),
+            launch_link: None,
+            art: None,
+            cover: None,
+            running,
+            size_bytes: None,
+            last_played: None,
+            playtime_minutes: None,
+        }
+    }
+
+    fn names(result: SearchResult) -> Vec<String> {
+        result
+            .items
+            .into_iter()
+            .map(|item| item.presentation_hints.primary)
+            .collect()
+    }
+
+    #[test]
+    fn running_lists_the_games_that_are_open_and_no_one_else() {
+        let library = Library(vec![
+            game("Closed", false),
+            game("Open", true),
+            game("Also open", true),
+        ]);
+        let running = [ModifierId::from_str(RUNNING_MODIFIER)];
+        let provider = GamesProvider::default();
+        let mut open = names(provider.search("", &running, &library));
+        open.sort();
+        assert_eq!(open, ["Also open", "Open"]);
+        // Typing still narrows within them.
+        assert_eq!(
+            names(provider.search("also", &running, &library)),
+            ["Also open"]
+        );
+    }
+
+    #[test]
+    fn running_is_offered_with_a_short_meaning() {
+        let offered = GamesProvider::default().modifier_candidates("run");
+        let [SigilCandidate::Modifier(running)] = offered.as_slice() else {
+            panic!("one modifier: {offered:?}");
+        };
+        assert_eq!(running.label, "#running");
+        assert_eq!(running.detail.as_deref(), Some("Open games"));
+        assert!(GamesProvider::default().modifier_candidates("x").is_empty());
+    }
+
+    #[test]
+    fn another_providers_modifier_makes_it_contribute_nothing() {
+        let other = [ModifierId::from_str("files:hidden")];
+        let library = Library(vec![game("Open", true)]);
+        let result = GamesProvider::default().search("", &other, &library);
+        assert!(result.items.is_empty());
     }
 }

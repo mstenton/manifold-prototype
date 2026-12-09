@@ -2048,7 +2048,6 @@ version = "0.1.0"
 name = "manifold-wayland"
 version = "0.1.0"
 dependencies = [
- "manifold-core",
  "manifold-frontend-wayland",
  "manifold-wiring",
  "rustix",

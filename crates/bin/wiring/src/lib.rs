@@ -17,7 +17,7 @@ use manifold_adapter_secret::SecretAdapter;
 use manifold_adapter_text::TextAdapter;
 use manifold_adapter_web::{TabAdapter, UrlAdapter};
 use manifold_adapter_window::WindowAdapter;
-use manifold_core::Core;
+use manifold_core::{Core, Intent};
 use manifold_integrator::Integrator;
 use manifold_integrator_clipboard::ClipboardIntegrator;
 use manifold_integrator_counter::CounterIntegrator;
@@ -66,9 +66,40 @@ fn stdin_is_content() -> bool {
 /// Which launcher this invocation asks for, so that asking twice can be told
 /// from asking for another. None when it chooses from piped content.
 pub fn invocation() -> Option<String> {
+    let providers = requested()?;
+    Some(match start_expression() {
+        Some(start) => format!("{providers} {start}"),
+        None => providers,
+    })
+}
+
+/// The Providers asked for, comma separated.
+fn requested() -> Option<String> {
     std::env::var("MANIFOLD_PROVIDER")
         .ok()
         .or_else(|| (!stdin_is_content()).then(|| GLOBAL.to_string()))
+}
+
+/// What the session begins with already committed (`#running`), if the
+/// invocation says.
+fn start_expression() -> Option<String> {
+    std::env::var("MANIFOLD_START")
+        .ok()
+        .filter(|start| !start.trim().is_empty())
+}
+
+/// Opens the session on its start expression. Running starts on the
+/// second item, as alt-tab does: the list is most recent first, so the first
+/// is what is already in use.
+pub fn begin(core: &mut Core) {
+    let Some(start) = start_expression() else {
+        return;
+    };
+    core.begin(&start);
+    if start.split_whitespace().any(|token| token == "#running") {
+        let _ = core.render();
+        core.handle_intent(Intent::CursorDown);
+    }
 }
 
 /// Where the usage record lives (§10.6): state worth keeping, but not config.
@@ -83,14 +114,11 @@ fn usage_record() -> Option<PathBuf> {
 /// comma separated; otherwise piped content is chosen from, and failing that
 /// the session is global. Exits with a message if any of it cannot be built.
 pub fn core() -> Core {
-    let providers: Vec<Box<dyn Provider>> = match invocation() {
+    let providers: Vec<Box<dyn Provider>> = match requested() {
         Some(names) => names
             .split(',')
             .map(|name| match name {
                 "apps" => Box::new(ApplicationsProvider::from_environment()) as Box<dyn Provider>,
-                // Switching: the open windows alone, most recent first.
-                "windows" => Box::new(ApplicationsProvider::from_environment().windows_only())
-                    as Box<dyn Provider>,
                 "files" => Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
                     eprintln!("failed to read home directory: {err}");
                     std::process::exit(1);

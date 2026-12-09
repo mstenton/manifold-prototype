@@ -1,0 +1,105 @@
+//! `#running` (§10.1): a session that begins on it lists what is open, most
+//! recent first, and nothing that would open another.
+
+use std::fs;
+
+use manifold_core::{Core, Intent};
+use manifold_desktop_entry::Icons;
+use manifold_integrator::Integrator;
+use manifold_protocols::Window;
+use manifold_provider_applications::ApplicationsProvider;
+use manifold_vocab::{
+    InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse, Unavailable,
+};
+
+/// A window system with three windows open, newest first.
+struct Windows;
+
+impl Integrator for Windows {
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![RequestKind("window-list".to_string())]
+    }
+
+    fn invoke(&self, _: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        Err(Unavailable::NotApplicable)
+    }
+
+    fn source(&self, _: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        let window = |id: &str, title: &str| Window {
+            id: id.to_string(),
+            title: title.to_string(),
+            application: "firefox".to_string(),
+            workspace: "1".to_string(),
+        };
+        Ok(SourceResponse {
+            payload: Box::new(vec![
+                window("0x3", "Third"),
+                window("0x2", "Second"),
+                window("0x1", "First"),
+            ]),
+        })
+    }
+}
+
+fn core(name: &str) -> Core {
+    let dir = std::env::temp_dir().join(format!("manifold-running-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("Firefox.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox\n",
+    )
+    .unwrap();
+    let provider = ApplicationsProvider::new(vec![dir], Icons::new(Vec::new(), None, Vec::new()));
+    Core::new(
+        vec![Box::new(provider)],
+        Vec::new(),
+        vec![Box::new(Windows)],
+    )
+    .unwrap()
+}
+
+fn primaries(core: &mut Core) -> Vec<String> {
+    core.render()
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.clone())
+        .collect()
+}
+
+#[test]
+fn beginning_on_running_commits_it_and_lists_only_the_open_windows_in_order() {
+    let mut core = core("begin");
+    core.begin("#running");
+
+    let tokens = core.committed_tokens();
+    assert_eq!(tokens.len(), 1);
+    let token = &tokens[0];
+    // A chip reads as its short name, not the typed form.
+    assert_eq!(token.label, "running");
+    assert_eq!(
+        primaries(&mut core),
+        ["Third · firefox", "Second · firefox", "First · firefox"]
+    );
+}
+
+#[test]
+fn without_it_the_applications_are_listed_too() {
+    let mut core = core("without");
+    assert!(
+        core.set_buffer("fire")
+            .cards
+            .iter()
+            .any(|card| card.spec.primary == "Firefox")
+    );
+}
+
+#[test]
+fn a_start_expression_nothing_offers_opens_plainly_and_activates_nothing() {
+    let mut core = core("stale");
+    core.begin("#nonsense");
+    assert!(core.committed_tokens().is_empty());
+    assert_eq!(core.entry().buffer(), "");
+    // The Cursor can still move; nothing was launched or entered.
+    core.handle_intent(Intent::CursorDown);
+}
