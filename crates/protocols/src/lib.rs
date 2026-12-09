@@ -3,6 +3,7 @@
 mod application;
 mod browser;
 mod clipboard;
+mod content_search;
 mod copy_file;
 mod delete_file;
 mod filesystem_enumeration;
@@ -28,6 +29,9 @@ pub use browser::{
 pub use clipboard::{
     Clipping, ClippingContent, ClippingListRequest, DeleteClippingRequest, InsertClippingRequest,
     RestoreClippingRequest,
+};
+pub use content_search::{
+    ContentMatch, ContentMatches, ContentSearchRequest, EditPathRequest, ReadsAsText,
 };
 pub use copy_file::CopyFileRequest;
 pub use delete_file::DeleteFileRequest;

@@ -12,6 +12,8 @@
 //! directly through `std::fs`. No external crates — `std::fs` already
 //! has what deleting a file needs.
 
+mod content;
+
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -20,8 +22,9 @@ use std::time::{Duration, Instant};
 
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    CopyFileRequest, DeleteFileRequest, FilesystemBatch, FilesystemEntry, FilesystemExclusion,
-    FilesystemSnapshot, FilesystemSnapshotReadRequest, PathsExistRequest, RecordUseRequest,
+    ContentSearchRequest, CopyFileRequest, DeleteFileRequest, FilesystemBatch, FilesystemEntry,
+    FilesystemExclusion, FilesystemSnapshot, FilesystemSnapshotReadRequest, PathsExistRequest,
+    RecordUseRequest,
 };
 use manifold_vocab::{
     InvocationRequest, Outcome, PremiseRequest, RequestKind, SourceRequest, SourceResponse,
@@ -39,6 +42,53 @@ pub struct FilesystemIntegrator {
     /// Keyed by root and by the address of the policy. `Collection` holds the
     /// policy, so that address cannot be reused while the key exists.
     collections: Mutex<HashMap<(PathBuf, usize), Collection>>,
+    /// The text of a collection's files, by the same key.
+    contents: Mutex<HashMap<(PathBuf, usize), Arc<content::ContentIndex>>>,
+}
+
+impl FilesystemIntegrator {
+    /// The collection of `root` under `exclusion`, begun on first use.
+    fn collection(
+        &self,
+        root: &Path,
+        exclusion: &Arc<dyn FilesystemExclusion>,
+    ) -> Result<(Arc<SharedSnapshot>, Instant), Unavailable> {
+        let mut collections = self.collections.lock().map_err(|_| Unavailable::Failed)?;
+        let collection = collections
+            .entry(key(root, exclusion))
+            .or_insert_with(|| Collection::start(root.to_path_buf(), Arc::clone(exclusion)));
+        Ok((Arc::clone(&collection.shared), collection.started))
+    }
+
+    fn search_contents(
+        &self,
+        request: &ContentSearchRequest,
+    ) -> Result<SourceResponse, Unavailable> {
+        let (snapshot, _) = self.collection(&request.root, &request.exclusion)?;
+        let index = Arc::clone(
+            self.contents
+                .lock()
+                .map_err(|_| Unavailable::Failed)?
+                .entry(key(&request.root, &request.exclusion))
+                .or_insert_with(|| {
+                    Arc::new(content::ContentIndex::start(
+                        snapshot,
+                        Arc::clone(&request.admits),
+                    ))
+                }),
+        );
+        let deadline = index.started + request.wait;
+        Ok(SourceResponse {
+            payload: Box::new(index.search(&request.query, request.limit, deadline)),
+        })
+    }
+}
+
+fn key(root: &Path, exclusion: &Arc<dyn FilesystemExclusion>) -> (PathBuf, usize) {
+    (
+        root.to_path_buf(),
+        Arc::as_ptr(exclusion).cast::<()>() as usize,
+    )
 }
 
 struct Collection {
@@ -61,30 +111,22 @@ impl Integrator for FilesystemIntegrator {
             RequestKind("copy-file".into()),
             RequestKind("use-record".into()),
             RequestKind("filesystem-snapshot-read".into()),
+            RequestKind("content-search".into()),
         ]
     }
 
     fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        if let Some(request) = request.payload.downcast_ref::<ContentSearchRequest>() {
+            return self.search_contents(request);
+        }
         let Some(request) = request
             .payload
             .downcast_ref::<FilesystemSnapshotReadRequest>()
         else {
             return Err(Unavailable::Failed);
         };
-        let (shared, deadline) = {
-            let mut collections = self.collections.lock().map_err(|_| Unavailable::Failed)?;
-            let key = (
-                request.root.clone(),
-                Arc::as_ptr(&request.exclusion).cast::<()>() as usize,
-            );
-            let collection = collections.entry(key).or_insert_with(|| {
-                Collection::start(request.root.clone(), Arc::clone(&request.exclusion))
-            });
-            (
-                Arc::clone(&collection.shared),
-                collection.started + request.wait,
-            )
-        };
+        let (shared, started) = self.collection(&request.root, &request.exclusion)?;
+        let deadline = started + request.wait;
         let snapshot = shared.snapshot.lock().map_err(|_| Unavailable::Failed)?;
         let (snapshot, _) = shared
             .finished
@@ -466,7 +508,8 @@ mod tests {
                 RequestKind("delete-file".into()),
                 RequestKind("copy-file".into()),
                 RequestKind("use-record".into()),
-                RequestKind("filesystem-snapshot-read".into())
+                RequestKind("filesystem-snapshot-read".into()),
+                RequestKind("content-search".into())
             ]
         );
     }

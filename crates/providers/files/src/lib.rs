@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 
 use manifold_protocols::{
-    FilesystemEntry, FilesystemExclusion, FilesystemSnapshot, FilesystemSnapshotReadRequest,
+    ContentMatch, ContentMatches, ContentSearchRequest, FilesystemEntry, FilesystemExclusion,
+    FilesystemSnapshot, FilesystemSnapshotReadRequest,
 };
 use manifold_provider::{Provider, SearchResult, SourceAccess, age};
 use manifold_vocab::{
@@ -44,6 +45,23 @@ const TYPE_MODIFIER_PREFIX: &str = "files:type:";
 const MIME_DATABASE_DIR: &str = "/usr/share/mime";
 const TYPE_CANDIDATE_LIMIT: usize = 64;
 const PARENT_RELATION: &str = "parent";
+const OPENABLE_FACET: &str = "openable";
+const TEXT_FACET: &str = "text-file";
+const LINE_ATTRIBUTE: &str = "line";
+/// What was found inside a file, for whoever shows it (§10.2).
+const MATCHED_ATTRIBUTE: &str = "matched-text";
+const CONTENT_MODIFIER: &str = "files:content";
+/// Shorter than this matches nearly every file.
+const CONTENT_QUERY: usize = 3;
+/// How many files matched by content sit beside those matched by name.
+const CONTENT_SHOWN: usize = 12;
+const CONTENT_WAIT: Duration = Duration::from_millis(120);
+/// Endings that hold writing but which the MIME database does not call text.
+const TEXT_ENDINGS: &[&str] = &[
+    "bash", "c", "cfg", "conf", "cpp", "css", "csv", "el", "fish", "go", "h", "hpp", "html", "ini",
+    "java", "js", "json", "jsx", "lisp", "lua", "md", "nix", "org", "py", "rb", "rs", "rst", "scm",
+    "sh", "sql", "tex", "toml", "ts", "tsx", "txt", "vim", "xml", "yaml", "yml", "zig", "zsh",
+];
 // This is intentionally only a disambiguation layer over the installed MIME
 // database: an override may name only a MIME type the database already has.
 const MIME_NAME_OVERRIDES: &[(&str, &str)] = &[];
@@ -68,6 +86,7 @@ pub struct FilesProvider {
     // Built on first use and then kept: the Integrator knows a collection by
     // its root and this policy, so every read must pass the same one.
     policy: OnceLock<Option<Arc<IgnorePolicy>>>,
+    unread: OnceLock<Arc<Option<ignore::gitignore::Gitignore>>>,
 }
 
 #[derive(Default)]
@@ -236,6 +255,7 @@ impl FilesProvider {
             dir,
             mime,
             policy: OnceLock::new(),
+            unread: OnceLock::new(),
         })
     }
 
@@ -685,10 +705,24 @@ fn per_volume_trash() -> Option<std::ffi::OsString> {
 }
 
 fn write_default_ignore() -> io::Result<Option<PathBuf>> {
+    write_default(".ignore", include_bytes!("../default.ignore"))
+}
+
+/// What is not read for content search, though it is still found by name.
+fn unread(root: &Path) -> Option<ignore::gitignore::Gitignore> {
+    let path = write_default(".contentignore", include_bytes!("../default.contentignore"))
+        .ok()
+        .flatten()?;
+    let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
+    builder.add(path);
+    builder.build().ok()
+}
+
+fn write_default(name: &str, shipped: &[u8]) -> io::Result<Option<PathBuf>> {
     let Some(config_dir) = config_dir() else {
         return Ok(None);
     };
-    let path = config_dir.join("manifold").join(".ignore");
+    let path = config_dir.join("manifold").join(name);
     if path.exists() {
         return Ok(Some(path));
     }
@@ -702,7 +736,7 @@ fn write_default_ignore() -> io::Result<Option<PathBuf>> {
     {
         Ok(mut file) => {
             use std::io::Write;
-            file.write_all(include_bytes!("../default.ignore"))?;
+            file.write_all(shipped)?;
             Ok(Some(path))
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(Some(path)),
@@ -759,6 +793,20 @@ fn is_hidden(path: &Path) -> bool {
         .is_some_and(|name| name.to_string_lossy().starts_with('.'))
 }
 
+/// Whether a name says its file holds writing.
+fn reads_as_text(path: &Path, mime: Option<&MimeIndex>) -> bool {
+    path.extension()
+        .and_then(|ending| ending.to_str())
+        .is_some_and(|ending| {
+            TEXT_ENDINGS
+                .iter()
+                .any(|known| ending.eq_ignore_ascii_case(known))
+        })
+        || mime
+            .and_then(|index| index.mime_for_path(path))
+            .is_some_and(|kind| kind.starts_with("text/"))
+}
+
 fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&MimeIndex>) -> Item {
     // ItemId is built from the exact bytes of the path, not a
     // lossy conversion — two entries differing only in a byte a
@@ -784,6 +832,11 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&Mi
     facets.insert(Facet(PATH_FACET.to_string()));
     if is_directory {
         facets.insert(Facet(CONTAINER_FACET.to_string()));
+    } else {
+        facets.insert(Facet(OPENABLE_FACET.to_string()));
+        if reads_as_text(&path, mime) {
+            facets.insert(Facet(TEXT_FACET.to_string()));
+        }
     }
 
     let mut attributes = std::collections::BTreeMap::new();
@@ -1125,11 +1178,73 @@ impl FilesProvider {
     }
 }
 
+impl FilesProvider {
+    /// Files whose text holds `query`. Hidden files are not read.
+    fn contents(
+        &self,
+        source: &dyn SourceAccess,
+        query: &str,
+        limit: usize,
+        wait: Duration,
+    ) -> ContentMatches {
+        let Some(Some(policy)) = self.policy.get() else {
+            return ContentMatches::default();
+        };
+        let root = self.dir.clone();
+        let unread = Arc::clone(self.unread.get_or_init(|| Arc::new(unread(&self.dir))));
+        let admits = Arc::new(move |path: &Path| {
+            if unread
+                .as_ref()
+                .as_ref()
+                .is_some_and(|rules| rules.matched_path_or_any_parents(path, false).is_ignore())
+            {
+                return false;
+            }
+            let inside = path.strip_prefix(&root).unwrap_or(path);
+            !inside
+                .components()
+                .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
+                && reads_as_text(path, None)
+        });
+        source
+            .source(&SourceRequest {
+                kind: manifold_vocab::RequestKind("content-search".into()),
+                payload: Box::new(ContentSearchRequest {
+                    root: self.dir.clone(),
+                    exclusion: Arc::clone(policy) as Arc<dyn FilesystemExclusion>,
+                    admits,
+                    query: query.to_string(),
+                    limit,
+                    wait,
+                }),
+            })
+            .ok()
+            .and_then(|response| response.payload.downcast::<ContentMatches>().ok())
+            .map(|matches| *matches)
+            .unwrap_or_default()
+    }
+
+    /// A file surfaced by what is in it says what matched, and where it is.
+    fn content_item(&self, found: ContentMatch) -> Item {
+        let mut item = item_from_path(found.path.clone(), false, self.mime.as_ref());
+        item.facets.insert(Facet(TEXT_FACET.to_string()));
+        let text = |name: &str, value: String| (AttributeName::new(name), Attribute::Text(value));
+        item.attributes.extend([
+            text(LINE_ATTRIBUTE, found.line.to_string()),
+            text(MATCHED_ATTRIBUTE, format!("{}: {}", found.line, found.text)),
+        ]);
+        item.presentation_hints.supporting = vec![format!("{}: {}", found.line, found.text)];
+        item.presentation_hints.trailing = found.path.parent().map(location).into_iter().collect();
+        item
+    }
+}
+
 impl Provider for FilesProvider {
     /// Starts the walk at launch, so that it is under way, and usually done,
     /// by the time anything is typed.
     fn initialize(&self, source: Arc<dyn SourceAccess>) {
         let _ = self.snapshot(source.as_ref(), Duration::ZERO);
+        self.contents(source.as_ref(), "", 0, Duration::ZERO);
     }
 
     fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
@@ -1137,6 +1252,7 @@ impl Provider for FilesProvider {
             (HIDDEN_MODIFIER, "#hidden", "\u{f070}"),
             (DIR_MODIFIER, "#dir", "\u{f07b}"),
             (FILE_MODIFIER, "#file", "\u{f15b}"),
+            (CONTENT_MODIFIER, "#content", "\u{f002}"),
         ]
         .into_iter()
         .filter(|(_, label, _)| label[1..].starts_with(partial))
@@ -1215,21 +1331,27 @@ impl Provider for FilesProvider {
             .iter()
             .filter_map(|modifier| self.mime.as_ref().and_then(|mime| mime.resolve(modifier)))
             .collect();
+        let inside_only = modifiers.contains(&ModifierId::from_str(CONTENT_MODIFIER));
         if modifiers.iter().any(|modifier| {
-            ![HIDDEN_MODIFIER, DIR_MODIFIER, FILE_MODIFIER]
-                .iter()
-                .any(|id| modifier == &ModifierId::from_str(id))
+            ![
+                HIDDEN_MODIFIER,
+                DIR_MODIFIER,
+                FILE_MODIFIER,
+                CONTENT_MODIFIER,
+            ]
+            .iter()
+            .any(|id| modifier == &ModifierId::from_str(id))
                 && !self
                     .mime
                     .as_ref()
                     .is_some_and(|mime| mime.ids.contains_key(modifier))
-        }) || (dirs && files)
+        }) || (dirs && (files || inside_only))
         {
             return SearchResult::default();
         }
         // A type narrows the whole tree, not one listing: `#lua` alone asks
         // for Lua files wherever they are (§10.1).
-        if query.is_empty() && type_filters.is_empty() {
+        if query.is_empty() && type_filters.is_empty() && !inside_only {
             return match list_dir(&self.dir) {
                 Ok(items) => SearchResult {
                     items: items
@@ -1264,7 +1386,7 @@ impl Provider for FilesProvider {
         };
         let lower_query = query.to_lowercase();
         let endings = type_filters.first().map(|filter| &filter.tails);
-        let items = search_names(
+        let mut items: Vec<Item> = search_names(
             &snapshot,
             &lower_query,
             endings,
@@ -1290,9 +1412,37 @@ impl Provider for FilesProvider {
         })
         .collect();
 
+        let mut complete = snapshot.complete;
+        if inside_only {
+            items.clear();
+        }
+        if !dirs && query.chars().count() >= CONTENT_QUERY {
+            let shown = if inside_only {
+                limit.min(200)
+            } else {
+                CONTENT_SHOWN.min(limit)
+            };
+            let found = self.contents(source, query, shown, CONTENT_WAIT);
+            complete &= found.complete || !inside_only;
+            let named: BTreeSet<ItemId> = items.iter().map(|item| item.identity.clone()).collect();
+            let inside: Vec<Item> = found
+                .matches
+                .into_iter()
+                .filter(|found| {
+                    let name = lower_basename(&found.path);
+                    type_filters.iter().all(|filter| filter.matches(&name))
+                })
+                .map(|found| self.content_item(found))
+                .filter(|item| !named.contains(&item.identity))
+                .collect();
+            // Names come first, but leave room for what was found inside.
+            items.truncate(limit.saturating_sub(inside.len()));
+            items.extend(inside);
+        }
+
         SearchResult {
             items,
-            reason: (!snapshot.complete).then_some(Unavailable::TimedOut),
+            reason: (!complete).then_some(Unavailable::TimedOut),
         }
     }
 
@@ -1329,9 +1479,13 @@ impl Provider for FilesProvider {
                     },
                 ),
                 (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
+                (Facet(OPENABLE_FACET.to_string()), FacetContract::None),
+                (Facet(TEXT_FACET.to_string()), FacetContract::None),
             ],
             attribute_names: vec![
                 (AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path),
+                (AttributeName::new(LINE_ATTRIBUTE), AttributeShape::Text),
+                (AttributeName::new(MATCHED_ATTRIBUTE), AttributeShape::Text),
                 (AttributeName::new(SIZE_ATTRIBUTE), AttributeShape::Integer),
                 (
                     AttributeName::new(MODIFIED_ATTRIBUTE),
@@ -1936,7 +2090,8 @@ mod tests {
         let _ = <FilesProvider as Provider>::search(&provider, "alpha", &[], &source);
         let _ = <FilesProvider as Provider>::search(&provider, "beta", &[], &source);
 
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        // One read of the names and one of the contents, for each.
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
     }
 
     #[test]
@@ -2596,6 +2751,7 @@ mod tests {
             [
                 "#application",
                 "#audio",
+                "#content",
                 "#dir",
                 "#file",
                 "#hidden",
@@ -2948,12 +3104,16 @@ mod tests {
                     },
                 ),
                 (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
+                (Facet(OPENABLE_FACET.to_string()), FacetContract::None),
+                (Facet(TEXT_FACET.to_string()), FacetContract::None),
             ]
         );
         assert_eq!(
             registrations.attribute_names,
             vec![
                 (AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path),
+                (AttributeName::new(LINE_ATTRIBUTE), AttributeShape::Text),
+                (AttributeName::new(MATCHED_ATTRIBUTE), AttributeShape::Text),
                 (AttributeName::new(SIZE_ATTRIBUTE), AttributeShape::Integer),
                 (
                     AttributeName::new(MODIFIED_ATTRIBUTE),

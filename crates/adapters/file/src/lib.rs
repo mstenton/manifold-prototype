@@ -9,7 +9,9 @@
 use std::collections::BTreeSet;
 
 use manifold_adapter::Adapter;
-use manifold_protocols::{CopyFileRequest, DeleteFileRequest, OpenPathRequest, PathsExistRequest};
+use manifold_protocols::{
+    CopyFileRequest, DeleteFileRequest, EditPathRequest, OpenPathRequest, PathsExistRequest,
+};
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, Attribute, AttributeName, AttributeShape, Disposition,
     Exposure, Facet, FacetContract, InvocationRequest, Item, Performer, PremiseFailure,
@@ -24,6 +26,10 @@ const DELETE_ACTION: &str = "delete";
 /// Declared by a path its emitter expects to be opened as it is.
 const OPENABLE_FACET: &str = "openable";
 const OPEN_ACTION: &str = "open-file";
+/// Declared by a path that holds writing, which is opened to be edited.
+const TEXT_FACET: &str = "text-file";
+/// Where in it, when the emitter knows.
+const LINE_ATTRIBUTE: &str = "line";
 
 /// Copy's argument requirement (§11.3, this crate's own task brief): a
 /// destination carrying both `path` and `container` — `path` alone is any
@@ -61,6 +67,23 @@ fn delete_premise(subject: &[Item]) -> Option<PremiseRequest> {
         PremiseFailure::Unavailable,
         PathsExistRequest { paths },
     ))
+}
+
+fn open(item: &Item, path: std::path::PathBuf) -> InvocationRequest {
+    if !item.facets.contains(&Facet(TEXT_FACET.to_string())) {
+        return InvocationRequest {
+            kind: RequestKind("path-open".into()),
+            payload: Box::new(OpenPathRequest { path }),
+        };
+    }
+    let line = match item.attributes.get(&AttributeName::new(LINE_ATTRIBUTE)) {
+        Some(Attribute::Text(line)) => line.parse().ok(),
+        _ => None,
+    };
+    InvocationRequest {
+        kind: RequestKind("path-edit".into()),
+        payload: Box::new(EditPathRequest { path, line }),
+    }
 }
 
 /// What a `path` affords (§4.3). Two placeholder actions, kept few and
@@ -125,17 +148,28 @@ impl Adapter for FileAdapter {
             }
             let openable = Facet(OPENABLE_FACET.to_string());
             if subject.iter().all(|item| item.facets.contains(&openable)) {
-                actions.push(Action {
-                    id: ActionId::from_str(OPEN_ACTION),
-                    label: "Open".to_string(),
-                    glyph: "\u{f08e}".to_string(),
-                    performer: Performer::Integrator,
-                    disposition: Disposition::DismissOnSuccess,
-                    exposure: Exposure::ActionLayer,
-                    premises: Vec::new(),
-                    unavailable: None,
-                    argument: None,
-                });
+                let text = Facet(TEXT_FACET.to_string());
+                let editing = subject.iter().all(|item| item.facets.contains(&text));
+                let (label, glyph) = if editing {
+                    ("Edit", "\u{f044}")
+                } else {
+                    ("Open", "\u{f08e}")
+                };
+                // First, as what is most often wanted.
+                actions.insert(
+                    0,
+                    Action {
+                        id: ActionId::from_str(OPEN_ACTION),
+                        label: label.to_string(),
+                        glyph: glyph.to_string(),
+                        performer: Performer::Integrator,
+                        disposition: Disposition::DismissOnSuccess,
+                        exposure: Exposure::ActionLayer,
+                        premises: Vec::new(),
+                        unavailable: None,
+                        argument: None,
+                    },
+                );
             }
             actions
         } else {
@@ -144,7 +178,9 @@ impl Adapter for FileAdapter {
     }
 
     fn default_for_kinds(&self) -> Vec<(String, ActionId)> {
-        vec![("Download".to_string(), ActionId::from_str(OPEN_ACTION))]
+        ["Download", "File"]
+            .map(|kind| (kind.to_string(), ActionId::from_str(OPEN_ACTION)))
+            .to_vec()
     }
 
     /// Produces one delete request per subject member (§4.2, multi-item-
@@ -192,10 +228,7 @@ impl Adapter for FileAdapter {
             return subject
                 .iter()
                 .filter_map(|item| match item.attributes.get(&path_attribute) {
-                    Some(Attribute::Path(path)) => Some(InvocationRequest {
-                        kind: RequestKind("path-open".into()),
-                        payload: Box::new(OpenPathRequest { path: path.clone() }),
-                    }),
+                    Some(Attribute::Path(path)) => Some(open(item, path.clone())),
                     _ => None,
                 })
                 .collect();

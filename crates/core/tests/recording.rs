@@ -696,7 +696,7 @@ fn back_pops_and_the_scope_layers_cursor_is_where_it_was_before_activating() {
     core.handle_intent(Intent::CursorDown); // scope cursor -> b
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
-    core.handle_intent(Intent::Activate); // push an action Layer
+    core.handle_intent(Intent::ShowActions);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
 
@@ -732,7 +732,7 @@ fn moving_in_an_action_layer_does_not_move_the_scope_layers_cursor() {
     let presentation = core.render(); // scope cursor already on "a" (§2, §7.1)
     frontend.present(presentation.entry, presentation.cards);
 
-    core.handle_intent(Intent::Activate); // push an action Layer for "a"
+    core.handle_intent(Intent::ShowActions);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::CursorDown); // moves the action Layer's own cursor only
@@ -803,7 +803,7 @@ fn an_action_layers_bid_cards_do_not_change_when_its_own_cursor_moves() {
     let presentation = core.render(); // scope cursor already on "a" (§2, §7.1)
     frontend.present(presentation.entry, presentation.cards);
 
-    core.handle_intent(Intent::Activate); // push the action Layer for "a"
+    core.handle_intent(Intent::ShowActions);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
     let before = frontend.transcript().last().unwrap().clone();
@@ -1035,7 +1035,7 @@ fn popping_an_action_layer_exposes_the_scope_layers_previous_set_without_re_sear
     core.handle_intent(Intent::CursorDown); // scope cursor -> a
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
-    core.handle_intent(Intent::Activate); // push an action Layer; no search
+    core.handle_intent(Intent::ShowActions);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
     core.handle_intent(Intent::Back); // pop back to the scope Layer; no search
@@ -1313,7 +1313,7 @@ fn show_actions_with_the_cursor_on_an_action_inside_an_action_layer_changes_noth
     core.handle_intent(Intent::CursorDown); // scope cursor -> a
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
-    core.handle_intent(Intent::Activate); // "File" has no default: opens the action Layer
+    core.handle_intent(Intent::ShowActions);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
     assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
@@ -1944,7 +1944,7 @@ fn activating_a_file_inside_a_drilled_in_layer_still_opens_the_action_layer() {
     core.handle_intent(Intent::CursorDown); // dir-a's own cursor -> a-file
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
-    core.handle_intent(Intent::Activate); // "File" has no default: opens the action Layer
+    core.handle_intent(Intent::ShowActions);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
 
@@ -2533,7 +2533,7 @@ fn an_action_layer_has_no_back_control() {
     core.handle_intent(Intent::CursorDown);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
-    core.handle_intent(Intent::Activate); // pushes the action Layer
+    core.handle_intent(Intent::ShowActions);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
 
@@ -2851,7 +2851,7 @@ fn core_with_repository_capability(
 /// activates it — the shape every test below shares: push the action
 /// Layer, then invoke the single card on it.
 fn push_and_invoke_the_only_bid_action(core: &mut Core) {
-    core.handle_intent(Intent::Activate); // opens the action Layer (repository-state is not a default)
+    core.handle_intent(Intent::ShowActions);
     let _ = core.render();
     assert!(
         matches!(core.top_layer().kind(), LayerKind::Action { .. }),
@@ -3392,7 +3392,7 @@ fn a_premise_that_held_at_the_first_checkpoint_and_fails_at_the_second_reports_t
     );
     let _ = core.render();
 
-    core.handle_intent(Intent::Activate); // opens the action Layer; the premise holds
+    core.handle_intent(Intent::ShowActions);
     let _ = core.render();
     assert_eq!(
         bid_action_ids(&core),
@@ -3691,7 +3691,7 @@ fn invoking_delete_on_a_file_pops_the_action_layer() {
     let (mut core, _frontend) = core_for_real_delete(&dir.path);
     drill_into_sub(&mut core); // cursor already on victim.txt, sub's only item
 
-    core.handle_intent(Intent::Activate); // opens the action Layer: Copy, Delete
+    core.handle_intent(Intent::ShowActions);
     let _ = core.render();
     assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
 
@@ -3721,7 +3721,7 @@ fn activating_delete_pushes_confirmation_without_deleting() {
     drill_into_sub(&mut core);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
-    core.handle_intent(Intent::Activate);
+    core.handle_intent(Intent::ShowActions);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Delete");
@@ -3785,7 +3785,7 @@ fn cancelling_or_escaping_delete_abandons_the_pending_action() {
 
         let (mut core, _frontend) = core_for_real_delete(&dir.path);
         drill_into_sub(&mut core);
-        core.handle_intent(Intent::Activate);
+        core.handle_intent(Intent::ShowActions);
         let _ = core.render();
         move_cursor_to_bid_labelled(&mut core, "Delete");
         activate_delete(&mut core);
@@ -3824,7 +3824,7 @@ fn after_popping_the_parents_listing_no_longer_contains_the_deleted_file_without
         let presentation = core.render();
         frontend.present(presentation.entry, presentation.cards);
     }
-    core.handle_intent(Intent::Activate); // opens the action Layer
+    core.handle_intent(Intent::ShowActions);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
 
@@ -4062,7 +4062,7 @@ fn the_cursor_after_the_eager_requery_lands_on_the_nearest_survivor_by_prior_pos
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
 
-    core.handle_intent(Intent::Activate); // opens the action Layer for "c"
+    core.handle_intent(Intent::ShowActions);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Delete");
@@ -4114,7 +4114,7 @@ fn a_failed_invocation_pops_nothing_and_the_listing_is_unchanged() {
     let (mut core, mut frontend) = core_for_real_delete(&dir.path);
     drill_into_sub(&mut core); // cursor already on ghost.txt, sub's only item
 
-    core.handle_intent(Intent::Activate); // opens the action Layer
+    core.handle_intent(Intent::ShowActions);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
     move_cursor_to_bid_labelled(&mut core, "Delete");
@@ -4182,7 +4182,7 @@ fn core_holds_the_last_outcome_distinguishably_for_success_and_for_failure() {
     assert_eq!(core.last_outcome(), None, "nothing has been invoked yet");
 
     drill_into_sub(&mut core); // cursor already on victim.txt, sub's only item
-    core.handle_intent(Intent::Activate); // opens the action Layer
+    core.handle_intent(Intent::ShowActions);
     let _ = core.render();
     move_cursor_to_bid_labelled(&mut core, "Delete");
     activate_delete(&mut core);
@@ -4833,7 +4833,7 @@ fn deleting_successfully_still_leaves_the_stack_correct_with_both_mechanisms_app
     let (mut core, _frontend) = core_for_real_delete(&dir.path);
     drill_into_sub(&mut core); // cursor already on victim.txt, sub's only item
 
-    core.handle_intent(Intent::Activate); // opens the action Layer: Copy, Delete
+    core.handle_intent(Intent::ShowActions);
     let _ = core.render();
     move_cursor_to_bid_labelled(&mut core, "Delete");
     activate_delete(&mut core);

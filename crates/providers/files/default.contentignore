@@ -1,0 +1,8 @@
+# Found by name, but not searched inside. Written once; yours to edit.
+site-packages/
+dist-packages/
+vendor/
+venv/
+*.min.js
+*.min.css
+/Games/
