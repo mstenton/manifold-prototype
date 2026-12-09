@@ -9,6 +9,7 @@ manifold-adapter-application = { path = "../../adapters/application" }
 manifold-adapter-clipping = { path = "../../adapters/clipping" }
 manifold-adapter-container = { path = "../../adapters/container" }
 manifold-adapter-file = { path = "../../adapters/file" }
+manifold-adapter-game = { path = "../../adapters/game" }
 manifold-adapter-media = { path = "../../adapters/media" }
 manifold-adapter-repository = { path = "../../adapters/repository" }
 manifold-adapter-secret = { path = "../../adapters/secret" }
@@ -20,6 +21,7 @@ manifold-integrator = { path = "../../integrator" }
 manifold-integrator-clipboard = { path = "../../integrators/clipboard" }
 manifold-integrator-counter = { path = "../../integrators/counter" }
 manifold-integrator-filesystem = { path = "../../integrators/filesystem" }
+manifold-integrator-steam = { path = "../../integrators/steam" }
 manifold-integrator-git = { path = "../../integrators/git" }
 manifold-integrator-hyprland = { path = "../../integrators/hyprland" }
 manifold-integrator-mpd = { path = "../../integrators/mpd" }
@@ -33,6 +35,7 @@ manifold-provider-clipboard = { path = "../../providers/clipboard" }
 manifold-provider-counter = { path = "../../providers/counter" }
 manifold-provider-emoji = { path = "../../providers/emoji" }
 manifold-provider-files = { path = "../../providers/files" }
+manifold-provider-games = { path = "../../providers/games" }
 manifold-provider-music = { path = "../../providers/music" }
 manifold-provider-pass = { path = "../../providers/pass" }
 manifold-provider-repository = { path = "../../providers/repository" }

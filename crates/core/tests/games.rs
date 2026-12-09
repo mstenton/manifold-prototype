@@ -1,0 +1,84 @@
+//! The games roles together: Provider, Adapter and Integrator, joined only by
+//! Core (§4). The library is made up and `true` stands in for the program, so
+//! nothing is started.
+
+use std::{fs, path::PathBuf};
+
+use manifold_adapter_game::GameAdapter;
+use manifold_core::{Core, Intent, IntentOutcome};
+use manifold_integrator_steam::SteamIntegrator;
+use manifold_provider_games::GamesProvider;
+
+fn library(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("manifold-games-{name}-{}", std::process::id()));
+    let apps = root.join("steamapps");
+    fs::create_dir_all(&apps).unwrap();
+    fs::write(
+        apps.join("appmanifest_10.acf"),
+        "\"AppState\" { \"appid\" \"10\" \"name\" \"Made Up\" \"StateFlags\" \"4\" \
+         \"installdir\" \"Made Up\" \"LastPlayed\" \"100\" }",
+    )
+    .unwrap();
+    root
+}
+
+fn core(root: PathBuf) -> Core {
+    Core::new(
+        vec![Box::new(GamesProvider)],
+        vec![Box::new(GameAdapter)],
+        vec![Box::new(SteamIntegrator::new(
+            Some(root),
+            vec!["true".to_string()],
+        ))],
+    )
+    .unwrap()
+}
+
+#[test]
+fn enter_plays_the_game_and_leaves() {
+    let root = library("enter");
+    let mut core = core(root.clone());
+
+    let listed = core.render();
+    assert_eq!(listed.cards[0].spec.primary, "Made Up");
+    assert_eq!(
+        listed.sections[0].heading.as_deref(),
+        Some("Recently played")
+    );
+
+    assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_game_removed_since_listing_is_not_launched() {
+    let root = library("removed");
+    let mut core = core(root.clone());
+    core.render();
+    fs::remove_file(root.join("steamapps/appmanifest_10.acf")).unwrap();
+
+    assert_eq!(
+        core.handle_intent(Intent::Activate),
+        IntentOutcome::Continue
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_game_offers_its_actions() {
+    let root = library("actions");
+    let mut core = core(root.clone());
+    core.render();
+    core.handle_intent(Intent::ShowActions);
+
+    let labels: Vec<String> = core
+        .render()
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.clone())
+        .collect();
+    for label in ["Play", "Library page", "Store page", "Install folder"] {
+        assert!(labels.iter().any(|shown| shown == label), "{label}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}

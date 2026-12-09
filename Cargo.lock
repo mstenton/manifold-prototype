@@ -1568,6 +1568,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-adapter-game"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-adapter-media"
 version = "0.1.0"
 dependencies = [
@@ -1655,6 +1664,7 @@ dependencies = [
  "manifold-adapter",
  "manifold-adapter-container",
  "manifold-adapter-file",
+ "manifold-adapter-game",
  "manifold-adapter-media",
  "manifold-adapter-repository",
  "manifold-frontend",
@@ -1662,9 +1672,11 @@ dependencies = [
  "manifold-integrator",
  "manifold-integrator-filesystem",
  "manifold-integrator-git",
+ "manifold-integrator-steam",
  "manifold-protocols",
  "manifold-provider",
  "manifold-provider-files",
+ "manifold-provider-games",
  "manifold-provider-music",
  "manifold-vocab",
 ]
@@ -1822,6 +1834,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-steam"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-protocols"
 version = "0.1.0"
 
@@ -1888,6 +1909,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-provider-games"
+version = "0.1.0"
+dependencies = [
+ "manifold-protocols",
+ "manifold-provider",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-provider-music"
 version = "0.1.0"
 dependencies = [
@@ -1951,6 +1981,7 @@ dependencies = [
  "manifold-adapter-clipping",
  "manifold-adapter-container",
  "manifold-adapter-file",
+ "manifold-adapter-game",
  "manifold-adapter-media",
  "manifold-adapter-repository",
  "manifold-adapter-secret",
@@ -1968,6 +1999,7 @@ dependencies = [
  "manifold-integrator-pass",
  "manifold-integrator-process",
  "manifold-integrator-qutebrowser",
+ "manifold-integrator-steam",
  "manifold-provider",
  "manifold-provider-applications",
  "manifold-provider-browser",
@@ -1975,6 +2007,7 @@ dependencies = [
  "manifold-provider-counter",
  "manifold-provider-emoji",
  "manifold-provider-files",
+ "manifold-provider-games",
  "manifold-provider-music",
  "manifold-provider-pass",
  "manifold-provider-repository",

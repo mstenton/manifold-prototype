@@ -6,6 +6,7 @@ mod clipboard;
 mod copy_file;
 mod delete_file;
 mod filesystem_enumeration;
+mod game;
 mod music;
 mod paths_exist;
 mod playback;
@@ -34,6 +35,7 @@ pub use filesystem_enumeration::{
     FilesystemBatch, FilesystemEntry, FilesystemExclusion, FilesystemSnapshot,
     FilesystemSnapshotReadRequest,
 };
+pub use game::{Game, GameListRequest, GamePage, LaunchGameRequest, ShowGameRequest};
 pub use music::{
     MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicLibraryRequest, MusicLibraryResult,
     MusicPlaybackOperation, MusicPlaybackRequest, MusicPlaybackTarget, MusicQueue,
