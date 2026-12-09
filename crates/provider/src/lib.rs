@@ -266,6 +266,14 @@ pub trait Provider {
         None
     }
 
+    /// The Item this Provider-authored scope Layer's key bindings act on
+    /// (§9.5), whether or not it is listed: a player, say. What can be done to
+    /// it, and on which keys, is the Adapters' to say.
+    fn standing_subject(&self, container: Option<&Item>) -> Option<Item> {
+        let _ = container;
+        None
+    }
+
     /// Declares this Provider-authored scope Layer's context panel (§9.4).
     /// `None` leaves the region absent, with no space, paint, or lease.
     fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {

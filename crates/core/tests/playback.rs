@@ -7,6 +7,7 @@ use std::{
     },
 };
 
+use manifold_adapter::Adapter;
 use manifold_adapter_media::MediaAdapter;
 use manifold_core::{Core, Intent};
 use manifold_integrator::Integrator;
@@ -15,15 +16,45 @@ use manifold_protocols::{
 };
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
-    ActionId, CardKey, IntegratorEvent, Item, ItemId, Lease, LeaseElement, LiveOrdering,
-    LiveResultSet, Outcome, PremiseRequest, PresentationHints, RequestKind, Section, SectionId,
-    SubscriptionName, Unavailable,
+    Action, ActionId, CardKey, Exposure, IntegratorEvent, Item, ItemId, Lease, LeaseElement,
+    LiveOrdering, LiveResultSet, Outcome, PremiseRequest, PresentationHints, RequestKind, Section,
+    SectionId, SubscriptionName, Unavailable,
 };
 
 const AVAILABILITY_REQUEST: &str = "playback-available";
 const STATE_REQUEST: &str = "playback-state";
 const TRANSPORT_REQUEST: &str = "playback-transport";
 const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
+
+/// The media Adapter with its transport promoted into a section (§11.2). It
+/// suggests keys instead; promotion remains part of the model, so it is still
+/// exercised here.
+struct Promoted;
+
+impl Adapter for Promoted {
+    fn actions(&self, subject: &[Item]) -> Vec<Action> {
+        let mut actions = MediaAdapter.actions(subject);
+        for action in &mut actions {
+            action.exposure = Exposure::SelectionViewSection(SectionId("playback".to_string()));
+        }
+        // The order these tests walk.
+        actions.sort_by_key(|action| {
+            ["play", "pause", "next", "previous"]
+                .iter()
+                .position(|id| action.id == ActionId::from_str(id))
+        });
+        actions
+    }
+
+    fn invoke(
+        &self,
+        action_id: &ActionId,
+        subject: &[Item],
+        argument: Option<manifold_vocab::Argument<'_>>,
+    ) -> Vec<manifold_vocab::InvocationRequest> {
+        MediaAdapter.invoke(action_id, subject, argument)
+    }
+}
 
 struct PlaybackProvider;
 
@@ -173,7 +204,7 @@ fn transport_is_routed_by_serves_and_rechecked_before_invocation() {
     let invoked = Arc::new(Mutex::new(false));
     let mut core = Core::new(
         vec![Box::new(PlaybackProvider)],
-        vec![Box::new(MediaAdapter)],
+        vec![Box::new(Promoted)],
         vec![Box::new(FlakyPlaybackIntegrator {
             available: Arc::clone(&available),
             probes: Arc::new(AtomicUsize::new(0)),
@@ -213,7 +244,7 @@ fn cursor_traverses_cards_in_their_section_render_order() {
     let probes = Arc::new(AtomicUsize::new(0));
     let mut core = Core::new(
         vec![Box::new(PlaybackProvider)],
-        vec![Box::new(MediaAdapter)],
+        vec![Box::new(Promoted)],
         vec![Box::new(FlakyPlaybackIntegrator {
             available: Arc::new(Mutex::new(true)),
             probes: Arc::clone(&probes),
@@ -256,7 +287,7 @@ fn cursor_traverses_cards_in_their_section_render_order() {
 fn player_invalidation_keeps_the_cursor_on_a_promoted_action() {
     let mut core = Core::new(
         vec![Box::new(PlaybackProvider)],
-        vec![Box::new(MediaAdapter)],
+        vec![Box::new(Promoted)],
         vec![Box::new(FlakyPlaybackIntegrator {
             available: Arc::new(Mutex::new(true)),
             probes: Arc::new(AtomicUsize::new(0)),

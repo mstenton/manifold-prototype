@@ -31,6 +31,8 @@ impl Frontend for CliFrontend {
         panel: Option<&PresentedPanel>,
         cards: &[PresentedCard],
         sections: &[PresentedSection],
+        // Keys mean nothing to a one-shot listing.
+        _hints: &[manifold_frontend::PresentedHint],
     ) {
         if let Some(panel) = panel {
             println!("{}", panel.spec.heading.value);

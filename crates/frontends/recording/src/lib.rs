@@ -44,7 +44,7 @@ impl RecordingFrontend {
     /// Compatibility shorthand for transcript tests that do not exercise a
     /// panel. The Frontend trait remains the complete frame boundary.
     pub fn present(&mut self, entry: EntryView<'_>, cards: &[PresentedCard]) {
-        <Self as Frontend>::present(self, entry, None, cards, &[]);
+        <Self as Frontend>::present(self, entry, None, cards, &[], &[]);
     }
 }
 
@@ -55,6 +55,7 @@ impl Frontend for RecordingFrontend {
         panel: Option<&PresentedPanel>,
         cards: &[PresentedCard],
         sections: &[PresentedSection],
+        _hints: &[manifold_frontend::PresentedHint],
     ) {
         self.transcript.push(cards.to_vec());
         self.panels.push(panel.cloned());
@@ -93,12 +94,13 @@ mod tests {
             ghost: None,
             placeholder: None,
         };
-        Frontend::present(&mut frontend, entry(), None, &[card("a", true)], &[]);
+        Frontend::present(&mut frontend, entry(), None, &[card("a", true)], &[], &[]);
         Frontend::present(
             &mut frontend,
             entry(),
             None,
             &[card("a", false), card("b", true)],
+            &[],
             &[],
         );
 

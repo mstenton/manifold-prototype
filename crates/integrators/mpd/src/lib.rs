@@ -217,11 +217,14 @@ impl Integrator for MpdIntegrator {
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
         if let Some(request) = request.payload.downcast_ref::<PlaybackTransportRequest>() {
-            return self.command(|stream| {
+            let outcome = self.command(|stream| {
                 write_command(stream, transport_command(request.transport))?;
                 read_response(stream)?;
                 Ok(Outcome::Succeeded)
             });
+            // What was last read about the player is from before this.
+            *self.playback_status.lock().unwrap() = None;
+            return outcome;
         }
         let Some(request) = request.payload.downcast_ref::<MusicPlaybackRequest>() else {
             return Err(Unavailable::Failed);

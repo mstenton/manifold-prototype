@@ -61,6 +61,9 @@ pub enum Intent {
     /// text to its right. At the end of the tail it means something Core
     /// decides, for the same reason `TextCursorLeft` does.
     TextCursorRight,
+    /// A key Core assigned to a suggested binding (§9.5). Which action that is
+    /// gets decided when it is handled, from what is offered then.
+    Shortcut(manifold_vocab::Key),
 }
 
 /// Where the user is (§2): exactly one card, always. Anchored by a key,
@@ -540,6 +543,7 @@ impl Interaction {
             | Intent::Complete
             | Intent::TextCursorLeft
             | Intent::TextCursorRight
+            | Intent::Shortcut(_)
             | Intent::PointAt(_) => {}
         }
     }

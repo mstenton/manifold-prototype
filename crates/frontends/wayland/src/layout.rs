@@ -38,6 +38,8 @@ pub(crate) struct Layout {
     /// Which of `cards` the Cursor is on.
     pub cursor: Option<usize>,
     pub scrollbar: Option<Rect>,
+    /// One slot per hint, along the bottom.
+    pub hints: Vec<Rect>,
 }
 
 impl Layout {
@@ -136,6 +138,20 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
         y -= before_list;
     }
 
+    let mut hints = Vec::new();
+    if !frame.hints.is_empty() {
+        y += BLOCK_GAP as i32;
+        hints = (0..frame.hints.len() as u32)
+            .map(|index| Rect {
+                x: (PADDING + index * HINT_WIDTH) as i32,
+                y,
+                width: HINT_WIDTH,
+                height: HINT_HEIGHT,
+            })
+            .collect();
+        y += HINT_HEIGHT as i32;
+    }
+
     let scrollbar = scrollbar(&cards, first_card, frame.cards.len());
     let cursor = frame
         .cards
@@ -152,6 +168,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
         cards,
         cursor,
         scrollbar,
+        hints,
     }
 }
 

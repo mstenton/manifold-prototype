@@ -3727,6 +3727,7 @@ fn activating_delete_pushes_confirmation_without_deleting() {
         presentation.panel,
         presentation.cards,
         presentation.sections,
+        presentation.hints,
     );
 
     let Some((_, prompt)) = core.top_layer().confirmation() else {

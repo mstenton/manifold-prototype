@@ -17,8 +17,8 @@ use manifold_vocab::{
     CoreEffect, Disposition, EntryView, Exposure, IntegratorEvent, Item, ItemId, Lease,
     LeaseElement, LiveOrdering, LiveResultSet, Modifier, ModifierId, Outcome, PanelField,
     PanelSpec, PanelValue, Performer, PremiseFailure, PremiseRequest, PresentationHints,
-    PresentedCard, PresentedPanel, PresentedSection, Registry, RegistryError, RelationName,
-    RelationOffer, SecretPrompt, Section, SectionId, SourceRequest, SourceResponse,
+    PresentedCard, PresentedHint, PresentedPanel, PresentedSection, Registry, RegistryError,
+    RelationName, RelationOffer, SecretPrompt, Section, SectionId, SourceRequest, SourceResponse,
     SubscriptionName, Unavailable,
 };
 
@@ -30,9 +30,10 @@ mod bindings;
 mod interaction;
 mod layer;
 mod sigil;
-pub use bindings::{Bindings, Key, KeyCode, Modifiers, NamedKey};
+pub use bindings::Bindings;
 pub use interaction::{Cursor, Entry, Intent, Interaction, PendingCompletion, Selection, subject};
 pub use layer::{Layer, LayerKind, LayerStack, PendingArgument, PopOutcome};
+pub use manifold_vocab::{Key, KeyCode, Modifiers, NamedKey};
 
 pub struct Core {
     providers: Vec<Box<dyn Provider>>,
@@ -61,6 +62,7 @@ pub struct Core {
     /// otherwise-unspecified cross-Provider case (§10.6).
     declared_sections: Vec<(usize, Section)>,
     presented_panel: Option<PresentedPanel>,
+    presented_hints: Vec<PresentedHint>,
     presented_placeholder: Option<String>,
     presented_tokens: Vec<CommittedToken>,
     /// When construction — including registration — finished (§1.2).
@@ -182,6 +184,8 @@ pub struct Presentation<'a> {
     /// Empty when every card belongs to the implicit default section, preserving
     /// the flat presentation for Providers that declare no sections (§9.2).
     pub sections: &'a [PresentedSection],
+    /// The hint bar: a projection of the binding table (§9.5).
+    pub hints: &'a [PresentedHint],
     pub timings: QueryTimings,
 }
 
@@ -314,6 +318,7 @@ impl Core {
             presented_card_sections: Vec::new(),
             declared_sections: Vec::new(),
             presented_panel: None,
+            presented_hints: Vec::new(),
             presented_placeholder: None,
             presented_tokens: Vec::new(),
             constructed_at,
@@ -590,6 +595,7 @@ impl Core {
                 IntentOutcome::Continue
             }
             Intent::Activate => self.activate(),
+            Intent::Shortcut(key) => self.invoke_shortcut(key),
             Intent::ShowActions => self.show_actions(),
             Intent::Back => match self.interaction.layers.pop() {
                 PopOutcome::Popped => {
@@ -1407,6 +1413,8 @@ impl Core {
         };
 
         let outcome = aggregate_outcome(outcomes);
+        // The invocation may have changed what the premises asked about.
+        self.evict_probe_cache();
 
         // The unwind rule: Layers pushed to construct this invocation —
         // an action Layer, and any Scope layers pushed above it while
@@ -2232,6 +2240,16 @@ impl Core {
         self.apply_bound_values();
         self.presented_sections = self.section_presentation();
         self.refresh_leases();
+        self.presented_hints = self
+            .shortcuts()
+            .into_iter()
+            .map(|(key, (_, action, _))| PresentedHint {
+                key,
+                label: action.label,
+                glyph: action.glyph,
+                unavailable: action.unavailable,
+            })
+            .collect();
         self.presented_tokens = self.interaction.layers.committed_tokens();
         let secret = self.secret_prompt();
         // The chips narrowed a search, and this is no longer one.
@@ -2263,6 +2281,7 @@ impl Core {
                     .map(PendingCompletion::remainder),
             },
             panel: self.presented_panel.as_ref(),
+            hints: &self.presented_hints,
             cards: &self.presented_cards,
             sections: &self.presented_sections,
             timings,
@@ -2451,25 +2470,77 @@ impl Core {
         }
     }
 
+    /// Asks whoever authors a scope Layer for what it declares about it
+    /// (§9.4, §9.5): inside a container, the Provider that answers for it; at
+    /// the root, the sole author, and nobody where several contribute.
+    fn ask_author<T>(
+        &self,
+        container: Option<&Item>,
+        ask: impl Fn(&dyn Provider, Option<&Item>) -> Option<T>,
+    ) -> Option<T> {
+        match container {
+            Some(container) => self
+                .providers
+                .iter()
+                .find_map(|provider| ask(provider.as_ref(), Some(container))),
+            None => {
+                let scope_authors =
+                    self.scope_authors(&self.interaction.layers.committed_modifiers());
+                let mut authors = (0..self.providers.len()).filter(|author| {
+                    Self::scope_allows(&self.addressed_only, *author, &scope_authors)
+                });
+                match (authors.next(), authors.next()) {
+                    (Some(only), None) => ask(self.providers[only].as_ref(), None),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// The top Layer's suggested bindings, resolved (§9.5). Premises are
+    /// checked once for the one standing subject, never per visible item
+    /// (§11.2).
+    fn shortcuts(&mut self) -> Vec<(Key, (usize, Action, Item))> {
+        let subject = match self.interaction.layers.top().kind() {
+            LayerKind::Scope { container, .. } => self
+                .ask_author(container.as_ref(), |provider, container| {
+                    provider.standing_subject(container)
+                }),
+            _ => None,
+        };
+        let suggestions: Vec<_> = match subject {
+            Some(subject) => self
+                .offered_actions_for(std::slice::from_ref(&subject))
+                .into_iter()
+                .filter_map(|(adapter, action)| match action.exposure {
+                    Exposure::Shortcut(key) => Some((key, (adapter, action, subject.clone()))),
+                    _ => None,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        self.bindings.assign(suggestions)
+    }
+
+    fn invoke_shortcut(&mut self, key: Key) -> IntentOutcome {
+        match self
+            .shortcuts()
+            .into_iter()
+            .find(|(bound, _)| *bound == key)
+        {
+            Some((_, (adapter, action, subject))) if action.unavailable.is_none() => {
+                self.dispatch_action(&action, adapter, &[subject])
+            }
+            _ => IntentOutcome::Continue,
+        }
+    }
+
     fn context_panel(&self) -> Option<PresentedPanel> {
         let spec = match self.interaction.layers.top().kind() {
-            LayerKind::Scope { container, .. } => match container {
-                Some(container) => self
-                    .providers
-                    .iter()
-                    .find_map(|provider| provider.context_panel(Some(container))),
-                None => {
-                    let scope_authors =
-                        self.scope_authors(&self.interaction.layers.committed_modifiers());
-                    let mut authors = (0..self.providers.len()).filter(|author| {
-                        Self::scope_allows(&self.addressed_only, *author, &scope_authors)
-                    });
-                    match (authors.next(), authors.next()) {
-                        (Some(only), None) => self.providers[only].context_panel(None),
-                        _ => None,
-                    }
-                }
-            },
+            LayerKind::Scope { container, .. } => self
+                .ask_author(container.as_ref(), |provider, container| {
+                    provider.context_panel(container)
+                }),
             LayerKind::Action { panel, .. } => Some(panel.clone()),
             LayerKind::Confirmation { prompt, .. } => Some(PanelSpec {
                 heading: PanelValue {

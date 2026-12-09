@@ -21,7 +21,9 @@ use crossterm::style::{Attribute, SetAttribute};
 use crossterm::{cursor, execute, terminal};
 
 use manifold_core::{Core, IntentOutcome, VisibilityReport};
-use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel, PresentedSection};
+use manifold_frontend::{
+    EntryView, Frontend, PresentedCard, PresentedHint, PresentedPanel, PresentedSection,
+};
 use manifold_vocab::IntegratorEvent;
 
 /// Realises `Frontend::present` by clearing the screen and reprinting
@@ -45,6 +47,7 @@ impl Frontend for RawFrontend {
         panel: Option<&PresentedPanel>,
         cards: &[PresentedCard],
         sections: &[PresentedSection],
+        hints: &[PresentedHint],
     ) {
         let mut stdout = io::stdout();
         // Redraw the whole view on every intent (task instructions) rather
@@ -106,6 +109,9 @@ impl Frontend for RawFrontend {
         for row in section_rows(cards, sections) {
             let _ = write!(stdout, "{row}\r\n");
         }
+        if !hints.is_empty() {
+            let _ = write!(stdout, "{}\r\n", hint_row(hints));
+        }
 
         // The card list left the hardware cursor several lines below the
         // Entry (a plain consequence of writing text to a terminal, raw
@@ -115,6 +121,18 @@ impl Frontend for RawFrontend {
 
         let _ = stdout.flush();
     }
+}
+
+/// The hint bar as one line of text (§9.5, §10.4).
+fn hint_row(hints: &[PresentedHint]) -> String {
+    hints
+        .iter()
+        .map(|hint| match &hint.unavailable {
+            Some(reason) => format!("{} {} ({})", hint.key, hint.label, reason.text()),
+            None => format!("{} {}", hint.key, hint.label),
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 fn panel_rows(panel: Option<&PresentedPanel>) -> Vec<String> {
@@ -368,6 +386,7 @@ fn present_and_report(core: &mut Core, frontend: &mut RawFrontend) {
         presentation.panel,
         presentation.cards,
         presentation.sections,
+        presentation.hints,
     );
     core.report_visibility(VisibilityReport {
         cards,

@@ -20,7 +20,6 @@ const PROVENANCE: &str = "music";
 const CHEVRON: &str = "\u{f105}";
 /// How many upcoming songs the idle view lists.
 const QUEUE_SHOWN: usize = 3;
-const PLAYBACK_SECTION: &str = "playback";
 const QUEUE_SECTION: &str = "music-queue";
 const LIBRARY_SECTION: &str = "music-library";
 const PLAYLIST_SUBSCRIPTION: &str = "music.mpd.playlist";
@@ -143,10 +142,6 @@ impl Provider for MusicProvider {
     fn sections(&self) -> Vec<Section> {
         vec![
             Section {
-                id: SectionId(PLAYBACK_SECTION.to_string()),
-                heading: "MPD".to_string(),
-            },
-            Section {
                 id: SectionId(QUEUE_SECTION.to_string()),
                 heading: "Queue".to_string(),
             },
@@ -177,14 +172,9 @@ impl Provider for MusicProvider {
     }
 
     fn live_result_sets(&self) -> Vec<LiveResultSet> {
+        // What is next follows the song as well as the queue, and its order
+        // is the point of it.
         vec![
-            LiveResultSet {
-                section: SectionId(PLAYBACK_SECTION.to_string()),
-                subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
-                ordering: LiveOrdering::Stable,
-            },
-            // What is next follows the song as well as the queue, and its
-            // order is the point of it.
             LiveResultSet {
                 section: SectionId(QUEUE_SECTION.to_string()),
                 subscription: SubscriptionName(PLAYLIST_SUBSCRIPTION.to_string()),
@@ -207,8 +197,6 @@ impl Provider for MusicProvider {
                 .contains(&Facet(CONTAINER_CHILD_FACET.to_string()))
         {
             None
-        } else if item.facets.contains(&Facet(MEDIA_FACET.to_string())) {
-            Some(SectionId(PLAYBACK_SECTION.to_string()))
         } else if item.facets.contains(&Facet(CONTAINER_FACET.to_string())) {
             Some(SectionId(LIBRARY_SECTION.to_string()))
         } else {
@@ -252,6 +240,12 @@ impl Provider for MusicProvider {
                 },
             ],
         })
+    }
+
+    fn standing_subject(&self, container: Option<&Item>) -> Option<Item> {
+        container
+            .is_none_or(|container| container.provenance == PROVENANCE)
+            .then(item_for_player)
     }
 
     fn search(
@@ -362,14 +356,11 @@ impl Provider for MusicProvider {
         };
 
         SearchResult {
-            items: std::iter::once(item_for_player())
-                .chain(
-                    queue
-                        .tracks
-                        .into_iter()
-                        .take(QUEUE_SHOWN)
-                        .map(|track| item_for_track(track, "queue")),
-                )
+            items: queue
+                .tracks
+                .into_iter()
+                .take(QUEUE_SHOWN)
+                .map(|track| item_for_track(track, "queue"))
                 .chain(query.is_empty().then(library_roots).into_iter().flatten())
                 .collect(),
             reason: None,
@@ -1096,7 +1087,7 @@ mod tests {
                 .into_iter()
                 .map(|section| section.heading)
                 .collect::<Vec<_>>(),
-            ["MPD", "Queue", "Library"]
+            ["Queue", "Library"]
         );
         assert_eq!(
             item_for_player().facets,

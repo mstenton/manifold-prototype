@@ -2,7 +2,7 @@
 //! send; scrolling stays here, since it changes what is visible and not where
 //! the Cursor is (§1.1).
 
-use manifold_core::Intent;
+use manifold_core::{Intent, Key};
 use manifold_vocab::CardKey;
 use smithay_client_toolkit::seat::pointer::{AxisScroll, BTN_BACK, BTN_LEFT, BTN_RIGHT, BTN_SIDE};
 
@@ -83,6 +83,22 @@ impl Mouse {
         self.scrolled -= whole;
         whole as isize
     }
+}
+
+/// Which of the layout's hints is at `position`.
+pub(crate) fn hint_at(layout: &Layout, (x, y): (f64, f64)) -> Option<usize> {
+    let (x, y) = (x.floor() as i32, y.floor() as i32);
+    layout.hints.iter().position(|rect| {
+        x >= rect.x && x < rect.x + rect.width as i32 && y >= rect.y && y < rect.bottom()
+    })
+}
+
+/// A hint is a button for its key.
+pub(crate) fn press_hint(button: u32, key: Key) -> Option<Click> {
+    (button == BTN_LEFT).then_some(Click {
+        card: None,
+        then: Some(Intent::Shortcut(key)),
+    })
 }
 
 /// Which of the layout's cards is at `position`.

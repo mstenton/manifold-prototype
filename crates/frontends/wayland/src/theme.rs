@@ -85,6 +85,9 @@ pub(crate) const TEXT: Rgba = Rgba(238, 238, 238, 255);
 pub(crate) const TOKEN_TEXT: Rgba = Rgba(203, 214, 230, 255);
 pub(crate) const PANEL_TEXT: Rgba = Rgba(210, 210, 210, 255);
 pub(crate) const MUTED: Rgba = Rgba(142, 142, 142, 255);
+pub(crate) const HINT_HEIGHT: u32 = 28;
+/// Fixed, so that Play becoming Pause moves nothing beside it (§10.5).
+pub(crate) const HINT_WIDTH: u32 = 180;
 /// The unfilled part of a progress bar.
 pub(crate) const TRACK: Rgba = Rgba(255, 255, 255, 40);
 pub(crate) const GHOST: Rgba = Rgba(150, 150, 150, 150);

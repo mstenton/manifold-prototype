@@ -6,12 +6,13 @@ use std::{
 use manifold_adapter::Adapter;
 use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_media::{MediaAdapter, MusicLibraryAdapter};
-use manifold_core::{Core, Intent, VisibilityReport};
+use manifold_core::{Core, Intent, Key, VisibilityReport};
 use manifold_integrator::Integrator;
 use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_protocols::{
     MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicLibraryRequest, MusicLibraryResult, MusicPlaybackRequest,
-    MusicQueue, MusicQueueRequest, MusicTrack, PlaybackAvailabilityRequest,
+    MusicQueue, MusicQueueRequest, MusicTrack, PlaybackAvailabilityRequest, PlaybackStateRequest,
+    PlaybackTransport,
 };
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_provider_files::FilesProvider;
@@ -75,7 +76,10 @@ fn music_scope_narrows_a_global_files_and_music_listing_and_escape_restores_it()
     core.handle_intent(Intent::Complete);
     let scoped = core.render();
     assert!(
-        scoped.cards.iter().any(|card| card.spec.primary == "MPD"),
+        scoped
+            .cards
+            .iter()
+            .any(|card| card.spec.primary == "Artists"),
         "the selected Provider still contributes its own idle state"
     );
     assert!(
@@ -297,16 +301,8 @@ fn drilled_in_music_listing_has_no_section_heading() {
             .iter()
             .map(|card| card.spec.primary.as_str())
             .collect::<Vec<_>>(),
-        [
-            "Queued track",
-            "MPD",
-            "Artists",
-            "Albums",
-            "Playlists",
-            "Tracks"
-        ]
+        ["Queued track", "Artists", "Albums", "Playlists", "Tracks"]
     );
-    core.handle_intent(Intent::CursorDown);
     core.handle_intent(Intent::CursorDown);
     core.handle_intent(Intent::Activate);
 
@@ -358,7 +354,7 @@ fn root_search_replaces_sections_ranks_the_merged_list_and_preserves_the_panel_l
             .iter()
             .map(|section| section.heading.as_deref())
             .collect::<Vec<_>>(),
-        [Some("MPD"), Some("Queue"), Some("Library")]
+        [Some("Queue"), Some("Library")]
     );
     core.report_visibility(VisibilityReport {
         cards: BTreeSet::new(),
@@ -814,4 +810,87 @@ fn unreachable_library_actions_remain_offered_with_a_reason() {
             .iter()
             .any(|action| action.id == ActionId::from_str("play-next"))
     );
+}
+
+/// A player that really changes state, so the hints can be seen to follow it.
+struct Transport {
+    playing: Arc<Mutex<bool>>,
+}
+
+impl Integrator for Transport {
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![RequestKind("playback-transport".to_string())]
+    }
+
+    fn invoke(&self, _request: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        let mut playing = self.playing.lock().unwrap();
+        *playing = !*playing;
+        Ok(Outcome::Succeeded)
+    }
+
+    fn probes(&self) -> Vec<RequestKind> {
+        vec![
+            RequestKind("playback-available".to_string()),
+            RequestKind("playback-state".to_string()),
+        ]
+    }
+
+    fn probe(&self, request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
+        let Some(state) = request.payload.downcast_ref::<PlaybackStateRequest>() else {
+            return Ok(true);
+        };
+        let playing = *self.playing.lock().unwrap();
+        Ok(match state.transport {
+            PlaybackTransport::Play => !playing,
+            PlaybackTransport::Pause => playing,
+            PlaybackTransport::Next => true,
+            PlaybackTransport::Previous => false,
+        })
+    }
+
+    // Long, so that only eviction can explain a changed answer.
+    fn probe_freshness(&self, _kind: RequestKind) -> std::time::Duration {
+        std::time::Duration::from_secs(60)
+    }
+}
+
+#[test]
+fn the_player_is_driven_from_the_hint_bar_and_is_not_a_row() {
+    let playing = Arc::new(Mutex::new(true));
+    let mut core = Core::new(
+        vec![Box::new(MusicProvider::new())],
+        vec![Box::new(ContainerAdapter), Box::new(MediaAdapter)],
+        vec![
+            Box::new(MusicSource {
+                leases: Arc::new(Mutex::new(Vec::new())),
+            }),
+            Box::new(Transport {
+                playing: Arc::clone(&playing),
+            }),
+        ],
+    )
+    .unwrap();
+    let hints = |core: &mut Core| {
+        core.render()
+            .hints
+            .iter()
+            .map(|hint| format!("{} {}", hint.key, hint.label))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(hints(&mut core), ["Ctrl+P Pause", "Ctrl+N Next"]);
+    assert!(
+        core.render()
+            .cards
+            .iter()
+            .all(|card| card.spec.primary != "MPD")
+    );
+
+    let key = Key::char('p').with_control();
+    let intent = core.resolve_key(key).expect("a shown hint is bound");
+    core.handle_intent(intent);
+    assert!(!*playing.lock().unwrap());
+    assert_eq!(hints(&mut core), ["Ctrl+P Play", "Ctrl+N Next"]);
+    // Previous is not relevant, so its key means nothing.
+    assert_eq!(core.resolve_key(Key::char('b').with_control()), None);
 }

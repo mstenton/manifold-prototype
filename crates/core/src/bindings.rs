@@ -17,74 +17,9 @@
 
 use std::collections::HashSet;
 
+use manifold_vocab::{Key, KeyCode, NamedKey};
+
 use crate::Intent;
-
-/// The named keys §1.1 assigns a fixed meaning to. Deliberately not a
-/// general "any terminal key" enum — function keys, media keys and
-/// anything else without a current consumer are left out (task
-/// constraints), and adding one is adding a binding, not just a variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NamedKey {
-    Up,
-    Down,
-    Left,
-    Right,
-    Enter,
-    Escape,
-    Tab,
-    Backspace,
-}
-
-/// What was pressed, before modifiers: one of the named keys above, or a
-/// character (`Insert`'s payload and everything else typed into the
-/// Entry).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum KeyCode {
-    Named(NamedKey),
-    Char(char),
-}
-
-/// Only Control exists because only one binding (`ToggleSelection`,
-/// below) currently reads a modifier. Shift and Alt are not represented —
-/// there is nothing yet for either to mean.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Modifiers {
-    pub control: bool,
-}
-
-/// A neutral key press (§1.1, §9.5): a code plus its modifiers. A
-/// Frontend builds one of these from whatever event type its own input
-/// library hands it, and asks Core what it means — Core never learns
-/// what that library was.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Key {
-    pub code: KeyCode,
-    pub modifiers: Modifiers,
-}
-
-impl Key {
-    pub fn named(named: NamedKey) -> Self {
-        Self {
-            code: KeyCode::Named(named),
-            modifiers: Modifiers::default(),
-        }
-    }
-
-    pub fn char(c: char) -> Self {
-        Self {
-            code: KeyCode::Char(c),
-            modifiers: Modifiers::default(),
-        }
-    }
-
-    /// Returns this key with the control modifier set, e.g.
-    /// `Key::char(' ').with_control()` for the selection-toggle chord
-    /// below.
-    pub fn with_control(mut self) -> Self {
-        self.modifiers.control = true;
-        self
-    }
-}
 
 /// §1.1's bindings. **Fixed, not suggested** — §1.1 states these
 /// meanings hold everywhere and never depend on what a Provider
@@ -130,14 +65,13 @@ fn fixed_binding(key: &Key) -> Option<Intent> {
 
 /// Core's binding table (§9.5): the fixed §1.1 bindings, followed by
 /// suggested bindings resolved against whatever a Frontend has reserved
-/// for itself. Holds no suggestions yet
-/// — no action is bindable, so there is nothing for an Adapter to
-/// propose a key for — and no config, which does not exist. Both are
-/// noted at the point they will enter, in `resolve` below, rather than
-/// stubbed out ahead of having anything to resolve against.
+/// for itself. There is no config yet; it will override suggestions in
+/// `assign`.
 #[derive(Debug, Clone, Default)]
 pub struct Bindings {
     reserved: HashSet<Key>,
+    /// Keys a suggestion currently holds on the top Layer.
+    assigned: HashSet<Key>,
 }
 
 impl Bindings {
@@ -150,35 +84,37 @@ impl Bindings {
     /// already uses a chord for something else). Core resolves suggested
     /// bindings around a reservation rather than assigning over it. A
     /// reservation cannot displace a fixed §1.1 binding.
-    ///
-    /// With no suggestions yet, nothing is actually being displaced —
-    /// this is currently meaningful only for a Frontend's own escape
-    /// hatches, not for resolving a collision with an Adapter's
-    /// suggested key.
     pub fn reserve(&mut self, key: Key) {
         self.reserved.insert(key);
+    }
+
+    /// Gives each suggestion its preferred key if that key is free, in the
+    /// order offered (§9.5). A fixed or reserved key is never taken, and of two
+    /// suggestions wanting one key the first has it; a suggestion that loses
+    /// gets no binding. Returns what was bound and replaces the previous
+    /// assignment.
+    pub fn assign<T>(&mut self, suggestions: impl IntoIterator<Item = (Key, T)>) -> Vec<(Key, T)> {
+        self.assigned.clear();
+        suggestions
+            .into_iter()
+            .filter(|(key, _)| {
+                fixed_binding(key).is_none()
+                    && !self.reserved.contains(key)
+                    && self.assigned.insert(*key)
+            })
+            .collect()
     }
 
     /// What `key` means (§9.5). `None` is not an error — an unbound key,
     /// or a non-fixed key its own Frontend reserved, is a legitimate
     /// answer, and the caller's job is to do nothing, not to report a
     /// failure.
-    ///
-    /// Once actions are bindable, an Adapter's suggestion (an action id
-    /// and a preferred key, per §9.5) is resolved here: after the fixed
-    /// table — §1.1's bindings are not suggestions and neither a
-    /// suggestion nor a reservation may shadow one — and before falling
-    /// through to `None`, against both config and `self.reserved`.
     pub fn resolve(&self, key: Key) -> Option<Intent> {
-        if let Some(intent) = fixed_binding(&key) {
-            return Some(intent);
-        }
-
-        if self.reserved.contains(&key) {
-            return None;
-        }
-
-        None
+        fixed_binding(&key).or_else(|| {
+            self.assigned
+                .contains(&key)
+                .then_some(Intent::Shortcut(key))
+        })
     }
 }
 
@@ -222,5 +158,25 @@ mod tests {
 
         bindings.reserve(key);
         assert_eq!(bindings.resolve(key), Some(Intent::CursorDown));
+    }
+
+    #[test]
+    fn a_suggestion_takes_only_a_free_key() {
+        let mut bindings = Bindings::new();
+        let wanted = Key::char('p').with_control();
+        let reserved = Key::char('n').with_control();
+        bindings.reserve(reserved);
+
+        let bound = bindings.assign([
+            (Key::char('a').with_control(), "fixed"),
+            (Key::char('p'), "typing"),
+            (reserved, "reserved"),
+            (wanted, "first"),
+            (wanted, "second"),
+        ]);
+
+        assert_eq!(bound, [(wanted, "first")]);
+        assert_eq!(bindings.resolve(wanted), Some(Intent::Shortcut(wanted)));
+        assert_eq!(bindings.resolve(reserved), None);
     }
 }

@@ -26,7 +26,7 @@ An action producing something navigable — a search result that is itself a pla
 
 ### 11.2 Action promotion
 
-An Adapter may declare an action promoted into a Selection View section, in addition to offering it in its action Layer. Promotion surfaces an action that already has an Item subject; it is not a mechanism for subjectless actions, and an action without an Item subject is not promotable (§4.4). The player Item makes transport a proper use: its actions can appear directly in Playback while the player remains available to open its action Layer.
+An Adapter may declare an action promoted into a Selection View section, in addition to offering it in its action Layer. Promotion surfaces an action that already has an Item subject; it is not a mechanism for subjectless actions, and an action without an Item subject is not promotable (§4.4). A player Item makes transport a proper use: its actions can appear directly in a section while the player remains available to open its action Layer. Music no longer does this. Its transport is bound to keys with the player as standing subject (§9.5), which leaves the listing to things the user came to pick.
 
 Promotion must not move premise resolution into the per-visible-item path. Candidate generation runs for every item on every keystroke and therefore uses only free context (§6). A promoted action's premise resolves once for its own subject, after that subject's action has been selected for promotion, never once for every visible item.
 

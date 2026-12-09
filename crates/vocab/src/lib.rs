@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+mod key;
+pub use key::{Key, KeyCode, Modifiers, NamedKey};
 mod registry;
 pub use registry::{AttributeShape, FacetContract, Registrations, Registry, RegistryError};
 
@@ -821,6 +823,10 @@ pub enum Exposure {
     ActionLayer,
     /// Also offer directly in this declared Selection View section.
     SelectionViewSection(SectionId),
+    /// Also bind to a key, preferably this one, on a Layer whose standing
+    /// subject this action acts on (§9.5). A preference only: the Adapter is
+    /// never told which key, if any, it received.
+    Shortcut(Key),
 }
 
 /// Which of Core's own mechanisms a `Performer::Core` action drives
@@ -1026,6 +1032,15 @@ pub enum CommittedTokenKind {
     /// A request Modifier completed with Tab (§12). Its identity remains in
     /// the token's `CardKey` for Core to forward to Providers on this Layer.
     Modifier,
+}
+
+/// A binding Core has resolved, for a Frontend's hint bar (§9.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresentedHint {
+    pub key: Key,
+    pub label: String,
+    pub glyph: String,
+    pub unavailable: Option<Unavailable>,
 }
 
 #[cfg(test)]

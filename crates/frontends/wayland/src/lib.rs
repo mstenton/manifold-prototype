@@ -30,7 +30,9 @@ use calloop::{EventLoop, LoopHandle};
 use calloop_wayland_source::WaylandSource;
 use cosmic_text::SwashCache;
 use manifold_core::{Core, Intent, IntentOutcome, Key, NamedKey, VisibilityReport};
-use manifold_frontend::{EntryView, Frontend, PresentedCard, PresentedPanel, PresentedSection};
+use manifold_frontend::{
+    EntryView, Frontend, PresentedCard, PresentedHint, PresentedPanel, PresentedSection,
+};
 use manifold_vocab::IntegratorEvent;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
@@ -85,6 +87,7 @@ struct Frame {
     section_headings: BTreeMap<manifold_vocab::CardKey, String>,
     /// Why a section has nothing to offer (§5.10).
     notices: Vec<String>,
+    hints: Vec<PresentedHint>,
 }
 
 /// The realisation state owned by this Frontend. Core is deliberately not a
@@ -502,6 +505,14 @@ impl WaylandFrontend {
                 }
             }
             PointerEventKind::Press { button, time, .. } => {
+                let hint = self.layout.as_ref().and_then(|layout| {
+                    let index = pointer::hint_at(layout, event.position)?;
+                    Some(self.frame.hints.get(index)?.key)
+                });
+                if let Some(click) = hint.and_then(|key| pointer::press_hint(button, key)) {
+                    self.clicks.push_back(click);
+                    return;
+                }
                 let card = self.layout.as_ref().and_then(|layout| {
                     let index = pointer::card_at(layout, event.position)?;
                     let card = self.frame.cards.get(layout.first_card + index)?;
@@ -551,10 +562,16 @@ struct Press {
 }
 
 /// A held Backspace clears typed text and stops at the last commitment;
-/// removing that takes a press of its own (§12). Asked as each key is handled,
+/// removing that takes a press of its own (§12). A shortcut is a commitment
+/// too: holding it must not skip song after song. Asked as each key is handled,
 /// since the keys queued ahead of it decide whether text is left.
 fn stops_at_commitment(core: &Core, press: Press, intent: &Intent) -> bool {
-    press.held && *intent == Intent::DeleteBackward && core.entry().buffer().is_empty()
+    press.held
+        && match intent {
+            Intent::DeleteBackward => core.entry().buffer().is_empty(),
+            Intent::Shortcut(_) => true,
+            _ => false,
+        }
 }
 
 /// Applies the queued keys, calling `present` wherever a frame is owed.
@@ -619,6 +636,7 @@ fn present_and_report(core: &mut Core, frontend: &mut WaylandFrontend) {
         presentation.panel,
         presentation.cards,
         presentation.sections,
+        presentation.hints,
     );
     report(core, frontend);
 }
@@ -641,7 +659,9 @@ impl Frontend for WaylandFrontend {
         panel: Option<&PresentedPanel>,
         cards: &[PresentedCard],
         sections: &[PresentedSection],
+        hints: &[PresentedHint],
     ) {
+        self.frame.hints = hints.to_vec();
         self.frame.tokens = entry
             .tokens
             .iter()

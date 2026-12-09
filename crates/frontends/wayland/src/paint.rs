@@ -1,6 +1,7 @@
 //! Pixels. Takes a `Frame` and its `Layout` and fills a `wl_shm` canvas; it
 //! decides nothing about where things go.
 
+use manifold_vocab::PresentedHint;
 use std::borrow::Cow;
 
 use cosmic_text::{Buffer, SwashCache};
@@ -76,6 +77,11 @@ impl Painter<'_> {
             && fits(rect)
         {
             self.panel(rect, panel);
+        }
+        for (hint, rect) in frame.hints.iter().zip(&layout.hints) {
+            if fits(*rect) {
+                self.hint(*rect, hint);
+            }
         }
         for (notice, rect) in frame.notices.iter().zip(&layout.notices) {
             if fits(*rect) {
@@ -358,6 +364,30 @@ impl Painter<'_> {
                 Style::new(PANEL_TEXT),
             );
         }
+    }
+
+    /// What a key does, then the key. An unavailable one is faint and says so
+    /// in its text (§10.4).
+    fn hint(&mut self, rect: Rect, hint: &PresentedHint) {
+        let (color, label) = match &hint.unavailable {
+            Some(reason) => (MUTED, reason.text().to_string()),
+            None => (PANEL_TEXT, hint.label.clone()),
+        };
+        let y = rect.y + (rect.height as i32 - LINE_HEIGHT as i32) / 2;
+        let key = hint.key.to_string();
+        let width = self.width(&key, Style::small(MUTED).size) + 12;
+        let well = Rect {
+            x: rect.x + INSET,
+            y: rect.y + 3,
+            width: width as u32,
+            height: rect.height - 6,
+        };
+        self.rounded(well, 4.0, RAISED);
+        self.text(well.x + 6, y, &key, Style::small(MUTED), None);
+        let x = well.x + width + 8;
+        let text = format!("{}  {label}", hint.glyph);
+        let room = rect.x + rect.width as i32 - x;
+        self.text(x, y, &text, Style::small(color), Some(room));
     }
 
     /// A bar filled to `fraction`, with its text form after it (§10.4).

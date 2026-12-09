@@ -8,7 +8,7 @@ use manifold_protocols::{
 };
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, Disposition, Exposure, Facet, InvocationRequest,
-    Item, Performer, PremiseFailure, PremiseRequest, RequestKind, SectionId,
+    Item, Key, Performer, PremiseFailure, PremiseRequest, RequestKind,
 };
 
 const MEDIA_FACET: &str = "media";
@@ -35,25 +35,27 @@ impl Adapter for MediaAdapter {
             return Vec::new();
         }
 
+        // Play and Pause ask for one key: only one of them is ever relevant.
         [
-            ("play", "Play", "\u{f04b}", PlaybackTransport::Play),
-            ("pause", "Pause", "\u{f04c}", PlaybackTransport::Pause),
-            ("next", "Next", "\u{f051}", PlaybackTransport::Next),
+            ("play", "Play", "\u{f04b}", 'p', PlaybackTransport::Play),
+            ("pause", "Pause", "\u{f04c}", 'p', PlaybackTransport::Pause),
             (
                 "previous",
                 "Previous",
                 "\u{f048}",
+                'b',
                 PlaybackTransport::Previous,
             ),
+            ("next", "Next", "\u{f051}", 'n', PlaybackTransport::Next),
         ]
         .into_iter()
-        .map(|(id, label, glyph, transport)| Action {
+        .map(|(id, label, glyph, key, transport)| Action {
             id: ActionId::from_str(id),
             label: label.to_string(),
             glyph: glyph.to_string(),
             performer: Performer::Integrator,
             disposition: Disposition::Stay,
-            exposure: Exposure::SelectionViewSection(SectionId("playback".to_string())),
+            exposure: Exposure::Shortcut(Key::char(key).with_control()),
             premises: vec![
                 PremiseRequest::new(
                     RequestKind(AVAILABILITY_REQUEST.into()),
@@ -231,7 +233,7 @@ mod tests {
                 .all(|action| action.disposition == Disposition::Stay)
         );
         assert!(actions.iter().all(|action| {
-            action.exposure == Exposure::SelectionViewSection(SectionId("playback".to_string())) && matches!(
+            matches!(action.exposure, Exposure::Shortcut(_)) && matches!(
                 action.premises.first(),
                 Some(premise)
                     if premise.kind == RequestKind(AVAILABILITY_REQUEST.into())

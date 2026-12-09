@@ -94,6 +94,7 @@ fn main() {
         presentation.panel,
         presentation.cards,
         presentation.sections,
+        presentation.hints,
     );
     let frontend_finished = Instant::now();
 
