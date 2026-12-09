@@ -1,6 +1,28 @@
 //! Wiring only (§4). Wayland types stay in `manifold-frontend-wayland`.
 
+mod instance;
+
+use std::{fs::File, path::PathBuf};
+
+use instance::Claim;
+
+/// Makes this the only launcher on this display, or exits having closed the
+/// one that was asked for again. Where that cannot be arranged, it opens
+/// regardless: a second window beats none.
+fn only_instance() -> Option<File> {
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+    let path = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?)
+        .join(format!("manifold-{display}.lock"));
+    match instance::claim(&path, manifold_wiring::invocation().as_deref()) {
+        Ok(Claim::Ours(lock)) => Some(lock),
+        Ok(Claim::Closed) => std::process::exit(0),
+        Err(_) => None,
+    }
+}
+
 fn main() {
+    // Before Core, so closing costs nothing. Held until the process exits.
+    let _lock = only_instance();
     let mut core = manifold_wiring::core();
     // A key binding that means "about the window I am in" says so (§8.3).
     if std::env::var_os("MANIFOLD_ATTACH").is_some() {

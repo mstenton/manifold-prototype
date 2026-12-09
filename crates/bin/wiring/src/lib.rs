@@ -60,14 +60,19 @@ fn stdin_is_content() -> bool {
     })
 }
 
+/// Which launcher this invocation asks for, so that asking twice can be told
+/// from asking for another. None when it chooses from piped content.
+pub fn invocation() -> Option<String> {
+    std::env::var("MANIFOLD_PROVIDER")
+        .ok()
+        .or_else(|| (!stdin_is_content()).then(|| GLOBAL.to_string()))
+}
+
 /// Core with every role wired in. `MANIFOLD_PROVIDER` names the Providers,
 /// comma separated; otherwise piped content is chosen from, and failing that
 /// the session is global. Exits with a message if any of it cannot be built.
 pub fn core() -> Core {
-    let providers: Vec<Box<dyn Provider>> = match std::env::var("MANIFOLD_PROVIDER")
-        .ok()
-        .or_else(|| (!stdin_is_content()).then(|| GLOBAL.to_string()))
-    {
+    let providers: Vec<Box<dyn Provider>> = match invocation() {
         Some(names) => names
             .split(',')
             .map(|name| match name {

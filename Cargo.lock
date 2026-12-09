@@ -2032,6 +2032,7 @@ version = "0.1.0"
 dependencies = [
  "manifold-frontend-wayland",
  "manifold-wiring",
+ "rustix",
 ]
 
 [[package]]
