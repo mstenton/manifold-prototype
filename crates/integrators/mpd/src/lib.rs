@@ -1027,9 +1027,13 @@ fn response_fields(lines: Vec<String>) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The queue from the song after the current one. Shuffled, the server names
+/// The queue from the song after the current one. Stopped, nothing is coming:
+/// a queue that has played out still holds every song. Shuffled, the server names
 /// only the next; repeating, the start follows the end.
 fn upcoming(mut queue: Vec<MusicTrack>, status: &BTreeMap<String, String>) -> Vec<MusicTrack> {
+    if status.get("state").is_some_and(|state| state == "stop") {
+        return Vec::new();
+    }
     let position = |name: &str| {
         status
             .get(name)
@@ -1215,7 +1219,7 @@ mod tests {
             command.clear();
             reader.read_line(&mut command).unwrap();
             assert_eq!(command, "status\n");
-            stream.write_all(b"state: stop\nOK\n").unwrap();
+            stream.write_all(b"state: play\nOK\n").unwrap();
         });
         (address, server)
     }
@@ -1567,6 +1571,8 @@ mod tests {
             ["a"]
         );
         assert_eq!(next(&[]), ["a", "b", "c", "d"]);
+        assert!(next(&[("state", "stop")]).is_empty());
+        assert!(next(&[("state", "stop"), ("song", "1")]).is_empty());
     }
 
     #[test]
