@@ -260,7 +260,7 @@ impl Painter<'_> {
                     width: ICON_SIZE,
                     height: ICON_SIZE,
                 };
-                self.picture(well, icon);
+                self.picture(well, icon, PICTURE_RADIUS);
             }
             None => {
                 self.text(glyph_x, middle, &glyph, Style::new(color), None);
@@ -278,8 +278,8 @@ impl Painter<'_> {
                 height: THUMBNAIL_HEIGHT,
             };
             match self.previews.get(&visual.image) {
-                Some(thumbnail) => self.picture(well, thumbnail),
-                None => self.rounded(well, 4.0, RAISED),
+                Some(thumbnail) => self.picture(well, thumbnail, PICTURE_RADIUS),
+                None => self.rounded(well, PICTURE_RADIUS, RAISED),
             }
             primary_x += THUMBNAIL_WIDTH as i32 + INSET;
         }
@@ -320,8 +320,9 @@ impl Painter<'_> {
         }
     }
 
-    /// A thumbnail centred in its well.
-    fn picture(&mut self, well: Rect, thumbnail: &Thumbnail) {
+    /// A thumbnail centred in its well, its corners rounded to `radius` so
+    /// that a picture and the empty well it replaces have the same shape.
+    fn picture(&mut self, well: Rect, thumbnail: &Thumbnail, radius: f32) {
         let left = well.x + (well.width.saturating_sub(thumbnail.width) / 2) as i32;
         let top = well.y + (well.height.saturating_sub(thumbnail.height) / 2) as i32;
         let rows = thumbnail.bgra.chunks_exact(thumbnail.width as usize * 4);
@@ -329,8 +330,20 @@ impl Painter<'_> {
             let y = top as usize + row;
             for (column, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
                 let offset = (y * WIDTH as usize + left as usize + column) * 4;
+                let coverage = corner_coverage(
+                    (column as u32, row as u32),
+                    (thumbnail.width, thumbnail.height),
+                    radius,
+                );
+                if coverage == 0 {
+                    continue;
+                }
                 if let Some(under) = self.canvas.get_mut(offset..offset + 4) {
-                    blend_premultiplied_bgra(under, *pixel);
+                    // Premultiplied, so scaling every channel scales the
+                    // picture's opacity and keeps it a valid colour.
+                    let scaled =
+                        pixel.map(|channel| (channel as u16 * coverage as u16 / 255) as u8);
+                    blend_premultiplied_bgra(under, scaled);
                 }
             }
         }
@@ -353,9 +366,9 @@ impl Painter<'_> {
                     height: PANEL_VISUAL,
                 };
                 match self.previews.get(std::path::Path::new(&visual.image.value)) {
-                    Some(thumbnail) => self.picture(well, thumbnail),
+                    Some(thumbnail) => self.picture(well, thumbnail, PANEL_PICTURE_RADIUS),
                     None => {
-                        self.rounded(well, 4.0, RAISED);
+                        self.rounded(well, PANEL_PICTURE_RADIUS, RAISED);
                         let x = well.x + (PANEL_VISUAL as i32 - GLYPH_WIDTH) / 2;
                         let y = well.y + (PANEL_VISUAL as i32 - LINE_HEIGHT as i32) / 2;
                         self.text(x, y, &visual.glyph, Style::new(MUTED), None);
@@ -590,6 +603,22 @@ fn advance(buffer: &Buffer) -> i32 {
         .round() as i32
 }
 
+/// How much of the pixel at `(x, y)` of a `width` by `height` picture lies
+/// inside its rounded corners, 0 to 255. Only the corner squares can be
+/// partly outside; the circle's edge is anti-aliased over one pixel.
+fn corner_coverage((x, y): (u32, u32), (width, height): (u32, u32), radius: f32) -> u8 {
+    let radius = radius.min(width as f32 / 2.0).min(height as f32 / 2.0);
+    // The pixel's centre, measured from the nearest corner's circle centre.
+    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+    let dx = radius - px.min(width as f32 - px);
+    let dy = radius - py.min(height as f32 - py);
+    if dx <= 0.0 || dy <= 0.0 {
+        return 255;
+    }
+    let outside = (dx * dx + dy * dy).sqrt() - radius;
+    ((0.5 - outside).clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
 fn premultiplied_bgra([red, green, blue, alpha]: [u8; 4]) -> [u8; 4] {
     let premultiply = |component| component as u16 * alpha as u16 / 255;
     [
@@ -696,6 +725,19 @@ mod tests {
         let tracked = Style::label(MUTED);
         let width = |fonts: &mut Fonts, style| advance(&shape(fonts, "RECENT", style, None));
         assert!(width(&mut fonts, tracked) > width(&mut fonts, plain));
+    }
+
+    #[test]
+    fn a_picture_loses_its_corners_and_keeps_its_middle() {
+        let size = (24, 24);
+        assert_eq!(corner_coverage((0, 0), size, 5.0), 0);
+        assert_eq!(corner_coverage((23, 23), size, 5.0), 0);
+        assert_eq!(corner_coverage((12, 12), size, 5.0), 255);
+        // Along an edge, away from a corner, nothing is taken.
+        assert_eq!(corner_coverage((12, 0), size, 5.0), 255);
+        assert_eq!(corner_coverage((0, 12), size, 5.0), 255);
+        // The corner's edge is partial, not a staircase.
+        assert!((1..255).contains(&(corner_coverage((1, 1), size, 5.0) as u32)));
     }
 
     #[test]

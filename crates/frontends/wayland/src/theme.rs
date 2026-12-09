@@ -64,6 +64,10 @@ pub(crate) const LINE_HEIGHT: f32 = 22.0;
 
 pub(crate) const WINDOW_RADIUS: f32 = 12.0;
 pub(crate) const RADIUS: f32 = 7.0;
+/// A thumbnail, an icon, and the empty well either one fills.
+pub(crate) const PICTURE_RADIUS: f32 = 5.0;
+/// The panel's larger picture.
+pub(crate) const PANEL_PICTURE_RADIUS: f32 = 8.0;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Rgba(pub u8, pub u8, pub u8, pub u8);
