@@ -14,12 +14,13 @@ use manifold_provider::{Provider, SourceAccess};
 use manifold_vocab::{
     Action, ActionId, Argument, ArgumentRequirement, Attribute, AttributeName, BindValue, CardKey,
     CardSlot, CardSpec, CommittedToken, CommittedTokenKind, Control, ControlEmphasis, ControlId,
-    CoreEffect, Disposition, EntryView, Exposure, IdentityKey, IntegratorEvent, Item, ItemId,
-    Lease, LeaseElement, LiveOrdering, LiveResultSet, Modifier, ModifierId, Outcome, PanelField,
-    PanelSpec, PanelValue, Performer, PremiseFailure, PremiseRequest, PresentationHints,
-    PresentedCard, PresentedHint, PresentedPanel, PresentedSection, Registry, RegistryError,
-    RelationName, RelationOffer, SecretPrompt, Section, SectionId, Sighting, SourceRequest,
-    SourceResponse, SubscriptionName, Unavailable,
+    CoreEffect, Disposition, EntryView, Exposure, IdentityKey, IntegratorEvent, InvocationRequest,
+    Item, ItemId, Lease, LeaseElement, LiveOrdering, LiveResultSet, Modifier, ModifierId, Outcome,
+    PanelField, PanelSpec, PanelValue, Performer, PremiseFailure, PremiseRequest,
+    PresentationHints, PresentedCard, PresentedHint, PresentedPanel, PresentedSection,
+    RaiseApplicationRequest, Registry, RegistryError, RelationName, RelationOffer, RequestKind,
+    SecretPrompt, Section, SectionId, Sighting, SourceRequest, SourceResponse, SubscriptionName,
+    Unavailable,
 };
 
 /// Core's ordinary result budget (§1.2). A Provider receives this limit so it
@@ -1694,9 +1695,32 @@ impl Core {
                 else {
                     return Err(Unavailable::NotApplicable);
                 };
-                integrator.invoke(request)
+                match integrator.invoke(request) {
+                    Ok(Outcome::ShownIn(applications)) => {
+                        self.raise(applications);
+                        Ok(Outcome::Succeeded)
+                    }
+                    outcome => outcome,
+                }
             })
             .collect()
+    }
+
+    /// Brings forward the window an action's effect landed in (§11). Whether
+    /// that works says nothing about whether the action did, so a session
+    /// with nothing that manages windows, or none found, is left as it is.
+    fn raise(&self, applications: Vec<String>) {
+        let kind = RequestKind("application-raise".into());
+        if let Some(integrator) = self
+            .integrators
+            .iter()
+            .find(|integrator| integrator.serves().contains(&kind))
+        {
+            let _ = integrator.invoke(&InvocationRequest {
+                kind,
+                payload: Box::new(RaiseApplicationRequest { applications }),
+            });
+        }
     }
 
     /// Whether `action` may be offered or invoked right now (§6.1,
@@ -3979,7 +4003,8 @@ fn aggregate_outcome(outcomes: Vec<Result<Outcome, Unavailable>>) -> Result<Outc
         match outcome {
             Err(reason) => return Err(reason),
             Ok(Outcome::SubjectGone) => any_subject_gone = true,
-            Ok(Outcome::Succeeded) => {}
+            // Already acted on where the request was made.
+            Ok(Outcome::Succeeded | Outcome::ShownIn(_)) => {}
             Ok(Outcome::NeedsSecret(prompt)) => return Ok(Outcome::NeedsSecret(prompt)),
         }
     }

@@ -11,7 +11,8 @@ use std::{
 use manifold_integrator::Integrator;
 use manifold_protocols::{CloseWindowRequest, FocusWindowRequest, Window, WindowListRequest};
 use manifold_vocab::{
-    InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse, Unavailable,
+    InvocationRequest, Outcome, RaiseApplicationRequest, RequestKind, SourceRequest,
+    SourceResponse, Unavailable,
 };
 
 /// The window list is read on the keystroke path (§1.2).
@@ -52,6 +53,14 @@ impl HyprlandIntegrator {
         Ok(reply)
     }
 
+    fn focus(&self, id: &str) -> Result<Outcome, Unavailable> {
+        let id = address(id)?;
+        self.dispatch(
+            &format!("hl.dsp.focus({{ window = \"address:{id}\" }})"),
+            &format!("focuswindow address:{id}"),
+        )
+    }
+
     /// A Lua-configured Hyprland takes Lua dispatchers and an older one takes
     /// words, and each rejects the other's form, so try both.
     fn dispatch(&self, lua: &str, words: &str) -> Result<Outcome, Unavailable> {
@@ -66,9 +75,14 @@ impl HyprlandIntegrator {
 
 impl Integrator for HyprlandIntegrator {
     fn serves(&self) -> Vec<RequestKind> {
-        ["window-list", "window-focus", "window-close"]
-            .map(|kind| RequestKind(kind.into()))
-            .to_vec()
+        [
+            "window-list",
+            "window-focus",
+            "window-close",
+            "application-raise",
+        ]
+        .map(|kind| RequestKind(kind.into()))
+        .to_vec()
     }
 
     fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
@@ -86,11 +100,11 @@ impl Integrator for HyprlandIntegrator {
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
         if let Some(request) = request.payload.downcast_ref::<FocusWindowRequest>() {
-            let id = address(&request.id)?;
-            self.dispatch(
-                &format!("hl.dsp.focus({{ window = \"address:{id}\" }})"),
-                &format!("focuswindow address:{id}"),
-            )
+            self.focus(&request.id)
+        } else if let Some(request) = request.payload.downcast_ref::<RaiseApplicationRequest>() {
+            let windows = windows(&self.request("j/clients")?)?;
+            let window = recent(&windows, &request.applications).ok_or(Unavailable::NotRunning)?;
+            self.focus(&window.id)
         } else if let Some(request) = request.payload.downcast_ref::<CloseWindowRequest>() {
             let id = address(&request.id)?;
             self.dispatch(
@@ -101,6 +115,14 @@ impl Integrator for HyprlandIntegrator {
             Err(Unavailable::Failed)
         }
     }
+}
+
+/// The first of the listed applications' windows, in a list that is most
+/// recently focused first.
+fn recent<'a>(windows: &'a [Window], applications: &[String]) -> Option<&'a Window> {
+    windows
+        .iter()
+        .find(|window| applications.contains(&window.application))
 }
 
 /// Only a hexadecimal address reaches a command string, which Hyprland may
@@ -152,6 +174,24 @@ mod tests {
             .map(|window| window.title)
             .collect();
         assert_eq!(titles, ["a", "b"]);
+    }
+
+    #[test]
+    fn the_most_recently_used_window_of_an_application_is_raised() {
+        let window = |id: &str, application: &str| Window {
+            id: id.to_string(),
+            title: String::new(),
+            application: application.to_string(),
+            workspace: String::new(),
+        };
+        let open = [
+            window("0x1", "term"),
+            window("0x2", "web"),
+            window("0x3", "web"),
+        ];
+        let wanted = ["other".to_string(), "web".to_string()];
+        assert_eq!(recent(&open, &wanted).unwrap().id, "0x2");
+        assert_eq!(recent(&open, &["none".to_string()]), None);
     }
 
     #[test]

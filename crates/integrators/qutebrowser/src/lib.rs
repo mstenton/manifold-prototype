@@ -22,6 +22,8 @@ use serde::Deserialize;
 
 /// A leading underscore keeps it out of the person's own list of sessions.
 const SESSION: &str = "_manifold";
+/// What this browser's windows call themselves to the compositor.
+const WINDOW_APPLICATIONS: [&str; 2] = ["qutebrowser", "org.qutebrowser.qutebrowser"];
 /// How long a first look at the tabs waits for the browser to have written
 /// them. Past this the previous record is shown (§1.2).
 const SAVE_WAIT: Duration = Duration::from_millis(40);
@@ -272,10 +274,7 @@ impl QutebrowserIntegrator {
                 |name: &str| std::fs::read_to_string(self.config.join(name)).unwrap_or_default();
             Arc::new(BrowserPages {
                 running,
-                window_applications: vec![
-                    "qutebrowser".to_string(),
-                    "org.qutebrowser.qutebrowser".to_string(),
-                ],
+                window_applications: WINDOW_APPLICATIONS.map(String::from).to_vec(),
                 // A record left by a browser that has closed is not open tabs.
                 tabs: if running { self.tabs() } else { Vec::new() },
                 quickmarks: quickmarks(&read("quickmarks")),
@@ -300,11 +299,18 @@ impl QutebrowserIntegrator {
             OpenTarget::NewWindow => self.tell(&[url], "window"),
             OpenTarget::CurrentTab => self.tell(&[&format!(":open {}", for_command(url))], ""),
         };
-        if told {
-            Ok(Outcome::Succeeded)
-        } else {
-            self.start(&[url])
+        if !told {
+            // A browser that starts, like a new window, is focused as it
+            // appears.
+            return self.start(&[url]);
         }
+        Ok(match target {
+            // The running browser cannot bring itself forward.
+            OpenTarget::NewTab | OpenTarget::CurrentTab => {
+                Outcome::ShownIn(WINDOW_APPLICATIONS.map(String::from).to_vec())
+            }
+            OpenTarget::NewWindow => Outcome::Succeeded,
+        })
     }
 
     fn tab(&self, request: &TabRequest) -> Result<Outcome, Unavailable> {
@@ -485,9 +491,10 @@ windows:
                 .next()
                 .unwrap()
         });
-        browser
+        let opened = browser
             .open("https://a.example/;;quit", OpenTarget::CurrentTab)
             .unwrap();
+        assert!(matches!(opened, Outcome::ShownIn(_)), "{opened:?}");
         let message = heard.join().unwrap();
         assert_eq!(message["args"][0], ":open https://a.example/%3B%3Bquit");
         assert_eq!(message["protocol_version"], 1);

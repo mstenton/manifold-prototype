@@ -549,6 +549,18 @@ pub enum Outcome {
     /// Nothing was done: something must be unlocked first (§11.3). Core asks
     /// for the secret and invokes the action again with it.
     NeedsSecret(SecretPrompt),
+    /// The action succeeded, and what it changed is in a window of one of
+    /// these applications that was already open, so nothing else will bring
+    /// it forward. The identities are the ones windows declare for
+    /// themselves (§11).
+    ShownIn(Vec<String>),
+}
+
+/// What Core asks, of whoever manages windows, after `Outcome::ShownIn`:
+/// focus the most recently used window of any of these applications. It lives
+/// here rather than with other requests because Core is who makes it.
+pub struct RaiseApplicationRequest {
+    pub applications: Vec<String>,
 }
 
 /// What is being asked for, in the words of the Integrator that is locked

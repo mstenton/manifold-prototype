@@ -58,6 +58,8 @@ The selection arm is how "download this to a directory" works without the media 
 
 **Decision — interaction ownership.** Asking the user for something is a framework primitive, not an application concern. Every surface that reimplements it produces a different answer; centralising it makes the non-interactive path correct by construction rather than by duplication.
 
+**An effect that lands in a window already open says so.** The Integrator that did the work reports which applications' windows it is in, and Core asks whoever manages windows to focus one. Neither Integrator knows the other. Failing to focus does not fail the action.
+
 ### 11.4 Confirmation
 
 The context panel carries the prompt and the consequence. Cancel is a Control, normally preferred. Confirm is a Control with destructive emphasis. Escape cancels. Core revalidates immediately before execution. There is no Back Control — Cancel already means leaving.
