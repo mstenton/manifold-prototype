@@ -98,6 +98,11 @@ pub(crate) const SUPPORTING_LINES: usize = 2;
 pub(crate) const ICON_SIZE: u32 = 24;
 /// The side of the square a panel's prominent visual takes.
 pub(crate) const PANEL_VISUAL: u32 = 110;
+/// A badge: a trailing marker set as a pill.
+pub(crate) const BADGE_HEIGHT: u32 = 18;
+pub(crate) const BADGE_PADDING: i32 = 6;
+pub(crate) const BADGE_RADIUS: f32 = 6.0;
+pub(crate) const ACCESSORY_GAP: i32 = 6;
 pub(crate) const PROGRESS_HEIGHT: u32 = 4;
 /// Reserved for the time beside a progress bar, so the bar's end does not move
 /// as the digits change (§10.5).

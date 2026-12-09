@@ -322,20 +322,11 @@ impl Painter<'_> {
         }
 
         let mut primary_right = right;
-        let trailing = trailing(card);
-        if !trailing.is_empty() {
+        let accessories = accessories(card);
+        if !accessories.is_empty() {
             let room = (right - primary_x) * 3 / 5;
-            let width = self.width(&trailing, Style::small(quiet)).min(room);
-            // Limited to the room, not to `width`: that is rounded, and a
-            // limit a fraction short would ellipsize text that fits.
-            self.text(
-                right - width,
-                middle,
-                &trailing,
-                Style::small(quiet.faded(appear)),
-                Some(room),
-            );
-            primary_right = right - width - INSET;
+            let used = self.accessories(&accessories, right, middle, room, quiet, body, appear);
+            primary_right = right - used - INSET;
         }
 
         let room = Some(primary_right - primary_x);
@@ -354,6 +345,54 @@ impl Painter<'_> {
             let y = primary_y + (index as i32 + 1) * LINE_HEIGHT as i32;
             self.text(primary_x, y, line, Style::small(quiet.faded(body)), room);
         }
+    }
+
+    /// Lays accessories out from `right` leftward in the author's order, as
+    /// many as fit in `room`, and returns the width taken. A badge is a small
+    /// pill; a note is plain text. Both are their own text form (§10.4).
+    #[allow(clippy::too_many_arguments)]
+    fn accessories(
+        &mut self,
+        accessories: &[Accessory],
+        right: i32,
+        middle: i32,
+        room: i32,
+        quiet: Rgba,
+        body: u8,
+        appear: u8,
+    ) -> i32 {
+        let mut used = 0;
+        // The last is placed first, so when room runs out it is the earliest
+        // that goes.
+        for accessory in accessories.iter().rev() {
+            let (text, pad, color) = match accessory {
+                Accessory::Badge(text) => (text, BADGE_PADDING, quiet.faded(body)),
+                Accessory::Note(text) => (text, 0, quiet.faded(appear)),
+            };
+            let style = Style::small(color);
+            let gap = if used > 0 { ACCESSORY_GAP } else { 0 };
+            let wanted = self.width(text, style) + 2 * pad;
+            if used > 0 && used + gap + wanted > room {
+                break;
+            }
+            // The first may be cut to the room, never further.
+            let width = wanted.min(room - used - gap).max(0);
+            let x = right - used - gap - width;
+            if pad > 0 {
+                let pill = Rect {
+                    x,
+                    y: middle + (LINE_HEIGHT as i32 - BADGE_HEIGHT as i32) / 2,
+                    width: width as u32,
+                    height: BADGE_HEIGHT,
+                };
+                self.rounded(pill, BADGE_RADIUS, RAISED.faded(appear));
+            }
+            // Limited to the room, not to `width`: that is rounded, and a
+            // limit a fraction short would clip text that fits.
+            self.text(x + pad, middle, text, style, Some(width - 2 * pad));
+            used += gap + width;
+        }
+        used
     }
 
     /// A thumbnail centred in its well, its corners rounded to `radius` so
@@ -627,13 +666,27 @@ fn one_line(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// Markers, then the reason an unavailable card cannot run (§5.10).
-fn trailing(card: &PresentedCard) -> String {
-    let mut parts = card.spec.markers.clone();
+/// What trails a card (§10.2).
+#[derive(Debug, PartialEq, Eq)]
+enum Accessory {
+    /// A short marker the author or Core declared, set as a pill.
+    Badge(String),
+    /// The reason an unavailable card cannot run (§5.10), as plain words.
+    Note(String),
+}
+
+/// Markers first, then the reason, which sits at the far right.
+fn accessories(card: &PresentedCard) -> Vec<Accessory> {
+    let mut parts: Vec<_> = card
+        .spec
+        .markers
+        .iter()
+        .map(|marker| Accessory::Badge(one_line(marker).into_owned()))
+        .collect();
     if let Some(reason) = &card.unavailable {
-        parts.push(format!("unavailable: {}", reason.text()));
+        parts.push(Accessory::Note(format!("unavailable: {}", reason.text())));
     }
-    parts.join("  ")
+    parts
 }
 
 fn chip_text(glyph: &str, label: &str) -> String {
@@ -993,9 +1046,48 @@ mod tests {
     }
 
     #[test]
-    fn markers_trail_the_card() {
+    fn markers_become_badges_and_the_reason_a_note_after_them() {
         let mut card = card("a");
         card.spec.markers = vec!["M".to_string(), "↑".to_string()];
-        assert_eq!(trailing(&card), "M  ↑");
+        card.unavailable = Some(manifold_vocab::Unavailable::Disabled);
+        assert_eq!(
+            accessories(&card),
+            [
+                Accessory::Badge("M".into()),
+                Accessory::Badge("↑".into()),
+                Accessory::Note("unavailable: disabled".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn badges_that_do_not_fit_drop_from_the_left_and_the_last_always_stays() {
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 40 * 4) as usize];
+        let mut painter = Painter {
+            canvas: &mut canvas,
+            width: DEFAULT_WIDTH,
+            height: 40,
+            stale: 0,
+            caret: 255,
+            opacity: 255,
+            arriving: &BTreeMap::new(),
+            pose: Pose {
+                height: 40,
+                highlight: None,
+            },
+            hover: None,
+            previews: &Previews::default(),
+            fonts: &mut fonts,
+            swash: &mut swash,
+        };
+        let badges: Vec<_> = ["first", "second", "third"]
+            .map(|name| Accessory::Badge(name.to_string()))
+            .into();
+        let wide = painter.accessories(&badges, 900, 8, 600, MUTED, 255, 255);
+        let narrow = painter.accessories(&badges, 900, 8, 90, MUTED, 255, 255);
+        assert!(wide <= 600 && narrow <= 90);
+        assert!(narrow > 0 && narrow < wide);
     }
 }
