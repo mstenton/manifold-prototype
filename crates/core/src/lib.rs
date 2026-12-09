@@ -3186,6 +3186,7 @@ impl Core {
         self.presented_card_sections = vec![None; self.presented_cards.len()];
         let mut scope_cards = Vec::new();
         if !sigil_active {
+            let typed = query.to_lowercase();
             let mixed = scope_items.windows(2).any(|pair| pair[0].1 != pair[1].1);
             for (item, author, cursor, selected) in &scope_items {
                 let mut tags = self.domain_tag(*author, mixed);
@@ -3196,12 +3197,16 @@ impl Core {
                 {
                     tags.push(format!("×{}", folded.len() + 1));
                 }
+                // Relations are contextual, not list-card decoration:
+                // resolving every offered relation here would fan out
+                // Provider work once per result (§1.2).
+                let mut spec = self.item_card_spec(*author, item, tags);
+                // Where the typed words are in the name, found the way
+                // Providers weigh them (§10.6), for a Frontend to show.
+                spec.primary_matches = manifold_provider::score::spans(&spec.primary, &typed);
                 scope_cards.push(PresentedCard {
                     key: CardKey::Item(item.identity.clone()),
-                    // Relations are contextual, not list-card decoration:
-                    // resolving every offered relation here would fan out
-                    // Provider work once per result (§1.2).
-                    spec: self.item_card_spec(*author, item, tags),
+                    spec,
                     cursor: *cursor,
                     selected: *selected,
                     unavailable: self
@@ -3749,6 +3754,7 @@ impl Core {
             None => (modifier.glyph.clone(), modifier.label.clone(), Vec::new()),
         };
         CardSpec {
+            primary_matches: Vec::new(),
             glyph,
             primary,
             markers: Vec::new(),
@@ -4285,6 +4291,7 @@ fn card_spec_from_hints(hints: &PresentationHints, added: Vec<String>) -> CardSp
     let mut markers = hints.trailing.clone();
     markers.extend(added);
     CardSpec {
+        primary_matches: Vec::new(),
         glyph: hints.glyph.clone(),
         primary: hints.primary.clone(),
         markers,
@@ -4298,7 +4305,11 @@ fn card_spec_from_hints(hints: &PresentationHints, added: Vec<String>) -> CardSp
 fn set_slot_value(spec: &mut CardSpec, slot: &CardSlot, value: &str) {
     match slot {
         CardSlot::Glyph => spec.glyph = value.to_string(),
-        CardSlot::Primary => spec.primary = value.to_string(),
+        CardSlot::Primary => {
+            spec.primary = value.to_string();
+            // What was found was in the text this replaces.
+            spec.primary_matches.clear();
+        }
         CardSlot::Marker(index) => {
             if let Some(marker) = spec.markers.get_mut(*index) {
                 *marker = value.to_string();
@@ -4318,6 +4329,7 @@ fn set_slot_value(spec: &mut CardSpec, slot: &CardSlot, value: &str) {
 /// rather than a decision.
 fn action_card_spec(action: &Action) -> CardSpec {
     CardSpec {
+        primary_matches: Vec::new(),
         glyph: action.glyph.clone(),
         primary: action.label.clone(),
         markers: Vec::new(),
@@ -4335,6 +4347,7 @@ fn action_card_spec(action: &Action) -> CardSpec {
 /// not a decision.
 fn control_card_spec(control: &Control) -> CardSpec {
     CardSpec {
+        primary_matches: Vec::new(),
         glyph: control.glyph.clone(),
         primary: control.label.clone(),
         markers: Vec::new(),

@@ -121,6 +121,30 @@ fn a_card_that_stands_for_several_places_says_how_many() {
 }
 
 #[test]
+fn a_card_says_where_the_typed_words_are_in_its_name() {
+    let dir = scratch("spans");
+    fs::write(dir.join("tune.flac"), b"").unwrap();
+    let mut core = songs_and_files(&dir);
+
+    // "Tune" is the song's name; the typed word is found at its start.
+    let spans: Vec<_> = core
+        .set_buffer("tun")
+        .cards
+        .iter()
+        .map(|card| card.spec.primary_matches.clone())
+        .collect();
+    assert_eq!(spans, [std::iter::once(0..3).collect::<Vec<_>>()]);
+    // With nothing typed there is nothing to show.
+    let none = core
+        .set_buffer("")
+        .cards
+        .iter()
+        .all(|card| card.spec.primary_matches.is_empty());
+    assert!(none);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn asking_for_files_shows_the_file() {
     let dir = scratch("scoped");
     fs::write(dir.join("tune.flac"), b"").unwrap();

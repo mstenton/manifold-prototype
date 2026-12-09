@@ -74,6 +74,7 @@ mod tests {
         let card = |primary: &str, cursor: bool| PresentedCard {
             key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str(primary)),
             spec: CardSpec {
+                primary_matches: Vec::new(),
                 glyph: ">".to_string(),
                 primary: primary.to_string(),
                 markers: Vec::new(),

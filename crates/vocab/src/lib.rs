@@ -197,6 +197,11 @@ pub struct PresentationHints {
 pub struct CardSpec {
     pub glyph: String,
     pub primary: String,
+    /// Byte ranges of `primary` where the typed text was found, in order.
+    /// Enrichment only: `primary` is the text form, complete without them
+    /// (§10.4). Empty when nothing was typed or the slot is bound, since a
+    /// bound value is not what was searched.
+    pub primary_matches: Vec<std::ops::Range<usize>>,
     /// The Trailing slot (§10.2): the author's accessories, then any Core
     /// adds from what it alone knows, such as which domain answered.
     pub markers: Vec<String>,
