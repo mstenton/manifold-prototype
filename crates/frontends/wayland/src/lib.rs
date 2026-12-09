@@ -15,6 +15,7 @@ mod fonts;
 mod layout;
 mod motion;
 mod paint;
+mod placement;
 mod pointer;
 mod preview;
 mod theme;
@@ -67,12 +68,10 @@ use crate::{
     layout::Layout,
     motion::{Glide, Pose},
     paint::Painter,
+    placement::Placement,
     pointer::{Click, Mouse},
     preview::Previews,
-    theme::{
-        BLINK, ENTRY_SCREEN_Y, ICON_SIZE, PANEL_VISUAL, SURFACE_HEIGHT, SURFACE_MARGIN,
-        THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, WIDTH,
-    },
+    theme::{BLINK, ICON_SIZE, PANEL_VISUAL, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH},
 };
 
 #[derive(Default, Clone)]
@@ -89,6 +88,8 @@ struct Frame {
     /// Why a section has nothing to offer (§5.10).
     notices: Vec<String>,
     hints: Vec<PresentedHint>,
+    /// Fixed for the session, so the Entry never moves (§9.3).
+    placement: Placement,
 }
 
 /// The realisation state owned by this Frontend. Core is deliberately not a
@@ -169,16 +170,28 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
     let surface = compositor.create_surface(&qh);
     let layer =
         layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("manifold"), None);
-    layer.set_anchor(Anchor::TOP);
-    layer.set_margin(SURFACE_MARGIN, 0, 0, 0);
+    // Over the window the session is attached to, if it is (§8.3).
+    let placement = core
+        .attachment()
+        .map_or_else(Placement::default, Placement::over);
+    match placement.left {
+        Some(left) => {
+            layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+            layer.set_margin(placement.top, 0, 0, left);
+        }
+        None => {
+            layer.set_anchor(Anchor::TOP);
+            layer.set_margin(placement.top, 0, 0, 0);
+        }
+    }
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
     // Sized here and never again; see `SURFACE_HEIGHT`.
-    layer.set_size(WIDTH, SURFACE_HEIGHT);
+    layer.set_size(placement.width, placement.height);
     layer.commit();
 
     // Room for two buffers, so the pool never grows in ordinary use.
-    let pool = SlotPool::new(slot_size(SURFACE_HEIGHT) * 2, &shm)?;
+    let pool = SlotPool::new(slot_size(placement) * 2, &shm)?;
 
     let mut event_loop: EventLoop<'static, WaylandFrontend> = EventLoop::try_new()?;
     let mut frontend = WaylandFrontend::new(
@@ -192,6 +205,7 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
     )?;
     frontend.queue = Some(qh);
     frontend.backdrop = backdrop;
+    frontend.frame.placement = placement;
     present_and_report(core, &mut frontend);
 
     WaylandSource::new(conn.clone(), event_queue)
@@ -364,11 +378,6 @@ impl WaylandFrontend {
             .collect();
         let same_cards = visible_cards == self.visible_cards;
         self.visible_cards = visible_cards;
-        assert_eq!(
-            layout.anchor(),
-            ENTRY_SCREEN_Y,
-            "Entry screen anchor must remain invariant"
-        );
         // The first frame appears whole. A highlight glides only across an
         // unchanged list; over new results it would point at the wrong rows.
         self.glide = self.pose.map(|mut from| {
@@ -403,6 +412,7 @@ impl WaylandFrontend {
             self.glide = None;
         }
         let height = pose.height;
+        let width = layout.width;
         for card in self.frame.cards[layout.first_card..]
             .iter()
             .take(layout.cards.len())
@@ -438,14 +448,15 @@ impl WaylandFrontend {
         let (buffer, canvas) = self
             .pool
             .create_buffer(
-                WIDTH as i32,
+                width as i32,
                 surface_height as i32,
-                (WIDTH * 4) as i32,
+                (width * 4) as i32,
                 wl_shm::Format::Argb8888,
             )
             .expect("Wayland shm pool must hold the surface");
         Painter {
             canvas,
+            width,
             height: surface_height,
             stale: self.painted_height,
             caret: self.caret,
@@ -459,12 +470,12 @@ impl WaylandFrontend {
         let surface = self.layer.wl_surface();
         // Rows the window has left need repainting as transparent too.
         let changed = height.max(self.shown_height);
-        surface.damage_buffer(0, 0, WIDTH as i32, changed as i32);
+        surface.damage_buffer(0, 0, width as i32, changed as i32);
         // Clicks on the transparent remainder belong to whatever is under it.
         if target.height != self.input_height
             && let Ok(region) = Region::new(&self.compositor)
         {
-            region.add(0, 0, WIDTH as i32, target.height as i32);
+            region.add(0, 0, width as i32, target.height as i32);
             surface.set_input_region(Some(region.wl_region()));
             self.input_height = target.height;
         }
@@ -715,8 +726,8 @@ fn is_text_edit(intent: &Intent) -> bool {
     matches!(intent, Intent::Insert(_) | Intent::DeleteBackward)
 }
 
-fn slot_size(height: u32) -> usize {
-    WIDTH as usize * height as usize * 4
+fn slot_size(placement: Placement) -> usize {
+    placement.width as usize * placement.height as usize * 4
 }
 
 fn repeats(keysym: Keysym) -> bool {
@@ -813,7 +824,8 @@ impl LayerShellHandler for WaylandFrontend {
             return;
         }
         // Zero means the size is the client's to choose.
-        let height = NonZeroU32::new(configure.new_size.1).map_or(SURFACE_HEIGHT, NonZeroU32::get);
+        let height = NonZeroU32::new(configure.new_size.1)
+            .map_or(self.frame.placement.height, NonZeroU32::get);
         if self.surface_height != Some(height) {
             // The first buffers start blank; after a change of size, reused
             // pool memory may be painted anywhere.

@@ -28,6 +28,7 @@ pub(crate) struct Painter<'a> {
     pub canvas: &'a mut [u8],
     /// The surface's height; the window usually covers only the top of it.
     pub height: u32,
+    pub width: u32,
     /// Rows from the top that any buffer may hold paint in.
     pub stale: u32,
     /// Whether the text cursor is in the shown half of its blink.
@@ -55,7 +56,8 @@ impl Style {
         Self {
             size: TEXT_SIZE,
             color,
-            clip: (0, WIDTH as i32),
+            // The painter narrows this to the canvas.
+            clip: (0, i32::MAX),
         }
     }
 
@@ -132,12 +134,12 @@ impl Painter<'_> {
     fn window(&mut self, height: u32) {
         // Clearing only what has ever been painted spares the transparent
         // remainder, which is most of the buffer.
-        let stale = (WIDTH * self.stale.min(self.height) * 4) as usize;
+        let stale = (self.width * self.stale.min(self.height) * 4) as usize;
         self.canvas[..stale].fill(0);
         let whole = Rect {
             x: 0,
             y: 0,
-            width: WIDTH,
+            width: self.width,
             height,
         };
         self.rounded(whole, WINDOW_RADIUS, BACKGROUND);
@@ -313,7 +315,7 @@ impl Painter<'_> {
         for (row, pixels) in rows.enumerate() {
             let y = top as usize + row;
             for (column, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
-                let offset = (y * WIDTH as usize + left as usize + column) * 4;
+                let offset = (y * self.width as usize + left as usize + column) * 4;
                 if let Some(under) = self.canvas.get_mut(offset..offset + 4) {
                     blend_premultiplied_bgra(under, *pixel);
                 }
@@ -460,7 +462,8 @@ impl Painter<'_> {
         let buffer = shape(self.fonts, text, style.size, max_width);
         let width = advance(&buffer);
         let canvas = &mut *self.canvas;
-        let (left, right) = (style.clip.0.max(0), style.clip.1.min(WIDTH as i32));
+        let stride = self.width as usize;
+        let (left, right) = (style.clip.0.max(0), style.clip.1.min(self.width as i32));
         let mut buffer = buffer;
         buffer.draw(
             &mut self.fonts.system,
@@ -472,7 +475,7 @@ impl Painter<'_> {
                 if pixel_x < left || pixel_x >= right || pixel_y < 0 {
                     return;
                 }
-                let offset = (pixel_y as usize * WIDTH as usize + pixel_x as usize) * 4;
+                let offset = (pixel_y as usize * stride + pixel_x as usize) * 4;
                 if offset + 3 < canvas.len() {
                     // wl_shm's ARGB8888 is premultiplied, and glyph passes can
                     // overlap, so this composites rather than copies.
@@ -485,7 +488,7 @@ impl Painter<'_> {
     }
 
     fn pixmap(&mut self) -> PixmapMut<'_> {
-        PixmapMut::from_bytes(self.canvas, WIDTH, self.height)
+        PixmapMut::from_bytes(self.canvas, self.width, self.height)
             .expect("surface dimensions fit canvas")
     }
 
@@ -607,6 +610,7 @@ mod tests {
                 previews: &previews,
                 canvas,
                 height: SURFACE_HEIGHT,
+                width: WIDTH,
                 stale,
                 caret: true,
                 pose: Pose::of(&layout),
