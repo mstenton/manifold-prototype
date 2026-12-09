@@ -172,8 +172,19 @@ impl MpdIntegrator {
         match payload.downcast::<MusicLibraryResult>() {
             Ok(mut result) => {
                 match result.as_mut() {
-                    MusicLibraryResult::Search { tracks, .. }
-                    | MusicLibraryResult::Tracks(tracks) => place(tracks),
+                    // A song found through its artist or album is as much a
+                    // file as one found by title.
+                    MusicLibraryResult::Search {
+                        albums,
+                        tracks,
+                        artist_descendants,
+                        album_descendants,
+                        artists: _,
+                        playlists: _,
+                    } => [albums, tracks, artist_descendants, album_descendants]
+                        .into_iter()
+                        .for_each(place),
+                    MusicLibraryResult::Tracks(tracks) => place(tracks),
                     MusicLibraryResult::Names(_) => {}
                 }
                 SourceResponse { payload: result }
@@ -1602,5 +1613,40 @@ mod tests {
             configured_directory(config, Path::new("/home/a")),
             Some(PathBuf::from("/home/a/Music"))
         );
+    }
+
+    #[test]
+    fn every_song_a_search_returns_is_placed_on_disk() {
+        let track = || parse_queue(vec!["file: a/b.flac".to_string()]);
+        let mut integrator = MpdIntegrator::at("127.0.0.1:1".to_string());
+        integrator.music_directory = Some(PathBuf::from("/music"));
+
+        let response = integrator.locate(SourceResponse {
+            payload: Box::new(MusicLibraryResult::Search {
+                artists: Vec::new(),
+                albums: track(),
+                playlists: Vec::new(),
+                tracks: track(),
+                artist_descendants: track(),
+                album_descendants: track(),
+            }),
+        });
+
+        let Ok(result) = response.payload.downcast::<MusicLibraryResult>() else {
+            panic!("a located search is still a search");
+        };
+        let MusicLibraryResult::Search {
+            albums,
+            tracks,
+            artist_descendants,
+            album_descendants,
+            ..
+        } = *result
+        else {
+            panic!("a located search is still a search");
+        };
+        for found in [albums, tracks, artist_descendants, album_descendants] {
+            assert_eq!(found[0].file, Some(PathBuf::from("/music/a/b.flac")));
+        }
     }
 }
