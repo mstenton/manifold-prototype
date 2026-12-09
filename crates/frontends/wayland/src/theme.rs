@@ -304,6 +304,16 @@ pub(crate) fn chip(kind: CommittedTokenKind) -> Chip {
     }
 }
 
+/// A pinned token: the mode the session was opened as, not something typed.
+/// No colour, so it does not invite being cleared: dim text on a faint
+/// neutral highlight, with the same small lift as a chip.
+pub(crate) const PINNED: Chip = Chip {
+    top: Rgba(255, 255, 255, 22),
+    bottom: Rgba(255, 255, 255, 12),
+    glyph: Rgba(176, 176, 176, 255),
+    text: Rgba(148, 148, 148, 255),
+};
+
 /// A chip's height, fixed so a taller Entry does not stretch it.
 pub(crate) const CHIP_HEIGHT: u32 = 26;
 pub(crate) const CHIP_PADDING: i32 = 10;

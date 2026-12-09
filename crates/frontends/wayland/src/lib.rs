@@ -84,6 +84,8 @@ struct Frame {
     /// How much of the newest chip has faded in, while it is; None once it
     /// is whole.
     chip_fade: Option<u8>,
+    /// How many of the leading tokens are pinned (see `EntryView`).
+    pinned: usize,
     tail: String,
     text_cursor: usize,
     ghost: Option<String>,
@@ -810,6 +812,7 @@ impl Frontend for WaylandFrontend {
         }
         self.chips_seen = entry.tokens.len();
         self.frame.tokens = entry.tokens.to_vec();
+        self.frame.pinned = entry.pinned;
         self.frame.tail = entry.tail.to_string();
         self.frame.text_cursor = entry.text_cursor;
         self.frame.ghost = entry.ghost.map(str::to_string);

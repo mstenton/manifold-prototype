@@ -212,7 +212,12 @@ impl Painter<'_> {
                 let rest = if index == newest { rest } else { String::new() };
                 let width =
                     self.width(&glyph, Style::new(TEXT)) + self.width(&rest, Style::new(TEXT));
-                (glyph, rest, width, chip(token.kind))
+                let look = if index < frame.pinned {
+                    PINNED
+                } else {
+                    chip(token.kind)
+                };
+                (glyph, rest, width, look)
             })
             .collect();
         let tokens_width: i32 = tokens
@@ -1991,6 +1996,46 @@ mod tests {
         assert!(ink(vec![(0, 4..7)]) > 20);
         // A range for another line marks nothing here.
         assert_eq!(ink(vec![(1, 4..7)]), 0);
+    }
+
+    #[test]
+    fn a_pinned_token_has_no_colour_and_is_fainter_than_any_chip() {
+        use manifold_vocab::CommittedTokenKind::*;
+        let neutral = |c: Rgba| c.0 == c.1 && c.1 == c.2;
+        assert!(neutral(PINNED.top) && neutral(PINNED.bottom));
+        assert!(neutral(PINNED.glyph) && neutral(PINNED.text));
+        // Dimmer text than the Entry's own, so it reads as the mode.
+        const { assert!(PINNED.text.0 < TEXT.0) };
+        for kind in [Container, Modifier, Action] {
+            let bright = |c: Rgba| u32::from(c.0) + u32::from(c.1) + u32::from(c.2);
+            assert!(bright(PINNED.text) < bright(chip(kind).text));
+        }
+        // Painted, its body is fainter than the same token unpinned.
+        let faint = Frame {
+            tokens: vec![token(Modifier, "@x")],
+            pinned: 1,
+            ..Frame::default()
+        };
+        let typed = Frame {
+            pinned: 0,
+            ..faint.clone()
+        };
+        let peak = |frame: &Frame| {
+            // Skip the thin caret: the chip body is the widest run's alpha.
+            let row = chip_row(frame);
+            let run: Vec<u8> = row
+                .iter()
+                .copied()
+                .filter(|a| *a > 16 && *a < 255)
+                .collect();
+            run.iter().map(|a| u32::from(*a)).max().unwrap_or(0)
+        };
+        assert!(
+            peak(&faint) < peak(&typed),
+            "{} against {}",
+            peak(&faint),
+            peak(&typed)
+        );
     }
 
     #[test]
