@@ -264,14 +264,15 @@ mod tests {
 
     #[test]
     fn spans_show_where_the_query_was_found() {
-        assert_eq!(spans("Steam", "steam"), [0..5]);
-        assert_eq!(spans("my-notes.md", "notes"), [3..8]);
+        let one = |start, end| std::iter::once(start..end).collect::<Vec<_>>();
+        assert_eq!(spans("Steam", "steam"), one(0, 5));
+        assert_eq!(spans("my-notes.md", "notes"), one(3, 8));
         // A word start is preferred to an earlier match inside a word.
-        assert_eq!(spans("snotes notes", "notes"), [7..12]);
+        assert_eq!(spans("snotes notes", "notes"), one(7, 12));
         // Words not found together are each marked, in text order.
         assert_eq!(spans("My Notes", "notes my"), [0..2, 3..8]);
         // Touching words are one run.
-        assert_eq!(spans("notesmy", "my notes"), [0..7]);
+        assert_eq!(spans("notesmy", "my notes"), one(0, 7));
         assert!(spans("Steam", "fire").is_empty());
         assert!(spans("Steam", "").is_empty());
         // One word missing is no match at all.
