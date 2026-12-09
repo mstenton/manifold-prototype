@@ -72,8 +72,8 @@ use crate::{
     pointer::{Click, Mouse},
     preview::Previews,
     theme::{
-        ARRIVE_FADE, ENTRY_SCREEN_Y, ICON_SIZE, OPEN_FADE, OPEN_FROM, PANEL_VISUAL, SURFACE_HEIGHT,
-        SURFACE_MARGIN, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, WIDTH,
+        ARRIVE_FADE, ICON_SIZE, Metrics, OPEN_FADE, OPEN_FROM, PANEL_VISUAL, SURFACE_HEIGHT,
+        THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH,
     },
 };
 
@@ -126,6 +126,11 @@ pub struct WaylandFrontend {
     reported: BTreeSet<manifold_vocab::CardKey>,
     details_due: bool,
     compositor: CompositorState,
+    /// What the output's size sets. The defaults until the first configure
+    /// tells it, which is also when the layout is made again.
+    metrics: Metrics,
+    /// Whether `metrics` has been fitted to the output yet.
+    sized: bool,
     /// The newest layout, drawn once the surface is configured.
     layout: Option<Layout>,
     /// The height the compositor gave the surface; none until it has.
@@ -182,16 +187,18 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
     let surface = compositor.create_surface(&qh);
     let layer =
         layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("manifold"), None);
-    layer.set_anchor(Anchor::TOP);
-    layer.set_margin(SURFACE_MARGIN, 0, 0, 0);
+    // Anchored to every edge with no size, so the first configure reports the
+    // output's own: the window's size is a fraction of it (see `Metrics`).
+    // That configure is answered by sizing the surface for good, so nothing
+    // is drawn at this stage.
+    layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-    // Sized here and never again; see `SURFACE_HEIGHT`.
-    layer.set_size(WIDTH, SURFACE_HEIGHT);
+    layer.set_size(0, 0);
     layer.commit();
 
-    // Room for two buffers, so the pool never grows in ordinary use.
-    let pool = SlotPool::new(slot_size(SURFACE_HEIGHT) * 2, &shm)?;
+    // Room for two buffers at the widest, so the pool rarely grows.
+    let pool = SlotPool::new(slot_size(theme::MAX_WIDTH, SURFACE_HEIGHT) * 2, &shm)?;
 
     let mut event_loop: EventLoop<'static, WaylandFrontend> = EventLoop::try_new()?;
     let mut frontend = WaylandFrontend::new(
@@ -341,6 +348,8 @@ impl WaylandFrontend {
             reported: BTreeSet::new(),
             details_due: false,
             compositor,
+            metrics: Metrics::DEFAULT,
+            sized: false,
             layout: None,
             surface_height: None,
             shown_height: 0,
@@ -376,7 +385,12 @@ impl WaylandFrontend {
             self.cursor_card = cursor_card;
             self.scrolled = false;
         }
-        let layout = layout::layout(&self.frame, self.viewport_start, !self.scrolled);
+        let layout = layout::layout(
+            &self.frame,
+            self.viewport_start,
+            !self.scrolled,
+            self.metrics.width,
+        );
         self.viewport_start = layout.first_card;
         let visible_cards: BTreeSet<_> = self.frame.cards[layout.first_card..]
             .iter()
@@ -386,8 +400,8 @@ impl WaylandFrontend {
         let same_cards = visible_cards == self.visible_cards;
         self.visible_cards = visible_cards;
         assert_eq!(
-            layout.anchor(),
-            ENTRY_SCREEN_Y,
+            layout.anchor(self.metrics.margin()),
+            self.metrics.entry_y,
             "Entry screen anchor must remain invariant"
         );
         // The first frame appears whole. A highlight glides only across an
@@ -495,14 +509,15 @@ impl WaylandFrontend {
         let (buffer, canvas) = self
             .pool
             .create_buffer(
-                WIDTH as i32,
+                self.metrics.width as i32,
                 surface_height as i32,
-                (WIDTH * 4) as i32,
+                (self.metrics.width * 4) as i32,
                 wl_shm::Format::Argb8888,
             )
             .expect("Wayland shm pool must hold the surface");
         Painter {
             canvas,
+            width: self.metrics.width,
             height: surface_height,
             stale: self.painted_height,
             caret: self.caret,
@@ -518,12 +533,12 @@ impl WaylandFrontend {
         let surface = self.layer.wl_surface();
         // Rows the window has left need repainting as transparent too.
         let changed = height.max(self.shown_height);
-        surface.damage_buffer(0, 0, WIDTH as i32, changed as i32);
+        surface.damage_buffer(0, 0, self.metrics.width as i32, changed as i32);
         // Clicks on the transparent remainder belong to whatever is under it.
         if target.height != self.input_height
             && let Ok(region) = Region::new(&self.compositor)
         {
-            region.add(0, 0, WIDTH as i32, target.height as i32);
+            region.add(0, 0, self.metrics.width as i32, target.height as i32);
             surface.set_input_region(Some(region.wl_region()));
             self.input_height = target.height;
         }
@@ -760,8 +775,8 @@ fn is_text_edit(intent: &Intent) -> bool {
     matches!(intent, Intent::Insert(_) | Intent::DeleteBackward)
 }
 
-fn slot_size(height: u32) -> usize {
-    WIDTH as usize * height as usize * 4
+fn slot_size(width: u32, height: u32) -> usize {
+    width as usize * height as usize * 4
 }
 
 fn repeats(keysym: Keysym) -> bool {
@@ -857,8 +872,22 @@ impl LayerShellHandler for WaylandFrontend {
             backdrop.configure(configure.new_size);
             return;
         }
+        // The first configure reports the output, and is answered by sizing
+        // the surface to fit it. The one after that is the surface's own.
+        if !self.sized {
+            self.sized = true;
+            self.metrics = Metrics::for_output(configure.new_size);
+            layer.set_anchor(Anchor::TOP);
+            layer.set_margin(self.metrics.margin(), 0, 0, 0);
+            layer.set_size(self.metrics.width, self.metrics.surface_height);
+            layer.commit();
+            // The layout so far was made at the default width.
+            self.redraw();
+            return;
+        }
         // Zero means the size is the client's to choose.
-        let height = NonZeroU32::new(configure.new_size.1).map_or(SURFACE_HEIGHT, NonZeroU32::get);
+        let height = NonZeroU32::new(configure.new_size.1)
+            .map_or(self.metrics.surface_height, NonZeroU32::get);
         if self.surface_height != Some(height) {
             // The first buffers start blank; after a change of size, reused
             // pool memory may be painted anywhere.

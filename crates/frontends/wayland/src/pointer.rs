@@ -113,7 +113,7 @@ pub(crate) fn card_at(layout: &Layout, (x, y): (f64, f64)) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{fixtures::frame, layout::layout};
+    use crate::{fixtures::frame, layout::layout, theme::DEFAULT_WIDTH};
     use manifold_vocab::ItemId;
 
     fn key(name: &str) -> Option<CardKey> {
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn a_position_finds_the_card_under_it_and_nothing_between() {
-        let layout = layout(&frame(3), 0, true);
+        let layout = layout(&frame(3), 0, true, DEFAULT_WIDTH);
         let second = layout.cards[1].rect;
         let middle = (f64::from(second.x + 5), f64::from(second.y + 5));
         assert_eq!(card_at(&layout, middle), Some(1));

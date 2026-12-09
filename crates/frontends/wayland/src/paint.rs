@@ -26,6 +26,8 @@ const PANEL_LABEL_WIDTH: i32 = 160;
 
 pub(crate) struct Painter<'a> {
     pub canvas: &'a mut [u8],
+    /// The surface's width, which the output sets.
+    pub width: u32,
     /// The surface's height; the window usually covers only the top of it.
     pub height: u32,
     /// Rows from the top that any buffer may hold paint in.
@@ -62,7 +64,7 @@ impl Style {
         Self {
             size: TEXT_SIZE,
             color,
-            clip: (0, WIDTH as i32),
+            clip: (0, i32::MAX),
             tracking: 0.0,
         }
     }
@@ -163,7 +165,7 @@ impl Painter<'_> {
         if self.opacity == 255 {
             return;
         }
-        let rows = (self.pose.height.min(self.height) * WIDTH * 4) as usize;
+        let rows = (self.pose.height.min(self.height) * self.width * 4) as usize;
         let opacity = u16::from(self.opacity);
         for byte in &mut self.canvas[..rows] {
             *byte = (u16::from(*byte) * opacity / 255) as u8;
@@ -173,12 +175,12 @@ impl Painter<'_> {
     fn window(&mut self, height: u32) {
         // Clearing only what has ever been painted spares the transparent
         // remainder, which is most of the buffer.
-        let stale = (WIDTH * self.stale.min(self.height) * 4) as usize;
+        let stale = (self.width * self.stale.min(self.height) * 4) as usize;
         self.canvas[..stale].fill(0);
         let whole = Rect {
             x: 0,
             y: 0,
-            width: WIDTH,
+            width: self.width,
             height,
         };
         self.rounded(whole, WINDOW_RADIUS, BACKGROUND);
@@ -366,7 +368,7 @@ impl Painter<'_> {
         for (row, pixels) in rows.enumerate() {
             let y = top as usize + row;
             for (column, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
-                let offset = (y * WIDTH as usize + left as usize + column) * 4;
+                let offset = (y * self.width as usize + left as usize + column) * 4;
                 let coverage = corner_coverage(
                     (column as u32, row as u32),
                     (thumbnail.width, thumbnail.height),
@@ -528,7 +530,8 @@ impl Painter<'_> {
         let buffer = shape(self.fonts, text, style);
         let full = advance(&buffer);
         let canvas = &mut *self.canvas;
-        let (left, mut right) = (style.clip.0.max(0), style.clip.1.min(WIDTH as i32));
+        let stride = self.width as usize;
+        let (left, mut right) = (style.clip.0.max(0), style.clip.1.min(self.width as i32));
         let strength = style.color.3;
         let mut width = full;
         let mut fade = None;
@@ -550,7 +553,7 @@ impl Painter<'_> {
                 if pixel_x < left || pixel_x >= right || pixel_y < 0 {
                     return;
                 }
-                let offset = (pixel_y as usize * WIDTH as usize + pixel_x as usize) * 4;
+                let offset = (pixel_y as usize * stride + pixel_x as usize) * 4;
                 if offset + 3 < canvas.len() {
                     // wl_shm's ARGB8888 is premultiplied, and glyph passes can
                     // overlap, so this composites rather than copies.
@@ -572,7 +575,7 @@ impl Painter<'_> {
     }
 
     fn pixmap(&mut self) -> PixmapMut<'_> {
-        PixmapMut::from_bytes(self.canvas, WIDTH, self.height)
+        PixmapMut::from_bytes(self.canvas, self.width, self.height)
             .expect("surface dimensions fit canvas")
     }
 
@@ -707,14 +710,15 @@ mod tests {
     fn a_window_that_shrinks_leaves_nothing_behind() {
         let mut fonts = Fonts::named().expect("the primary face is installed");
         let mut swash = SwashCache::new();
-        let mut canvas = vec![0; (WIDTH * SURFACE_HEIGHT * 4) as usize];
+        let mut canvas = vec![0; (DEFAULT_WIDTH * SURFACE_HEIGHT * 4) as usize];
         let mut paint = |canvas: &mut [u8], cards, stale| {
             let frame = frame(cards);
-            let layout = layout(&frame, 0, true);
+            let layout = layout(&frame, 0, true, DEFAULT_WIDTH);
             let previews = Previews::default();
             Painter {
                 previews: &previews,
                 canvas,
+                width: DEFAULT_WIDTH,
                 height: SURFACE_HEIGHT,
                 stale,
                 caret: 255,
@@ -733,7 +737,7 @@ mod tests {
         let short = paint(&mut canvas, 1, tall);
 
         assert!(short < tall);
-        let below = (WIDTH * short * 4) as usize;
+        let below = (DEFAULT_WIDTH * short * 4) as usize;
         assert!(canvas[below..].iter().all(|byte| *byte == 0));
         assert!(canvas[..below].iter().any(|byte| *byte != 0));
     }
@@ -772,10 +776,11 @@ mod tests {
     fn long_text_stops_at_its_room_and_fades_into_it() {
         let mut fonts = Fonts::named().unwrap();
         let mut swash = SwashCache::new();
-        let mut canvas = vec![0_u8; (WIDTH * 40 * 4) as usize];
+        let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 40 * 4) as usize];
         let text = "a-very-long-file-name".repeat(20);
         let mut painter = Painter {
             canvas: &mut canvas,
+            width: DEFAULT_WIDTH,
             height: 40,
             stale: 0,
             caret: 255,
@@ -795,7 +800,7 @@ mod tests {
 
         let column_ink = |x: usize| -> u32 {
             (0..40)
-                .map(|y| canvas[(y * WIDTH as usize + x) * 4 + 3] as u32)
+                .map(|y| canvas[(y * DEFAULT_WIDTH as usize + x) * 4 + 3] as u32)
                 .sum()
         };
         // Nothing at or past the edge; something well inside it.
@@ -836,15 +841,16 @@ mod tests {
         let ink = |unavailable: bool, fonts: &mut Fonts, swash: &mut SwashCache| {
             let mut card = card("notes");
             card.unavailable = unavailable.then_some(manifold_vocab::Unavailable::Disabled);
-            let mut canvas = vec![0_u8; (WIDTH * 40 * 4) as usize];
+            let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 40 * 4) as usize];
             let rect = Rect {
                 x: 0,
                 y: 4,
-                width: WIDTH,
+                width: DEFAULT_WIDTH,
                 height: ROW_HEIGHT,
             };
             Painter {
                 canvas: &mut canvas,
+                width: DEFAULT_WIDTH,
                 height: 40,
                 stale: 0,
                 caret: 255,
@@ -871,13 +877,13 @@ mod tests {
             let strongest = |from: usize, to: usize| {
                 (0..40)
                     .flat_map(|y| (from..to).map(move |x| (x, y)))
-                    .map(|(x, y)| canvas[(y * WIDTH as usize + x) * 4 + 3])
+                    .map(|(x, y)| canvas[(y * DEFAULT_WIDTH as usize + x) * 4 + 3])
                     .max()
                     .unwrap()
             };
             (
                 strongest(48, 120),
-                strongest(WIDTH as usize - 220, WIDTH as usize - 14),
+                strongest(DEFAULT_WIDTH as usize - 220, DEFAULT_WIDTH as usize - 14),
             )
         };
         let (available, _) = ink(false, &mut fonts, &mut swash);
@@ -895,10 +901,11 @@ mod tests {
         let mut fonts = Fonts::named().unwrap();
         let mut swash = SwashCache::new();
         let frame = frame(3);
-        let layout = layout(&frame, 0, true);
-        let mut canvas = vec![0_u8; (WIDTH * SURFACE_HEIGHT * 4) as usize];
+        let layout = layout(&frame, 0, true, DEFAULT_WIDTH);
+        let mut canvas = vec![0_u8; (DEFAULT_WIDTH * SURFACE_HEIGHT * 4) as usize];
         Painter {
             canvas: &mut canvas,
+            width: DEFAULT_WIDTH,
             height: SURFACE_HEIGHT,
             stale: 0,
             caret: 255,
@@ -918,7 +925,7 @@ mod tests {
     fn a_window_that_is_opening_is_fainter_and_stays_inside_itself() {
         let (whole, height) = painted(255, &BTreeMap::new());
         let (opening, _) = painted(100, &BTreeMap::new());
-        let window = (WIDTH * height * 4) as usize;
+        let window = (DEFAULT_WIDTH * height * 4) as usize;
         let alpha = |canvas: &[u8]| {
             canvas[3..window]
                 .iter()
@@ -937,13 +944,13 @@ mod tests {
         let (whole, _) = painted(255, &BTreeMap::new());
         let (arriving, _) = painted(255, &BTreeMap::from([(second, 20)]));
         // The second card's row; only its text can differ from the window.
-        let layout = layout(&frame, 0, true);
+        let layout = layout(&frame, 0, true, DEFAULT_WIDTH);
         let rect = layout.cards[1].rect;
         let ink = |canvas: &[u8]| {
             let mut best = 0_u32;
             for y in rect.y..rect.bottom() {
                 for x in 48..400 {
-                    let at = (y as usize * WIDTH as usize + x) * 4;
+                    let at = (y as usize * DEFAULT_WIDTH as usize + x) * 4;
                     // Text is lighter than the window it sits on.
                     best = best.max(u32::from(canvas[at + 2]));
                 }

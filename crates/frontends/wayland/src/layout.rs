@@ -43,24 +43,26 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub(crate) fn anchor(&self) -> i32 {
-        SURFACE_MARGIN + self.entry.y
+    /// Where the Entry sits on screen, given the surface's margin from the
+    /// top (§9.3).
+    pub(crate) fn anchor(&self, margin: i32) -> i32 {
+        margin + self.entry.y
     }
 }
 
 /// A full-width row of the content column.
-fn row(y: i32, height: u32) -> Rect {
+fn row(y: i32, height: u32, width: u32) -> Rect {
     Rect {
         x: PADDING as i32,
         y,
-        width: WIDTH - 2 * PADDING,
+        width: width - 2 * PADDING,
         height,
     }
 }
 
 /// `follow` keeps the Cursor in view; without it the view stays where it was
-/// scrolled to.
-pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layout {
+/// scrolled to. `width` is the window's, which the output's size sets.
+pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool, width: u32) -> Layout {
     let cursor = frame.cards.iter().position(|card| card.cursor).unwrap_or(0);
     let costs = costs(frame);
     let first_card = if follow {
@@ -68,7 +70,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
     } else {
         current_start.min(last_start(&costs))
     };
-    let entry = row(PADDING as i32, ENTRY_HEIGHT);
+    let entry = row(PADDING as i32, ENTRY_HEIGHT, width);
     let mut y = entry.bottom();
 
     let has_body = frame.panel.is_some() || !frame.notices.is_empty() || !frame.cards.is_empty();
@@ -97,7 +99,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
         } else {
             0
         };
-        let rect = row(y, text.max(visual) + 2 * PANEL_PADDING);
+        let rect = row(y, text.max(visual) + 2 * PANEL_PADDING, width);
         y = rect.bottom() + before_list;
         rect
     });
@@ -106,7 +108,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
         .notices
         .iter()
         .map(|_| {
-            let rect = row(y, HEADING_HEIGHT);
+            let rect = row(y, HEADING_HEIGHT, width);
             y = rect.bottom() + ROW_GAP as i32;
             rect
         })
@@ -120,11 +122,11 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
         .take(fitting(&costs[first_card..]))
         .map(|card| {
             let heading = frame.section_headings.contains_key(&card.key).then(|| {
-                let rect = row(y, HEADING_HEIGHT);
+                let rect = row(y, HEADING_HEIGHT, width);
                 y = rect.bottom() + ROW_GAP as i32;
                 rect
             });
-            let rect = row(y, height(card));
+            let rect = row(y, height(card), width);
             y = rect.bottom() + ROW_GAP as i32;
             CardLayout { rect, heading }
         })
@@ -152,7 +154,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
         y += HINT_HEIGHT as i32;
     }
 
-    let scrollbar = scrollbar(&cards, first_card, frame.cards.len());
+    let scrollbar = scrollbar(&cards, first_card, frame.cards.len(), width);
     let cursor = frame
         .cards
         .iter()
@@ -173,7 +175,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
 }
 
 /// Lives in the right padding, so it takes no width from the cards.
-fn scrollbar(visible: &[CardLayout], first: usize, total: usize) -> Option<Rect> {
+fn scrollbar(visible: &[CardLayout], first: usize, total: usize, width: u32) -> Option<Rect> {
     if total <= visible.len() {
         return None;
     }
@@ -182,7 +184,7 @@ fn scrollbar(visible: &[CardLayout], first: usize, total: usize) -> Option<Rect>
     let thumb = (track * visible.len() as u32 / total as u32).max(16);
     let travel = (track - thumb) as usize;
     Some(Rect {
-        x: (WIDTH - PADDING / 2 - 2) as i32,
+        x: (width - PADDING / 2 - 2) as i32,
         y: top + (travel * first / (total - visible.len())) as i32,
         width: 3,
         height: thumb,
@@ -274,15 +276,35 @@ mod tests {
         let mut with_panel = frame(3);
         with_panel.panel = Some(panel(4));
         for frame in [frame(0), frame(1), frame(20), with_panel] {
-            let layout = layout(&frame, 0, true);
-            assert_eq!(layout.entry, row(PADDING as i32, ENTRY_HEIGHT));
-            assert_eq!(layout.anchor(), ENTRY_SCREEN_Y);
+            let layout = layout(&frame, 0, true, DEFAULT_WIDTH);
+            assert_eq!(
+                layout.entry,
+                row(PADDING as i32, ENTRY_HEIGHT, DEFAULT_WIDTH)
+            );
+            assert_eq!(layout.anchor(Metrics::DEFAULT.margin()), DEFAULT_ENTRY_Y);
+        }
+    }
+
+    #[test]
+    fn rows_and_the_scrollbar_follow_the_width_they_are_given() {
+        let frame = frame(12);
+        for width in [640, DEFAULT_WIDTH, 1100] {
+            let layout = layout(&frame, 0, true, width);
+            assert_eq!(layout.entry.width, width - 2 * PADDING);
+            assert!(
+                layout
+                    .cards
+                    .iter()
+                    .all(|card| card.rect.width == width - 2 * PADDING)
+            );
+            let bar = layout.scrollbar.expect("twelve cards overflow ten");
+            assert!(bar.x + bar.width as i32 <= width as i32);
         }
     }
 
     #[test]
     fn an_empty_view_is_the_entry_and_its_padding_alone() {
-        let layout = layout(&frame(0), 0, true);
+        let layout = layout(&frame(0), 0, true, DEFAULT_WIDTH);
         assert_eq!(layout.height, ENTRY_HEIGHT + 2 * PADDING);
     }
 
@@ -291,15 +313,18 @@ mod tests {
         let absent = frame(1);
         let mut present = frame(1);
         present.panel = Some(panel(3));
-        let (absent, present) = (layout(&absent, 0, true), layout(&present, 0, true));
+        let (absent, present) = (
+            layout(&absent, 0, true, DEFAULT_WIDTH),
+            layout(&present, 0, true, DEFAULT_WIDTH),
+        );
         assert_eq!(absent.entry, present.entry);
         assert!(present.cards[0].rect.y > absent.cards[0].rect.y);
     }
 
     #[test]
     fn at_most_ten_cards_are_painted_and_the_rest_show_as_a_scrollbar() {
-        assert_eq!(layout(&frame(10), 0, true).scrollbar, None);
-        let layout = layout(&frame(12), 0, true);
+        assert_eq!(layout(&frame(10), 0, true, DEFAULT_WIDTH).scrollbar, None);
+        let layout = layout(&frame(12), 0, true, DEFAULT_WIDTH);
         assert_eq!(layout.cards.len(), MAX_VISIBLE_CARDS);
         assert!(layout.scrollbar.is_some());
     }
@@ -309,16 +334,16 @@ mod tests {
         let mut frame = frame(50);
         frame.cards[0].cursor = false;
         frame.cards[49].cursor = true;
-        let layout = layout(&frame, 0, true);
+        let layout = layout(&frame, 0, true, DEFAULT_WIDTH);
         let thumb = layout.scrollbar.expect("more cards than rows");
         assert_eq!(thumb.bottom(), layout.cards[9].rect.bottom());
     }
 
     #[test]
     fn a_scrolled_view_may_leave_the_cursor_behind() {
-        let scrolled = layout(&frame(30), 5, false);
+        let scrolled = layout(&frame(30), 5, false, DEFAULT_WIDTH);
         assert_eq!((scrolled.first_card, scrolled.cursor), (5, None));
-        assert_eq!(layout(&frame(30), 99, false).first_card, 20);
+        assert_eq!(layout(&frame(30), 99, false, DEFAULT_WIDTH).first_card, 20);
     }
 
     #[test]
@@ -341,7 +366,7 @@ mod tests {
                 .section_headings
                 .insert(card(&index.to_string()).key, "Section".to_string());
         }
-        let layout = layout(&frame, 0, true);
+        let layout = layout(&frame, 0, true, DEFAULT_WIDTH);
         let last = layout.cards.last().expect("cards are laid out");
         assert!(last.rect.bottom() + PADDING as i32 <= SURFACE_HEIGHT as i32);
     }
@@ -354,14 +379,17 @@ mod tests {
         rich.cards[0].spec.primary = "10\nand a very long tail ".repeat(40);
         rich.cards[1].spec.supporting = vec!["a much longer line ".repeat(40)];
         rich.cards[2].spec.markers = vec!["*".to_string()];
-        assert_eq!(layout(&plain, 0, true), layout(&rich, 0, true));
+        assert_eq!(
+            layout(&plain, 0, true, DEFAULT_WIDTH),
+            layout(&rich, 0, true, DEFAULT_WIDTH)
+        );
     }
 
     #[test]
     fn declared_shape_sets_height_and_tall_cards_still_fit_the_surface() {
         let mut frame = frame(30);
         frame.cards[1].spec.supporting = vec!["where".to_string()];
-        let mixed = layout(&frame, 0, true);
+        let mixed = layout(&frame, 0, true, DEFAULT_WIDTH);
         assert_eq!(
             [mixed.cards[0].rect.height, mixed.cards[1].rect.height],
             [ROW_HEIGHT, TALL_ROW_HEIGHT]
@@ -376,7 +404,7 @@ mod tests {
         frame.panel = Some(panel(6));
         frame.cards[0].cursor = false;
         frame.cards[29].cursor = true;
-        let tall = layout(&frame, 0, true);
+        let tall = layout(&frame, 0, true, DEFAULT_WIDTH);
         assert!(tall.cards.len() < MAX_VISIBLE_CARDS);
         assert_eq!(tall.first_card + tall.cards.len(), 30);
         let last = tall.cards.last().unwrap().rect;
@@ -400,19 +428,19 @@ mod tests {
         if let Some(visual) = &mut arrived.panel.as_mut().unwrap().spec.visual {
             visual.image.value = "/cover".to_string();
         }
-        let waiting = layout(&waiting, 0, true);
+        let waiting = layout(&waiting, 0, true, DEFAULT_WIDTH);
         assert_eq!(
             waiting.panel.unwrap().height,
             PANEL_VISUAL + 2 * PANEL_PADDING
         );
-        assert_eq!(waiting, layout(&arrived, 0, true));
+        assert_eq!(waiting, layout(&arrived, 0, true, DEFAULT_WIDTH));
     }
 
     #[test]
     fn the_panel_is_as_far_from_the_list_as_from_the_entry() {
         let mut with_panel = frame(2);
         with_panel.panel = Some(panel(2));
-        let laid = layout(&with_panel, 0, true);
+        let laid = layout(&with_panel, 0, true, DEFAULT_WIDTH);
         let panel = laid.panel.unwrap();
         assert_eq!(panel.y - laid.entry.bottom(), BLOCK_GAP as i32);
         assert_eq!(laid.cards[0].rect.y - panel.bottom(), BLOCK_GAP as i32);
@@ -421,12 +449,12 @@ mod tests {
         headed
             .section_headings
             .insert(card("0").key, "Queue".to_string());
-        let headed = layout(&headed, 0, true);
+        let headed = layout(&headed, 0, true, DEFAULT_WIDTH);
         let heading = headed.cards[0].heading.unwrap();
         assert_eq!(heading.y - headed.panel.unwrap().bottom(), ROW_GAP as i32);
 
         with_panel.cards.clear();
-        let alone = layout(&with_panel, 0, true);
+        let alone = layout(&with_panel, 0, true, DEFAULT_WIDTH);
         assert_eq!(
             alone.height as i32,
             alone.panel.unwrap().bottom() + PADDING as i32
@@ -439,7 +467,7 @@ mod tests {
         frame
             .section_headings
             .insert(card("0").key, "Queue".to_string());
-        let layout = layout(&frame, 0, true);
+        let layout = layout(&frame, 0, true, DEFAULT_WIDTH);
         let heading = layout.cards[0].heading.expect("heading row is laid out");
         assert!(heading.bottom() <= layout.cards[0].rect.y);
     }

@@ -7,14 +7,68 @@ use cosmic_text::Color as TextColor;
 use manifold_vocab::CommittedTokenKind;
 use tiny_skia::Color as FillColor;
 
-pub(crate) const WIDTH: u32 = 980;
-/// Where the Entry sits on screen. It never moves (§9.3).
-pub(crate) const ENTRY_SCREEN_Y: i32 = 264;
+/// The window's width and the Entry's place on a 2560 by 1440 output, where
+/// this theme was tuned, and what they are when the output's size is unknown.
+pub(crate) const DEFAULT_WIDTH: u32 = 980;
+pub(crate) const DEFAULT_ENTRY_Y: i32 = 264;
+/// What a theme scales with the output: its width and where the Entry sits are
+/// fractions of the output's logical size, held between limits so a small
+/// screen is not crowded and a huge one is not sparse. (980 and 264 on the
+/// output they were tuned at.)
+const WIDTH_FRACTION: f32 = 0.383;
+const MIN_WIDTH: u32 = 640;
+pub(crate) const MAX_WIDTH: u32 = 1100;
+const ENTRY_FRACTION: f32 = 0.1834;
 /// Space between the window edge and its content.
 pub(crate) const PADDING: u32 = 10;
-pub(crate) const SURFACE_MARGIN: i32 = ENTRY_SCREEN_Y - PADDING as i32;
 
-/// The surface is this tall for its whole life and the window is painted into
+/// The sizes the output sets, fixed for a session: the Entry never moves
+/// (§9.3), and resizing a surface makes the compositor stretch the last
+/// buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Metrics {
+    pub width: u32,
+    /// Where the Entry sits on screen.
+    pub entry_y: i32,
+    /// How tall the surface is, at most `SURFACE_HEIGHT`.
+    pub surface_height: u32,
+}
+
+impl Metrics {
+    pub(crate) const DEFAULT: Self = Self {
+        width: DEFAULT_WIDTH,
+        entry_y: DEFAULT_ENTRY_Y,
+        surface_height: SURFACE_HEIGHT,
+    };
+
+    /// For an output of this logical size; the default where it is not known.
+    pub(crate) fn for_output((width, height): (u32, u32)) -> Self {
+        if width == 0 || height == 0 {
+            return Self::DEFAULT;
+        }
+        let entry_y = ((height as f32 * ENTRY_FRACTION).round() as i32).max(PADDING as i32);
+        let margin = (entry_y - PADDING as i32) as u32;
+        Self {
+            width: ((width as f32 * WIDTH_FRACTION) as u32)
+                .clamp(MIN_WIDTH, MAX_WIDTH)
+                .min(width),
+            entry_y,
+            // Never past the bottom of the output.
+            surface_height: SURFACE_HEIGHT.min(
+                height
+                    .saturating_sub(margin)
+                    .max(ENTRY_HEIGHT + 2 * PADDING),
+            ),
+        }
+    }
+
+    /// The surface's distance from the top of the output.
+    pub(crate) fn margin(self) -> i32 {
+        self.entry_y - PADDING as i32
+    }
+}
+
+/// The surface is at most this tall, and for its whole life and the window is painted into
 /// as much of it as the content needs, the rest left transparent. Resizing a
 /// surface lets the compositor stretch the previous buffer for a refresh,
 /// which shows as the window bouncing.
@@ -157,3 +211,33 @@ pub(crate) const HINT_WIDTH: u32 = 180;
 /// The unfilled part of a progress bar.
 pub(crate) const TRACK: Rgba = Rgba(255, 255, 255, 40);
 pub(crate) const GHOST: Rgba = Rgba(150, 150, 150, 255);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_output_the_theme_was_tuned_on_keeps_its_old_sizes() {
+        assert_eq!(Metrics::for_output((2560, 1440)), Metrics::DEFAULT);
+    }
+
+    #[test]
+    fn a_smaller_output_gets_a_narrower_window_nearer_the_top() {
+        let laptop = Metrics::for_output((1920, 1080));
+        assert!(laptop.width < DEFAULT_WIDTH && laptop.entry_y < DEFAULT_ENTRY_Y);
+        // And the surface still ends on the output.
+        assert!(laptop.margin() + laptop.surface_height as i32 <= 1080);
+    }
+
+    #[test]
+    fn the_width_is_held_between_limits_and_inside_the_output() {
+        assert_eq!(Metrics::for_output((7680, 4320)).width, MAX_WIDTH);
+        assert_eq!(Metrics::for_output((1366, 768)).width, MIN_WIDTH);
+        assert_eq!(Metrics::for_output((500, 400)).width, 500);
+    }
+
+    #[test]
+    fn an_unknown_output_gets_the_defaults() {
+        assert_eq!(Metrics::for_output((0, 0)), Metrics::DEFAULT);
+    }
+}
