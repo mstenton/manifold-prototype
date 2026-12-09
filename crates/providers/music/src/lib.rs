@@ -247,8 +247,8 @@ impl Provider for MusicProvider {
                 field("Album", "album", ""),
                 field("Details", "details", ""),
                 PanelField {
-                    progress: Some(bound("progress", "0")),
-                    ..field("Time", "time", "0:00")
+                    progress: Some(bound("progress", "")),
+                    ..field("Time", "time", "")
                 },
             ],
         })

@@ -362,6 +362,11 @@ impl Painter<'_> {
 
     /// A bar filled to `fraction`, with its text form after it (§10.4).
     fn progress(&mut self, line: Rect, fraction: &str, text: &str) {
+        // No fraction means nothing is under way: the line stays reserved and
+        // empty (§10.5).
+        let Ok(fraction) = fraction.parse::<f32>() else {
+            return;
+        };
         let width = line.width as i32 - 2 * INSET - PROGRESS_TEXT;
         let bar = Rect {
             x: line.x + INSET,
@@ -370,7 +375,7 @@ impl Painter<'_> {
             height: PROGRESS_HEIGHT,
         };
         self.rounded(bar, 2.0, TRACK);
-        let fraction = fraction.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0);
+        let fraction = fraction.clamp(0.0, 1.0);
         let filled = Rect {
             width: (bar.width as f32 * fraction).round() as u32,
             ..bar

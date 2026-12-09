@@ -521,6 +521,9 @@ fn playback_from_fields(
             running: status.get("state").is_some_and(|state| state == "play"),
         },
         duration,
+        active: status
+            .get("state")
+            .is_some_and(|state| state == "play" || state == "pause"),
         title,
         artist: tag("Artist"),
         album: tag("Album"),
@@ -553,19 +556,23 @@ fn details(status: &BTreeMap<String, String>, song: &BTreeMap<String, String>) -
         .join(" · ")
 }
 
-/// The time as text and as a fraction of the song, marked when held.
-fn position(playback: &Playback) -> (String, f64) {
+/// The time as text and as a fraction of the song, marked when held. Both are
+/// empty when nothing is playing.
+fn position(playback: &Playback) -> (String, String) {
+    if !playback.active {
+        return (String::new(), String::new());
+    }
     let now = playback.elapsed.seconds_now();
     let now = playback.duration.map_or(now, |duration| now.min(duration));
     let mut text = format_duration(now as u64);
     if let Some(duration) = playback.duration {
         text = format!("{text} / {}", format_duration(duration as u64));
     }
-    if !playback.elapsed.running && playback.song.is_some() {
+    if !playback.elapsed.running {
         text = format!("\u{f04c} {text}");
     }
     let fraction = playback.duration.map_or(0.0, |duration| now / duration);
-    (text, fraction)
+    (text, format!("{fraction:.4}"))
 }
 
 fn read_library(
@@ -620,6 +627,8 @@ fn read_library(
 struct Playback {
     elapsed: Elapsed,
     duration: Option<f64>,
+    /// Playing or paused. A stopped player has no position to show.
+    active: bool,
     title: String,
     artist: String,
     album: String,
@@ -683,7 +692,7 @@ fn send_playback(
             ("album", playback.album.clone()),
             ("details", playback.details.clone()),
             ("time", time),
-            ("progress", format!("{progress:.4}")),
+            ("progress", progress),
             ("artwork", artwork.to_string()),
         ] {
             let _ = sender.send(IntegratorEvent::BindValue(BindValue {
@@ -1500,8 +1509,10 @@ mod tests {
 
         assert_eq!(
             position(&playback),
-            ("\u{f04c} 0:50 / 3:20".to_string(), 0.25)
+            ("\u{f04c} 0:50 / 3:20".to_string(), "0.2500".to_string())
         );
+        let stopped = playback_from_fields(&fields(&[("state", "stop")]), &song, 0.0);
+        assert_eq!(position(&stopped), (String::new(), String::new()));
         assert_eq!(playback.details, "Track 3 · 2019 · FLAC · 44.1 kHz");
     }
 
