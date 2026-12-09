@@ -44,10 +44,11 @@ use manifold_provider_music::MusicProvider;
 use manifold_provider_pass::PassProvider;
 use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
+use manifold_provider_web::SearchProvider;
 
 /// The global session. Order only breaks ties between equal weights (§10.6).
 /// Domains that must be addressed are here so that `@` can reach them (§8.5).
-const GLOBAL: &str = "apps,games,editor,repository,browser,files,music,emoji,clipboard,pass";
+const GLOBAL: &str = "apps,games,editor,repository,browser,files,music,emoji,clipboard,pass,web,yt";
 
 /// A pipe or redirected file is content to choose from (§7.2). A terminal, or
 /// the `/dev/null` a key binding supplies, is not.
@@ -83,6 +84,8 @@ pub fn core() -> Core {
                 "clipboard" => Box::new(ClipboardProvider),
                 "browser" => Box::new(BrowserProvider::from_environment()),
                 "pass" => Box::new(PassProvider::default()),
+                "web" => Box::new(SearchProvider::web()),
+                "yt" => Box::new(SearchProvider::youtube()),
                 _ => {
                     eprintln!("unrecognised provider: {name}");
                     std::process::exit(1);
@@ -129,8 +132,14 @@ pub fn core() -> Core {
         Box::new(SteamIntegrator::from_environment()),
         Box::new(EmacsIntegrator::default()),
     ];
-    Core::new(providers, adapters, integrators).unwrap_or_else(|conflict| {
+    let mut core = Core::new(providers, adapters, integrators).unwrap_or_else(|conflict| {
         eprintln!("registration conflict at startup: {conflict:?}");
         std::process::exit(1);
-    })
+    });
+    // A session without one of these scopes simply never offers it.
+    core.add_bang("web", "web");
+    core.add_bang("yt", "yt");
+    core.add_fallback("web", "Search the web", "\u{f0ac}");
+    core.add_fallback("yt", "Search YouTube", "\u{f167}");
+    core
 }

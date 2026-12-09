@@ -50,6 +50,7 @@ members = [
     "crates/providers/browser",
     "crates/providers/games",
     "crates/providers/editor",
+    "crates/providers/web",
     "crates/bin/wiring",
     "crates/bin/manifold-cli",
     "crates/bin/manifold-raw",
