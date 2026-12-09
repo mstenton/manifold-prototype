@@ -446,6 +446,15 @@ impl Core {
         }
     }
 
+    /// The `@name` that addresses the one Provider this session has, if it
+    /// has exactly one and that Provider has a scope: what it is a mode of.
+    pub fn sole_scope(&self) -> Option<String> {
+        match (self.providers.len(), self.scope_modifiers.as_slice()) {
+            (1, [(_, modifier)]) => Some(modifier.label.clone()),
+            _ => None,
+        }
+    }
+
     /// Starts the session with an expression already committed, as if each
     /// of its tokens were typed and completed (`@files #hidden`). A token
     /// that does not commit (nothing offers it, or its Provider is not

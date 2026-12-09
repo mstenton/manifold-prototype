@@ -92,10 +92,17 @@ fn start_expression() -> Option<String> {
 /// second item, as alt-tab does: the list is most recent first, so the first
 /// is what is already in use.
 pub fn begin(core: &mut Core) {
-    let Some(start) = start_expression() else {
-        return;
+    // A session opened on one Provider is that Provider's mode, so its scope
+    // leads the expression: pinned, like whatever follows it. Piped content
+    // and the global session are not modes of anything.
+    let alone = requested().is_some_and(|names| !names.contains(','));
+    let scope = alone.then(|| core.sole_scope()).flatten();
+    let start = start_expression().unwrap_or_default();
+    let expression = match scope {
+        Some(scope) => format!("{scope} {start}"),
+        None => start.clone(),
     };
-    core.begin(&start);
+    core.begin(&expression);
     if start.split_whitespace().any(|token| token == "#running") {
         let _ = core.render();
         core.handle_intent(Intent::CursorDown);

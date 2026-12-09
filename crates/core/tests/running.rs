@@ -70,11 +70,13 @@ fn primaries(core: &mut Core) -> Vec<String> {
 #[test]
 fn beginning_on_running_commits_it_and_lists_only_the_open_windows_in_order() {
     let mut core = core("begin");
-    core.begin("#running");
+    core.begin("@apps #running");
 
     let tokens = core.committed_tokens();
-    assert_eq!(tokens.len(), 1);
-    let token = &tokens[0];
+    assert_eq!(tokens.len(), 2);
+    // The domain, as its card names it, and then the filter.
+    assert_eq!(tokens[0].label, "Applications");
+    let token = &tokens[1];
     // A chip reads as its short name, not the typed form.
     assert_eq!(token.label, "running");
     assert_eq!(
@@ -97,8 +99,9 @@ fn without_it_the_applications_are_listed_too() {
 #[test]
 fn a_start_expression_nothing_offers_opens_plainly_and_activates_nothing() {
     let mut core = core("stale");
-    core.begin("#nonsense");
-    assert!(core.committed_tokens().is_empty());
+    core.begin("@apps #nonsense");
+    // The scope took; the token nothing offers did not.
+    assert_eq!(core.committed_tokens().len(), 1);
     assert_eq!(core.entry().buffer(), "");
     // The Cursor can still move; nothing was launched or entered.
     core.handle_intent(Intent::CursorDown);
@@ -107,12 +110,12 @@ fn a_start_expression_nothing_offers_opens_plainly_and_activates_nothing() {
 #[test]
 fn what_a_session_began_with_is_pinned_so_escape_leaves_and_backspace_keeps_it() {
     let mut core = core("pinned");
-    core.begin("#running");
-    assert_eq!(core.render().entry.pinned, 1);
+    core.begin("@apps #running");
+    assert_eq!(core.render().entry.pinned, 2);
 
-    // Backspace with nothing typed would take a typed chip off; not this.
+    // Backspace with nothing typed would take a typed chip off; not these.
     core.handle_intent(Intent::DeleteBackward);
-    assert_eq!(core.committed_tokens().len(), 1);
+    assert_eq!(core.committed_tokens().len(), 2);
     assert_eq!(primaries(&mut core).len(), 3);
 
     // Escape is the way out, in one press.
@@ -136,4 +139,27 @@ fn a_typed_modifier_is_not_pinned() {
     // Typed, so Backspace takes it off and Escape steps back before leaving.
     core.handle_intent(Intent::DeleteBackward);
     assert!(core.committed_tokens().is_empty());
+}
+
+#[test]
+fn a_session_on_one_provider_says_so_and_a_session_on_many_does_not() {
+    let mut one = core("one");
+    assert_eq!(one.sole_scope().as_deref(), Some("@apps"));
+    one.begin("@apps");
+    assert_eq!(one.render().entry.pinned, 1);
+    assert_eq!(one.handle_intent(Intent::Back), IntentOutcome::Exited);
+
+    // Two Providers address by `@`; neither is the mode.
+    let dir = std::env::temp_dir().join(format!("manifold-running-many-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let apps =
+        ApplicationsProvider::new(vec![dir.clone()], Icons::new(Vec::new(), None, Vec::new()));
+    let files = manifold_provider_files::FilesProvider::from_dir(&dir).unwrap();
+    let many = Core::new(
+        vec![Box::new(apps), Box::new(files)],
+        Vec::new(),
+        vec![Box::new(Windows)],
+    )
+    .unwrap();
+    assert_eq!(many.sole_scope(), None);
 }
