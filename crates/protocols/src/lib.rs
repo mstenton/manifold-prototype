@@ -6,6 +6,12 @@ mod clipboard;
 mod content_search;
 mod copy_file;
 mod delete_file;
+mod editor;
+pub use editor::{
+    AgendaEntry, AgendaRequest, BufferOperation, BufferRequest, CaptureRequest, CaptureTarget,
+    CaptureTargetsRequest, CompleteEntryRequest, EditorBuffer, EditorPlace, EditorState,
+    EditorStateRequest, ForgetRecentRequest, OpenEditorPlaceRequest,
+};
 mod filesystem_enumeration;
 mod game;
 mod music;

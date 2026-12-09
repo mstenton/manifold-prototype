@@ -1559,6 +1559,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-adapter-editor"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-adapter-file"
 version = "0.1.0"
 dependencies = [
@@ -1664,6 +1673,7 @@ dependencies = [
  "manifold-adapter",
  "manifold-adapter-application",
  "manifold-adapter-container",
+ "manifold-adapter-editor",
  "manifold-adapter-file",
  "manifold-adapter-game",
  "manifold-adapter-media",
@@ -1672,12 +1682,14 @@ dependencies = [
  "manifold-frontend",
  "manifold-frontend-recording",
  "manifold-integrator",
+ "manifold-integrator-emacs",
  "manifold-integrator-filesystem",
  "manifold-integrator-git",
  "manifold-integrator-steam",
  "manifold-protocols",
  "manifold-provider",
  "manifold-provider-applications",
+ "manifold-provider-editor",
  "manifold-provider-files",
  "manifold-provider-games",
  "manifold-provider-music",
@@ -1761,6 +1773,15 @@ name = "manifold-integrator-counter"
 version = "0.1.0"
 dependencies = [
  "manifold-integrator",
+ "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-integrator-emacs"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-protocols",
  "manifold-vocab",
 ]
 
@@ -1894,6 +1915,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-provider-editor"
+version = "0.1.0"
+dependencies = [
+ "manifold-protocols",
+ "manifold-provider",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-provider-emoji"
 version = "0.1.0"
 dependencies = [
@@ -1984,6 +2014,7 @@ dependencies = [
  "manifold-adapter-application",
  "manifold-adapter-clipping",
  "manifold-adapter-container",
+ "manifold-adapter-editor",
  "manifold-adapter-file",
  "manifold-adapter-game",
  "manifold-adapter-media",
@@ -1996,6 +2027,7 @@ dependencies = [
  "manifold-integrator",
  "manifold-integrator-clipboard",
  "manifold-integrator-counter",
+ "manifold-integrator-emacs",
  "manifold-integrator-filesystem",
  "manifold-integrator-git",
  "manifold-integrator-hyprland",
@@ -2009,6 +2041,7 @@ dependencies = [
  "manifold-provider-browser",
  "manifold-provider-clipboard",
  "manifold-provider-counter",
+ "manifold-provider-editor",
  "manifold-provider-emoji",
  "manifold-provider-files",
  "manifold-provider-games",

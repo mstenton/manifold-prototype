@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+manifold-adapter-editor = { path = "../../adapters/editor" }
+manifold-integrator-emacs = { path = "../../integrators/emacs" }
+manifold-provider-editor = { path = "../../providers/editor" }
 manifold-adapter = { path = "../../adapter" }
 manifold-adapter-application = { path = "../../adapters/application" }
 manifold-adapter-clipping = { path = "../../adapters/clipping" }

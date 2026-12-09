@@ -8,6 +8,7 @@ use manifold_adapter::Adapter;
 use manifold_adapter_application::ApplicationAdapter;
 use manifold_adapter_clipping::ClippingAdapter;
 use manifold_adapter_container::ContainerAdapter;
+use manifold_adapter_editor::EditorAdapter;
 use manifold_adapter_file::FileAdapter;
 use manifold_adapter_game::{ContactAdapter, GameAdapter, GamePlaceAdapter};
 use manifold_adapter_media::{MediaAdapter, MusicLibraryAdapter};
@@ -20,6 +21,7 @@ use manifold_core::Core;
 use manifold_integrator::Integrator;
 use manifold_integrator_clipboard::ClipboardIntegrator;
 use manifold_integrator_counter::CounterIntegrator;
+use manifold_integrator_emacs::EmacsIntegrator;
 use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
 use manifold_integrator_hyprland::HyprlandIntegrator;
@@ -33,6 +35,7 @@ use manifold_provider_applications::ApplicationsProvider;
 use manifold_provider_browser::BrowserProvider;
 use manifold_provider_clipboard::ClipboardProvider;
 use manifold_provider_counter::CounterProvider;
+use manifold_provider_editor::EditorProvider;
 use manifold_provider_emoji::EmojiProvider;
 use manifold_provider_files::FilesProvider;
 use manifold_provider_games::GamesProvider;
@@ -43,7 +46,7 @@ use manifold_provider_stdin::StdinProvider;
 
 /// The global session. Order only breaks ties between equal weights (§10.6).
 /// Domains that must be addressed are here so that `@` can reach them (§8.5).
-const GLOBAL: &str = "apps,games,repository,browser,files,music,emoji,clipboard,pass";
+const GLOBAL: &str = "apps,games,editor,repository,browser,files,music,emoji,clipboard,pass";
 
 /// A pipe or redirected file is content to choose from (§7.2). A terminal, or
 /// the `/dev/null` a key binding supplies, is not.
@@ -73,6 +76,7 @@ pub fn core() -> Core {
                 "repository" => Box::new(RepositoryProvider::from_environment()),
                 "counter" => Box::new(CounterProvider::new()),
                 "games" => Box::new(GamesProvider::default()),
+                "editor" => Box::new(EditorProvider::default()),
                 "music" => Box::new(MusicProvider::new()),
                 "emoji" => Box::new(EmojiProvider::from_environment()),
                 "clipboard" => Box::new(ClipboardProvider),
@@ -108,6 +112,7 @@ pub fn core() -> Core {
         Box::new(GameAdapter),
         Box::new(ContactAdapter),
         Box::new(GamePlaceAdapter),
+        Box::new(EditorAdapter),
     ];
     let integrators: Vec<Box<dyn Integrator>> = vec![
         Box::new(GitIntegrator),
@@ -120,6 +125,7 @@ pub fn core() -> Core {
         Box::new(PassIntegrator::from_environment()),
         Box::new(QutebrowserIntegrator::from_environment()),
         Box::new(SteamIntegrator::from_environment()),
+        Box::new(EmacsIntegrator::default()),
     ];
     Core::new(providers, adapters, integrators).unwrap_or_else(|conflict| {
         eprintln!("registration conflict at startup: {conflict:?}");
