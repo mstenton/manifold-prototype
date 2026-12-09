@@ -42,15 +42,17 @@ impl Fonts {
         })
     }
 
-    /// One shaped line, ellipsized if `max_width` is given.
+    /// One shaped line, ellipsized if `max_width` is given. `tracking` is extra
+    /// space after every letter, in ems.
     pub(crate) fn shape(
         &mut self,
         text: &str,
         size: f32,
         line_height: f32,
         max_width: Option<i32>,
+        tracking: f32,
     ) -> Buffer {
-        let buffer = self.shape_with_loaded(text, size, line_height, max_width);
+        let buffer = self.shape_with_loaded(text, size, line_height, max_width, tracking);
         // Glyph 0 is "not defined": no loaded face has the character.
         let missing = buffer
             .layout_runs()
@@ -60,7 +62,7 @@ impl Fonts {
         }
         self.scanned = true;
         self.system.db_mut().load_system_fonts();
-        self.shape_with_loaded(text, size, line_height, max_width)
+        self.shape_with_loaded(text, size, line_height, max_width, tracking)
     }
 
     fn shape_with_loaded(
@@ -69,6 +71,7 @@ impl Fonts {
         size: f32,
         line_height: f32,
         max_width: Option<i32>,
+        tracking: f32,
     ) -> Buffer {
         let mut buffer = Buffer::new(&mut self.system, Metrics::new(size, line_height));
         buffer.set_wrap(Wrap::None);
@@ -78,7 +81,7 @@ impl Fonts {
         }
         buffer.set_text(
             text,
-            &Attrs::new().family(family(text)),
+            &Attrs::new().family(family(text)).letter_spacing(tracking),
             Shaping::Advanced,
             None,
         );
@@ -110,12 +113,12 @@ mod tests {
     fn system_fonts_are_scanned_only_when_a_character_is_missing() {
         let mut fonts = Fonts::named().expect("the primary face is installed");
         let named = fonts.system.db().len();
-        fonts.shape("notes.txt", 16.0, 22.0, None);
+        fonts.shape("notes.txt", 16.0, 22.0, None, 0.0);
         assert!(!fonts.scanned);
         assert_eq!(fonts.system.db().len(), named);
 
         // Noto Sans Regular has no Hebrew.
-        fonts.shape("\u{5d0}", 16.0, 22.0, None);
+        fonts.shape("\u{5d0}", 16.0, 22.0, None, 0.0);
         assert!(fonts.scanned);
         assert!(fonts.system.db().len() > named);
     }

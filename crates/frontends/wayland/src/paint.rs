@@ -48,6 +48,8 @@ struct Style {
     color: Rgba,
     /// Horizontal span outside which pixels are discarded.
     clip: (i32, i32),
+    /// Extra space after each letter, in ems.
+    tracking: f32,
 }
 
 impl Style {
@@ -56,6 +58,17 @@ impl Style {
             size: TEXT_SIZE,
             color,
             clip: (0, WIDTH as i32),
+            tracking: 0.0,
+        }
+    }
+
+    /// A section heading: small, spaced out and upper case, so it reads as a
+    /// label for what follows and not as one more row.
+    fn label(color: Rgba) -> Self {
+        Self {
+            size: LABEL_TEXT_SIZE,
+            tracking: LABEL_TRACKING,
+            ..Self::new(color)
         }
     }
 
@@ -118,7 +131,9 @@ impl Painter<'_> {
             if let (Some(heading), Some(rect)) =
                 (frame.section_headings.get(&card.key), card_layout.heading)
             {
-                self.line(rect, INSET, heading, Style::small(MUTED));
+                // Upper case is how this theme sets a label. The words are the
+                // Provider's, unchanged (§10.4).
+                self.line(rect, INSET, &heading.to_uppercase(), Style::label(MUTED));
             }
             self.card(card, *card_layout);
         }
@@ -156,13 +171,13 @@ impl Painter<'_> {
             .iter()
             .map(|(glyph, label)| {
                 let text = chip_text(glyph, label);
-                let width = self.width(&text, TEXT_SIZE);
+                let width = self.width(&text, Style::new(TEXT));
                 (text, width)
             })
             .collect();
         let tokens_width: i32 = tokens.iter().map(|(_, width)| width + 24).sum();
         let cursor_bytes = frame.text_cursor.min(frame.tail.len());
-        let before_cursor = self.width(&frame.tail[..cursor_bytes], TEXT_SIZE);
+        let before_cursor = self.width(&frame.tail[..cursor_bytes], Style::new(TEXT));
         let scroll = (left + tokens_width + before_cursor + 2 - right).max(0);
 
         let clipped = |color| Style {
@@ -222,7 +237,7 @@ impl Painter<'_> {
         }
 
         let glyph = one_line(&card.spec.glyph);
-        let glyph_width = self.width(&glyph, TEXT_SIZE).min(GLYPH_WIDTH);
+        let glyph_width = self.width(&glyph, Style::new(TEXT)).min(GLYPH_WIDTH);
         let glyph_x = rect.x + GLYPH_COLUMN + (GLYPH_WIDTH - glyph_width) / 2;
         let color = if card.unavailable.is_some() {
             quiet
@@ -273,7 +288,7 @@ impl Painter<'_> {
         let trailing = trailing(card);
         if !trailing.is_empty() {
             let room = (right - primary_x) * 3 / 5;
-            let width = self.width(&trailing, SMALL_TEXT_SIZE).min(room);
+            let width = self.width(&trailing, Style::small(quiet)).min(room);
             // Limited to the room, not to `width`: that is rounded, and a
             // limit a fraction short would ellipsize text that fits.
             self.text(
@@ -397,7 +412,7 @@ impl Painter<'_> {
         };
         let y = rect.y + (rect.height as i32 - LINE_HEIGHT as i32) / 2;
         let key = hint.key.to_string();
-        let width = self.width(&key, Style::small(MUTED).size) + 12;
+        let width = self.width(&key, Style::small(MUTED)) + 12;
         let well = Rect {
             x: rect.x + INSET,
             y: rect.y + 3,
@@ -451,13 +466,13 @@ impl Painter<'_> {
         self.text(rect.x + indent, y, text, style, Some(room));
     }
 
-    fn width(&mut self, text: &str, size: f32) -> i32 {
-        advance(&shape(self.fonts, text, size, None))
+    fn width(&mut self, text: &str, style: Style) -> i32 {
+        advance(&shape(self.fonts, text, style, None))
     }
 
     /// Draws one line and returns its advance. `max_width` ellipsizes.
     fn text(&mut self, x: i32, y: i32, text: &str, style: Style, max_width: Option<i32>) -> i32 {
-        let buffer = shape(self.fonts, text, style.size, max_width);
+        let buffer = shape(self.fonts, text, style, max_width);
         let width = advance(&buffer);
         let canvas = &mut *self.canvas;
         let (left, right) = (style.clip.0.max(0), style.clip.1.min(WIDTH as i32));
@@ -556,8 +571,14 @@ fn chip_text(glyph: &str, label: &str) -> String {
     }
 }
 
-fn shape(fonts: &mut Fonts, text: &str, size: f32, max_width: Option<i32>) -> Buffer {
-    fonts.shape(&one_line(text), size, LINE_HEIGHT, max_width)
+fn shape(fonts: &mut Fonts, text: &str, style: Style, max_width: Option<i32>) -> Buffer {
+    fonts.shape(
+        &one_line(text),
+        style.size,
+        LINE_HEIGHT,
+        max_width,
+        style.tracking,
+    )
 }
 
 fn advance(buffer: &Buffer) -> i32 {
@@ -661,8 +682,20 @@ mod tests {
     fn long_text_is_ellipsized_inside_its_width() {
         let mut fonts = Fonts::named().unwrap();
         let text = "a-very-long-file-name".repeat(20);
-        assert!(advance(&shape(&mut fonts, &text, TEXT_SIZE, None)) > 200);
-        assert!(advance(&shape(&mut fonts, &text, TEXT_SIZE, Some(200))) <= 200);
+        assert!(advance(&shape(&mut fonts, &text, Style::new(TEXT), None)) > 200);
+        assert!(advance(&shape(&mut fonts, &text, Style::new(TEXT), Some(200))) <= 200);
+    }
+
+    #[test]
+    fn a_label_is_tracked_wider_than_its_plain_text_would_be() {
+        let mut fonts = Fonts::named().unwrap();
+        let plain = Style {
+            size: LABEL_TEXT_SIZE,
+            ..Style::new(MUTED)
+        };
+        let tracked = Style::label(MUTED);
+        let width = |fonts: &mut Fonts, style| advance(&shape(fonts, "RECENT", style, None));
+        assert!(width(&mut fonts, tracked) > width(&mut fonts, plain));
     }
 
     #[test]

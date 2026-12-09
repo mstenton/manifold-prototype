@@ -56,6 +56,9 @@ pub(crate) const GLIDE: Duration = Duration::from_millis(90);
 
 pub(crate) const TEXT_SIZE: f32 = 16.0;
 pub(crate) const SMALL_TEXT_SIZE: f32 = 13.0;
+/// Section headings: smaller than other small text, and spaced.
+pub(crate) const LABEL_TEXT_SIZE: f32 = 11.0;
+pub(crate) const LABEL_TRACKING: f32 = 0.09;
 pub(crate) const LINE_HEIGHT: f32 = 22.0;
 
 pub(crate) const WINDOW_RADIUS: f32 = 12.0;
