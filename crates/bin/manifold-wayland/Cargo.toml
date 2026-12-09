@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+manifold-core = { path = "../../core" }
 manifold-frontend-wayland = { path = "../../frontends/wayland" }
 manifold-wiring = { path = "../wiring" }
 rustix = { version = "1.1", features = ["process"] }

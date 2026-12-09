@@ -33,6 +33,8 @@ pub struct ApplicationsProvider {
     icons: Icons,
     /// Read on the first search, not at start-up (§1.2).
     entries: OnceLock<Vec<Application>>,
+    /// Lists open windows and nothing that would open another.
+    windows_only: bool,
 }
 
 struct Application {
@@ -66,7 +68,16 @@ impl ApplicationsProvider {
             dirs,
             icons,
             entries: OnceLock::new(),
+            windows_only: false,
         }
+    }
+
+    /// The open windows alone, in the order the window system gives them
+    /// (most recently focused first), for switching between them. The
+    /// applications are still read, but only for their icons.
+    pub fn windows_only(mut self) -> Self {
+        self.windows_only = true;
+        self
     }
 
     fn entries(&self) -> &[Application] {
@@ -247,6 +258,7 @@ impl Provider for ApplicationsProvider {
         let mut applications: Vec<(i64, &Application)> = self
             .entries()
             .iter()
+            .filter(|_| !self.windows_only)
             .map(|application| (matched(&application.entry.name, &query), application))
             .filter(|(tier, application)| *tier > 0 || also_matches(&application.entry, &query))
             .collect();
@@ -362,6 +374,28 @@ mod tests {
             .map(|item| provider.weight(item, "fire", Default::default()))
             .collect();
         assert_eq!(weights, [240, 239, 139]);
+    }
+
+    #[test]
+    fn a_switcher_lists_only_windows_in_the_order_it_was_given() {
+        let window = |id: &str, title: &str| Window {
+            id: id.to_string(),
+            title: title.to_string(),
+            application: "firefox".to_string(),
+            workspace: "1".to_string(),
+        };
+        let windows = Windows(vec![window("0x2", "Zed"), window("0x1", "Alpha")]);
+        let switcher = provider("switcher", &["Firefox", "Editor"]).windows_only();
+        // Not alphabetical: the order is the window system's (most recent
+        // first), and no application is offered, even one that matches.
+        assert_eq!(
+            primaries(&switcher.search("", &[], &windows)),
+            ["Zed · firefox", "Alpha · firefox"]
+        );
+        assert_eq!(
+            primaries(&switcher.search("fire", &[], &windows)),
+            ["Zed · firefox", "Alpha · firefox"]
+        );
     }
 
     #[test]

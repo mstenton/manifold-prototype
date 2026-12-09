@@ -5,6 +5,7 @@ mod instance;
 use std::{fs::File, path::PathBuf};
 
 use instance::Claim;
+use manifold_core::Intent;
 
 /// Makes this the only launcher on this display, or exits having closed the
 /// one that was asked for again. Where that cannot be arranged, it opens
@@ -27,6 +28,12 @@ fn main() {
     // A key binding that means "about the window I am in" says so (§8.3).
     if std::env::var_os("MANIFOLD_ATTACH").is_some() {
         core.attach();
+    }
+    // Switching starts on the window before this one, as alt-tab does: the
+    // list is most recent first, so the first is the window already in use.
+    if manifold_wiring::invocation().as_deref() == Some("windows") {
+        let _ = core.render();
+        core.handle_intent(Intent::CursorDown);
     }
     // Benchmark-only prefill: process startup remains in the measured interval,
     // while the first visible frame exercises an actual query.

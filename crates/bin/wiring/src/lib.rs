@@ -88,6 +88,9 @@ pub fn core() -> Core {
             .split(',')
             .map(|name| match name {
                 "apps" => Box::new(ApplicationsProvider::from_environment()) as Box<dyn Provider>,
+                // Switching: the open windows alone, most recent first.
+                "windows" => Box::new(ApplicationsProvider::from_environment().windows_only())
+                    as Box<dyn Provider>,
                 "files" => Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
                     eprintln!("failed to read home directory: {err}");
                     std::process::exit(1);
