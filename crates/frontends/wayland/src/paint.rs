@@ -166,16 +166,16 @@ impl Painter<'_> {
         let right = rect.x + rect.width as i32 - INSET;
         let text_y = rect.y + (rect.height as i32 - LINE_HEIGHT as i32) / 2;
 
-        let tokens: Vec<(String, i32)> = frame
+        let tokens: Vec<(String, i32, Chip)> = frame
             .tokens
             .iter()
-            .map(|(glyph, label)| {
-                let text = chip_text(glyph, label);
+            .map(|token| {
+                let text = chip_text(&token.glyph, &token.label);
                 let width = self.width(&text, Style::new(TEXT));
-                (text, width)
+                (text, width, chip(token.kind))
             })
             .collect();
-        let tokens_width: i32 = tokens.iter().map(|(_, width)| width + 24).sum();
+        let tokens_width: i32 = tokens.iter().map(|(_, width, _)| width + 24).sum();
         let cursor_bytes = frame.text_cursor.min(frame.tail.len());
         let before_cursor = self.width(&frame.tail[..cursor_bytes], Style::new(TEXT));
         let scroll = (left + tokens_width + before_cursor + 2 - right).max(0);
@@ -185,19 +185,19 @@ impl Painter<'_> {
             ..Style::new(color)
         };
         let mut x = left - scroll;
-        for (text, width) in &tokens {
+        for (text, width, chip) in &tokens {
             let chip_left = x.max(left);
             let chip_right = (x + width + 16).min(right);
             if chip_right > chip_left {
-                let chip = Rect {
+                let shape = Rect {
                     x: chip_left,
                     y: rect.y + 7,
                     width: (chip_right - chip_left) as u32,
                     height: rect.height - 14,
                 };
-                self.rounded(chip, 5.0, ACCENT);
+                self.rounded(shape, 5.0, chip.fill);
             }
-            self.text(x + 8, text_y, text, clipped(TOKEN_TEXT), None);
+            self.text(x + 8, text_y, text, clipped(chip.text), None);
             x += width + 24;
         }
 
@@ -696,6 +696,16 @@ mod tests {
         let tracked = Style::label(MUTED);
         let width = |fonts: &mut Fonts, style| advance(&shape(fonts, "RECENT", style, None));
         assert!(width(&mut fonts, tracked) > width(&mut fonts, plain));
+    }
+
+    #[test]
+    fn each_kind_of_token_has_its_own_tint() {
+        use manifold_vocab::CommittedTokenKind::*;
+        let fills = [Container, Modifier, Action].map(|kind| {
+            let fill = chip(kind).fill;
+            (fill.0, fill.1, fill.2)
+        });
+        assert!(fills[0] != fills[1] && fills[1] != fills[2] && fills[0] != fills[2]);
     }
 
     #[test]

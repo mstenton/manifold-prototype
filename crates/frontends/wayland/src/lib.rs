@@ -79,7 +79,7 @@ use crate::{
 
 #[derive(Default, Clone)]
 struct Frame {
-    tokens: Vec<(String, String)>,
+    tokens: Vec<manifold_vocab::CommittedToken>,
     tail: String,
     text_cursor: usize,
     ghost: Option<String>,
@@ -670,11 +670,7 @@ impl Frontend for WaylandFrontend {
         hints: &[PresentedHint],
     ) {
         self.frame.hints = hints.to_vec();
-        self.frame.tokens = entry
-            .tokens
-            .iter()
-            .map(|token| (token.glyph.clone(), token.label.clone()))
-            .collect();
+        self.frame.tokens = entry.tokens.to_vec();
         self.frame.tail = entry.tail.to_string();
         self.frame.text_cursor = entry.text_cursor;
         self.frame.ghost = entry.ghost.map(str::to_string);

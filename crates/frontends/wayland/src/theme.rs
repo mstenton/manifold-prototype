@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use cosmic_text::Color as TextColor;
+use manifold_vocab::CommittedTokenKind;
 use tiny_skia::Color as FillColor;
 
 pub(crate) const WIDTH: u32 = 980;
@@ -90,6 +91,36 @@ pub(crate) const TEXT: Rgba = Rgba(238, 238, 238, 255);
 pub(crate) const TOKEN_TEXT: Rgba = Rgba(203, 214, 230, 255);
 pub(crate) const PANEL_TEXT: Rgba = Rgba(210, 210, 210, 255);
 pub(crate) const MUTED: Rgba = Rgba(142, 142, 142, 255);
+
+/// What a committed token in the Entry looks like. The role is told by its
+/// glyph and label as well, so the tint is a second cue and never the only
+/// one (§10.4). The three sit at about the same lightness, so none shouts.
+#[derive(Clone, Copy)]
+pub(crate) struct Chip {
+    pub fill: Rgba,
+    pub text: Rgba,
+}
+
+pub(crate) fn chip(kind: CommittedTokenKind) -> Chip {
+    match kind {
+        // Somewhere entered: the cool blue the Cursor uses.
+        CommittedTokenKind::Container => Chip {
+            fill: ACCENT,
+            text: TOKEN_TEXT,
+        },
+        // A request changed, as `@` does: violet.
+        CommittedTokenKind::Modifier => Chip {
+            fill: Rgba(118, 100, 166, 180),
+            text: Rgba(224, 216, 238, 255),
+        },
+        // Something to be done: amber.
+        CommittedTokenKind::Action => Chip {
+            fill: Rgba(158, 122, 72, 180),
+            text: Rgba(238, 226, 208, 255),
+        },
+    }
+}
+
 pub(crate) const HINT_HEIGHT: u32 = 28;
 /// Fixed, so that Play becoming Pause moves nothing beside it (§10.5).
 pub(crate) const HINT_WIDTH: u32 = 180;
