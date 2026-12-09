@@ -107,9 +107,9 @@ pub(crate) const WASH_ALPHA: u8 = 38;
 pub(crate) const PICTURE_CALM: u8 = 90;
 /// The wash under a row that has only a glyph, against `WASH_ALPHA` for one
 /// with a picture: about a third, enough that it is not blank.
-pub(crate) const KIND_WASH_ALPHA: u8 = 13;
+pub(crate) const KIND_WASH_ALPHA: u8 = 26;
 /// How far a glyph moves from the text colour toward its kind's hue.
-pub(crate) const KIND_GLYPH_MIX: u8 = 150;
+pub(crate) const KIND_GLYPH_MIX: u8 = 215;
 /// The hues a glyph's kind can take: few, muted, and apart from the chip hues
 /// (teal, violet, amber) and from the match highlight's yellow, so a colour
 /// keeps one meaning wherever it appears.

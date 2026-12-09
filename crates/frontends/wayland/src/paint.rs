@@ -345,7 +345,9 @@ impl Painter<'_> {
         let glyph = one_line(&card.spec.glyph);
         let glyph_width = self.width(&glyph, Style::new(TEXT)).min(GLYPH_WIDTH);
         let glyph_x = rect.x + GLYPH_COLUMN + (GLYPH_WIDTH - glyph_width) / 2;
-        let color = accent.map_or(TEXT, |accent| accent.glyph).faded(body);
+        let color = TEXT.faded(body);
+        // Only the glyph takes the kind's hue; the name stays plain text.
+        let glyph_color = accent.map_or(TEXT, |accent| accent.glyph).faded(body);
         let pulsing = self.pulsing;
         let pulse = pulsing.get(&card.key);
         // A live slot showing its fallback is muted; one that just changed
@@ -391,7 +393,7 @@ impl Painter<'_> {
                     glyph_x,
                     middle,
                     &glyph,
-                    Style::new(live(CardSlot::Glyph, color)),
+                    Style::new(live(CardSlot::Glyph, glyph_color)),
                     None,
                 );
             }
