@@ -3223,7 +3223,19 @@ impl Core {
         shown.sort_by_key(|(place, ..)| *place);
         shown
             .into_iter()
-            .map(|(_, author, item)| (author, item))
+            .map(|(_, author, mut item)| {
+                // What a folded sighting matched on is why the card is here,
+                // so the card says so (§10.2).
+                let matched = AttributeName::new("matched-text");
+                if let Some(Attribute::Text(line)) = self
+                    .folded
+                    .get(&item.identity)
+                    .and_then(|folded| folded.iter().find_map(|s| s.attributes.get(&matched)))
+                {
+                    item.presentation_hints.supporting.insert(0, line.clone());
+                }
+                (author, item)
+            })
             .collect()
     }
 
@@ -3236,6 +3248,12 @@ impl Core {
             return Vec::new();
         };
         let mut shown = Vec::new();
+        // What the card already offers for itself is not offered again.
+        let own: BTreeSet<ActionId> = self
+            .offered_actions_for(subject)
+            .into_iter()
+            .map(|(_, action)| action.id)
+            .collect();
         for sighting in self
             .folded
             .get(&leader.identity)
@@ -3247,7 +3265,7 @@ impl Core {
                 .default_action_for(subject)
                 .map(|(_, action)| action.id);
             for (adapter, action) in self.offered_actions_for(subject) {
-                if Some(&action.id) == default.as_ref() {
+                if Some(&action.id) == default.as_ref() || own.contains(&action.id) {
                     continue;
                 }
                 let id = ActionId::from_str(&format!("sighting:{}", self.borrowed.len()));
