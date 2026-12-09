@@ -103,6 +103,24 @@ fn a_song_stands_for_its_file_and_can_still_delete_it() {
 }
 
 #[test]
+fn a_card_that_stands_for_several_places_says_how_many() {
+    let dir = scratch("count");
+    fs::write(dir.join("tune.flac"), b"").unwrap();
+    let mut core = songs_and_files(&dir);
+
+    let _ = core.set_buffer("tune");
+    let markers: Vec<_> = core
+        .render()
+        .cards
+        .iter()
+        .map(|card| card.spec.markers.clone())
+        .collect();
+    // The song, and the file folded into it.
+    assert_eq!(markers, [vec!["×2".to_string()]]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn asking_for_files_shows_the_file() {
     let dir = scratch("scoped");
     fs::write(dir.join("tune.flac"), b"").unwrap();

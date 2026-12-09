@@ -3188,12 +3188,20 @@ impl Core {
         if !sigil_active {
             let mixed = scope_items.windows(2).any(|pair| pair[0].1 != pair[1].1);
             for (item, author, cursor, selected) in &scope_items {
+                let mut tags = self.domain_tag(*author, mixed);
+                // A thing found in several places says how many; Core knows
+                // because it folded them into this card (§10.6).
+                if let Some(folded) = self.folded.get(&item.identity)
+                    && !folded.is_empty()
+                {
+                    tags.push(format!("×{}", folded.len() + 1));
+                }
                 scope_cards.push(PresentedCard {
                     key: CardKey::Item(item.identity.clone()),
                     // Relations are contextual, not list-card decoration:
                     // resolving every offered relation here would fan out
                     // Provider work once per result (§1.2).
-                    spec: self.item_card_spec(*author, item, self.domain_tag(*author, mixed)),
+                    spec: self.item_card_spec(*author, item, tags),
                     cursor: *cursor,
                     selected: *selected,
                     unavailable: self
