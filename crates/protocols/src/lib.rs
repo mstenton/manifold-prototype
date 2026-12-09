@@ -48,8 +48,10 @@ pub use filesystem_enumeration::{
     FilesystemSnapshotReadRequest,
 };
 pub use game::{
-    Contact, ContactListRequest, ContactOperation, ContactRequest, Game, GameListRequest, GamePage,
-    GamePlace, LaunchGameRequest, OpenGamePlaceRequest, ShowGameRequest, UninstallGameRequest,
+    Contact, ContactListRequest, ContactOperation, ContactRequest, Game, GameCatalog,
+    GameCatalogRequest, GameClient, GameClientRequest, GameCollection, GameListRequest, GamePage,
+    GamePlace, InstallGameRequest, LaunchGameRequest, OpenGamePlaceRequest, ShowGameRequest,
+    UninstallGameRequest,
 };
 pub use music::{
     MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicLibraryRequest, MusicLibraryResult,

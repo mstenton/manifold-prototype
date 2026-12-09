@@ -1886,6 +1886,7 @@ dependencies = [
  "manifold-integrator",
  "manifold-protocols",
  "manifold-vocab",
+ "serde_json",
 ]
 
 [[package]]

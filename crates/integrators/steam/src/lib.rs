@@ -1,6 +1,7 @@
 //! Steam (§4, §5.1). The only place that knows how Steam lays out a library on
 //! disk, or how to ask it to do something.
 
+mod appinfo;
 mod vdf;
 
 use std::{
@@ -14,8 +15,10 @@ use std::{
 
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    Contact, ContactListRequest, ContactOperation, ContactRequest, Game, GameListRequest, GamePage,
-    GamePlace, LaunchGameRequest, OpenGamePlaceRequest, ShowGameRequest, UninstallGameRequest,
+    Contact, ContactListRequest, ContactOperation, ContactRequest, Game, GameCatalog,
+    GameCatalogRequest, GameClient, GameClientRequest, GameCollection, GameListRequest, GamePage,
+    GamePlace, InstallGameRequest, LaunchGameRequest, OpenGamePlaceRequest, ShowGameRequest,
+    UninstallGameRequest,
 };
 use manifold_vocab::{
     InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse, Unavailable,
@@ -37,6 +40,8 @@ pub struct SteamIntegrator {
     /// Read once: the process lives for one session.
     games: OnceLock<Vec<Game>>,
     contacts: OnceLock<Vec<Contact>>,
+    /// What costs more to read than the list, and is read only if asked for.
+    catalog: OnceLock<GameCatalog>,
     /// Where running processes are listed.
     processes: PathBuf,
 }
@@ -68,6 +73,7 @@ impl SteamIntegrator {
             program,
             games: OnceLock::new(),
             contacts: OnceLock::new(),
+            catalog: OnceLock::new(),
             processes: PathBuf::from("/proc"),
         }
     }
@@ -82,6 +88,11 @@ impl SteamIntegrator {
             }
             games
         }))
+    }
+
+    fn catalog(&self) -> Result<&GameCatalog, Unavailable> {
+        let root = self.root.as_deref().ok_or(Unavailable::NotInstalled)?;
+        Ok(self.catalog.get_or_init(|| read_catalog(root)))
     }
 
     fn contacts(&self) -> Result<&[Contact], Unavailable> {
@@ -130,6 +141,9 @@ impl Integrator for SteamIntegrator {
     fn serves(&self) -> Vec<RequestKind> {
         [
             "game-list",
+            "game-catalog",
+            "game-client",
+            "game-install",
             "game-launch",
             "game-show",
             "game-uninstall",
@@ -148,6 +162,18 @@ impl Integrator for SteamIntegrator {
                 payload: Box::new(self.games()?.to_vec()),
             });
         }
+        if payload.downcast_ref::<GameCatalogRequest>().is_some() {
+            return Ok(SourceResponse {
+                payload: Box::new(self.catalog()?.clone()),
+            });
+        }
+        if payload.downcast_ref::<GameClientRequest>().is_some() {
+            return Ok(SourceResponse {
+                payload: Box::new(GameClient {
+                    running: client_running(&self.processes),
+                }),
+            });
+        }
         if payload.downcast_ref::<ContactListRequest>().is_some() {
             return Ok(SourceResponse {
                 payload: Box::new(self.contacts()?.to_vec()),
@@ -162,6 +188,11 @@ impl Integrator for SteamIntegrator {
             let id = self.own(&request.source, &request.id)?;
             self.still_installed(id)?;
             return self.open(&launch_link(id));
+        }
+        if let Some(request) = payload.downcast_ref::<InstallGameRequest>() {
+            let id = self.own(&request.source, &request.id)?;
+            // Steam asks where to put it, and starts itself if it is not up.
+            return self.open(&format!("steam://install/{id}"));
         }
         if let Some(request) = payload.downcast_ref::<UninstallGameRequest>() {
             let id = self.own(&request.source, &request.id)?;
@@ -217,6 +248,140 @@ fn running(processes: &Path) -> BTreeSet<String> {
             String::from_utf8(id.to_vec()).ok()
         })
         .collect()
+}
+
+/// Whether Steam's own client is up: a process by that name. A game's
+/// launcher is a different process and says nothing of it.
+fn client_running(processes: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(processes) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| fs::read(entry.path().join("comm")).ok())
+        .any(|name| name.trim_ascii() == b"steam")
+}
+
+/// The groups a person made, and the ones Steam keeps for itself. `hidden` is
+/// the games they chose not to see, returned apart: it is not a group to list.
+fn read_collections(root: &Path) -> (Vec<GameCollection>, BTreeSet<String>) {
+    let mut named = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut hidden = BTreeSet::new();
+    for account in fs::read_dir(root.join("userdata"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = account
+            .path()
+            .join("config/cloudstorage/cloud-storage-namespace-1.json");
+        let Some(entries) = fs::read(path).ok().and_then(|bytes| {
+            serde_json::from_slice::<Vec<(String, serde_json::Value)>>(&bytes).ok()
+        }) else {
+            continue;
+        };
+        for (key, entry) in entries {
+            let Some(which) = key.strip_prefix("user-collections.") else {
+                continue;
+            };
+            // A removed group stays in the file, marked.
+            if entry["is_deleted"].as_bool() == Some(true) {
+                continue;
+            }
+            let Some(collection) = entry["value"]
+                .as_str()
+                .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+            else {
+                continue;
+            };
+            // A group defined by a rule, not a list, has nothing to read here.
+            if !collection["filterSpec"].is_null() {
+                continue;
+            }
+            let ids: Vec<String> = collection["added"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_u64().map(|id| id.to_string()))
+                .collect();
+            match which {
+                "hidden" => hidden.extend(ids),
+                other => {
+                    let name = match other {
+                        "favorite" => "Favourites",
+                        _ => collection["name"].as_str().unwrap_or_default(),
+                    };
+                    if !name.is_empty() {
+                        named.entry(name.to_string()).or_default().extend(ids);
+                    }
+                }
+            }
+        }
+    }
+    let collections = named
+        .into_iter()
+        .map(|(name, ids)| GameCollection {
+            name,
+            ids: ids.into_iter().collect(),
+        })
+        .collect();
+    (collections, hidden)
+}
+
+/// What the library holds beyond what is installed. Steam does not list what
+/// a person owns anywhere that can be read, so owned means: an app of type
+/// game that this account's client keeps state for (played, grouped or
+/// opened), and not hidden.
+fn read_catalog(root: &Path) -> GameCatalog {
+    let installed: BTreeSet<String> = read_games(root).into_iter().map(|game| game.id).collect();
+    let history = history(root);
+    let (collections, hidden) = read_collections(root);
+    let wanted: BTreeSet<u32> = history
+        .keys()
+        .chain(installed.iter())
+        .filter_map(|id| id.parse().ok())
+        .collect();
+    let apps = appinfo::read(&root.join("appcache/appinfo.vdf"), &wanted);
+
+    let genres = apps
+        .iter()
+        .filter_map(|(id, app)| {
+            let names: Vec<String> = app
+                .genres
+                .iter()
+                .filter_map(|genre| appinfo::genre(*genre))
+                .map(str::to_string)
+                .collect();
+            (!names.is_empty()).then(|| (id.to_string(), names))
+        })
+        .collect();
+    let uninstalled = history
+        .iter()
+        .filter(|(id, _)| {
+            !installed.contains(*id) && !hidden.contains(*id) && id.as_str() != REDISTRIBUTABLES
+        })
+        .filter_map(|(id, seen)| {
+            let app = apps.get(&id.parse().ok()?)?;
+            (app.kind.as_deref() == Some("game")).then_some(())?;
+            Some(Game {
+                source: SOURCE.to_string(),
+                id: id.clone(),
+                name: app.name.clone().filter(|name| !name.is_empty())?,
+                // The wide picture only: nothing lists an uninstalled game by
+                // its cover, and each lookup is a directory read.
+                art: art(root, id, ART),
+                installed: false,
+                last_played: seen.last_played.filter(|time| *time > 0),
+                playtime_minutes: seen.minutes.filter(|minutes| *minutes > 0),
+                ..Game::default()
+            })
+        })
+        .collect();
+    GameCatalog {
+        uninstalled,
+        genres,
+        collections,
+    }
 }
 
 /// The people each local account's client has cached, other than itself.
@@ -382,6 +547,7 @@ fn game(
         running: false,
         directory,
         launch_link: Some(launch_link(id)),
+        installed: true,
         size_bytes: number("SizeOnDisk"),
         // Zero is Steam's "never".
         last_played: played.last_played.max(on_manifest).filter(|time| *time > 0),
@@ -392,6 +558,107 @@ fn game(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_catalog_lists_owned_games_that_are_not_installed_and_the_groups() {
+        let root = env::temp_dir().join(format!("manifold-catalog-{}", std::process::id()));
+        write(
+            root.join("steamapps/appmanifest_10.acf"),
+            &manifest("10", "Installed", 4),
+        );
+        write(
+            root.join("userdata/7/config/localconfig.vdf"),
+            "\"UserLocalConfigStore\" { \"Software\" { \"Valve\" { \"Steam\" { \"apps\" { \
+             \"10\" { \"LastPlayed\" \"5\" } \"20\" { \"LastPlayed\" \"9\" \"Playtime\" \"90\" } \
+             \"30\" { } \"40\" { } \"50\" { } } } } } }",
+        );
+        fs::create_dir_all(root.join("appcache")).unwrap();
+        fs::write(
+            root.join("appcache/appinfo.vdf"),
+            appinfo::tests::file(&[
+                (10, "Installed", "game", &[1]),
+                (20, "Owned", "game", &[3, 23]),
+                (30, "Add-on", "DLC", &[]),
+                (40, "Hidden", "game", &[2]),
+                (50, "", "game", &[]),
+            ]),
+        )
+        .unwrap();
+        let collections = [
+            (
+                "user-collections.favorite",
+                r#"{"id":"favorite","name":"favorite","added":[20],"removed":[]}"#,
+            ),
+            (
+                "user-collections.hidden",
+                r#"{"id":"hidden","name":"hidden","added":[40],"removed":[]}"#,
+            ),
+            (
+                "user-collections.uc-a",
+                r#"{"id":"uc-a","name":"Co-op","added":[10,20],"removed":[]}"#,
+            ),
+            (
+                "user-collections.uc-rule",
+                r#"{"id":"uc-rule","name":"Rule","filterSpec":{"x":1},"added":[10]}"#,
+            ),
+            (
+                "user-collections.uc-empty",
+                r#"{"id":"uc-empty","name":"","added":[10]}"#,
+            ),
+        ];
+        let mut listed: Vec<serde_json::Value> = collections
+            .iter()
+            .map(|(key, value)| serde_json::json!([key, {"key": key, "value": value}]))
+            .collect();
+        listed.push(serde_json::json!(["user-collections.uc-gone", {"is_deleted": true}]));
+        listed.push(serde_json::json!(["showcases", {"value": "{}"}]));
+        write(
+            root.join("userdata/7/config/cloudstorage/cloud-storage-namespace-1.json"),
+            &serde_json::to_string(&listed).unwrap(),
+        );
+
+        let catalog = read_catalog(&root);
+
+        let names: Vec<&str> = catalog
+            .uninstalled
+            .iter()
+            .map(|game| game.name.as_str())
+            .collect();
+        // Not the installed one, the add-on, the hidden or the unnamed.
+        assert_eq!(names, ["Owned"]);
+        let owned = &catalog.uninstalled[0];
+        assert!(!owned.installed);
+        assert_eq!(
+            (owned.last_played, owned.playtime_minutes),
+            (Some(9), Some(90))
+        );
+        assert_eq!(catalog.genres["20"], ["RPG", "Indie"]);
+        assert_eq!(catalog.genres["10"], ["Action"]);
+        let groups: Vec<(&str, &[String])> = catalog
+            .collections
+            .iter()
+            .map(|collection| (collection.name.as_str(), collection.ids.as_slice()))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("Co-op", ["10".into(), "20".into()].as_slice()),
+                ("Favourites", ["20".into()].as_slice())
+            ]
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_client_is_running_only_if_a_process_is_called_steam() {
+        let proc = env::temp_dir().join(format!("manifold-client-{}", std::process::id()));
+        write(proc.join("1/comm"), "bash\n");
+        write(proc.join("2/comm"), "steamwebhelper\n");
+        assert!(!client_running(&proc));
+        write(proc.join("3/comm"), "steam\n");
+        assert!(client_running(&proc));
+        fs::remove_dir_all(&proc).unwrap();
+    }
 
     fn write(path: PathBuf, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -487,5 +754,67 @@ mod tests {
         assert_eq!(contacts[0].name, "Other");
         assert_eq!(contacts[0].id, (ID_BASE + 8).to_string());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The catalog on the machine's own Steam: counts and timings only, never
+    /// a name. `cargo test --release -p manifold-integrator-steam real_library -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads the real library"]
+    fn real_library_catalog_counts_and_cost() {
+        let integrator = SteamIntegrator::from_environment();
+        let Some(root) = integrator.root.as_deref() else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        let installed = read_games(root).len();
+        let listed = started.elapsed();
+        let started = std::time::Instant::now();
+        let catalog = read_catalog(root);
+        let cost = started.elapsed();
+        println!(
+            "installed={installed} ({}us)  catalog: uninstalled={} genres_for={} collections={} ({}us)  with_art={}",
+            listed.as_micros(),
+            catalog.uninstalled.len(),
+            catalog.genres.len(),
+            catalog.collections.len(),
+            cost.as_micros(),
+            catalog
+                .uninstalled
+                .iter()
+                .filter(|game| game.art.is_some())
+                .count(),
+        );
+        let time = |what: &str, work: &mut dyn FnMut()| {
+            let started = std::time::Instant::now();
+            work();
+            println!("  {what}: {}us", started.elapsed().as_micros());
+        };
+        let wanted: BTreeSet<u32> = history(root)
+            .keys()
+            .filter_map(|id| id.parse().ok())
+            .collect();
+        time("history (localconfig)", &mut || {
+            history(root);
+        });
+        time("collections", &mut || {
+            read_collections(root);
+        });
+        time("appinfo (250 wanted)", &mut || {
+            appinfo::read(&root.join("appcache/appinfo.vdf"), &wanted);
+        });
+        time("art x2 for 250 ids", &mut || {
+            for id in &wanted {
+                art(root, &id.to_string(), ART);
+                art(root, &id.to_string(), COVER);
+            }
+        });
+        println!(
+            "collection sizes: {:?}",
+            catalog
+                .collections
+                .iter()
+                .map(|c| c.ids.len())
+                .collect::<Vec<_>>()
+        );
     }
 }

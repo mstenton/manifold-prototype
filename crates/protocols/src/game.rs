@@ -1,11 +1,12 @@
-//! Installed games, in domain terms (§4.2).
+//! Games, in domain terms (§4.2).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy)]
 pub struct GameListRequest;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Game {
     /// Which library this came from, and its name for it. Together they name
     /// the game; neither means anything outside the Integrator that wrote them.
@@ -19,11 +20,53 @@ pub struct Game {
     pub art: Option<PathBuf>,
     /// An upright picture, likewise.
     pub cover: Option<PathBuf>,
+    /// On disk and playable. A game that is only owned is listed by the
+    /// catalog, never by the plain list.
+    pub installed: bool,
     pub running: bool,
     pub size_bytes: Option<u64>,
     /// Seconds since the epoch.
     pub last_played: Option<i64>,
     pub playtime_minutes: Option<u64>,
+}
+
+/// What a library knows beyond what is installed: games owned and not
+/// installed, what kind each game is, and the groups a person has made. Asked
+/// for only when something needs it, since it costs more than the list.
+#[derive(Debug, Clone, Copy)]
+pub struct GameCatalogRequest;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GameCatalog {
+    /// Owned and not installed, leaving out any the person has hidden.
+    pub uninstalled: Vec<Game>,
+    /// The genres of each game, installed or not, by id.
+    pub genres: BTreeMap<String, Vec<String>>,
+    pub collections: Vec<GameCollection>,
+}
+
+/// A group of games a person made, or a library's own, like favourites.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameCollection {
+    pub name: String,
+    /// Game ids, as `Game::id`.
+    pub ids: Vec<String>,
+}
+
+/// Whether the library's own client is running, which decides whether a
+/// request that needs it will start it first.
+#[derive(Debug, Clone, Copy)]
+pub struct GameClientRequest;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameClient {
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallGameRequest {
+    pub source: String,
+    pub id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
