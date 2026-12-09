@@ -5,6 +5,11 @@ pub struct LaunchApplicationRequest {
     pub entry: PathBuf,
 }
 
+/// Open a terminal with its shell in a directory.
+pub struct OpenTerminalRequest {
+    pub directory: PathBuf,
+}
+
 /// Read the open windows, most recently focused first. The answer is a
 /// `Vec<Window>`.
 pub struct WindowListRequest;

@@ -150,28 +150,34 @@ const TERMINALS: [(&str, &[&str]); 4] = [
     ("alacritty", &["-e"]),
 ];
 
-/// The words to put before a command to run it in a terminal, preferring what
-/// `$TERMINAL` names. `None` if there is no terminal to be had.
+/// The words that open a terminal, preferring what `$TERMINAL` names. `None`
+/// if there is no terminal to be had.
+pub fn terminal(preferred: Option<&str>, installed: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    chosen(preferred, installed).map(|(words, _)| words)
+}
+
+/// The words to put before a command to run it in a terminal.
 pub fn terminal_prefix(
     preferred: Option<&str>,
     installed: impl Fn(&str) -> bool,
 ) -> Option<Vec<String>> {
-    if let Some(terminal) = preferred.filter(|value| !value.trim().is_empty()) {
-        return Some(
-            terminal
-                .split_whitespace()
-                .chain(["-e"])
-                .map(str::to_string)
-                .collect(),
-        );
+    let (mut words, run) = chosen(preferred, installed)?;
+    words.extend(run.iter().map(|part| part.to_string()));
+    Some(words)
+}
+
+/// A terminal, and what it wants before a command. One the user named is
+/// assumed to take `-e`.
+fn chosen(
+    preferred: Option<&str>,
+    installed: impl Fn(&str) -> bool,
+) -> Option<(Vec<String>, &'static [&'static str])> {
+    if let Some(named) = preferred.filter(|value| !value.trim().is_empty()) {
+        let words = named.split_whitespace().map(str::to_string).collect();
+        return Some((words, &["-e"]));
     }
-    let (program, arguments) = TERMINALS.iter().find(|(program, _)| installed(program))?;
-    Some(
-        std::iter::once(program)
-            .chain(*arguments)
-            .map(|part| part.to_string())
-            .collect(),
-    )
+    let (program, run) = TERMINALS.iter().find(|(program, _)| installed(program))?;
+    Some((vec![program.to_string()], run))
 }
 
 /// Whether `program` is an existing path or a name found on `PATH`.

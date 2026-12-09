@@ -1,5 +1,5 @@
-//! Starting programs (§4, §5.1): applications, and whatever the desktop opens
-//! a file with.
+//! Starting programs (§4, §5.1): applications, terminals, and whatever the
+//! desktop opens a file with.
 
 use std::{
     os::unix::process::CommandExt,
@@ -8,7 +8,7 @@ use std::{
 
 use manifold_desktop_entry::DesktopEntry;
 use manifold_integrator::Integrator;
-use manifold_protocols::{LaunchApplicationRequest, OpenPathRequest};
+use manifold_protocols::{LaunchApplicationRequest, OpenPathRequest, OpenTerminalRequest};
 use manifold_vocab::{InvocationRequest, Outcome, RequestKind, Unavailable};
 
 pub struct ProcessIntegrator;
@@ -18,12 +18,21 @@ impl Integrator for ProcessIntegrator {
         vec![
             RequestKind("application-launch".into()),
             RequestKind("path-open".into()),
+            RequestKind("terminal-open".into()),
         ]
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
         if let Some(request) = request.payload.downcast_ref::<OpenPathRequest>() {
             return open(&request.path);
+        }
+        if let Some(request) = request.payload.downcast_ref::<OpenTerminalRequest>() {
+            let words = manifold_desktop_entry::terminal(
+                std::env::var("TERMINAL").ok().as_deref(),
+                manifold_desktop_entry::installed,
+            )
+            .ok_or(Unavailable::NotInstalled)?;
+            return start(&words, Some(&request.directory));
         }
         let Some(request) = request.payload.downcast_ref::<LaunchApplicationRequest>() else {
             return Err(Unavailable::Failed);
@@ -37,7 +46,7 @@ impl Integrator for ProcessIntegrator {
             std::env::var("TERMINAL").ok().as_deref(),
             manifold_desktop_entry::installed,
         )?;
-        spawn(&entry, &argv)
+        start(&argv, entry.directory.as_deref().filter(|dir| dir.is_dir()))
     }
 }
 
@@ -75,7 +84,7 @@ fn argv(
 
 /// The child gets its own process group and no inherited streams, so it
 /// outlives the launcher and anything that signals the launcher's group.
-fn spawn(entry: &DesktopEntry, argv: &[String]) -> Result<Outcome, Unavailable> {
+fn start(argv: &[String], directory: Option<&std::path::Path>) -> Result<Outcome, Unavailable> {
     let (program, arguments) = argv.split_first().ok_or(Unavailable::Failed)?;
     let mut command = Command::new(program);
     command
@@ -84,7 +93,11 @@ fn spawn(entry: &DesktopEntry, argv: &[String]) -> Result<Outcome, Unavailable> 
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
-    if let Some(directory) = entry.directory.as_ref().filter(|dir| dir.is_dir()) {
+    if let Some(directory) = directory {
+        // A folder that has gone is not one to open somewhere else instead.
+        if !directory.is_dir() {
+            return Err(Unavailable::NotApplicable);
+        }
         command.current_dir(directory);
     }
     // A program that is not there is knowable now (§11.5).
@@ -133,8 +146,33 @@ mod tests {
     fn a_missing_program_is_reported_not_installed() {
         let missing = entry("/no/such/program", false);
         assert_eq!(
-            spawn(&missing, &missing.command),
+            start(&missing.command, None),
             Err(Unavailable::NotInstalled)
+        );
+    }
+
+    #[test]
+    fn a_program_starts_in_the_directory_given_or_not_at_all() {
+        let directory = std::env::temp_dir().join(format!("manifold-term-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let words = ["sh", "-c", "pwd -P > here"].map(String::from);
+        assert_eq!(start(&words, Some(&directory)), Ok(Outcome::Succeeded));
+        let here = directory.join("here");
+        let written = || std::fs::read_to_string(&here).unwrap_or_default();
+        for _ in 0..500 {
+            if written().ends_with('\n') {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            written().trim_end(),
+            directory.canonicalize().unwrap().to_str().unwrap()
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(
+            start(&words, Some(&directory)),
+            Err(Unavailable::NotApplicable)
         );
     }
 }

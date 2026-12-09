@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 
 use manifold_adapter::Adapter;
 use manifold_protocols::{
-    CopyFileRequest, DeleteFileRequest, EditPathRequest, OpenPathRequest, PathsExistRequest,
+    CopyFileRequest, DeleteFileRequest, EditPathRequest, OpenPathRequest, OpenTerminalRequest,
+    PathsExistRequest,
 };
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, Attribute, AttributeName, AttributeShape, Disposition,
@@ -23,6 +24,7 @@ const CONTAINER_FACET: &str = "container";
 const PATH_ATTRIBUTE: &str = "path";
 const COPY_ACTION: &str = "copy";
 const DELETE_ACTION: &str = "delete";
+const TERMINAL_ACTION: &str = "open-terminal";
 /// Declared by a path its emitter expects to be opened as it is.
 const OPENABLE_FACET: &str = "openable";
 const OPEN_ACTION: &str = "open-file";
@@ -86,6 +88,17 @@ fn open(item: &Item, path: std::path::PathBuf) -> InvocationRequest {
     }
 }
 
+/// Where a folder on the filesystem is.
+fn directory(item: &Item) -> Option<&std::path::Path> {
+    if !item.facets.contains(&Facet(CONTAINER_FACET.to_string())) {
+        return None;
+    }
+    match item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE)) {
+        Some(Attribute::Path(path)) => Some(path),
+        _ => None,
+    }
+}
+
 /// What a `path` affords (§4.3). Two placeholder actions, kept few and
 /// obvious — copy and delete. Nothing invokes them: this is declared and
 /// offered only (§11), not an action taxonomy.
@@ -144,6 +157,22 @@ impl Adapter for FileAdapter {
                     // destination. Core holds this incomplete invocation
                     // until Confirm fills it, or Cancel abandons it.
                     argument: Some(ArgumentRequirement::Confirmation),
+                });
+            }
+            // A folder on the filesystem: both facets, as for a copy's
+            // destination. One, because a window each is not what a marked
+            // set is for.
+            if matches!(subject, [item] if directory(item).is_some()) {
+                actions.push(Action {
+                    id: ActionId::from_str(TERMINAL_ACTION),
+                    label: "Open terminal here".to_string(),
+                    glyph: "\u{f120}".to_string(),
+                    performer: Performer::Integrator,
+                    disposition: Disposition::DismissOnSuccess,
+                    exposure: Exposure::ActionLayer,
+                    premises: Vec::new(),
+                    unavailable: None,
+                    argument: None,
                 });
             }
             let openable = Facet(OPENABLE_FACET.to_string());
@@ -218,6 +247,18 @@ impl Adapter for FileAdapter {
         subject: &[Item],
         argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
+        if action_id == &ActionId::from_str(TERMINAL_ACTION) {
+            return subject
+                .iter()
+                .filter_map(directory)
+                .map(|directory| InvocationRequest {
+                    kind: RequestKind("terminal-open".into()),
+                    payload: Box::new(OpenTerminalRequest {
+                        directory: directory.to_path_buf(),
+                    }),
+                })
+                .collect();
+        }
         let path_facet = Facet(PATH_FACET.to_string());
         if subject.is_empty() || !subject.iter().all(|item| item.facets.contains(&path_facet)) {
             return Vec::new();
@@ -489,5 +530,31 @@ mod tests {
                 paths: vec![PathBuf::from("/tmp/example.txt")],
             })
         );
+    }
+
+    #[test]
+    fn only_one_folder_offers_a_terminal() {
+        let item = |facets: &[&str]| Item {
+            identity: manifold_vocab::ItemId::from_str("/tmp/x"),
+            kind: "Directory".to_string(),
+            facets: facets.iter().map(|f| Facet(f.to_string())).collect(),
+            attributes: [(
+                AttributeName::new(PATH_ATTRIBUTE),
+                Attribute::Path("/tmp/x".into()),
+            )]
+            .into(),
+            provenance: "test".to_string(),
+            presentation_hints: Default::default(),
+        };
+        let offers = |subject: &[Item]| {
+            FileAdapter
+                .actions(subject)
+                .iter()
+                .any(|action| action.id == ActionId::from_str(TERMINAL_ACTION))
+        };
+        let folder = item(&["path", "container"]);
+        assert!(offers(std::slice::from_ref(&folder)));
+        assert!(!offers(&[item(&["path"])]));
+        assert!(!offers(&[folder.clone(), folder]));
     }
 }

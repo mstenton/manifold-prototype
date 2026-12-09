@@ -6045,13 +6045,15 @@ mod tests {
         let mut ids: Vec<_> = actions.iter().map(|action| action.id.clone()).collect();
         ids.sort();
 
-        // Copy and Delete require a path; Open requires only a container.
+        // Copy and Delete require a path, Open only a container, and a
+        // terminal both.
         assert_eq!(
             ids,
             [
                 ActionId::from_str("copy"),
                 ActionId::from_str("delete"),
-                ActionId::from_str("open")
+                ActionId::from_str("open"),
+                ActionId::from_str("open-terminal")
             ]
         );
     }

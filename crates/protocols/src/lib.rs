@@ -26,7 +26,8 @@ mod text;
 mod worktree;
 
 pub use application::{
-    CloseWindowRequest, FocusWindowRequest, LaunchApplicationRequest, Window, WindowListRequest,
+    CloseWindowRequest, FocusWindowRequest, LaunchApplicationRequest, OpenTerminalRequest, Window,
+    WindowListRequest,
 };
 pub use browser::{
     BrowserHistoryRequest, BrowserPages, BrowserPagesRequest, BrowserPrepareRequest,
