@@ -139,6 +139,7 @@ fn hints(metric: &Metric, subtitle: Option<String>) -> PresentationHints {
         supporting.push(subtitle);
     }
     PresentationHints {
+        found_in: None,
         glyph: metric.glyph.to_string(),
         primary: metric.name.to_string(),
         trailing: vec![NONE_YET.to_string()],
@@ -201,7 +202,12 @@ impl Provider for SystemProvider {
         Some(SectionId(SECTION.to_string()))
     }
 
-    fn search(&self, query: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+    /// Declares no Modifiers, so under one it contributes nothing (§10.1):
+    /// `#content` is about files, and these cards are not.
+    fn search(&self, query: &str, modifiers: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+        if !modifiers.is_empty() {
+            return SearchResult::default();
+        }
         let query = query.to_lowercase();
         let model = processor_model();
         let items = METRICS
@@ -270,6 +276,14 @@ mod tests {
         assert_eq!(names("temp"), ["Temperature"]);
         assert_eq!(names("bandwidth"), ["Network"]);
         assert!(names("nothing like it").is_empty());
+    }
+
+    #[test]
+    fn under_a_modifier_it_contributes_nothing() {
+        let modifiers = [ModifierId::from_str("files:content")];
+        let result = SystemProvider.search("", &modifiers, &NoSource);
+        assert!(result.items.is_empty());
+        assert!(!SystemProvider.search("", &[], &NoSource).items.is_empty());
     }
 
     #[test]
