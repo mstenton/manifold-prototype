@@ -12,7 +12,7 @@ use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Transform};
 use crate::{
     Frame,
     fonts::Fonts,
-    layout::{CardLayout, Layout, Rect, has_visual_well},
+    layout::{CardLayout, Layout, Rect, card_shape, has_visual_well},
     motion::Pose,
     preview::{Previews, Thumbnail},
     theme::*,
@@ -305,21 +305,20 @@ impl Painter<'_> {
             }
         }
 
+        let shape = card_shape(card);
         let mut primary_x = rect.x + PRIMARY_COLUMN;
-        if let Some(visual) = &card.spec.visual
-            && visual.prominence != VisualProminence::Accessory
-        {
+        if let (Some(visual), Some((well_width, well_height))) = (&card.spec.visual, shape.well) {
             let well = Rect {
                 x: primary_x,
-                y: rect.y + (rect.height - THUMBNAIL_HEIGHT) as i32 / 2,
-                width: THUMBNAIL_WIDTH,
-                height: THUMBNAIL_HEIGHT,
+                y: rect.y + (rect.height - well_height) as i32 / 2,
+                width: well_width,
+                height: well_height,
             };
             match self.previews.get(&visual.image) {
                 Some(thumbnail) => self.picture(well, thumbnail, PICTURE_RADIUS, body),
                 None => self.rounded(well, PICTURE_RADIUS, RAISED.faded(body)),
             }
-            primary_x += THUMBNAIL_WIDTH as i32 + INSET;
+            primary_x += well_width as i32 + INSET;
         }
 
         let mut primary_right = right;
@@ -340,11 +339,10 @@ impl Painter<'_> {
         }
 
         let room = Some(primary_right - primary_x);
-        let below = card.spec.supporting.first();
-        let primary_y = match below {
-            Some(_) => rect.y + (rect.height as i32 - 2 * LINE_HEIGHT as i32) / 2,
-            None => middle,
-        };
+        let below = &card.spec.supporting[..card.spec.supporting.len().min(shape.supporting)];
+        // The lines are centred in the row as one block.
+        let block = (1 + below.len() as i32) * LINE_HEIGHT as i32;
+        let primary_y = rect.y + (rect.height as i32 - block) / 2;
         self.text(
             primary_x,
             primary_y,
@@ -352,8 +350,8 @@ impl Painter<'_> {
             Style::new(color),
             room,
         );
-        if let Some(line) = below {
-            let y = primary_y + LINE_HEIGHT as i32;
+        for (index, line) in below.iter().enumerate() {
+            let y = primary_y + (index as i32 + 1) * LINE_HEIGHT as i32;
             self.text(primary_x, y, line, Style::small(quiet.faded(body)), room);
         }
     }

@@ -34,7 +34,6 @@ use manifold_frontend::{
     EntryView, Frontend, PresentedCard, PresentedHint, PresentedPanel, PresentedSection,
 };
 use manifold_vocab::IntegratorEvent;
-use manifold_vocab::VisualProminence;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_registry,
@@ -71,10 +70,7 @@ use crate::{
     paint::Painter,
     pointer::{Click, Mouse},
     preview::Previews,
-    theme::{
-        ARRIVE_FADE, ICON_SIZE, Metrics, OPEN_FADE, OPEN_FROM, PANEL_VISUAL, SURFACE_HEIGHT,
-        THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH,
-    },
+    theme::{ARRIVE_FADE, ICON_SIZE, Metrics, OPEN_FADE, OPEN_FROM, PANEL_VISUAL, SURFACE_HEIGHT},
 };
 
 #[derive(Default, Clone)]
@@ -464,10 +460,9 @@ impl WaylandFrontend {
             if let Some(visual) = &card.spec.visual {
                 self.previews.request(
                     &visual.image,
-                    match visual.prominence {
-                        VisualProminence::Accessory => (ICON_SIZE, ICON_SIZE),
-                        _ => (THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT),
-                    },
+                    layout::card_shape(card)
+                        .well
+                        .unwrap_or((ICON_SIZE, ICON_SIZE)),
                 );
             }
         }

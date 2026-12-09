@@ -200,19 +200,47 @@ pub(crate) fn has_visual_well(panel: &PresentedPanel) -> bool {
         .is_some_and(|visual| visual.prominence != VisualProminence::Accessory)
 }
 
-fn height(card: &PresentedCard) -> u32 {
-    let prominent = card
-        .spec
-        .visual
-        .as_ref()
-        .is_some_and(|visual| visual.prominence != VisualProminence::Accessory);
-    if prominent {
-        VISUAL_ROW_HEIGHT
-    } else if card.spec.supporting.is_empty() {
-        ROW_HEIGHT
-    } else {
-        TALL_ROW_HEIGHT
+/// What a card's declaration makes of its row. Painting reads this too, so
+/// the room reserved and the room used cannot disagree (§10.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Shape {
+    pub height: u32,
+    /// How many supporting lines the row has room for.
+    pub supporting: usize,
+    /// The picture's well, where the card has a prominent or dominant visual.
+    pub well: Option<(u32, u32)>,
+}
+
+pub(crate) fn card_shape(card: &PresentedCard) -> Shape {
+    let declared = card.spec.supporting.len();
+    match card.spec.visual.as_ref().map(|visual| visual.prominence) {
+        Some(VisualProminence::Prominent) => Shape {
+            height: VISUAL_ROW_HEIGHT,
+            supporting: declared.min(1),
+            well: Some((THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)),
+        },
+        Some(VisualProminence::Dominant) => Shape {
+            height: DOMINANT_ROW_HEIGHT,
+            supporting: declared.min(3),
+            well: Some((DOMINANT_WIDTH, DOMINANT_HEIGHT)),
+        },
+        Some(VisualProminence::Accessory) | None => {
+            let lines = declared.min(SUPPORTING_LINES);
+            Shape {
+                height: match lines {
+                    0 => ROW_HEIGHT,
+                    // Each line past the first adds one line's height.
+                    more => TALL_ROW_HEIGHT + (more as u32 - 1) * LINE_HEIGHT as u32,
+                },
+                supporting: lines,
+                well: None,
+            }
+        }
     }
+}
+
+fn height(card: &PresentedCard) -> u32 {
+    card_shape(card).height
 }
 
 /// How far down the list each card takes the next, its heading included.
@@ -394,6 +422,13 @@ mod tests {
             [mixed.cards[0].rect.height, mixed.cards[1].rect.height],
             [ROW_HEIGHT, TALL_ROW_HEIGHT]
         );
+        frame.cards[2].spec.supporting = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let two = layout(&frame, 0, true, DEFAULT_WIDTH);
+        // A third line is not shown, and does not make the row taller.
+        assert_eq!(
+            two.cards[2].rect.height,
+            TALL_ROW_HEIGHT + LINE_HEIGHT as u32
+        );
 
         for card in &mut frame.cards {
             card.spec.visual = Some(CardVisual {
@@ -470,5 +505,21 @@ mod tests {
         let layout = layout(&frame, 0, true, DEFAULT_WIDTH);
         let heading = layout.cards[0].heading.expect("heading row is laid out");
         assert!(heading.bottom() <= layout.cards[0].rect.y);
+    }
+
+    #[test]
+    fn a_dominant_visual_takes_a_taller_row_with_room_for_more_lines() {
+        let mut card = card("a");
+        card.spec.supporting = vec!["1".into(), "2".into(), "3".into(), "4".into()];
+        card.spec.visual = Some(CardVisual {
+            image: "a.png".into(),
+            prominence: VisualProminence::Dominant,
+        });
+        let shape = card_shape(&card);
+        assert_eq!(shape.height, DOMINANT_ROW_HEIGHT);
+        assert_eq!(shape.supporting, 3);
+        assert_eq!(shape.well, Some((DOMINANT_WIDTH, DOMINANT_HEIGHT)));
+        // Every line it shows fits inside the row.
+        assert!((1 + shape.supporting) as u32 * LINE_HEIGHT as u32 <= shape.height);
     }
 }

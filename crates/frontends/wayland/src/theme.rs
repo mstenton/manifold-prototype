@@ -87,6 +87,13 @@ pub(crate) const TALL_ROW_HEIGHT: u32 = 50;
 pub(crate) const VISUAL_ROW_HEIGHT: u32 = 64;
 pub(crate) const THUMBNAIL_WIDTH: u32 = 88;
 pub(crate) const THUMBNAIL_HEIGHT: u32 = 56;
+/// A card whose visual is dominant: the picture leads and takes more room.
+pub(crate) const DOMINANT_ROW_HEIGHT: u32 = 96;
+pub(crate) const DOMINANT_WIDTH: u32 = 128;
+pub(crate) const DOMINANT_HEIGHT: u32 = 80;
+/// The most supporting lines a plain card shows; more would make rows a
+/// small document, which is what Inspection is for (§13).
+pub(crate) const SUPPORTING_LINES: usize = 2;
 /// An accessory visual, drawn in the glyph's place.
 pub(crate) const ICON_SIZE: u32 = 24;
 /// The side of the square a panel's prominent visual takes.
