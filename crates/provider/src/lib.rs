@@ -105,6 +105,13 @@ pub trait Provider {
         result
     }
 
+    /// How many places this Provider found `item` in, when it has folded
+    /// several into one: an open tab that is also saved and visited.
+    fn sources(&self, item: &Item) -> usize {
+        let _ = item;
+        1
+    }
+
     /// What the usage record knows `item` by, which has to mean the same thing
     /// the next time. `None` keeps it out of the record altogether: the choice
     /// for a domain of secrets, or of whatever happened to pass through.

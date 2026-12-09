@@ -20,12 +20,14 @@ pub const KIND: i64 = 40;
 /// The most the usage record is worth (§10.6). Eight of the points under a
 /// step are left over, for a thing found in more than one place.
 pub const USE: i64 = 22;
+/// The most being found in several places is worth.
+pub const SOURCES: i64 = 8;
 /// The most being recent is worth.
 pub const RECENCY: i64 = 20;
 /// The most being near the top of a tree is worth.
 pub const DEPTH: i64 = 9;
 
-const _: () = assert!(KIND + USE + RECENCY + DEPTH < INSIDE);
+const _: () = assert!(KIND + USE + RECENCY + DEPTH + SOURCES < INSIDE);
 
 /// How well `query`, already lower case, names `name`: exactly, at the start
 /// of a word, inside one, or not at all. Several words that are not found
@@ -95,6 +97,17 @@ pub fn nearness(path: &Path, root: &Path) -> i64 {
         }
     }
     (DEPTH - folders).max(0)
+}
+
+/// Points for a thing found in `sources` places: nothing for one, then most
+/// of it for a second, and the rest for any more. The caller adds it to the
+/// best of the weights each place gave it.
+pub fn corroboration(sources: usize) -> i64 {
+    match sources {
+        0 | 1 => 0,
+        2 => 5,
+        _ => SOURCES,
+    }
 }
 
 /// What the usage record says about one thing (§10.6).
@@ -207,6 +220,13 @@ mod tests {
             .near(Path::new("/home/a"), Path::new("/home"));
         let plain = Score::new("fire").name("fire");
         assert!(favoured.total() < plain.total());
+    }
+
+    #[test]
+    fn more_places_score_more_but_only_so_far() {
+        assert_eq!(corroboration(1), 0);
+        assert!(corroboration(2) < corroboration(3));
+        assert_eq!(corroboration(30), SOURCES);
     }
 
     #[test]

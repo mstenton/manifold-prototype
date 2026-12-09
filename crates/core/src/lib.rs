@@ -3019,8 +3019,11 @@ impl Core {
                     let found = self.search_all(&query, &modifiers, &scope_authors);
                     // A picker offers every candidate as itself (§11.3).
                     match self.interaction.layers.top().pending_argument() {
-                        Some(_) => found,
-                        None => self.join_sightings(found),
+                        Some(_) => found
+                            .into_iter()
+                            .map(|found| (found.author, found.item))
+                            .collect(),
+                        None => self.join_sightings(found, !query.is_empty()),
                     }
                 }
             }
@@ -3427,7 +3430,7 @@ impl Core {
         query: &str,
         modifiers: &[ModifierId],
         scope_authors: &[usize],
-    ) -> Vec<(usize, Item)> {
+    ) -> Vec<Found> {
         let source = SourceRouter {
             integrators: Arc::clone(&self.integrators),
         };
@@ -3458,7 +3461,12 @@ impl Core {
                     .into_iter()
                     .map(|item| {
                         let used = self.used(author, &item, &typed);
-                        (author, provider.weight(&item, query, used), item)
+                        Found {
+                            author,
+                            base: provider.weight(&item, query, used),
+                            sources: provider.sources(&item),
+                            item,
+                        }
                     })
                     .collect::<Vec<_>>()
             })
@@ -3466,31 +3474,28 @@ impl Core {
         self.search_unavailable = searched_unavailable;
         // Stable sorting keeps a Provider's deterministic fallback intact when
         // weights tie, while Core remains the owner of the final sequence.
-        items.sort_by_key(|item| std::cmp::Reverse(item.1));
+        let refining = !typed.is_empty();
+        items.sort_by_key(|found| std::cmp::Reverse(found.weight(refining)));
+        items.truncate(RESULT_BUDGET);
         items
-            .into_iter()
-            .map(|(author, _, item)| (author, item))
-            .take(RESULT_BUDGET)
-            .collect()
     }
 
     /// One card per thing: where exactly one result recognises a key, the raw
-    /// sightings of that key fold into it, and it takes the best place any of
-    /// them had. Two recognitions are left alone rather than guessed between.
-    fn join_sightings(&mut self, items: Vec<(usize, Item)>) -> Vec<(usize, Item)> {
+    /// sightings of that key fold into it. The card takes the best weight any
+    /// of them had, and more for being found in more than one place (§10.6),
+    /// which Core can count without knowing what the thing is. Two
+    /// recognitions are left alone rather than guessed between.
+    fn join_sightings(&mut self, found: Vec<Found>, refining: bool) -> Vec<(usize, Item)> {
         self.folded.clear();
-        let seen: Vec<Option<Sighting>> = items
+        let seen: Vec<Option<Sighting>> = found
             .iter()
-            .map(|(author, item)| self.providers[*author].sighting(item))
+            .map(|found| self.providers[found.author].sighting(&found.item))
             .collect();
         let mut recognised = BTreeMap::<&IdentityKey, Vec<usize>>::new();
         for (index, sighting) in seen.iter().enumerate() {
             if let Some(Sighting::Recognised(key)) = sighting {
                 recognised.entry(key).or_default().push(index);
             }
-        }
-        if recognised.is_empty() {
-            return items;
         }
         // Where each result goes: itself, or into the card that leads it.
         let leads: Vec<Option<usize>> = seen
@@ -3503,39 +3508,52 @@ impl Core {
                 _ => None,
             })
             .collect();
-        let mut place: Vec<usize> = (0..items.len()).collect();
-        for (index, leader) in leads.iter().enumerate() {
-            if let Some(leader) = leader {
-                place[*leader] = place[*leader].min(index);
-            }
-        }
         let mut shown = Vec::new();
-        for (index, (author, item)) in items.iter().enumerate() {
-            match leads[index] {
-                Some(leader) => self
-                    .folded
-                    .entry(items[leader].1.identity.clone())
+        for (index, own) in found.iter().enumerate() {
+            if let Some(leader) = leads[index] {
+                self.folded
+                    .entry(found[leader].item.identity.clone())
                     .or_default()
-                    .push(item.clone()),
-                None => shown.push((place[index], *author, item.clone())),
+                    .push(own.item.clone());
+                continue;
             }
+            let mut joined = Found {
+                base: own.base,
+                sources: own.sources,
+                ..own.clone()
+            };
+            for (other, lead) in leads.iter().enumerate() {
+                if *lead == Some(index) {
+                    joined.base = joined.base.max(found[other].base);
+                    joined.sources += found[other].sources;
+                }
+            }
+            shown.push((index, joined));
         }
-        shown.sort_by_key(|(place, ..)| *place);
+        // Stable on where each began, as the Provider's order is the tie-break.
+        shown.sort_by_key(|(index, joined)| (std::cmp::Reverse(joined.weight(refining)), *index));
         shown
             .into_iter()
-            .map(|(_, author, mut item)| {
-                // What a folded sighting matched on is why the card is here,
-                // so the card says so (§10.2).
-                let matched = AttributeName::new("matched-text");
-                if let Some(Attribute::Text(line)) = self
-                    .folded
-                    .get(&item.identity)
-                    .and_then(|folded| folded.iter().find_map(|s| s.attributes.get(&matched)))
-                {
-                    item.presentation_hints.supporting.insert(0, line.clone());
-                }
-                (author, item)
-            })
+            .map(
+                |(
+                    _,
+                    Found {
+                        author, mut item, ..
+                    },
+                )| {
+                    // What a folded sighting matched on is why the card is here,
+                    // so the card says so (§10.2).
+                    let matched = AttributeName::new("matched-text");
+                    if let Some(Attribute::Text(line)) = self
+                        .folded
+                        .get(&item.identity)
+                        .and_then(|folded| folded.iter().find_map(|s| s.attributes.get(&matched)))
+                    {
+                        item.presentation_hints.supporting.insert(0, line.clone());
+                    }
+                    (author, item)
+                },
+            )
             .collect()
     }
 
@@ -3785,25 +3803,40 @@ impl Core {
         query: &str,
         modifiers: &[ModifierId],
     ) -> Vec<(usize, Item)> {
-        self.providers
+        let found = self
+            .providers
             .iter()
             .enumerate()
             .find_map(|(author, provider)| {
                 provider
                     .children_limited(container, query, modifiers, RESULT_BUDGET)
-                    .map(|result| {
-                        (
-                            author,
-                            result
-                                .items
-                                .into_iter()
-                                .take(RESULT_BUDGET)
-                                .collect::<Vec<_>>(),
-                        )
-                    })
+                    .map(|result| (author, result.items))
+            });
+        let Some((author, items)) = found else {
+            return Vec::new();
+        };
+        let typed = query.trim().to_lowercase();
+        let mut weighed: Vec<(i64, Item)> = items
+            .into_iter()
+            .take(RESULT_BUDGET)
+            .map(|item| {
+                // A listing keeps its own order. Typing asks for the best
+                // match, which is worth ranking like any other (§10.6).
+                let weight = match typed.is_empty() {
+                    true => 0,
+                    false => {
+                        let used = self.used(author, &item, &typed);
+                        self.providers[author].weight(&item, query, used)
+                    }
+                };
+                (weight, item)
             })
-            .map(|(author, items)| items.into_iter().map(|item| (author, item)).collect())
-            .unwrap_or_default()
+            .collect();
+        weighed.sort_by_key(|(weight, _)| std::cmp::Reverse(*weight));
+        weighed
+            .into_iter()
+            .map(|(_, item)| (author, item))
+            .collect()
     }
 
     /// Resolves only the lazy names a visible card needs. `Nothing` is a
@@ -4095,6 +4128,29 @@ impl SourceAccess for SourceRouter {
             return Err(Unavailable::NotApplicable);
         };
         integrator.source(request)
+    }
+}
+
+/// One result of a search, with what is needed to place it among the rest.
+#[derive(Clone)]
+struct Found {
+    author: usize,
+    /// What its Provider weighed it at.
+    base: i64,
+    /// How many places it was found in.
+    sources: usize,
+    item: Item,
+}
+
+impl Found {
+    /// With nothing typed there is nothing to corroborate.
+    fn weight(&self, refining: bool) -> i64 {
+        let more = if refining {
+            manifold_provider::score::corroboration(self.sources)
+        } else {
+            0
+        };
+        self.base + more
     }
 }
 

@@ -34,6 +34,7 @@ const PATH: &str = "path";
 const CONTAINER: &str = "container";
 const OPENABLE: &str = "openable";
 const VISITED: &str = "visited";
+const FOUND_IN: &str = "found-in";
 const DOWNLOADS_ID: &str = "browser:downloads";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,6 +327,7 @@ impl Provider for BrowserProvider {
                 (AttributeName::new(WINDOW_ID), AttributeShape::Text),
                 (AttributeName::new(PATH), AttributeShape::Path),
                 (AttributeName::new(VISITED), AttributeShape::Integer),
+                (AttributeName::new(FOUND_IN), AttributeShape::Integer),
             ],
             scope: Some(ScopeName(PROVENANCE.to_string())),
             ..Registrations::default()
@@ -467,6 +469,33 @@ impl Provider for BrowserProvider {
             );
         }
         items.truncate(limit);
+        // A page open, saved and visited is one card, and says it is three
+        // places, which Core counts without knowing what a page is.
+        let history = wants(Source::History).then(|| self.history(source));
+        let places = |url: &str| {
+            let saved = |marks: &[Page]| marks.iter().any(|page| page.url == url);
+            [
+                pages.tabs.iter().any(|tab| tab.page.url == url),
+                saved(&pages.quickmarks),
+                saved(&pages.bookmarks),
+                history.is_some_and(|history| history.iter().any(|(_, page)| page.url == url)),
+            ]
+            .into_iter()
+            .filter(|found| *found)
+            .count()
+        };
+        for item in &mut items {
+            let count = places(url_of(item));
+            if count > 1 {
+                item.attributes.insert(
+                    AttributeName::new(FOUND_IN),
+                    Attribute::Integer {
+                        value: count as i64,
+                        unit: Unit::new("places"),
+                    },
+                );
+            }
+        }
 
         if wanted.is_empty() {
             if let Some(page) = typed_address(typed) {
@@ -479,6 +508,13 @@ impl Provider for BrowserProvider {
             }
         }
         SearchResult { items, reason }
+    }
+
+    fn sources(&self, item: &Item) -> usize {
+        match item.attributes.get(&AttributeName::new(FOUND_IN)) {
+            Some(Attribute::Integer { value, .. }) => usize::try_from(*value).unwrap_or(1),
+            _ => 1,
+        }
     }
 
     /// A page is the same page whether it was open, saved or visited.
@@ -688,6 +724,25 @@ mod tests {
         let items = browser.search_limited("", &[], &source, 50).items;
         assert_eq!(primaries(&items)[..2], ["beta", "alpha"]);
         assert_eq!(items[0].presentation_hints.trailing, ["this page"]);
+    }
+
+    #[test]
+    fn a_page_open_and_visited_says_how_many_places_it_is_in() {
+        let items = search("", &[], true);
+        let browser = BrowserProvider::new("/nonexistent".into());
+        let places = |title: &str| {
+            let item = items
+                .iter()
+                .find(|item| item.presentation_hints.primary == title)
+                .unwrap();
+            browser.sources(item)
+        };
+        // Open and in the history.
+        assert_eq!(places("alpha"), 2);
+        // Open only.
+        assert_eq!(places("beta"), 1);
+        // Saved as a quickmark and again as a bookmark.
+        assert_eq!(places("docs"), 2);
     }
 
     #[test]
