@@ -213,7 +213,20 @@ pub(crate) struct Shape {
 
 pub(crate) fn card_shape(card: &PresentedCard) -> Shape {
     let declared = card.spec.supporting.len();
-    match card.spec.visual.as_ref().map(|visual| visual.prominence) {
+    // A picture leads a card; a graph does where there is no picture.
+    let prominence = card
+        .spec
+        .visual
+        .as_ref()
+        .map(|visual| visual.prominence)
+        .or_else(|| {
+            card.spec
+                .gauges
+                .series
+                .as_ref()
+                .map(|series| series.prominence)
+        });
+    match prominence {
         Some(VisualProminence::Prominent) => Shape {
             height: VISUAL_ROW_HEIGHT,
             supporting: declared.min(1),
@@ -521,5 +534,38 @@ mod tests {
         assert_eq!(shape.well, Some((DOMINANT_WIDTH, DOMINANT_HEIGHT)));
         // Every line it shows fits inside the row.
         assert!((1 + shape.supporting) as u32 * LINE_HEIGHT as u32 <= shape.height);
+    }
+
+    #[test]
+    fn a_graph_gets_a_well_where_there_is_no_picture_and_a_picture_wins_where_there_is() {
+        use manifold_vocab::{Gauges, Series};
+        let series = |prominence| Series {
+            samples: vec![1, 2, 3],
+            prominence,
+            text: 0,
+        };
+        let mut card = card("cpu");
+        card.spec.markers = vec!["1%".into()];
+        card.spec.gauges = Gauges {
+            series: Some(series(VisualProminence::Prominent)),
+            ..Gauges::default()
+        };
+        let shape = card_shape(&card);
+        assert_eq!(shape.height, VISUAL_ROW_HEIGHT);
+        assert_eq!(shape.well, Some((THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)));
+        // Its samples never set the shape (§10.5).
+        card.spec.gauges.series.as_mut().unwrap().samples.clear();
+        assert_eq!(card_shape(&card), shape);
+        // A small graph is trailing decoration, not a well.
+        card.spec.gauges.series = Some(series(VisualProminence::Accessory));
+        assert_eq!(card_shape(&card).well, None);
+        assert_eq!(card_shape(&card).height, ROW_HEIGHT);
+        // A dominant picture leads over a prominent graph.
+        card.spec.gauges.series = Some(series(VisualProminence::Prominent));
+        card.spec.visual = Some(CardVisual {
+            image: "a.png".into(),
+            prominence: VisualProminence::Dominant,
+        });
+        assert_eq!(card_shape(&card).height, DOMINANT_ROW_HEIGHT);
     }
 }

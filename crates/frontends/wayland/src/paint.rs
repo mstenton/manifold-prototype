@@ -2,14 +2,14 @@
 //! decides nothing about where things go.
 
 use manifold_vocab::PresentedHint;
-use manifold_vocab::{CardKey, CardSlot, VisualProminence};
+use manifold_vocab::{CardKey, CardSlot, StatusLevel, VisualProminence};
 use std::{borrow::Cow, collections::BTreeMap, ops::Range};
 
 use cosmic_text::{Buffer, SwashCache};
 use manifold_frontend::{PresentedCard, PresentedPanel};
 use tiny_skia::{
-    FillRule, GradientStop, LinearGradient, Paint, Path, PathBuilder, PixmapMut, Point, SpreadMode,
-    Transform,
+    FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder, PixmapMut,
+    Point, SpreadMode, Stroke, Transform,
 };
 
 use crate::{
@@ -304,9 +304,21 @@ impl Painter<'_> {
         let pulse = pulsing.get(&card.key);
         // A live slot showing its fallback is muted; one that just changed
         // flashes. The reason it is muted is said in words beside the card.
+        let status = card.spec.gauges.status.as_ref();
         let live = |slot: CardSlot, base: Rgba| {
             if card.spec.bound_unavailable.contains_key(&slot) {
                 return base.mixed(MUTED, STALE_MIX);
+            }
+            // A status tints the glyph and the marker that says it in words.
+            let spoken = match (status, &slot) {
+                (Some(status), CardSlot::Glyph) => Some(status.level),
+                (Some(status), CardSlot::Marker(index)) if *index == status.text => {
+                    Some(status.level)
+                }
+                _ => None,
+            };
+            if let Some(level) = spoken {
+                return base.mixed(status_color(level), 255);
             }
             pulse.map_or(base, |pulse| pulse.tint(&slot, base))
         };
@@ -341,16 +353,24 @@ impl Painter<'_> {
 
         let shape = card_shape(card);
         let mut primary_x = rect.x + PRIMARY_COLUMN;
-        if let (Some(visual), Some((well_width, well_height))) = (&card.spec.visual, shape.well) {
+        if let Some((well_width, well_height)) = shape.well {
             let well = Rect {
                 x: primary_x,
                 y: rect.y + (rect.height - well_height) as i32 / 2,
                 width: well_width,
                 height: well_height,
             };
-            match self.previews.get(&visual.image) {
-                Some(thumbnail) => self.picture(well, thumbnail, PICTURE_RADIUS, body),
-                None => self.rounded(well, PICTURE_RADIUS, RAISED.faded(body)),
+            match (&card.spec.visual, &card.spec.gauges.series) {
+                (Some(visual), _) => match self.previews.get(&visual.image) {
+                    Some(thumbnail) => self.picture(well, thumbnail, PICTURE_RADIUS, body),
+                    None => self.rounded(well, PICTURE_RADIUS, RAISED.faded(body)),
+                },
+                (None, Some(series)) => {
+                    self.rounded(well, PICTURE_RADIUS, RAISED.faded(body));
+                    let tint = series_tint(card);
+                    self.graph(well, &series.samples, tint.faded(body));
+                }
+                (None, None) => {}
             }
             primary_x += well_width as i32 + INSET;
         }
@@ -435,7 +455,8 @@ impl Painter<'_> {
 
     /// Lays accessories out from `right` leftward in the author's order, as
     /// many as fit in `room`, and returns the width taken. A badge is a small
-    /// pill; a note is plain text. Both are their own text form (§10.4).
+    /// pill, a note plain text, a meter a bar and a spark a small graph. The
+    /// words are the text form of the rest (§10.4).
     #[allow(clippy::too_many_arguments)]
     fn accessories(
         &mut self,
@@ -450,8 +471,9 @@ impl Painter<'_> {
     ) -> i32 {
         let mut used = 0;
         // The last is placed first, so when room runs out it is the earliest
-        // that goes.
+        // that goes, which is the decoration before the words.
         for accessory in accessories.iter().rev() {
+            let gap = if used > 0 { ACCESSORY_GAP } else { 0 };
             let (text, pad, color) = match accessory {
                 Accessory::Badge(text, marker) => {
                     let color = quiet.faded(body);
@@ -459,9 +481,46 @@ impl Painter<'_> {
                     (text, BADGE_PADDING, color)
                 }
                 Accessory::Note(text) => (text, 0, quiet.faded(appear)),
+                Accessory::Meter { permille, level } => {
+                    let wanted = METER_WIDTH;
+                    if used > 0 && used + gap + wanted > room {
+                        break;
+                    }
+                    let x = right - used - gap - wanted;
+                    let bar = Rect {
+                        x,
+                        y: middle + (LINE_HEIGHT as i32 - METER_HEIGHT as i32) / 2,
+                        width: wanted as u32,
+                        height: METER_HEIGHT,
+                    };
+                    self.rounded(bar, 2.0, TRACK.faded(body));
+                    let filled = Rect {
+                        width: (wanted as u32 * u32::from(*permille) / 1000).max(1),
+                        ..bar
+                    };
+                    if *permille > 0 {
+                        self.rounded(filled, 2.0, level_color(*level).faded(body));
+                    }
+                    used += gap + wanted;
+                    continue;
+                }
+                Accessory::Spark { samples, level } => {
+                    let wanted = SPARK_WIDTH;
+                    if used > 0 && used + gap + wanted > room {
+                        break;
+                    }
+                    let spark = Rect {
+                        x: right - used - gap - wanted,
+                        y: middle + (LINE_HEIGHT as i32 - SPARK_HEIGHT) / 2,
+                        width: wanted as u32,
+                        height: SPARK_HEIGHT as u32,
+                    };
+                    self.graph(spark, samples, level_color(*level).faded(body));
+                    used += gap + wanted;
+                    continue;
+                }
             };
             let style = Style::small(color);
-            let gap = if used > 0 { ACCESSORY_GAP } else { 0 };
             let wanted = self.width(text, style) + 2 * pad;
             if used > 0 && used + gap + wanted > room {
                 break;
@@ -484,6 +543,71 @@ impl Painter<'_> {
             used += gap + width;
         }
         used
+    }
+
+    /// Recent values as an area and a line, newest at the right edge of
+    /// `rect`. The horizontal scale is fixed at `GRAPH_SAMPLES` across, so a
+    /// graph that is filling grows in from the right and nothing rescales as
+    /// it does. Fewer than two samples have no line to draw.
+    fn graph(&mut self, rect: Rect, samples: &[u16], color: Rgba) {
+        let shown = &samples[samples.len().saturating_sub(GRAPH_SAMPLES)..];
+        if shown.len() < 2 {
+            return;
+        }
+        let (left, top) = (
+            (rect.x + GRAPH_PADDING) as f32,
+            (rect.y + GRAPH_PADDING) as f32,
+        );
+        let (width, height) = (
+            (rect.width as i32 - 2 * GRAPH_PADDING) as f32,
+            (rect.height as i32 - 2 * GRAPH_PADDING) as f32,
+        );
+        let step = width / (GRAPH_SAMPLES - 1) as f32;
+        let right_edge = left + width;
+        let points: Vec<(f32, f32)> = shown
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let x = right_edge - (shown.len() - 1 - index) as f32 * step;
+                let y = top + height * (1.0 - f32::from((*value).min(1000)) / 1000.0);
+                (x, y)
+            })
+            .collect();
+        let mut line = PathBuilder::new();
+        line.move_to(points[0].0, points[0].1);
+        for (x, y) in &points[1..] {
+            line.line_to(*x, *y);
+        }
+        let Some(line) = line.finish() else { return };
+        // The area is the same path closed down to the baseline.
+        let mut area = PathBuilder::new();
+        area.move_to(points[0].0, top + height);
+        for (x, y) in &points {
+            area.line_to(*x, *y);
+        }
+        area.line_to(points[points.len() - 1].0, top + height);
+        area.close();
+        let mut pixmap = self.pixmap();
+        if let Some(area) = area.finish() {
+            let mut paint = Paint::default();
+            paint.set_color(color.faded(GRAPH_AREA_ALPHA).fill());
+            pixmap.fill_path(
+                &area,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+        let mut paint = Paint::default();
+        paint.set_color(color.fill());
+        let stroke = Stroke {
+            width: 1.5,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(&line, &paint, &stroke, Transform::identity(), None);
     }
 
     /// A thumbnail centred in its well, its corners rounded to `radius` so
@@ -806,6 +930,15 @@ fn one_line(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// A gauge's colour: its status' where it has one, else a plain light grey.
+fn level_color(level: Option<StatusLevel>) -> Rgba {
+    level.map_or(Rgba(200, 200, 200, 255), status_color)
+}
+
+fn series_tint(card: &PresentedCard) -> Rgba {
+    level_color(card.spec.gauges.status.as_ref().map(|status| status.level))
+}
+
 /// What trails a card (§10.2).
 #[derive(Debug, PartialEq, Eq)]
 enum Accessory {
@@ -813,17 +946,44 @@ enum Accessory {
     Badge(String, usize),
     /// The reason an unavailable card cannot run (§5.10), as plain words.
     Note(String),
+    /// A bar filled to thousandths: decoration over a marker (§10.4).
+    Meter {
+        permille: u16,
+        level: Option<StatusLevel>,
+    },
+    /// A small graph, likewise.
+    Spark {
+        samples: Vec<u16>,
+        level: Option<StatusLevel>,
+    },
 }
 
 /// Markers first, then the reason, which sits at the far right.
 fn accessories(card: &PresentedCard) -> Vec<Accessory> {
-    let mut parts: Vec<_> = card
-        .spec
-        .markers
-        .iter()
-        .enumerate()
-        .map(|(index, marker)| Accessory::Badge(one_line(marker).into_owned(), index))
-        .collect();
+    let mut parts = Vec::new();
+    // Decoration goes first, so it is what gives way when room is short.
+    let level = card.spec.gauges.status.as_ref().map(|status| status.level);
+    if let Some(series) = &card.spec.gauges.series
+        && series.prominence == VisualProminence::Accessory
+    {
+        parts.push(Accessory::Spark {
+            samples: series.samples.clone(),
+            level,
+        });
+    }
+    if let Some(meter) = &card.spec.gauges.meter {
+        parts.push(Accessory::Meter {
+            permille: meter.permille,
+            level,
+        });
+    }
+    parts.extend(
+        card.spec
+            .markers
+            .iter()
+            .enumerate()
+            .map(|(index, marker)| Accessory::Badge(one_line(marker).into_owned(), index)),
+    );
     // Why live slots are showing what they last had, once for each reason.
     let mut said = Vec::new();
     let reasons = card
@@ -1396,6 +1556,188 @@ mod tests {
         let (marked_blue, marked_red) = bluish(12 + before, 10 + 2 * before);
         assert!(plain_blue.abs_diff(plain_red) < plain_red / 10);
         assert!(marked_red > marked_blue);
+    }
+
+    fn painter_on<'a>(
+        canvas: &'a mut [u8],
+        fonts: &'a mut Fonts,
+        swash: &'a mut SwashCache,
+        previews: &'a Previews,
+    ) -> Painter<'a> {
+        Painter {
+            canvas,
+            width: DEFAULT_WIDTH,
+            height: 60,
+            stale: 0,
+            caret: 255,
+            opacity: 255,
+            arriving: Box::leak(Box::default()),
+            pulsing: Box::leak(Box::default()),
+            pose: Pose {
+                height: 60,
+                highlight: None,
+            },
+            hover: None,
+            previews,
+            fonts,
+            swash,
+        }
+    }
+
+    #[test]
+    fn a_graph_is_drawn_inside_its_rect_with_the_newest_value_at_the_right() {
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let previews = Previews::default();
+        let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 60 * 4) as usize];
+        let rect = Rect {
+            x: 100,
+            y: 4,
+            width: 88,
+            height: 52,
+        };
+        // Low for ever, then high at the very end.
+        let mut samples = vec![50_u16; 20];
+        samples.push(950);
+        painter_on(&mut canvas, &mut fonts, &mut swash, &previews).graph(
+            rect,
+            &samples,
+            Rgba(255, 255, 255, 255),
+        );
+        let ink = |x: usize, y: usize| canvas[(y * DEFAULT_WIDTH as usize + x) * 4 + 3];
+        // Nothing outside the rect.
+        assert_eq!(ink(90, 30), 0);
+        assert_eq!(ink(200, 30), 0);
+        // The right edge reaches the top (a high value); the left has none
+        // there, because the graph is only twenty-one samples old.
+        let top_rows = |x: usize| (4..16).map(|y| ink(x, y) as u32).sum::<u32>();
+        assert!(top_rows(100 + 84) > 0, "newest value is high at the right");
+        assert_eq!(top_rows(100 + 8), 0, "oldest end is low and empty above");
+    }
+
+    #[test]
+    fn fewer_than_two_samples_draw_no_graph() {
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let previews = Previews::default();
+        let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 60 * 4) as usize];
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 88,
+            height: 52,
+        };
+        for samples in [&[][..], &[500][..]] {
+            painter_on(&mut canvas, &mut fonts, &mut swash, &previews).graph(
+                rect,
+                samples,
+                Rgba(255, 255, 255, 255),
+            );
+        }
+        assert!(canvas.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn decoration_goes_before_the_words_so_it_is_what_gives_way() {
+        use manifold_vocab::{Gauges, Meter, Series, Status};
+        let mut card = card("Memory");
+        card.spec.markers = vec!["40%".into()];
+        card.spec.gauges = Gauges {
+            meter: Some(Meter {
+                permille: 400,
+                text: 0,
+            }),
+            series: Some(Series {
+                samples: vec![1, 2],
+                prominence: VisualProminence::Accessory,
+                text: 0,
+            }),
+            status: Some(Status {
+                level: StatusLevel::Warning,
+                text: 0,
+            }),
+        };
+        let level = Some(StatusLevel::Warning);
+        assert_eq!(
+            accessories(&card),
+            [
+                Accessory::Spark {
+                    samples: vec![1, 2],
+                    level
+                },
+                Accessory::Meter {
+                    permille: 400,
+                    level
+                },
+                Accessory::Badge("40%".into(), 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_little_room_the_bar_goes_and_the_words_stay() {
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let previews = Previews::default();
+        let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 60 * 4) as usize];
+        let parts = [
+            Accessory::Meter {
+                permille: 500,
+                level: None,
+            },
+            Accessory::Badge("40%".into(), 0),
+        ];
+        let mut painter = painter_on(&mut canvas, &mut fonts, &mut swash, &previews);
+        let roomy = painter.accessories(&parts, 900, 8, 300, MUTED, 255, 255, &|_, base| base);
+        let tight = painter.accessories(&parts, 900, 8, 45, MUTED, 255, 255, &|_, base| base);
+        assert!(roomy > METER_WIDTH);
+        // Only the badge fits, and it is the last, so it always stays.
+        assert!(tight > 0 && tight < METER_WIDTH);
+    }
+
+    #[test]
+    fn a_status_tints_the_glyph_and_the_marker_that_says_it() {
+        use manifold_vocab::{Gauges, Status};
+        let mut card = card("Temperature");
+        card.spec.glyph = "T".into();
+        card.spec.markers = vec!["91°C".into()];
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let previews = Previews::default();
+        let mut redness = |level: Option<StatusLevel>| {
+            card.spec.gauges = Gauges {
+                status: level.map(|level| Status { level, text: 0 }),
+                ..Gauges::default()
+            };
+            let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 60 * 4) as usize];
+            painter_on(&mut canvas, &mut fonts, &mut swash, &previews).card(
+                &card,
+                CardLayout {
+                    rect: Rect {
+                        x: 0,
+                        y: 4,
+                        width: DEFAULT_WIDTH,
+                        height: ROW_HEIGHT,
+                    },
+                    heading: None,
+                },
+                255,
+            );
+            // Glyph column only: red channel less blue (wl_shm order b,g,r).
+            let (mut red, mut blue) = (0_i64, 0_i64);
+            for y in 0..60 {
+                for x in 10..40 {
+                    let at = (y * DEFAULT_WIDTH as usize + x) * 4;
+                    blue += i64::from(canvas[at]);
+                    red += i64::from(canvas[at + 2]);
+                }
+            }
+            red - blue
+        };
+        let plain = redness(None);
+        let critical = redness(Some(StatusLevel::Critical));
+        assert!(plain.abs() < 200, "grey glyph: {plain}");
+        assert!(critical > plain + 300, "critical is red: {critical}");
     }
 
     #[test]

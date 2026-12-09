@@ -42,9 +42,21 @@ fn slot_text<'a>(spec: &'a CardSpec, slot: &CardSlot) -> Option<&'a str> {
 
 /// What each of a card's bound slots shows now.
 pub(crate) fn bound_values(card: &PresentedCard) -> Vec<(CardSlot, String)> {
+    // The marker a gauge speaks through changes with every reading, so
+    // flashing it would flash the card forever.
+    let gauges = &card.spec.gauges;
+    let spoken: Vec<usize> = [
+        gauges.meter.as_ref().map(|gauge| gauge.text),
+        gauges.series.as_ref().map(|gauge| gauge.text),
+        gauges.status.as_ref().map(|gauge| gauge.text),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     card.spec
         .bound_slots
         .iter()
+        .filter(|bound| !matches!(bound.slot, CardSlot::Marker(index) if spoken.contains(&index)))
         .filter_map(|bound| {
             let text = slot_text(&card.spec, &bound.slot)?;
             Some((bound.slot.clone(), text.to_string()))
@@ -111,5 +123,35 @@ mod tests {
             ..pulse
         };
         assert_eq!(done.tint(&CardSlot::Primary, base).2, base.2);
+    }
+
+    #[test]
+    fn the_marker_a_gauge_speaks_through_is_not_watched_for_changes() {
+        use manifold_vocab::{BoundSlot, Gauges, Meter, SubscriptionName};
+        let bind = |slot| BoundSlot {
+            slot,
+            subscription: SubscriptionName("system.memory".into()),
+            field: "x".into(),
+        };
+        let mut card = crate::fixtures::card("Memory");
+        card.spec.markers = vec!["40%".into(), "other".into()];
+        card.spec.bound_slots = vec![
+            bind(CardSlot::Marker(0)),
+            bind(CardSlot::Marker(1)),
+            bind(CardSlot::Primary),
+        ];
+        card.spec.gauges = Gauges {
+            meter: Some(Meter {
+                permille: 400,
+                text: 0,
+            }),
+            ..Gauges::default()
+        };
+        let watched: Vec<_> = bound_values(&card)
+            .into_iter()
+            .map(|(slot, _)| slot)
+            .collect();
+        // Marker 0 moves with every reading; the rest still flash.
+        assert_eq!(watched, [CardSlot::Marker(1), CardSlot::Primary]);
     }
 }

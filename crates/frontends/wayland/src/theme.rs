@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use cosmic_text::Color as TextColor;
-use manifold_vocab::CommittedTokenKind;
+use manifold_vocab::{CommittedTokenKind, StatusLevel};
 use tiny_skia::Color as FillColor;
 
 /// The window's width and the Entry's place on a 2560 by 1440 output, where
@@ -110,6 +110,29 @@ pub(crate) const STALE_MIX: u8 = 200;
 /// Typed text found in a card's name: its colour, and the fill behind it.
 pub(crate) const MATCH_TEXT: Rgba = Rgba(232, 206, 118, 255);
 pub(crate) const MATCH_FILL: Rgba = Rgba(255, 214, 90, 30);
+/// What a status looks like. The state is also in words, in the marker the
+/// status names, so the tint is a second cue and never the only one (§10.4).
+pub(crate) fn status_color(level: StatusLevel) -> Rgba {
+    match level {
+        StatusLevel::Good => Rgba(140, 200, 144, 255),
+        StatusLevel::Active => Rgba(128, 180, 232, 255),
+        StatusLevel::Warning => Rgba(232, 192, 100, 255),
+        StatusLevel::Critical => Rgba(236, 114, 102, 255),
+        StatusLevel::Inactive => MUTED,
+    }
+}
+
+/// A trailing bar's size, and a trailing graph's.
+pub(crate) const METER_WIDTH: i32 = 48;
+pub(crate) const METER_HEIGHT: u32 = 4;
+pub(crate) const SPARK_WIDTH: i32 = 56;
+pub(crate) const SPARK_HEIGHT: i32 = 18;
+/// A graph shows this many samples across its width, newest at the right, so
+/// one filling up grows in from the right and nothing rescales as it does.
+pub(crate) const GRAPH_SAMPLES: usize = 60;
+pub(crate) const GRAPH_PADDING: i32 = 4;
+/// How much of a graph's line the area beneath it keeps, of 255.
+pub(crate) const GRAPH_AREA_ALPHA: u8 = 56;
 /// A badge: a trailing marker set as a pill.
 pub(crate) const BADGE_HEIGHT: u32 = 18;
 pub(crate) const BADGE_PADDING: i32 = 6;
