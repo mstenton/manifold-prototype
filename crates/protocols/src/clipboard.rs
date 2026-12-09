@@ -8,6 +8,9 @@ pub struct Clipping {
     /// One line standing for the content, possibly cut short.
     pub preview: String,
     pub content: ClippingContent,
+    /// A picture's own bytes as a file, for the newest few pictures only: the
+    /// Integrator holds them privately and removes them with the entry.
+    pub picture: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

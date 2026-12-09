@@ -2,8 +2,10 @@
 //! `wtype` to type it, `cliphist` for what was held before.
 
 use std::{
+    fs,
     io::{ErrorKind, Write},
-    os::unix::process::CommandExt,
+    os::unix::{fs::DirBuilderExt, fs::OpenOptionsExt, process::CommandExt},
+    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::Mutex,
 };
@@ -27,11 +29,19 @@ const MOST_TYPED_BYTES: usize = 32 * 1024;
 const PREVIEW_CHARACTERS: &str = "200";
 /// How the history describes content it cannot show.
 const BINARY_PREFIX: &str = "[[ binary data ";
+/// How many of the newest pictures are decoded to be shown. Each is a spawn
+/// and a file, and the rest are as findable by their description.
+const PICTURES_SHOWN: usize = 6;
+/// Only the first part of a picture's description tells what it is, and a
+/// picture is only shown when it says so.
+const PICTURE_FORMATS: [&str; 5] = ["png", "jpeg", "gif", "bmp", "webp"];
 
 pub struct ClipboardIntegrator {
     copy: Vec<String>,
     typist: String,
     history: Vec<String>,
+    /// Where pictures are held to be shown: private, and gone with the login.
+    pictures: PathBuf,
     /// Read once: a session is short, and this is asked on every keystroke.
     listed: Mutex<Option<Vec<Clipping>>>,
 }
@@ -42,9 +52,28 @@ impl Default for ClipboardIntegrator {
             copy: vec!["wl-copy".to_string()],
             typist: "wtype".to_string(),
             history: vec!["cliphist".to_string()],
+            pictures: pictures_directory(),
             listed: Mutex::new(None),
         }
     }
+}
+
+/// The runtime directory is memory, owned by the person and cleared when they
+/// log out, which is as long as a copied picture should be left lying about.
+fn pictures_directory() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("manifold-clipboard")
+}
+
+/// Whether the history's description of binary content (`709 KiB png
+/// 1113x773`) is one a picture is shown for.
+fn is_picture(description: &str) -> bool {
+    description
+        .split_whitespace()
+        .nth(2)
+        .is_some_and(|format| PICTURE_FORMATS.contains(&format))
 }
 
 fn unavailable(error: std::io::Error) -> Unavailable {
@@ -84,6 +113,7 @@ fn parse_history(listing: &[u8]) -> Vec<Clipping> {
                 id: id.to_string(),
                 preview: preview.to_string(),
                 content,
+                picture: None,
             })
         })
         .collect()
@@ -104,9 +134,65 @@ impl ClipboardIntegrator {
         if !output.status.success() {
             return Err(Unavailable::Failed);
         }
-        let entries = parse_history(&output.stdout);
+        let mut entries = parse_history(&output.stdout);
+        self.hold_pictures(&mut entries);
         *listed = Some(entries.clone());
         Ok(entries)
+    }
+
+    fn picture_file(&self, id: &str) -> PathBuf {
+        self.pictures.join(format!("{id}.img"))
+    }
+
+    /// Decodes the newest pictures to files, and removes the files of entries
+    /// that are no longer in the history. A picture that cannot be held is
+    /// shown as its description, as it was.
+    fn hold_pictures(&self, entries: &mut [Clipping]) {
+        if fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.pictures)
+            .is_err()
+        {
+            return;
+        }
+        let kept: Vec<String> = entries
+            .iter()
+            .map(|entry| format!("{}.img", entry.id))
+            .collect();
+        for old in fs::read_dir(&self.pictures).into_iter().flatten().flatten() {
+            if !kept.contains(&old.file_name().to_string_lossy().into_owned()) {
+                let _ = fs::remove_file(old.path());
+            }
+        }
+        for entry in entries
+            .iter_mut()
+            .filter(|entry| entry.content == ClippingContent::Binary && is_picture(&entry.preview))
+            .take(PICTURES_SHOWN)
+        {
+            let file = self.picture_file(&entry.id);
+            if file.exists() || self.write_picture(&entry.id, &file).is_ok() {
+                entry.picture = Some(file);
+            }
+        }
+    }
+
+    /// Written whole or not at all, to a file only the person can read.
+    fn write_picture(&self, id: &str, file: &PathBuf) -> Result<(), Unavailable> {
+        let bytes = self.on_entry("decode", id)?;
+        let partial = file.with_extension("part");
+        let written = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&partial)
+            .and_then(|mut out| out.write_all(&bytes))
+            .and_then(|()| fs::rename(&partial, file));
+        written.map_err(|_| {
+            let _ = fs::remove_file(&partial);
+            Unavailable::Failed
+        })
     }
 
     /// Runs a history subcommand that reads the entry it means from its input.
@@ -129,6 +215,7 @@ impl ClipboardIntegrator {
 
     fn delete(&self, id: &str) -> Result<Outcome, Unavailable> {
         self.on_entry("delete", id)?;
+        let _ = fs::remove_file(self.picture_file(id));
         *self.listed.lock().map_err(|_| Unavailable::Failed)? = None;
         Ok(Outcome::SubjectGone)
     }
@@ -255,6 +342,7 @@ esac
             ]),
             typist: "/no/such/typist".to_string(),
             history: words(&["sh", history.to_str().unwrap()]),
+            pictures: dir.join("pictures"),
             listed: Mutex::new(None),
         }
     }
@@ -280,11 +368,63 @@ esac
     }
 
     #[test]
+    fn a_picture_is_held_privately_and_goes_with_its_entry() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("manifold-clip-pic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let integrator = fake(&dir);
+
+        let entries = integrator.list().unwrap();
+        let picture = entries[1]
+            .picture
+            .clone()
+            .expect("a png is held to be shown");
+        assert_eq!(
+            std::fs::read_to_string(&picture).unwrap(),
+            "whole content of 1"
+        );
+        assert_eq!(
+            std::fs::metadata(&picture).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&integrator.pictures)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        // Text is not a picture.
+        assert!(entries[0].picture.is_none());
+
+        // Deleting the entry takes its file; a file of an entry that is no
+        // longer listed is swept on the next listing.
+        std::fs::write(integrator.pictures.join("9.img"), "stale").unwrap();
+        integrator.delete("2").unwrap();
+        let again = integrator.list().unwrap();
+        assert!(again[0].picture.is_some());
+        assert!(!integrator.pictures.join("9.img").exists());
+        integrator.delete("1").unwrap();
+        assert!(!picture.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_pictures_the_history_names_a_format_for_are_shown() {
+        assert!(is_picture("709 KiB png 1113x773"));
+        assert!(is_picture("3 KiB jpeg 4x4"));
+        assert!(!is_picture("12 KiB unknown"));
+        assert!(!is_picture("3 KiB pdf"));
+    }
+
+    #[test]
     fn a_missing_tool_is_reported_not_installed() {
         let absent = ClipboardIntegrator {
             copy: words(&["/no/such/copy"]),
             typist: "/no/such/typist".to_string(),
             history: words(&["/no/such/history"]),
+            pictures: PathBuf::from("/no/such/pictures"),
             listed: Mutex::new(None),
         };
         assert_eq!(absent.copy(b"x"), Err(Unavailable::NotInstalled));

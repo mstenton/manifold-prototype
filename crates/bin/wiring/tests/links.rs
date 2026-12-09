@@ -76,6 +76,7 @@ impl Integrator for History {
                 id: "1".to_string(),
                 preview: self.0.to_string(),
                 content: ClippingContent::Text,
+                picture: None,
             }]),
         })
     }

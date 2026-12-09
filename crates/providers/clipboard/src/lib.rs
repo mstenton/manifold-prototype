@@ -8,9 +8,9 @@ use manifold_provider::{
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, Modifier,
-    ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
-    Unavailable,
+    Attribute, AttributeName, AttributeShape, CardVisual, Facet, FacetContract, Item, ItemId,
+    Modifier, ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
+    Unavailable, VisualProminence,
 };
 
 const PROVENANCE: &str = "clipboard";
@@ -60,6 +60,12 @@ fn item(clipping: Clipping) -> Item {
         facets.insert(Facet(URL.to_string()));
         attributes.insert(AttributeName::new(URL), Attribute::Text(url.to_string()));
     }
+    // A picture is shown as what it is. Its description stays the name, so it
+    // can be found by format and size, and the glyph is the picture's fallback.
+    let visual = clipping.picture.map(|image| CardVisual {
+        image,
+        prominence: VisualProminence::Prominent,
+    });
     let (glyph, primary) = match clipping.content {
         ClippingContent::Text => {
             facets.insert(Facet(TYPABLE_FACET.to_string()));
@@ -81,7 +87,7 @@ fn item(clipping: Clipping) -> Item {
             supporting: Vec::new(),
             bound_slots: Vec::new(),
             trailing: Vec::new(),
-            visual: None,
+            visual,
         },
     }
 }
@@ -211,6 +217,7 @@ mod tests {
                 id: id.to_string(),
                 preview: preview.to_string(),
                 content,
+                picture: None,
             };
             Ok(SourceResponse {
                 payload: Box::new(vec![
@@ -239,5 +246,26 @@ mod tests {
             ["Binary · 3 KiB png 4x4"]
         );
         assert!(primaries("", &[ModifierId::from_str("files:lua")]).is_empty());
+    }
+
+    #[test]
+    fn a_held_picture_is_the_card_visual_and_its_description_stays_its_name() {
+        let held = std::path::PathBuf::from("/run/user/1/manifold-clipboard/2.img");
+        let shown = item(Clipping {
+            id: "2".to_string(),
+            preview: "3 KiB png 4x4".to_string(),
+            content: ClippingContent::Binary,
+            picture: Some(held.clone()),
+        });
+        assert_eq!(shown.presentation_hints.visual.unwrap().image, held);
+        assert_eq!(shown.presentation_hints.primary, "Binary · 3 KiB png 4x4");
+        // Without one, the glyph is all there is, as before.
+        let bare = item(Clipping {
+            id: "3".to_string(),
+            preview: "3 KiB png 4x4".to_string(),
+            content: ClippingContent::Binary,
+            picture: None,
+        });
+        assert!(bare.presentation_hints.visual.is_none());
     }
 }
