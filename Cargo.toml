@@ -30,6 +30,7 @@ members = [
     "crates/integrators/qutebrowser",
     "crates/integrators/steam",
     "crates/integrators/emacs",
+    "crates/integrators/mpv",
     "crates/core",
     "crates/bin/manifold",
     "crates/frontend",

@@ -1826,6 +1826,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-mpv"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-integrator-pass"
 version = "0.1.0"
 dependencies = [
@@ -2032,6 +2041,7 @@ dependencies = [
  "manifold-integrator-git",
  "manifold-integrator-hyprland",
  "manifold-integrator-mpd",
+ "manifold-integrator-mpv",
  "manifold-integrator-pass",
  "manifold-integrator-process",
  "manifold-integrator-qutebrowser",

@@ -29,8 +29,8 @@ pub use application::{
 };
 pub use browser::{
     BrowserHistoryRequest, BrowserPages, BrowserPagesRequest, BrowserPrepareRequest,
-    LaunchBrowserRequest, OpenPathRequest, OpenTarget, OpenUrlRequest, Page, Tab, TabOperation,
-    TabRequest,
+    LaunchBrowserRequest, OpenPathRequest, OpenTarget, OpenUrlRequest, Page, PlayUrlRequest,
+    PlayableUrlRequest, Tab, TabOperation, TabRequest,
 };
 pub use clipboard::{
     Clipping, ClippingContent, ClippingListRequest, DeleteClippingRequest, InsertClippingRequest,

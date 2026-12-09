@@ -54,6 +54,18 @@ pub struct OpenUrlRequest {
     pub target: OpenTarget,
 }
 
+/// Play what is at an address, in a media player rather than a browser.
+pub struct PlayUrlRequest {
+    pub url: String,
+}
+
+/// Premise: is there something at this address a player can play? Ordered and
+/// cloneable because Core keys its premise cache on the value (§6.2).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PlayableUrlRequest {
+    pub url: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabOperation {
     Focus,

@@ -26,6 +26,7 @@ use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
 use manifold_integrator_hyprland::HyprlandIntegrator;
 use manifold_integrator_mpd::MpdIntegrator;
+use manifold_integrator_mpv::MpvIntegrator;
 use manifold_integrator_pass::PassIntegrator;
 use manifold_integrator_process::ProcessIntegrator;
 use manifold_integrator_qutebrowser::QutebrowserIntegrator;
@@ -119,6 +120,7 @@ pub fn core() -> Core {
         Box::new(FilesystemIntegrator::default()),
         Box::new(CounterIntegrator::new()),
         Box::new(MpdIntegrator::new()),
+        Box::new(MpvIntegrator::default()),
         Box::new(ProcessIntegrator),
         Box::new(HyprlandIntegrator::default()),
         Box::new(ClipboardIntegrator::default()),

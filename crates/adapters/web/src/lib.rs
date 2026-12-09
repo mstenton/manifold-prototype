@@ -4,11 +4,11 @@
 use manifold_adapter::Adapter;
 use manifold_protocols::{
     CopyTextRequest, FocusWindowRequest, LaunchBrowserRequest, OpenTarget, OpenUrlRequest,
-    TabOperation, TabRequest,
+    PlayUrlRequest, PlayableUrlRequest, TabOperation, TabRequest,
 };
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, Disposition, Exposure, Facet, InvocationRequest,
-    Item, Performer, RequestKind,
+    Item, Performer, PremiseFailure, PremiseRequest, RequestKind,
 };
 
 const URL_FACET: &str = "url";
@@ -27,6 +27,7 @@ const OPEN: &str = "open-url";
 const OPEN_HERE: &str = "open-url-here";
 const OPEN_WINDOW: &str = "open-url-window";
 const COPY_URL: &str = "copy-url";
+const PLAY: &str = "play-url";
 const LAUNCH: &str = "launch-browser";
 const FOCUS_TAB: &str = "focus-tab";
 const RELOAD_TAB: &str = "reload-tab";
@@ -114,6 +115,24 @@ impl Adapter for UrlAdapter {
                 actions.push(action(OPEN_HERE, "Open here", "\u{f061}"));
             }
         }
+        // Whether anything can play an address is asked of whoever would
+        // (§6.1); a page that is not media simply does not offer it. Every
+        // member has to pass (§4.4).
+        let mut play = action(PLAY, "Play", "\u{f04b}");
+        play.premises = subject
+            .iter()
+            .filter_map(url)
+            .map(|url| {
+                PremiseRequest::new(
+                    RequestKind("url-playable".into()),
+                    PremiseFailure::NotRelevant,
+                    PlayableUrlRequest {
+                        url: url.to_string(),
+                    },
+                )
+            })
+            .collect();
+        actions.push(play);
         actions
     }
 
@@ -132,6 +151,15 @@ impl Adapter for UrlAdapter {
             // One clipboard, so several addresses are one to a line.
             let text = urls.join("\n");
             return vec![request("text-copy", CopyTextRequest { text })];
+        }
+        if is(PLAY) {
+            return urls
+                .into_iter()
+                .map(|url| {
+                    let url = url.to_string();
+                    request("url-play", PlayUrlRequest { url })
+                })
+                .collect();
         }
         let target = if is(OPEN) {
             OpenTarget::NewTab
@@ -283,7 +311,7 @@ mod tests {
         );
         assert_eq!(
             labels(&UrlAdapter, &tab(1, true)),
-            ["Open in new window", "Copy URL"]
+            ["Open in new window", "Copy URL", "Play"]
         );
     }
 

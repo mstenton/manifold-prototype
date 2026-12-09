@@ -28,6 +28,7 @@ manifold-integrator-steam = { path = "../../integrators/steam" }
 manifold-integrator-git = { path = "../../integrators/git" }
 manifold-integrator-hyprland = { path = "../../integrators/hyprland" }
 manifold-integrator-mpd = { path = "../../integrators/mpd" }
+manifold-integrator-mpv = { path = "../../integrators/mpv" }
 manifold-integrator-pass = { path = "../../integrators/pass" }
 manifold-integrator-process = { path = "../../integrators/process" }
 manifold-integrator-qutebrowser = { path = "../../integrators/qutebrowser" }
