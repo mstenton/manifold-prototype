@@ -15,7 +15,7 @@ use tiny_skia::{
 use crate::{
     Frame,
     fonts::Fonts,
-    layout::{CardLayout, Layout, Rect, card_shape, has_visual_well},
+    layout::{CardLayout, Layout, Rect, card_shape, has_visual_well, is_heading_only},
     motion::Pose,
     preview::{Previews, Thumbnail},
     pulse::Pulse,
@@ -685,6 +685,16 @@ impl Painter<'_> {
     }
 
     fn panel(&mut self, rect: Rect, panel: &PresentedPanel) {
+        // Only a heading: said quietly, not boxed, so it cannot be taken for
+        // a card (a subject's glyph, if it has one, leads the line).
+        if is_heading_only(panel) {
+            let heading = match &panel.spec.visual {
+                Some(visual) => format!("{} {}", visual.glyph, panel.spec.heading.value),
+                None => panel.spec.heading.value.clone(),
+            };
+            self.line(rect, INSET, &heading, Style::new(MUTED));
+            return;
+        }
         self.rounded(rect, RADIUS, RAISED);
         let mut line = Rect {
             y: rect.y + PANEL_PADDING as i32,
@@ -2036,6 +2046,57 @@ mod tests {
             peak(&faint),
             peak(&typed)
         );
+    }
+
+    #[test]
+    fn a_heading_only_panel_is_not_boxed_but_one_with_fields_is() {
+        use crate::fixtures::panel;
+        let fill_at_the_right_edge = |panel: &PresentedPanel| -> u8 {
+            let mut fonts = Fonts::named().unwrap();
+            let mut swash = SwashCache::new();
+            let previews = Previews::default();
+            let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 60 * 4) as usize];
+            let rect = Rect {
+                x: 0,
+                y: 4,
+                width: DEFAULT_WIDTH,
+                height: 50,
+            };
+            painter_on(&mut canvas, &mut fonts, &mut swash, &previews).panel(rect, panel);
+            // Far from any text, inside the rect.
+            canvas[(20 * DEFAULT_WIDTH as usize + DEFAULT_WIDTH as usize - 40) * 4 + 3]
+        };
+        assert_eq!(fill_at_the_right_edge(&panel(0)), 0, "a line has no fill");
+        assert!(fill_at_the_right_edge(&panel(2)) > 0, "a box does");
+    }
+
+    #[test]
+    fn a_heading_only_panel_is_said_quietly() {
+        use crate::fixtures::panel;
+        let ink = |panel: &PresentedPanel| -> u32 {
+            let mut fonts = Fonts::named().unwrap();
+            let mut swash = SwashCache::new();
+            let previews = Previews::default();
+            let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 60 * 4) as usize];
+            let rect = Rect {
+                x: 0,
+                y: 4,
+                width: DEFAULT_WIDTH,
+                height: HEADING_HEIGHT,
+            };
+            painter_on(&mut canvas, &mut fonts, &mut swash, &previews).panel(rect, panel);
+            // The brightest channel anywhere: the text colour at its peak.
+            canvas
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| u32::from(p[2]))
+                .max()
+                .unwrap()
+        };
+        // Muted, so no brighter than the muted colour (it is not TEXT).
+        assert!(ink(&panel(0)) <= u32::from(MUTED.0) + 4);
+        assert!(ink(&panel(0)) > 60, "and it is drawn");
     }
 
     #[test]

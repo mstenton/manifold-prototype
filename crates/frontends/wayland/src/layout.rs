@@ -74,16 +74,19 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool, width: u
     let mut y = entry.bottom();
 
     let has_body = frame.panel.is_some() || !frame.notices.is_empty() || !frame.cards.is_empty();
+    // A panel that is only its heading is a line of text, not a box.
+    let quiet = frame.panel.as_ref().is_some_and(is_heading_only);
     // A heading's or notice's row already has air above its text, so it needs
     // less space before it for the gap to look like the one before a box.
     let starts_with_text = !frame.notices.is_empty()
+        || quiet
         || frame
             .cards
             .get(first_card)
             .is_some_and(|card| frame.section_headings.contains_key(&card.key));
     let before_list = if starts_with_text { ROW_GAP } else { BLOCK_GAP } as i32;
     if has_body {
-        y += if frame.panel.is_some() {
+        y += if frame.panel.is_some() && !quiet {
             BLOCK_GAP as i32
         } else {
             before_list
@@ -99,7 +102,11 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool, width: u
         } else {
             0
         };
-        let rect = row(y, text.max(visual) + 2 * PANEL_PADDING, width);
+        let rect = if is_heading_only(panel) {
+            row(y, HEADING_HEIGHT, width)
+        } else {
+            row(y, text.max(visual) + 2 * PANEL_PADDING, width)
+        };
         y = rect.bottom() + before_list;
         rect
     });
@@ -189,6 +196,13 @@ fn scrollbar(visible: &[CardLayout], first: usize, total: usize, width: u32) -> 
         width: 3,
         height: thumb,
     })
+}
+
+/// A panel that is its heading and nothing else: no fields and no picture
+/// to set aside. It is drawn as a quiet line of text, since a filled box
+/// round one line reads as a row that can be selected.
+pub(crate) fn is_heading_only(panel: &PresentedPanel) -> bool {
+    panel.spec.fields.is_empty() && !has_visual_well(panel)
 }
 
 /// Whether the panel sets a square aside for a picture.
@@ -567,5 +581,33 @@ mod tests {
             prominence: VisualProminence::Dominant,
         });
         assert_eq!(card_shape(&card).height, DOMINANT_ROW_HEIGHT);
+    }
+
+    #[test]
+    fn a_panel_that_is_only_its_heading_is_a_line_not_a_box() {
+        let mut heading = frame(2);
+        heading.panel = Some(panel(0));
+        let laid = layout(&heading, 0, true, DEFAULT_WIDTH);
+        let line = laid.panel.unwrap();
+        // The height and gaps of any other line of text.
+        assert_eq!(line.height, HEADING_HEIGHT);
+        assert_eq!(line.y - laid.entry.bottom(), ROW_GAP as i32);
+        assert_eq!(laid.cards[0].rect.y - line.bottom(), ROW_GAP as i32);
+
+        // One field makes it a box again, with a box's room.
+        let mut boxed = frame(2);
+        boxed.panel = Some(panel(1));
+        let laid = layout(&boxed, 0, true, DEFAULT_WIDTH);
+        let rect = laid.panel.unwrap();
+        assert!(rect.height > HEADING_HEIGHT);
+        assert_eq!(rect.y - laid.entry.bottom(), BLOCK_GAP as i32);
+    }
+
+    #[test]
+    fn a_heading_only_panel_still_fits_the_surface() {
+        let mut heading = frame(40);
+        heading.panel = Some(panel(0));
+        let laid = layout(&heading, 0, true, DEFAULT_WIDTH);
+        assert!(laid.height <= SURFACE_HEIGHT);
     }
 }
