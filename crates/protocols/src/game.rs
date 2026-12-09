@@ -45,10 +45,17 @@ pub struct GameCatalog {
     pub collections: Vec<GameCollection>,
 }
 
+/// The person's groups of games and the library's own favourites. Cheap, and
+/// asked for on the home screen, which the catalog is not.
+#[derive(Debug, Clone, Copy)]
+pub struct GameCollectionsRequest;
+
 /// A group of games a person made, or a library's own, like favourites.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameCollection {
     pub name: String,
+    /// The library's own starred group, which has a place of its own.
+    pub favourite: bool,
     /// Game ids, as `Game::id`.
     pub ids: Vec<String>,
 }

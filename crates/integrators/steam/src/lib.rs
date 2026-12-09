@@ -16,9 +16,9 @@ use std::{
 use manifold_integrator::Integrator;
 use manifold_protocols::{
     Contact, ContactListRequest, ContactOperation, ContactRequest, Game, GameCatalog,
-    GameCatalogRequest, GameClient, GameClientRequest, GameCollection, GameListRequest, GamePage,
-    GamePlace, InstallGameRequest, LaunchGameRequest, OpenGamePlaceRequest, ShowGameRequest,
-    UninstallGameRequest,
+    GameCatalogRequest, GameClient, GameClientRequest, GameCollection, GameCollectionsRequest,
+    GameListRequest, GamePage, GamePlace, InstallGameRequest, LaunchGameRequest,
+    OpenGamePlaceRequest, ShowGameRequest, UninstallGameRequest,
 };
 use manifold_vocab::{
     InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse, Unavailable,
@@ -42,6 +42,8 @@ pub struct SteamIntegrator {
     contacts: OnceLock<Vec<Contact>>,
     /// What costs more to read than the list, and is read only if asked for.
     catalog: OnceLock<GameCatalog>,
+    /// Groups are cheap and asked for on the home screen.
+    collections: OnceLock<(Vec<GameCollection>, BTreeSet<String>)>,
     /// Where running processes are listed.
     processes: PathBuf,
 }
@@ -74,8 +76,16 @@ impl SteamIntegrator {
             games: OnceLock::new(),
             contacts: OnceLock::new(),
             catalog: OnceLock::new(),
+            collections: OnceLock::new(),
             processes: PathBuf::from("/proc"),
         }
+    }
+
+    /// Reads running processes from `processes` and not `/proc`, so that
+    /// whether the client is up does not depend on the machine.
+    pub fn with_processes(mut self, processes: PathBuf) -> Self {
+        self.processes = processes;
+        self
     }
 
     fn games(&self) -> Result<&[Game], Unavailable> {
@@ -92,7 +102,13 @@ impl SteamIntegrator {
 
     fn catalog(&self) -> Result<&GameCatalog, Unavailable> {
         let root = self.root.as_deref().ok_or(Unavailable::NotInstalled)?;
-        Ok(self.catalog.get_or_init(|| read_catalog(root)))
+        Ok(self
+            .catalog
+            .get_or_init(|| read_catalog(root, self.collections_and_hidden(root))))
+    }
+
+    fn collections_and_hidden(&self, root: &Path) -> &(Vec<GameCollection>, BTreeSet<String>) {
+        self.collections.get_or_init(|| read_collections(root))
     }
 
     fn contacts(&self) -> Result<&[Contact], Unavailable> {
@@ -142,6 +158,7 @@ impl Integrator for SteamIntegrator {
         [
             "game-list",
             "game-catalog",
+            "game-collections",
             "game-client",
             "game-install",
             "game-launch",
@@ -165,6 +182,12 @@ impl Integrator for SteamIntegrator {
         if payload.downcast_ref::<GameCatalogRequest>().is_some() {
             return Ok(SourceResponse {
                 payload: Box::new(self.catalog()?.clone()),
+            });
+        }
+        if payload.downcast_ref::<GameCollectionsRequest>().is_some() {
+            let root = self.root.as_deref().ok_or(Unavailable::NotInstalled)?;
+            return Ok(SourceResponse {
+                payload: Box::new(self.collections_and_hidden(root).0.clone()),
             });
         }
         if payload.downcast_ref::<GameClientRequest>().is_some() {
@@ -266,7 +289,7 @@ fn client_running(processes: &Path) -> bool {
 /// The groups a person made, and the ones Steam keeps for itself. `hidden` is
 /// the games they chose not to see, returned apart: it is not a group to list.
 fn read_collections(root: &Path) -> (Vec<GameCollection>, BTreeSet<String>) {
-    let mut named = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut named = BTreeMap::<String, (bool, BTreeSet<String>)>::new();
     let mut hidden = BTreeSet::new();
     for account in fs::read_dir(root.join("userdata"))
         .into_iter()
@@ -313,7 +336,9 @@ fn read_collections(root: &Path) -> (Vec<GameCollection>, BTreeSet<String>) {
                         _ => collection["name"].as_str().unwrap_or_default(),
                     };
                     if !name.is_empty() {
-                        named.entry(name.to_string()).or_default().extend(ids);
+                        let group = named.entry(name.to_string()).or_default();
+                        group.0 |= other == "favorite";
+                        group.1.extend(ids);
                     }
                 }
             }
@@ -321,7 +346,8 @@ fn read_collections(root: &Path) -> (Vec<GameCollection>, BTreeSet<String>) {
     }
     let collections = named
         .into_iter()
-        .map(|(name, ids)| GameCollection {
+        .map(|(name, (favourite, ids))| GameCollection {
+            favourite,
             name,
             ids: ids.into_iter().collect(),
         })
@@ -333,10 +359,10 @@ fn read_collections(root: &Path) -> (Vec<GameCollection>, BTreeSet<String>) {
 /// a person owns anywhere that can be read, so owned means: an app of type
 /// game that this account's client keeps state for (played, grouped or
 /// opened), and not hidden.
-fn read_catalog(root: &Path) -> GameCatalog {
+fn read_catalog(root: &Path, groups: &(Vec<GameCollection>, BTreeSet<String>)) -> GameCatalog {
     let installed: BTreeSet<String> = read_games(root).into_iter().map(|game| game.id).collect();
     let history = history(root);
-    let (collections, hidden) = read_collections(root);
+    let (collections, hidden) = (groups.0.clone(), &groups.1);
     let wanted: BTreeSet<u32> = history
         .keys()
         .chain(installed.iter())
@@ -618,7 +644,7 @@ mod tests {
             &serde_json::to_string(&listed).unwrap(),
         );
 
-        let catalog = read_catalog(&root);
+        let catalog = read_catalog(&root, &read_collections(&root));
 
         let names: Vec<&str> = catalog
             .uninstalled
@@ -770,7 +796,7 @@ mod tests {
         let installed = read_games(root).len();
         let listed = started.elapsed();
         let started = std::time::Instant::now();
-        let catalog = read_catalog(root);
+        let catalog = read_catalog(root, &read_collections(root));
         let cost = started.elapsed();
         println!(
             "installed={installed} ({}us)  catalog: uninstalled={} genres_for={} collections={} ({}us)  with_art={}",

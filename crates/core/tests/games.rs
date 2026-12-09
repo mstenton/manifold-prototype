@@ -105,34 +105,167 @@ fn a_typed_search_is_one_ranked_list_without_section_headings() {
     fs::remove_dir_all(root).unwrap();
 }
 
-#[test]
-fn installed_games_and_friends_are_drilled_into() {
-    let root = library("drill");
-    fs::create_dir_all(root.join("userdata/7/config")).unwrap();
+/// Which processes there are, as `/proc` lists them, with the client in it or
+/// not.
+fn processes(name: &str, client: bool) -> PathBuf {
+    let proc =
+        std::env::temp_dir().join(format!("manifold-games-proc-{name}-{}", std::process::id()));
+    fs::create_dir_all(proc.join("1")).unwrap();
+    fs::write(
+        proc.join("1/comm"),
+        if client { "steam\n" } else { "bash\n" },
+    )
+    .unwrap();
+    proc
+}
+
+fn core_with_client(root: PathBuf, client: bool, name: &str) -> Core {
+    Core::new(
+        vec![Box::new(GamesProvider::default())],
+        vec![
+            Box::new(GameAdapter),
+            Box::new(ContactAdapter),
+            Box::new(GamePlaceAdapter),
+            Box::new(ContainerAdapter),
+        ],
+        vec![Box::new(
+            SteamIntegrator::new(Some(root), vec!["true".to_string()])
+                .with_processes(processes(name, client)),
+        )],
+    )
+    .unwrap()
+}
+
+/// Opens each container in turn from where the cursor is, then returns what
+/// is listed inside the last, leaving out the way back.
+fn drill(core: &mut Core, path: &[&str]) -> Vec<String> {
+    for container in path {
+        let cards = core
+            .render()
+            .cards
+            .iter()
+            .map(|card| (card.spec.primary.clone(), card.cursor))
+            .collect::<Vec<_>>();
+        let from = cards.iter().position(|(_, cursor)| *cursor).unwrap();
+        let to = cards
+            .iter()
+            .position(|(name, _)| name == container)
+            .unwrap_or_else(|| panic!("{container} is not listed"));
+        for _ in from..to {
+            core.handle_intent(Intent::CursorDown);
+        }
+        for _ in to..from {
+            core.handle_intent(Intent::CursorUp);
+        }
+        core.handle_intent(Intent::Activate);
+    }
+    core.render()
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.clone())
+        .filter(|name| name != "Back")
+        .collect()
+}
+
+fn with_groups(name: &str) -> PathBuf {
+    let root = library(name);
+    fs::create_dir_all(root.join("userdata/7/config/cloudstorage")).unwrap();
     fs::write(
         root.join("userdata/7/config/localconfig.vdf"),
         "\"UserLocalConfigStore\" { \"friends\" { \"8\" { \"name\" \"Pal\" } } }",
     )
     .unwrap();
+    // Each group's value is itself JSON, held as a string.
+    let groups = r#"[
+        ["user-collections.favorite", {"value": "{\"id\":\"favorite\",\"name\":\"favorite\",\"added\":[10]}"}],
+        ["user-collections.uc-a", {"value": "{\"id\":\"uc-a\",\"name\":\"Co-op Night\",\"added\":[10]}"}]
+    ]"#;
+    fs::write(
+        root.join("userdata/7/config/cloudstorage/cloud-storage-namespace-1.json"),
+        groups,
+    )
+    .unwrap();
+    root
+}
+
+#[test]
+fn the_home_screen_is_recent_games_then_the_library_then_the_launcher() {
+    let root = with_groups("layout");
+    let mut core = core_with_client(root.clone(), true, "layout");
+    let home = core.render();
+    let headings: Vec<&str> = home
+        .sections
+        .iter()
+        .map(|section| section.heading.as_deref().unwrap_or(""))
+        .collect();
+    assert_eq!(headings, ["Recently played", "Library", "Launcher"]);
+    let names: Vec<&str> = home
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["Made Up", "Favourites", "Installed", "Collections", "Steam"]
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn installed_favourites_and_collections_are_drilled_into_and_games_are_inside() {
+    let root = with_groups("drill");
+    for path in [
+        &["Installed"][..],
+        &["Favourites"],
+        &["Collections", "Co-op Night"],
+    ] {
+        let mut core = core_with_client(root.clone(), true, "drill");
+        let inside = drill(&mut core, path);
+        assert!(
+            inside.iter().any(|name| name == "Made Up"),
+            "{path:?}: {inside:?}"
+        );
+    }
+    let mut core = core_with_client(root.clone(), true, "drill");
+    assert_eq!(drill(&mut core, &["Collections"]), ["Co-op Night"]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_client_that_is_up_is_a_place_to_go_into_and_one_that_is_down_is_the_thing_to_start() {
+    let root = with_groups("client");
+    // Up: its people and pages are inside it.
+    let mut core = core_with_client(root.clone(), true, "client-up");
+    let inside = drill(&mut core, &["Steam"]);
+    for expected in ["Friends", "Store", "Library", "Downloads"] {
+        assert!(
+            inside.iter().any(|name| name == expected),
+            "{expected}: {inside:?}"
+        );
+    }
+    assert!(!inside.iter().any(|name| name.starts_with("Start ")));
+    let mut core = core_with_client(root.clone(), true, "client-up");
     assert!(
-        !core(root.clone()).render().hints.is_empty(),
-        "the library has keys of its own"
+        drill(&mut core, &["Steam", "Friends"])
+            .iter()
+            .any(|name| name == "Pal")
     );
 
-    for (container, inside) in [("Installed games", "Made Up"), ("Friends", "Pal")] {
-        let mut core = core(root.clone());
-        let at = core
-            .render()
-            .cards
-            .iter()
-            .position(|card| card.spec.primary == container)
-            .unwrap();
-        for _ in 0..at {
-            core.handle_intent(Intent::CursorDown);
-        }
-        core.handle_intent(Intent::Activate);
-        let drilled = core.render();
-        assert!(drilled.cards.iter().any(|card| card.spec.primary == inside));
+    // Down: one entry, to start it, and nothing to go into.
+    let mut core = core_with_client(root.clone(), false, "client-down");
+    let home = core.render();
+    let names: Vec<&str> = home
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    assert_eq!(names.last(), Some(&"Start Steam"));
+    assert!(!names.contains(&"Steam"));
+    let last = home.cards.len() - 1;
+    for _ in 0..last {
+        core.handle_intent(Intent::CursorDown);
     }
+    // Enter opens it, which is leaving.
+    assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
     fs::remove_dir_all(root).unwrap();
 }

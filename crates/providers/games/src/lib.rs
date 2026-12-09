@@ -10,7 +10,7 @@ use std::{
 
 use manifold_protocols::{
     Contact, ContactListRequest, Game, GameCatalog, GameCatalogRequest, GameClient,
-    GameClientRequest, GameListRequest,
+    GameClientRequest, GameCollection, GameCollectionsRequest, GameListRequest,
 };
 use manifold_provider::{
     Provider, SearchResult, SigilCandidate, SourceAccess, age,
@@ -56,13 +56,18 @@ const CONTACT_SOURCE_ATTRIBUTE: &str = "contact-source";
 const CONTACT_ID_ATTRIBUTE: &str = "contact-id";
 const PLACE_ATTRIBUTE: &str = "game-place";
 const CONTAINER_ATTRIBUTE: &str = "games-container";
-const RUNNING_SECTION: &str = "games-running";
 const RECENT_SECTION: &str = "games-recent";
 const LIBRARY_SECTION: &str = "games-library";
 const PLACES_SECTION: &str = "games-places";
 const RECENT_SHOWN: usize = 3;
 const INSTALLED: &str = "installed";
 const FRIENDS: &str = "friends";
+const FAVOURITES: &str = "favourites";
+const COLLECTIONS: &str = "collections";
+/// The library's client, as somewhere to go into.
+const CLIENT: &str = "client";
+/// A container for one collection is named by this and the collection's name.
+const COLLECTION_PREFIX: &str = "collection:";
 /// Name, label, glyph.
 const PLACES: [(&str, &str, &str); 7] = [
     ("store", "Store", "\u{f07a}"),
@@ -104,9 +109,8 @@ fn catalog(source: &dyn SourceAccess) -> Result<GameCatalog, Unavailable> {
         .map_err(|_| Unavailable::Failed)
 }
 
-/// The library's client, if it is known and is not running. If that cannot be
-/// told, it is taken to be: nothing is offered on a guess.
-fn client_down(source: &dyn SourceAccess) -> Option<GameClient> {
+/// The library's client, if the library has one that can be told about.
+fn client(source: &dyn SourceAccess) -> Option<GameClient> {
     source
         .source(&SourceRequest {
             kind: RequestKind("game-client".into()),
@@ -115,7 +119,19 @@ fn client_down(source: &dyn SourceAccess) -> Option<GameClient> {
         .ok()
         .and_then(|response| response.payload.downcast::<GameClient>().ok())
         .map(|client| *client)
-        .filter(|client| !client.running)
+}
+
+/// The person's groups, which cost far less than the catalog.
+fn collections(source: &dyn SourceAccess) -> Result<Vec<GameCollection>, Unavailable> {
+    source
+        .source(&SourceRequest {
+            kind: RequestKind("game-collections".into()),
+            payload: Box::new(GameCollectionsRequest),
+        })?
+        .payload
+        .downcast::<Vec<GameCollection>>()
+        .map(|collections| *collections)
+        .map_err(|_| Unavailable::Failed)
 }
 
 fn contacts(source: &dyn SourceAccess) -> Result<Vec<Contact>, Unavailable> {
@@ -200,13 +216,13 @@ fn place_items(query: &str) -> impl Iterator<Item = Item> {
 }
 
 /// "Directory" is the kind whose default is to open and drill (§7.1).
-fn container(name: &str, label: &str, glyph: &str, holds: String) -> Item {
+fn container(name: &str, label: &str, glyph: &str, holds: Option<String>) -> Item {
     plain(
         format!("games-container:{name}"),
         "Directory",
         CONTAINER_FACET,
         vec![text(CONTAINER_ATTRIBUTE, name)],
-        (glyph, label, Some(holds)),
+        (glyph, label, holds),
     )
 }
 
@@ -420,7 +436,21 @@ fn slug(name: &str) -> String {
         .join("-")
 }
 
-/// The offer to start the library's client, when it is not running.
+/// The library's client, running: somewhere to go into, for the people and
+/// pages that are its own.
+fn client_container(client: &GameClient, friends: usize) -> Item {
+    let holds = if friends > 0 {
+        format!("Running · {friends} friends")
+    } else {
+        "Running".to_string()
+    };
+    let mut item = container(CLIENT, &client.name, "\u{f1e6}", Some(holds));
+    item.facets.insert(Facet(CLIENT_FACET.to_string()));
+    item
+}
+
+/// The offer to start the library's client, when it is not running. Its
+/// default is to start it, which a client that is up has no use for.
 fn client_item(client: &GameClient) -> Item {
     let mut item = plain(
         "game-place:client".to_string(),
@@ -454,6 +484,7 @@ fn ordered(mut games: Vec<Game>, query: &str) -> Vec<Game> {
 /// The home screen: what is running, what was played last, and the ways in.
 fn home(
     games: Vec<Game>,
+    collections: &[GameCollection],
     friends: usize,
     now: SystemTime,
     client: Option<GameClient>,
@@ -462,27 +493,56 @@ fn home(
     let (running, idle): (Vec<Game>, Vec<Game>) = ordered(games, "")
         .into_iter()
         .partition(|game| game.running);
-    // The client not being up is the first thing, since much that follows
-    // asks it, and it starts itself when it is asked.
-    let mut items: Vec<Item> = client.iter().map(client_item).collect();
-    items.extend(running.into_iter().map(|game| item(game, false, now)));
-    items.extend(
-        idle.into_iter()
-            .filter(|game| game.last_played.is_some())
-            .take(RECENT_SHOWN)
-            .map(|game| item(game, true, now)),
-    );
+    // The last three played, what is open being the latest of all; more than
+    // three open are all shown.
+    let missing = RECENT_SHOWN.saturating_sub(running.len());
+    let mut items: Vec<Item> = running
+        .into_iter()
+        .chain(
+            idle.into_iter()
+                .filter(|game| game.last_played.is_some())
+                .take(missing),
+        )
+        .map(|game| item(game, true, now))
+        .collect();
+    let favourites = collections
+        .iter()
+        .any(|collection| collection.favourite && !collection.ids.is_empty());
+    let others = collections
+        .iter()
+        .filter(|collection| !collection.favourite && !collection.ids.is_empty())
+        .count();
+    if favourites {
+        items.push(container(
+            FAVOURITES,
+            "Favourites",
+            "\u{f005}",
+            Some("Starred".to_string()),
+        ));
+    }
     items.push(container(
         INSTALLED,
-        "Installed games",
+        "Installed",
         "\u{f11b}",
-        format!("{installed} on this machine"),
+        Some(format!("{installed} on this machine")),
     ));
-    if friends > 0 {
-        let people = format!("{friends} people");
-        items.push(container(FRIENDS, "Friends", "\u{f0c0}", people));
+    if others > 0 {
+        items.push(container(
+            COLLECTIONS,
+            "Collections",
+            "\u{f1b3}",
+            Some(format!("{others} groups")),
+        ));
     }
-    items.extend(place_items(""));
+    // One entry for the client, which is a place to go into when it is up and
+    // the thing to start when it is not.
+    items.extend(client.map(|client| {
+        if client.running {
+            client_container(&client, friends)
+        } else {
+            client_item(&client)
+        }
+    }));
     items
 }
 
@@ -600,10 +660,9 @@ impl Provider for GamesProvider {
 
     fn sections(&self) -> Vec<Section> {
         [
-            (CLIENT_SECTION, "Not running"),
-            (RUNNING_SECTION, "Running"),
             (RECENT_SECTION, "Recently played"),
             (LIBRARY_SECTION, "Library"),
+            (CLIENT_SECTION, "Launcher"),
             (PLACES_SECTION, "Go to"),
         ]
         .map(|(id, heading)| Section {
@@ -620,9 +679,7 @@ impl Provider for GamesProvider {
             return None;
         } else if has(CLIENT_FACET) {
             CLIENT_SECTION
-        } else if has(RUNNING_FACET) {
-            RUNNING_SECTION
-        } else if has(RECENT_FACET) {
+        } else if has(RUNNING_FACET) || has(RECENT_FACET) {
             RECENT_SECTION
         } else if has(PLACE_FACET) {
             PLACES_SECTION
@@ -809,7 +866,8 @@ impl Provider for GamesProvider {
             // lists its games.
             let people = contacts(source).unwrap_or_default();
             if query.is_empty() {
-                return home(games, people.len(), now, client_down(source));
+                let groups = collections(source).unwrap_or_default();
+                return home(games, &groups, people.len(), now, client(source));
             }
             let games = games.into_iter().chain(owned).collect();
             ordered(games, &query)
@@ -828,14 +886,14 @@ impl Provider for GamesProvider {
 
     fn children(
         &self,
-        container: &Item,
+        parent: &Item,
         query: &str,
         modifiers: &[ModifierId],
     ) -> Option<SearchResult> {
-        if container.provenance != PROVENANCE {
+        if parent.provenance != PROVENANCE {
             return None;
         }
-        let Some(Attribute::Text(name)) = container
+        let Some(Attribute::Text(name)) = parent
             .attributes
             .get(&AttributeName::new(CONTAINER_ATTRIBUTE))
         else {
@@ -847,19 +905,80 @@ impl Provider for GamesProvider {
         let source = self.source.get()?.as_ref();
         let query = query.trim().to_lowercase();
         let now = SystemTime::now();
-        Some(found(if name == FRIENDS {
-            contacts(source).map(|mut people| {
+        // Games by what they are, listed as they are drilled into.
+        let games = |ids: Option<BTreeSet<String>>| -> Result<Vec<Item>, Unavailable> {
+            let mut games = installed_games(source)?;
+            // What is only owned is in a group too, and costs a read of the
+            // catalog, which is paid for by going in and not by being shown.
+            if ids.is_some() {
+                games.extend(
+                    catalog(source)
+                        .map(|catalog| catalog.uninstalled)
+                        .unwrap_or_default(),
+                );
+            }
+            if let Some(ids) = &ids {
+                games.retain(|game| ids.contains(&game.id));
+            }
+            Ok(ordered(games, &query)
+                .into_iter()
+                .map(|game| child(item(game, false, now)))
+                .collect())
+        };
+        let members = |wanted: &dyn Fn(&GameCollection) -> bool| -> BTreeSet<String> {
+            collections(source)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|collection| wanted(collection))
+                .flat_map(|collection| collection.ids)
+                .collect()
+        };
+        Some(found(match name.as_str() {
+            FRIENDS => contacts(source).map(|mut people| {
                 people.retain(|person| query.is_empty() || matched(&person.name, &query) > 0);
                 people.sort_by_cached_key(|person| person.name.to_lowercase());
                 people.into_iter().map(contact_item).map(child).collect()
-            })
-        } else {
-            installed_games(source).map(|games| {
-                ordered(games, &query)
+            }),
+            FAVOURITES => games(Some(members(&|collection| collection.favourite))),
+            COLLECTIONS => collections(source).map(|groups| {
+                groups
                     .into_iter()
-                    .map(|game| child(item(game, false, now)))
+                    .filter(|group| !group.favourite && !group.ids.is_empty())
+                    .filter(|group| query.is_empty() || matched(&group.name, &query) > 0)
+                    .map(|group| {
+                        child(container(
+                            &format!("{COLLECTION_PREFIX}{}", group.name),
+                            &group.name,
+                            "\u{f1b3}",
+                            None,
+                        ))
+                    })
                     .collect()
-            })
+            }),
+            // The client's own people and pages, now that it is up.
+            CLIENT => contacts(source).map(|people| {
+                let friends = (!people.is_empty()
+                    && (query.is_empty() || matched("friends", &query) > 0))
+                    .then(|| {
+                        child(container(
+                            FRIENDS,
+                            "Friends",
+                            "\u{f0c0}",
+                            Some(format!("{} people", people.len())),
+                        ))
+                    });
+                friends
+                    .into_iter()
+                    .chain(place_items(&query).map(child))
+                    .collect()
+            }),
+            INSTALLED => games(None),
+            other => {
+                let group = other.strip_prefix(COLLECTION_PREFIX)?;
+                games(Some(members(&|collection| {
+                    !collection.favourite && collection.name == group
+                })))
+            }
         }))
     }
 
@@ -950,14 +1069,14 @@ mod tests {
             game("Newer", Some(20)),
         ];
 
-        let listed = home(games.clone(), 0, SystemTime::now(), None);
+        let listed = home(games.clone(), &[], 0, SystemTime::now(), None);
 
         let names: Vec<_> = listed
             .iter()
             .map(|item| &*item.presentation_hints.primary)
             .take(4)
             .collect();
-        assert_eq!(names, ["Open", "Newer", "Older", "Installed games"]);
+        assert_eq!(names, ["Open", "Newer", "Older", "Installed"]);
         assert_eq!(
             listed[3].presentation_hints.supporting,
             ["4 on this machine"]
@@ -1128,6 +1247,7 @@ mod catalog_tests {
                     ("3".into(), vec!["Racing".into(), "Free to Play".into()]),
                 ]),
                 collections: vec![GameCollection {
+                    favourite: false,
                     name: "Co-op Night".to_string(),
                     ids: vec!["1".into(), "3".into()],
                 }],
@@ -1248,7 +1368,7 @@ mod catalog_tests {
     }
 
     #[test]
-    fn a_client_that_is_not_running_is_offered_first_and_one_that_is_not_is_not() {
+    fn a_client_that_is_down_is_the_thing_to_start_and_one_that_is_up_is_a_place_to_go() {
         let home = |running: bool| -> Vec<String> {
             GamesProvider::default()
                 .search("", &[], &library(running))
@@ -1257,10 +1377,13 @@ mod catalog_tests {
                 .map(|item| item.presentation_hints.primary)
                 .collect()
         };
-        assert_eq!(home(false).first().map(String::as_str), Some("Start Steam"));
+        // Last, in its own section: one entry either way.
+        assert_eq!(home(false).last().map(String::as_str), Some("Start Steam"));
+        assert_eq!(home(true).last().map(String::as_str), Some("Steam"));
         assert!(!home(true).iter().any(|name| name.starts_with("Start ")));
+        assert!(!home(false).iter().any(|name| name == "Steam"));
         let down = GamesProvider::default().search("", &[], &library(false));
-        let offer = &down.items[0];
+        let offer = down.items.last().unwrap();
         assert!(offer.facets.contains(&Facet(CLIENT_FACET.to_string())));
         // It opens the library, which starts the client when it is asked.
         assert_eq!(
@@ -1278,5 +1401,61 @@ mod catalog_tests {
         let found = provider.search("rogue", &[], &steam).items;
         let weight = |item: &Item| provider.weight(item, "rogue", Used::default());
         assert!(weight(&found[0]) > weight(&found[1]));
+    }
+
+    #[test]
+    fn the_first_section_is_the_last_three_played_and_what_is_open_counts_among_them() {
+        let played = |id: &str, at: i64, running: bool| {
+            let mut game = game(id, id, true, Some(at));
+            game.running = running;
+            game
+        };
+        let names = |games: Vec<Game>| -> Vec<String> {
+            home(games, &[], 0, SystemTime::now(), None)
+                .into_iter()
+                .filter(|item| item.facets.contains(&Facet(RECENT_FACET.to_string())))
+                .map(|item| item.presentation_hints.primary)
+                .collect()
+        };
+        let idle = |count: i64| (0..count).map(|n| played(&format!("g{n}"), 100 + n, false));
+        // Newest first, three of them.
+        assert_eq!(names(idle(5).collect()), ["g4", "g3", "g2"]);
+        // One open is the latest of the three, so two more, not three.
+        let mut with_one = vec![played("open", 1, true)];
+        with_one.extend(idle(5));
+        assert_eq!(names(with_one), ["open", "g4", "g3"]);
+        // More than three open are all shown, and nothing else is.
+        let four: Vec<Game> = (0..4)
+            .map(|n| played(&format!("o{n}"), n, true))
+            .chain(idle(3))
+            .collect();
+        assert_eq!(names(four).len(), 4);
+        // A game never played is not recent.
+        assert!(names(vec![game("new", "new", true, None)]).is_empty());
+    }
+
+    #[test]
+    fn favourites_and_collections_are_in_the_library_when_there_are_any() {
+        let group = |name: &str, favourite: bool, ids: &[&str]| GameCollection {
+            favourite,
+            name: name.to_string(),
+            ids: ids.iter().map(|id| id.to_string()).collect(),
+        };
+        let labels = |groups: &[GameCollection]| -> Vec<String> {
+            home(Vec::new(), groups, 0, SystemTime::now(), None)
+                .into_iter()
+                .filter(|item| item.facets.contains(&Facet(CONTAINER_FACET.to_string())))
+                .map(|item| item.presentation_hints.primary)
+                .collect()
+        };
+        assert_eq!(labels(&[]), ["Installed"]);
+        let some = [
+            group("Favourites", true, &["1"]),
+            group("Co-op", false, &["1"]),
+        ];
+        assert_eq!(labels(&some), ["Favourites", "Installed", "Collections"]);
+        // Empty groups are nothing to open.
+        let empty = [group("Favourites", true, &[]), group("Co-op", false, &[])];
+        assert_eq!(labels(&empty), ["Installed"]);
     }
 }
