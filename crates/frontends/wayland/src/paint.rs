@@ -327,14 +327,25 @@ impl Painter<'_> {
             .as_ref()
             .and_then(|visual| self.previews.get(&visual.image))
             .and_then(|thumbnail| thumbnail.tint);
+        // A row with no picture at all is tinted by its glyph's kind, more
+        // faintly. A row whose picture is still coming is left plain, so the
+        // colour does not change when it arrives.
+        let accent = card
+            .spec
+            .visual
+            .is_none()
+            .then(|| kind_accent(&card.spec.glyph))
+            .flatten();
         if let Some(tint) = tint {
-            self.wash(rect, tint, body);
+            self.wash(rect, calmed(tint), WASH_ALPHA, body);
+        } else if let Some(accent) = accent {
+            self.wash(rect, accent.wash, KIND_WASH_ALPHA, body);
         }
 
         let glyph = one_line(&card.spec.glyph);
         let glyph_width = self.width(&glyph, Style::new(TEXT)).min(GLYPH_WIDTH);
         let glyph_x = rect.x + GLYPH_COLUMN + (GLYPH_WIDTH - glyph_width) / 2;
-        let color = TEXT.faded(body);
+        let color = accent.map_or(TEXT, |accent| accent.glyph).faded(body);
         let pulsing = self.pulsing;
         let pulse = pulsing.get(&card.key);
         // A live slot showing its fallback is muted; one that just changed
@@ -459,7 +470,7 @@ impl Painter<'_> {
     /// `WASH_REACH` of its width. Under the text, and weak enough that the
     /// text keeps its contrast; it adds no meaning, so nothing is lost
     /// without it (§10.4).
-    fn wash(&mut self, rect: Rect, tint: [u8; 3], strength: u8) {
+    fn wash(&mut self, rect: Rect, tint: [u8; 3], alpha: u8, strength: u8) {
         let Some(path) = rounded_path(
             rect.x as f32,
             rect.y as f32,
@@ -469,7 +480,7 @@ impl Painter<'_> {
         ) else {
             return;
         };
-        let start = Rgba(tint[0], tint[1], tint[2], WASH_ALPHA).faded(strength);
+        let start = Rgba(tint[0], tint[1], tint[2], alpha).faded(strength);
         let end = Rgba(tint[0], tint[1], tint[2], 0);
         let Some(shader) = LinearGradient::new(
             Point::from_xy(rect.x as f32, 0.0),
@@ -1507,6 +1518,8 @@ mod tests {
     #[test]
     fn a_pulsing_slot_is_painted_toward_the_highlight() {
         let mut card = card("0:30");
+        // No glyph, so no kind hue: this measures the text colour alone.
+        card.spec.glyph.clear();
         card.spec.bound_slots = vec![manifold_vocab::BoundSlot {
             slot: CardSlot::Primary,
             subscription: manifold_vocab::SubscriptionName("player".into()),
@@ -1829,7 +1842,7 @@ mod tests {
         };
         let plain = redness(None);
         let critical = redness(Some(StatusLevel::Critical));
-        assert!(plain.abs() < 200, "grey glyph: {plain}");
+        // A plain glyph carries its kind's hue; a status replaces that outright.
         assert!(critical > plain + 300, "critical is red: {critical}");
     }
 
@@ -2197,5 +2210,181 @@ mod tests {
         let narrow = painter.accessories(&badges, 900, 8, 90, MUTED, 255, 255, &|_, base| base);
         assert!(wide <= 600 && narrow <= 90);
         assert!(narrow > 0 && narrow < wide);
+    }
+
+    /// The cards painted as rows on a canvas that starts as `ground`.
+    fn paint_rows(cards: &[PresentedCard], previews: &Previews, ground: [u8; 4]) -> (Vec<u8>, u32) {
+        let height = cards.len() as u32 * (ROW_HEIGHT + 4) + 8;
+        let mut canvas: Vec<u8> = ground
+            .iter()
+            .copied()
+            .cycle()
+            .take((DEFAULT_WIDTH * height * 4) as usize)
+            .collect();
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let mut painter = Painter {
+            canvas: &mut canvas,
+            width: DEFAULT_WIDTH,
+            height,
+            stale: 0,
+            caret: 255,
+            opacity: 255,
+            arriving: &BTreeMap::new(),
+            pulsing: &BTreeMap::new(),
+            pose: Pose {
+                height,
+                highlight: None,
+            },
+            hover: None,
+            previews,
+            fonts: &mut fonts,
+            swash: &mut swash,
+        };
+        for (index, card) in cards.iter().enumerate() {
+            painter.card(
+                card,
+                CardLayout {
+                    rect: Rect {
+                        x: 0,
+                        y: 4 + index as i32 * (ROW_HEIGHT as i32 + 4),
+                        width: DEFAULT_WIDTH,
+                        height: ROW_HEIGHT,
+                    },
+                    heading: None,
+                },
+                255,
+            );
+        }
+        (canvas, height)
+    }
+
+    fn glyph_card(name: &str, glyph: &str) -> PresentedCard {
+        let mut card = card(name);
+        card.spec.glyph = glyph.to_string();
+        card
+    }
+
+    fn picture_card(name: &str, image: &str) -> PresentedCard {
+        let mut card = glyph_card(name, "\u{f2d0}");
+        card.spec.visual = Some(manifold_vocab::CardVisual {
+            image: image.into(),
+            prominence: manifold_vocab::VisualProminence::Accessory,
+        });
+        card
+    }
+
+    #[test]
+    fn a_glyph_takes_one_hue_everywhere_and_the_hues_are_few() {
+        let glyphs: Vec<String> = (0xf000_u32..0xf040)
+            .filter_map(char::from_u32)
+            .map(String::from)
+            .collect();
+        let hues: std::collections::BTreeSet<[u8; 3]> = glyphs
+            .iter()
+            .map(|glyph| kind_accent(glyph).unwrap().wash)
+            .collect();
+        assert!((3..=5).contains(&hues.len()), "{} hues", hues.len());
+        assert_eq!(
+            kind_accent("\u{f07b}").unwrap().wash,
+            kind_accent(" \u{f07b} ").unwrap().wash
+        );
+        assert!(kind_accent("  ").is_none());
+        // Never a chip's hue: a colour keeps one meaning.
+        for hue in hues {
+            for chip in [[54, 150, 170], [148, 92, 196], [204, 124, 40]] {
+                assert_ne!(hue, chip);
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_is_calmed_toward_its_own_grey() {
+        let spread =
+            |c: [u8; 3]| u16::from(*c.iter().max().unwrap()) - u16::from(*c.iter().min().unwrap());
+        for vivid in [[220_u8, 30, 30], [30, 200, 60], [40, 60, 230]] {
+            let calm = calmed(vivid);
+            assert!(
+                spread(calm) < spread(vivid) * 3 / 4,
+                "{vivid:?} -> {calm:?}"
+            );
+            assert!(spread(calm) > 0, "not drained of colour");
+        }
+        assert_eq!(calmed([90, 90, 90]), [90, 90, 90]);
+    }
+
+    #[test]
+    fn a_glyph_row_is_washed_more_faintly_than_a_picture_row_and_a_pending_one_not_at_all() {
+        let mut previews = Previews::default();
+        previews.insert((
+            "cover.png".into(),
+            Some(Thumbnail::new(24, 24, [0, 0, 220, 255].repeat(24 * 24))),
+        ));
+        let cards = [
+            glyph_card("plain", "\u{f07b}"),
+            picture_card("pictured", "cover.png"),
+            picture_card("pending", "not-yet.png"),
+        ];
+        let (canvas, _) = paint_rows(&cards, &previews, [0; 4]);
+        let alpha_at = |row: usize| {
+            let y = 4 + row * (ROW_HEIGHT as usize + 4) + ROW_HEIGHT as usize / 2;
+            canvas[(y * DEFAULT_WIDTH as usize + 2) * 4 + 3]
+        };
+        let (plain, pictured, pending) = (alpha_at(0), alpha_at(1), alpha_at(2));
+        assert!(plain > 0, "a glyph row is not blank");
+        assert!(plain < pictured, "{plain} against {pictured}");
+        assert_eq!(pending, 0, "a row awaiting its picture stays plain");
+    }
+
+    /// Renders mixed made-up rows to a PNG, to be looked at while tuning.
+    /// `MANIFOLD_FIXTURE_PNG=/path/out.png cargo test -p manifold-frontend-wayland
+    /// tuning_fixture -- --ignored`
+    #[test]
+    #[ignore = "writes a picture for a person to look at"]
+    fn tuning_fixture() {
+        let Some(path) = std::env::var_os("MANIFOLD_FIXTURE_PNG") else {
+            return;
+        };
+        let mut previews = Previews::default();
+        for (name, [b, g, r]) in [
+            ("orange.png", [30_u8, 110, 240]),
+            ("blue.png", [220, 120, 40]),
+            ("green.png", [60, 190, 70]),
+            ("grey.png", [120, 120, 120]),
+        ] {
+            previews.insert((
+                name.into(),
+                Some(Thumbnail::new(24, 24, [b, g, r, 255].repeat(24 * 24))),
+            ));
+        }
+        let mut cards = vec![
+            picture_card("Terminal", "orange.png"),
+            picture_card("Browser", "blue.png"),
+            glyph_card("notes.txt", "\u{f15c}"),
+            glyph_card("projects", "\u{f07b}"),
+            picture_card("Editor", "green.png"),
+            glyph_card("Rust", "\u{f121}"),
+            glyph_card("web/example/ann", "\u{f084}"),
+            glyph_card("Open URL", "\u{f08e}"),
+            picture_card("Files", "grey.png"),
+            glyph_card("Copy", "\u{f0c5}"),
+            glyph_card("Play", "\u{f04b}"),
+            glyph_card("smile", "\u{f118}"),
+        ];
+        cards[2].cursor = true;
+        let (mut canvas, height) = paint_rows(&cards, &previews, [16, 16, 18, 255]);
+        // wl_shm order is blue, green, red; a PNG wants red, green, blue.
+        for pixel in canvas.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+            pixel[3] = 255;
+        }
+        image::save_buffer(
+            path,
+            &canvas,
+            DEFAULT_WIDTH,
+            height,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
     }
 }

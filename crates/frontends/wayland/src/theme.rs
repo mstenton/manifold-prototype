@@ -100,7 +100,64 @@ pub(crate) const ICON_SIZE: u32 = 24;
 pub(crate) const PANEL_VISUAL: u32 = 110;
 /// How strong a picture's wash is where it starts, and how far across the
 /// card it reaches.
-pub(crate) const WASH_ALPHA: u8 = 46;
+pub(crate) const WASH_ALPHA: u8 = 38;
+/// How far a picture's colour is pulled toward the grey of its own
+/// lightness, of 255. A vivid icon would otherwise outshout the plain rows
+/// around it; the picture itself still says what it is.
+pub(crate) const PICTURE_CALM: u8 = 90;
+/// The wash under a row that has only a glyph, against `WASH_ALPHA` for one
+/// with a picture: about a third, enough that it is not blank.
+pub(crate) const KIND_WASH_ALPHA: u8 = 13;
+/// How far a glyph moves from the text colour toward its kind's hue.
+pub(crate) const KIND_GLYPH_MIX: u8 = 150;
+/// The hues a glyph's kind can take: few, muted, and apart from the chip hues
+/// (teal, violet, amber) and from the match highlight's yellow, so a colour
+/// keeps one meaning wherever it appears.
+///
+/// None is a red or an orange: those are the status colours, and a row's kind
+/// must not read as a warning.
+const KIND_HUES: [[u8; 3]; 4] = [
+    [92, 132, 214],
+    [92, 168, 112],
+    [84, 170, 200],
+    [176, 150, 110],
+];
+
+/// What a row with only a glyph is tinted by.
+#[derive(Clone, Copy)]
+pub(crate) struct KindAccent {
+    pub wash: [u8; 3],
+    pub glyph: Rgba,
+}
+
+/// The accent a glyph's kind takes. The theme is a Frontend property (§10):
+/// a Provider declares a glyph and never a colour, and since a glyph means
+/// one thing everywhere (§10.4), the same glyph has the same hue everywhere.
+/// A stable hash onto a small palette, so nothing new is declared and no two
+/// runs disagree. None for a card with no glyph.
+pub(crate) fn kind_accent(glyph: &str) -> Option<KindAccent> {
+    let glyph = glyph.trim();
+    if glyph.is_empty() {
+        return None;
+    }
+    // FNV-1a: small, and the same on every machine.
+    let hash = glyph.chars().fold(0x811c_9dc5_u32, |hash, character| {
+        (hash ^ u32::from(character)).wrapping_mul(0x0100_0193)
+    });
+    let [red, green, blue] = KIND_HUES[hash as usize % KIND_HUES.len()];
+    Some(KindAccent {
+        wash: [red, green, blue],
+        glyph: crate::theme::TEXT.mixed(Rgba(red, green, blue, 255), KIND_GLYPH_MIX),
+    })
+}
+
+/// `tint` pulled toward the grey of its own lightness by `PICTURE_CALM`.
+pub(crate) fn calmed(tint: [u8; 3]) -> [u8; 3] {
+    let grey = ((u16::from(tint[0]) * 3 + u16::from(tint[1]) * 6 + u16::from(tint[2])) / 10) as u8;
+    let toward = Rgba(grey, grey, grey, 255);
+    let mixed = Rgba(tint[0], tint[1], tint[2], 255).mixed(toward, PICTURE_CALM);
+    [mixed.0, mixed.1, mixed.2]
+}
 pub(crate) const WASH_REACH: f32 = 0.55;
 /// What a changed live value flashes toward, and for how long.
 pub(crate) const PULSE: Rgba = Rgba(150, 200, 255, 255);
