@@ -874,6 +874,7 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&Mi
         attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            found_in: None,
             gauges: Default::default(),
             glyph: glyph.to_string(),
             primary: name,
@@ -1454,7 +1455,12 @@ impl FilesProvider {
             text(LINE_ATTRIBUTE, found.line.to_string()),
             text(MATCHED_ATTRIBUTE, format!("{}: {}", found.line, found.text)),
         ]);
-        item.presentation_hints.supporting = vec![format!("{}: {}", found.line, found.text)];
+        let prefix = format!("{}: ", found.line);
+        item.presentation_hints.found_in = Some(manifold_vocab::FoundIn {
+            line: 0,
+            from: prefix.len(),
+        });
+        item.presentation_hints.supporting = vec![format!("{prefix}{}", found.text)];
         item.presentation_hints.trailing = found.path.parent().map(location).into_iter().collect();
         item
     }
@@ -1929,6 +1935,7 @@ impl Provider for FilesProvider {
             }
         }
         Some(PresentationHints {
+            found_in: None,
             gauges: Default::default(),
             glyph: PARENT_GLYPH.to_string(),
             primary: PARENT_LABEL.to_string(),

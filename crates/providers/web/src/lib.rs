@@ -57,6 +57,7 @@ impl SearchProvider {
             attributes: [(AttributeName::new(URL), Attribute::Text(url))].into(),
             provenance: self.scope.to_string(),
             presentation_hints: PresentationHints {
+                found_in: None,
                 gauges: Default::default(),
                 glyph: self.glyph.to_string(),
                 primary,

@@ -2310,6 +2310,7 @@ impl Core {
         };
 
         answered.unwrap_or_else(|| PresentationHints {
+            found_in: None,
             gauges: Default::default(),
             glyph: DEFAULT_BACK_GLYPH.to_string(),
             primary: DEFAULT_BACK_LABEL.to_string(),
@@ -3211,6 +3212,19 @@ impl Core {
                 // Where the typed words are in the name, found the way
                 // Providers weigh them (§10.6), for a Frontend to show.
                 spec.primary_matches = manifold_provider::score::spans(&spec.primary, &typed);
+                // A line that quotes what was found, from where the quotation
+                // starts, so a line number is not mistaken for a match.
+                if let Some(found) = item.presentation_hints.found_in
+                    && let Some(quoted) = spec
+                        .supporting
+                        .get(found.line)
+                        .and_then(|line| line.get(found.from..))
+                {
+                    spec.supporting_matches = manifold_provider::score::spans(quoted, &typed)
+                        .into_iter()
+                        .map(|range| (found.line, range.start + found.from..range.end + found.from))
+                        .collect();
+                }
                 scope_cards.push(PresentedCard {
                     key: CardKey::Item(item.identity.clone()),
                     spec,
@@ -3775,6 +3789,7 @@ impl Core {
         CardSpec {
             gauges: Default::default(),
             primary_matches: Vec::new(),
+            supporting_matches: Vec::new(),
             glyph,
             primary,
             markers: Vec::new(),
@@ -4313,6 +4328,7 @@ fn card_spec_from_hints(hints: &PresentationHints, added: Vec<String>) -> CardSp
     let markers_len = markers.len();
     CardSpec {
         primary_matches: Vec::new(),
+        supporting_matches: Vec::new(),
         glyph: hints.glyph.clone(),
         primary: hints.primary.clone(),
         markers,
@@ -4341,6 +4357,8 @@ fn set_slot_value(spec: &mut CardSpec, slot: &CardSlot, value: &str) {
         CardSlot::Supporting(index) => {
             if let Some(line) = spec.supporting.get_mut(*index) {
                 *line = value.to_string();
+                // What was found was in the text this replaces.
+                spec.supporting_matches.retain(|(at, _)| at != index);
             }
         }
         // A gauge's value that is not in its documented form changes nothing:
@@ -4380,6 +4398,7 @@ fn action_card_spec(action: &Action) -> CardSpec {
     CardSpec {
         gauges: Default::default(),
         primary_matches: Vec::new(),
+        supporting_matches: Vec::new(),
         glyph: action.glyph.clone(),
         primary: action.label.clone(),
         markers: Vec::new(),
@@ -4399,6 +4418,7 @@ fn control_card_spec(control: &Control) -> CardSpec {
     CardSpec {
         gauges: Default::default(),
         primary_matches: Vec::new(),
+        supporting_matches: Vec::new(),
         glyph: control.glyph.clone(),
         primary: control.label.clone(),
         markers: Vec::new(),
@@ -4564,6 +4584,7 @@ mod tests {
                     attributes: BTreeMap::new(),
                     provenance: "test".to_string(),
                     presentation_hints: PresentationHints {
+                        found_in: None,
                         gauges: Default::default(),
                         glyph: "*".to_string(),
                         primary: "static fallback".to_string(),
@@ -4698,6 +4719,7 @@ mod tests {
             attributes: BTreeMap::new(),
             provenance: "test".to_string(),
             presentation_hints: PresentationHints {
+                found_in: None,
                 gauges: Default::default(),
                 glyph: "*".to_string(),
                 primary: name.to_string(),
@@ -4869,6 +4891,7 @@ mod tests {
                     attributes: BTreeMap::new(),
                     provenance: self.name.to_string(),
                     presentation_hints: PresentationHints {
+                        found_in: None,
                         gauges: Default::default(),
                         glyph: String::new(),
                         primary: self.name.to_string(),
@@ -5557,6 +5580,7 @@ mod tests {
                     attributes: BTreeMap::new(),
                     provenance: "subject".to_string(),
                     presentation_hints: PresentationHints {
+                        found_in: None,
                         gauges: Default::default(),
                         glyph: "f".to_string(),
                         primary: "subject".to_string(),
@@ -5650,6 +5674,7 @@ mod tests {
                         attributes: BTreeMap::new(),
                         provenance: "lazy".to_string(),
                         presentation_hints: PresentationHints {
+                            found_in: None,
                             gauges: Default::default(),
                             glyph: "f".to_string(),
                             primary: format!("lazy-{index}"),
@@ -5753,6 +5778,7 @@ mod tests {
                 attributes: BTreeMap::new(),
                 provenance: "relation".to_string(),
                 presentation_hints: PresentationHints {
+                    found_in: None,
                     gauges: Default::default(),
                     glyph: "r".to_string(),
                     primary: "related".to_string(),
@@ -6051,6 +6077,7 @@ mod tests {
             attributes: Default::default(),
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints {
+                found_in: None,
                 gauges: Default::default(),
                 glyph: glyph.to_string(),
                 primary: primary.to_string(),

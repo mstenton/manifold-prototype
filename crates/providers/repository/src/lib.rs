@@ -305,6 +305,7 @@ fn item_from_description(description: RepositoryDescription) -> Item {
         attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            found_in: None,
             gauges: Default::default(),
             glyph: REPOSITORY_GLYPH.to_string(),
             primary: name,

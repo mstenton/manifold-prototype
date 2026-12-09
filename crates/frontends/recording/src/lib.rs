@@ -76,6 +76,7 @@ mod tests {
             spec: CardSpec {
                 gauges: Default::default(),
                 primary_matches: Vec::new(),
+                supporting_matches: Vec::new(),
                 glyph: ">".to_string(),
                 primary: primary.to_string(),
                 markers: Vec::new(),

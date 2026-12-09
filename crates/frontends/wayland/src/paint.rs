@@ -438,7 +438,15 @@ impl Painter<'_> {
         for (index, line) in below.iter().enumerate() {
             let y = primary_y + (index as i32 + 1) * LINE_HEIGHT as i32;
             let color = live(CardSlot::Supporting(index), quiet.faded(body));
-            self.text(primary_x, y, line, Style::small(color), room);
+            // Where this line quotes what was found, shown as the name's are.
+            let found: Vec<Range<usize>> = card
+                .spec
+                .supporting_matches
+                .iter()
+                .filter(|(at, _)| *at == index)
+                .map(|(_, range)| range.clone())
+                .collect();
+            self.marked_text(primary_x, y, line, &found, Style::small(color), room);
         }
     }
 
@@ -1943,6 +1951,46 @@ mod tests {
         frame.chip_fade = Some(30);
         let fading = added(&frame);
         assert!(fading < whole / 2, "{fading} against {whole}");
+    }
+
+    #[test]
+    fn where_a_supporting_line_quotes_what_was_found_it_is_marked_like_a_name() {
+        let ink = |matches: Vec<(usize, Range<usize>)>| -> u64 {
+            let mut card = card("notes.txt");
+            card.spec.supporting = vec!["12: call the foo".to_string()];
+            card.spec.supporting_matches = matches;
+            let mut fonts = Fonts::named().unwrap();
+            let mut swash = SwashCache::new();
+            let previews = Previews::default();
+            let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 60 * 4) as usize];
+            painter_on(&mut canvas, &mut fonts, &mut swash, &previews).card(
+                &card,
+                CardLayout {
+                    rect: Rect {
+                        x: 0,
+                        y: 4,
+                        width: DEFAULT_WIDTH,
+                        height: TALL_ROW_HEIGHT,
+                    },
+                    heading: None,
+                },
+                255,
+            );
+            // Yellow-ish ink: red and green well above blue.
+            canvas
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| {
+                    let [blue, green, red, alpha] = p.map(i32::from);
+                    alpha > 0 && red > blue + 40 && green > blue + 25
+                })
+                .count() as u64
+        };
+        assert_eq!(ink(Vec::new()), 0);
+        assert!(ink(vec![(0, 4..7)]) > 20);
+        // A range for another line marks nothing here.
+        assert_eq!(ink(vec![(1, 4..7)]), 0);
     }
 
     #[test]

@@ -311,6 +311,17 @@ pub struct PresentationHints {
     pub visual: Option<CardVisual>,
     pub gauges: Gauges,
     pub bound_slots: Vec<BoundSlot>,
+    /// Where a supporting line quotes the text a search matched, if one does
+    /// (a content search's line from a file).
+    pub found_in: Option<FoundIn>,
+}
+
+/// A supporting line that quotes what was found, and the byte at which the
+/// quotation starts: what is before it (a line number) was not searched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundIn {
+    pub line: usize,
+    pub from: usize,
 }
 
 /// A Card in semantic form, before any Frontend has realised it (§10.2).
@@ -326,6 +337,9 @@ pub struct CardSpec {
     /// (§10.4). Empty when nothing was typed or the slot is bound, since a
     /// bound value is not what was searched.
     pub primary_matches: Vec<std::ops::Range<usize>>,
+    /// The same for a supporting line that quotes what was found: its index,
+    /// and the byte ranges within that line. Enrichment only (§10.4).
+    pub supporting_matches: Vec<(usize, std::ops::Range<usize>)>,
     /// The Trailing slot (§10.2): the author's accessories, then any Core
     /// adds from what it alone knows, such as which domain answered.
     pub markers: Vec<String>,

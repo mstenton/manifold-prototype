@@ -1165,6 +1165,7 @@ mod fixtures {
             spec: CardSpec {
                 gauges: Default::default(),
                 primary_matches: Vec::new(),
+                supporting_matches: Vec::new(),
                 glyph: "f".to_string(),
                 primary: name.to_string(),
                 markers: Vec::new(),

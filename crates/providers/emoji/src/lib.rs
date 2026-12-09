@@ -131,6 +131,7 @@ impl EmojiProvider {
             .into(),
             provenance: PROVENANCE.to_string(),
             presentation_hints: PresentationHints {
+                found_in: None,
                 gauges: Default::default(),
                 glyph: glyph.to_string(),
                 primary: emoji.name.to_string(),

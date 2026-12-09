@@ -148,6 +148,7 @@ fn window_item(window: Window, icon: Option<&PathBuf>) -> Item {
         )]),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            found_in: None,
             gauges: Default::default(),
             glyph: "\u{f2d0}".to_string(),
             primary,
@@ -180,6 +181,7 @@ fn application_item(application: &Application) -> Item {
         )]),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            found_in: None,
             gauges: Default::default(),
             glyph: "\u{f135}".to_string(),
             primary: entry.name.clone(),

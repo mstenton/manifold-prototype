@@ -144,6 +144,58 @@ fn a_card_says_where_the_typed_words_are_in_its_name() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// One item whose second line quotes some text, after a line number.
+struct Quoting;
+
+impl Provider for Quoting {
+    fn registrations(&self) -> Registrations {
+        Registrations {
+            scope: Some(ScopeName("quotes".to_string())),
+            ..Registrations::default()
+        }
+    }
+
+    fn search(&self, _: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+        SearchResult {
+            items: vec![Item {
+                identity: ItemId::from_str("quote"),
+                kind: "Quote".to_string(),
+                facets: Default::default(),
+                attributes: BTreeMap::new(),
+                provenance: "quotes".to_string(),
+                presentation_hints: PresentationHints {
+                    primary: "notes.txt".to_string(),
+                    supporting: vec!["12: call the 12th Foo about it".to_string()],
+                    found_in: Some(manifold_vocab::FoundIn { line: 0, from: 4 }),
+                    ..PresentationHints::default()
+                },
+            }],
+            reason: None,
+        }
+    }
+}
+
+#[test]
+fn a_line_that_quotes_what_was_found_says_where_but_not_in_its_line_number() {
+    let mut core = Core::new(vec![Box::new(Quoting)], Vec::new(), Vec::new()).unwrap();
+    // "12" is in the line number and in the text; only the text was searched.
+    let found = core
+        .set_buffer("12")
+        .cards
+        .iter()
+        .flat_map(|card| card.spec.supporting_matches.clone())
+        .collect::<Vec<_>>();
+    // `12: call the 12th Foo`: the number is bytes 0..2 and is skipped; the text's own "12" is at 13..15.
+    assert_eq!(found, [(0, 13..15)]);
+    // Nothing typed, nothing marked.
+    assert!(
+        core.set_buffer("")
+            .cards
+            .iter()
+            .all(|card| card.spec.supporting_matches.is_empty())
+    );
+}
+
 #[test]
 fn asking_for_files_shows_the_file() {
     let dir = scratch("scoped");

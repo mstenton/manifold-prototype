@@ -445,6 +445,7 @@ mod tests {
             spec: CardSpec {
                 gauges: Default::default(),
                 primary_matches: Vec::new(),
+                supporting_matches: Vec::new(),
                 glyph: "f".to_string(),
                 primary: "image.png".to_string(),
                 markers: Vec::new(),
@@ -478,6 +479,7 @@ mod tests {
             spec: CardSpec {
                 gauges: Default::default(),
                 primary_matches: Vec::new(),
+                supporting_matches: Vec::new(),
                 glyph: "f".to_string(),
                 primary: "notes.txt".to_string(),
                 markers: Vec::new(),
@@ -501,6 +503,7 @@ mod tests {
             spec: CardSpec {
                 gauges: Default::default(),
                 primary_matches: Vec::new(),
+                supporting_matches: Vec::new(),
                 glyph: ">".to_string(),
                 primary: "a".to_string(),
                 markers: Vec::new(),
@@ -533,6 +536,7 @@ mod tests {
             spec: CardSpec {
                 gauges: Default::default(),
                 primary_matches: Vec::new(),
+                supporting_matches: Vec::new(),
                 glyph: ">".to_string(),
                 primary: "a".to_string(),
                 markers: Vec::new(),

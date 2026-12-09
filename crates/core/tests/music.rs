@@ -167,6 +167,7 @@ fn library_third_item() -> Item {
         attributes: Default::default(),
         provenance: "third".to_string(),
         presentation_hints: PresentationHints {
+            found_in: None,
             gauges: Default::default(),
             glyph: String::new(),
             primary: "third-provider-card".to_string(),
@@ -642,6 +643,7 @@ fn library_item(identity: &str, kind: &str, target: &str) -> Item {
         )]),
         provenance: "test".to_string(),
         presentation_hints: PresentationHints {
+            found_in: None,
             gauges: Default::default(),
             glyph: String::new(),
             primary: identity.to_string(),
