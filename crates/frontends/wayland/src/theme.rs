@@ -108,8 +108,8 @@ pub(crate) const PULSE_FADE: Duration = Duration::from_millis(900);
 /// How far a live slot showing its fallback moves toward muted, of 255.
 pub(crate) const STALE_MIX: u8 = 200;
 /// Typed text found in a card's name: its colour, and the fill behind it.
-pub(crate) const MATCH_TEXT: Rgba = Rgba(150, 200, 255, 255);
-pub(crate) const MATCH_FILL: Rgba = Rgba(255, 255, 255, 26);
+pub(crate) const MATCH_TEXT: Rgba = Rgba(232, 206, 118, 255);
+pub(crate) const MATCH_FILL: Rgba = Rgba(255, 214, 90, 30);
 /// A badge: a trailing marker set as a pill.
 pub(crate) const BADGE_HEIGHT: u32 = 18;
 pub(crate) const BADGE_PADDING: i32 = 6;
@@ -206,6 +206,12 @@ impl Rgba {
 pub(crate) const BACKGROUND: Rgba = Rgba(16, 16, 18, 140);
 /// A wash of white, lifting the Entry and panel off the window.
 pub(crate) const RAISED: Rgba = Rgba(255, 255, 255, 16);
+/// The Cursor's row: a lift in brightness, with no hue, so it marks where
+/// you are without competing with the colour inside cards.
+pub(crate) const CURSOR: Rgba = Rgba(255, 255, 255, 30);
+/// Secondary text on the Cursor's row: lighter than usual to hold its
+/// contrast against the lifted row.
+pub(crate) const CURSOR_QUIET: Rgba = Rgba(196, 196, 196, 255);
 pub(crate) const ACCENT: Rgba = Rgba(92, 120, 156, 180);
 pub(crate) const TEXT: Rgba = Rgba(238, 238, 238, 255);
 pub(crate) const TOKEN_TEXT: Rgba = Rgba(203, 214, 230, 255);

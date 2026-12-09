@@ -122,7 +122,7 @@ impl Painter<'_> {
                 ..layout.cards[index].rect
             };
             if fits(rect) {
-                self.rounded(rect, RADIUS, ACCENT);
+                self.rounded(rect, RADIUS, CURSOR);
             }
         }
         // Fainter than the Cursor's: pointing at a card does not move to it.
@@ -264,7 +264,7 @@ impl Painter<'_> {
         let rect = layout.rect;
         let middle = rect.y + (rect.height as i32 - LINE_HEIGHT as i32) / 2;
         let right = rect.x + rect.width as i32 - INSET;
-        let quiet = if card.cursor { TOKEN_TEXT } else { MUTED };
+        let quiet = if card.cursor { CURSOR_QUIET } else { MUTED };
         // An unavailable card is dimmed as a whole, picture and all. Its
         // reason stays at full strength: that is the part to be read (§10.4).
         let kept = if card.unavailable.is_some() {
@@ -279,7 +279,7 @@ impl Painter<'_> {
                 rect.x + 4,
                 middle,
                 "•",
-                Style::new(TOKEN_TEXT.faded(appear)),
+                Style::new(TEXT.faded(appear)),
                 None,
             );
         }
@@ -1379,7 +1379,8 @@ mod tests {
         let before = painter.width("aaaa", style);
         let found = std::iter::once(4..8).collect::<Vec<_>>();
         painter.marked_text(10, 0, "aaaabbbb", &found, style, Some(300));
-        // Grey text has equal channels; the highlight is bluer than red.
+        // Grey text has equal channels; the highlight is yellow: more red
+        // than blue.
         let bluish = |from: i32, to: i32| {
             let mut sums = (0_u32, 0_u32);
             for y in 0..40 {
@@ -1394,7 +1395,7 @@ mod tests {
         let (plain_blue, plain_red) = bluish(10, 10 + before);
         let (marked_blue, marked_red) = bluish(12 + before, 10 + 2 * before);
         assert!(plain_blue.abs_diff(plain_red) < plain_red / 10);
-        assert!(marked_blue > marked_red);
+        assert!(marked_red > marked_blue);
     }
 
     #[test]
