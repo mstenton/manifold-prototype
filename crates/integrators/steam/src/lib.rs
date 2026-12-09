@@ -170,6 +170,7 @@ impl Integrator for SteamIntegrator {
         if payload.downcast_ref::<GameClientRequest>().is_some() {
             return Ok(SourceResponse {
                 payload: Box::new(GameClient {
+                    name: "Steam".to_string(),
                     running: client_running(&self.processes),
                 }),
             });

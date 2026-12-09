@@ -58,8 +58,10 @@ pub struct GameCollection {
 #[derive(Debug, Clone, Copy)]
 pub struct GameClientRequest;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameClient {
+    /// What the library's client is called, as a person says it.
+    pub name: String,
     pub running: bool,
 }
 

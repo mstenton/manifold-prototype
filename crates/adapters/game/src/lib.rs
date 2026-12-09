@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use manifold_adapter::Adapter;
 use manifold_protocols::{
-    ContactOperation, ContactRequest, GamePage, GamePlace, LaunchGameRequest, OpenGamePlaceRequest,
-    OpenPathRequest, ShowGameRequest, UninstallGameRequest,
+    ContactOperation, ContactRequest, GamePage, GamePlace, InstallGameRequest, LaunchGameRequest,
+    OpenGamePlaceRequest, OpenPathRequest, ShowGameRequest, UninstallGameRequest,
 };
 use manifold_vocab::{
     Action, ActionId, ArgumentRequirement, Attribute, AttributeName, Disposition, Exposure, Facet,
@@ -27,6 +27,9 @@ const COMMUNITY: &str = "game-community";
 const NEWS: &str = "game-news";
 const PROPERTIES: &str = "game-properties";
 const UNINSTALL: &str = "uninstall-game";
+const INSTALL: &str = "install-game";
+/// A game that is owned and not on this machine.
+const UNINSTALLED_FACET: &str = "game-uninstalled";
 
 pub struct GameAdapter;
 
@@ -186,7 +189,9 @@ impl Adapter for GamePlaceAdapter {
 struct Subject {
     source: String,
     id: String,
-    directory: PathBuf,
+    /// Where it is installed; none for a game that is only owned.
+    directory: Option<PathBuf>,
+    installed: bool,
 }
 
 /// One game at a time: playing or opening several at once means nothing useful.
@@ -198,49 +203,59 @@ fn game(subject: &[Item]) -> Option<Subject> {
         return None;
     }
     let attribute = |name| item.attributes.get(&AttributeName::new(name));
-    let (
-        Some(Attribute::Text(source)),
-        Some(Attribute::Text(id)),
-        Some(Attribute::Path(directory)),
-    ) = (
-        attribute(SOURCE_ATTRIBUTE),
-        attribute(ID_ATTRIBUTE),
-        attribute(DIRECTORY_ATTRIBUTE),
-    )
+    let (Some(Attribute::Text(source)), Some(Attribute::Text(id))) =
+        (attribute(SOURCE_ATTRIBUTE), attribute(ID_ATTRIBUTE))
     else {
         return None;
+    };
+    let directory = match attribute(DIRECTORY_ATTRIBUTE) {
+        Some(Attribute::Path(directory)) => Some(directory.clone()),
+        _ => None,
     };
     Some(Subject {
         source: source.clone(),
         id: id.clone(),
-        directory: directory.clone(),
+        directory,
+        installed: !item.facets.contains(&Facet(UNINSTALLED_FACET.to_string())),
     })
 }
 
 impl Adapter for GameAdapter {
     fn actions(&self, subject: &[Item]) -> Vec<Action> {
-        if game(subject).is_none() {
+        let Some(subject) = game(subject) else {
             return Vec::new();
-        }
-        [
-            (LAUNCH, "Play", "\u{f04b}"),
-            (LIBRARY, "Library page", "\u{f02d}"),
-            (STORE, "Store page", "\u{f07a}"),
-            (COMMUNITY, "Community hub", "\u{f0c0}"),
-            (NEWS, "News", "\u{f1ea}"),
-            (PROPERTIES, "Properties", "\u{f013}"),
-            (FOLDER, "Install folder", "\u{f07b}"),
-            (UNINSTALL, "Uninstall", "\u{f1f8}"),
-        ]
-        .into_iter()
-        .map(|(id, label, glyph)| {
-            let mut action = action(id, label, glyph, Exposure::ActionLayer);
-            if id == UNINSTALL {
-                action.argument = Some(ArgumentRequirement::Confirmation);
-            }
-            action
-        })
-        .collect()
+        };
+        // Owned and not here: it can be installed, and read about, and
+        // nothing that needs it on disk.
+        let own: &[(&str, &str, &str)] = if subject.installed {
+            &[
+                (LAUNCH, "Play", "\u{f04b}"),
+                (LIBRARY, "Library page", "\u{f02d}"),
+                (STORE, "Store page", "\u{f07a}"),
+                (COMMUNITY, "Community hub", "\u{f0c0}"),
+                (NEWS, "News", "\u{f1ea}"),
+                (PROPERTIES, "Properties", "\u{f013}"),
+                (FOLDER, "Install folder", "\u{f07b}"),
+                (UNINSTALL, "Uninstall", "\u{f1f8}"),
+            ]
+        } else {
+            &[
+                (INSTALL, "Install", "\u{f019}"),
+                (LIBRARY, "Library page", "\u{f02d}"),
+                (STORE, "Store page", "\u{f07a}"),
+                (COMMUNITY, "Community hub", "\u{f0c0}"),
+                (NEWS, "News", "\u{f1ea}"),
+            ]
+        };
+        own.iter()
+            .map(|&(id, label, glyph)| {
+                let mut action = action(id, label, glyph, Exposure::ActionLayer);
+                if id == UNINSTALL {
+                    action.argument = Some(ArgumentRequirement::Confirmation);
+                }
+                action
+            })
+            .collect()
     }
 
     fn invoke(
@@ -253,6 +268,7 @@ impl Adapter for GameAdapter {
             source,
             id,
             directory,
+            ..
         }) = game(subject)
         else {
             return Vec::new();
@@ -262,7 +278,12 @@ impl Adapter for GameAdapter {
             kind: RequestKind("game-show".into()),
             payload: Box::new(ShowGameRequest { source, id, page }),
         };
-        let request = if is(LAUNCH) {
+        let request = if is(INSTALL) {
+            InvocationRequest {
+                kind: RequestKind("game-install".into()),
+                payload: Box::new(InstallGameRequest { source, id }),
+            }
+        } else if is(LAUNCH) {
             InvocationRequest {
                 kind: RequestKind("game-launch".into()),
                 payload: Box::new(LaunchGameRequest { source, id }),
@@ -283,9 +304,12 @@ impl Adapter for GameAdapter {
                 payload: Box::new(UninstallGameRequest { source, id }),
             }
         } else if is(FOLDER) {
+            let Some(path) = directory else {
+                return Vec::new();
+            };
             InvocationRequest {
                 kind: RequestKind("path-open".into()),
-                payload: Box::new(OpenPathRequest { path: directory }),
+                payload: Box::new(OpenPathRequest { path }),
             }
         } else {
             return Vec::new();
@@ -294,6 +318,100 @@ impl Adapter for GameAdapter {
     }
 
     fn default_for_kinds(&self) -> Vec<(String, ActionId)> {
-        vec![("Game".to_string(), ActionId::from_str(LAUNCH))]
+        vec![
+            ("Game".to_string(), ActionId::from_str(LAUNCH)),
+            ("UninstalledGame".to_string(), ActionId::from_str(INSTALL)),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod owned_tests {
+    use super::*;
+    use manifold_vocab::{ItemId, PresentationHints};
+    use std::collections::BTreeSet;
+
+    fn game_item(kind: &str, uninstalled: bool) -> Item {
+        let mut facets = BTreeSet::from([Facet(GAME_FACET.to_string())]);
+        if uninstalled {
+            facets.insert(Facet(UNINSTALLED_FACET.to_string()));
+        }
+        Item {
+            identity: ItemId::from_str("game:steam:10"),
+            kind: kind.to_string(),
+            facets,
+            attributes: [
+                (
+                    AttributeName::new(SOURCE_ATTRIBUTE),
+                    Attribute::Text("steam".into()),
+                ),
+                (
+                    AttributeName::new(ID_ATTRIBUTE),
+                    Attribute::Text("10".into()),
+                ),
+            ]
+            .into(),
+            provenance: "games".to_string(),
+            presentation_hints: PresentationHints {
+                found_in: None,
+                gauges: Default::default(),
+                glyph: String::new(),
+                primary: "A".to_string(),
+                supporting: Vec::new(),
+                bound_slots: Vec::new(),
+                trailing: Vec::new(),
+                visual: None,
+            },
+        }
+    }
+
+    fn ids(subject: &[Item]) -> Vec<String> {
+        GameAdapter
+            .actions(subject)
+            .into_iter()
+            .map(|action| action.label)
+            .collect()
+    }
+
+    #[test]
+    fn a_game_that_is_only_owned_is_installed_and_not_played_or_uninstalled() {
+        let owned = [game_item("UninstalledGame", true)];
+        let labels = ids(&owned);
+        assert_eq!(labels.first().map(String::as_str), Some("Install"));
+        for absent in ["Play", "Uninstall", "Install folder", "Properties"] {
+            assert!(!labels.iter().any(|label| label == absent), "{absent}");
+        }
+        // Read about, which needs nothing on disk.
+        assert!(labels.iter().any(|label| label == "Store page"));
+        let installed = ids(&[game_item("Game", false)]);
+        assert_eq!(installed.first().map(String::as_str), Some("Play"));
+        assert!(!installed.iter().any(|label| label == "Install"));
+    }
+
+    #[test]
+    fn installing_asks_the_library_to_install_that_game_and_the_default_follows_the_kind() {
+        let owned = [game_item("UninstalledGame", true)];
+        let requests = GameAdapter.invoke(&ActionId::from_str(INSTALL), &owned, None);
+        let [request] = requests.as_slice() else {
+            panic!("one request: {}", requests.len());
+        };
+        assert_eq!(request.kind, RequestKind("game-install".into()));
+        let install = request
+            .payload
+            .downcast_ref::<InstallGameRequest>()
+            .unwrap();
+        assert_eq!(
+            (install.source.as_str(), install.id.as_str()),
+            ("steam", "10")
+        );
+        let defaults = GameAdapter.default_for_kinds();
+        assert!(defaults.contains(&("UninstalledGame".to_string(), ActionId::from_str(INSTALL))));
+        assert!(defaults.contains(&("Game".to_string(), ActionId::from_str(LAUNCH))));
+        // The install folder of a game with none opens nothing.
+        assert!(
+            GameAdapter
+                .invoke(&ActionId::from_str(FOLDER), &owned, None)
+                .is_empty()
+        );
     }
 }

@@ -8,7 +8,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use manifold_protocols::{Contact, ContactListRequest, Game, GameListRequest};
+use manifold_protocols::{
+    Contact, ContactListRequest, Game, GameCatalog, GameCatalogRequest, GameClient,
+    GameClientRequest, GameListRequest,
+};
 use manifold_provider::{
     Provider, SearchResult, SigilCandidate, SourceAccess, age,
     score::{Score, Used, matched},
@@ -35,6 +38,13 @@ const RUNNING_FACET: &str = "running";
 const RUNNING_MODIFIER: &str = "games:running";
 const RECENT_MODIFIER: &str = "games:recent";
 const FRIENDS_MODIFIER: &str = "games:friends";
+const INSTALLED_MODIFIER: &str = "games:installed";
+const UNINSTALLED_MODIFIER: &str = "games:uninstalled";
+/// Marks a game that is owned and not on this machine.
+const UNINSTALLED_FACET: &str = "game-uninstalled";
+/// Marks the offer to start the library's client.
+const CLIENT_FACET: &str = "game-client";
+const CLIENT_SECTION: &str = "games-client";
 const CONTACT_FACET: &str = "contact";
 const PLACE_FACET: &str = "game-place";
 /// The library as a whole: what its keys act on (§9.5).
@@ -80,6 +90,32 @@ fn installed_games(source: &dyn SourceAccess) -> Result<Vec<Game>, Unavailable> 
         .downcast::<Vec<Game>>()
         .map(|games| *games)
         .map_err(|_| Unavailable::Failed)
+}
+
+fn catalog(source: &dyn SourceAccess) -> Result<GameCatalog, Unavailable> {
+    source
+        .source(&SourceRequest {
+            kind: RequestKind("game-catalog".into()),
+            payload: Box::new(GameCatalogRequest),
+        })?
+        .payload
+        .downcast::<GameCatalog>()
+        .map(|catalog| *catalog)
+        .map_err(|_| Unavailable::Failed)
+}
+
+/// The library's client, if it is known and is not running. If that cannot be
+/// told, it is taken to be: nothing is offered on a guess.
+fn client_down(source: &dyn SourceAccess) -> Option<GameClient> {
+    source
+        .source(&SourceRequest {
+            kind: RequestKind("game-client".into()),
+            payload: Box::new(GameClientRequest),
+        })
+        .ok()
+        .and_then(|response| response.payload.downcast::<GameClient>().ok())
+        .map(|client| *client)
+        .filter(|client| !client.running)
 }
 
 fn contacts(source: &dyn SourceAccess) -> Result<Vec<Contact>, Unavailable> {
@@ -206,12 +242,20 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
     .collect();
     let supporting = if game.running {
         "Running".to_string()
+    } else if !game.installed {
+        std::iter::once("Not installed".to_string())
+            .chain(history.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" · ")
     } else if history.is_empty() {
         "Never played".to_string()
     } else {
         history.join(" · ")
     };
     let mut facets = BTreeSet::from([Facet(GAME_FACET.to_string())]);
+    if !game.installed {
+        facets.insert(Facet(UNINSTALLED_FACET.to_string()));
+    }
     if recent {
         facets.insert(Facet(RECENT_FACET.to_string()));
     }
@@ -229,17 +273,16 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
         )
     });
     let running = game.running;
+    let installed = game.installed;
     let mut item = Item {
         identity: ItemId::from_str(&format!("game:{}:{}", game.source, game.id)),
-        kind: "Game".to_string(),
+        // What a game affords differs: one here is played, one only owned
+        // is installed, and the Adapter keys its default on the kind.
+        kind: if installed { "Game" } else { "UninstalledGame" }.to_string(),
         facets,
         attributes: BTreeMap::from([
             text(SOURCE_ATTRIBUTE, game.source),
             text(ID_ATTRIBUTE, game.id),
-            (
-                AttributeName::new(DIRECTORY_ATTRIBUTE),
-                Attribute::Path(game.directory),
-            ),
         ]),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
@@ -261,6 +304,7 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
             trailing: running
                 .then(|| "running".to_string())
                 .into_iter()
+                .chain((!installed).then(|| "not installed".to_string()))
                 .chain(game.size_bytes.map(size))
                 .collect(),
             visual: game.art.map(|image| CardVisual {
@@ -271,26 +315,157 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
     };
     item.attributes.extend(link);
     item.attributes.extend(played);
+    if installed {
+        item.attributes.insert(
+            AttributeName::new(DIRECTORY_ATTRIBUTE),
+            Attribute::Path(game.directory),
+        );
+    }
+    item
+}
+
+/// What a person can narrow by, read from the Modifiers in a request.
+#[derive(Default)]
+struct Filters {
+    running: bool,
+    recent: bool,
+    friends: bool,
+    installed: bool,
+    uninstalled: bool,
+    /// Each a genre name every game must have.
+    genres: Vec<String>,
+    /// Each a set of game ids every game must be in.
+    collections: Vec<BTreeSet<String>>,
+}
+
+impl Filters {
+    /// Takes a Modifier that needs no catalog to understand; false if it is
+    /// not one.
+    fn take_fixed(&mut self, modifier: &ModifierId) -> bool {
+        let is = |id: &str| *modifier == ModifierId::from_str(id);
+        for (id, flag) in [
+            (RUNNING_MODIFIER, &mut self.running),
+            (RECENT_MODIFIER, &mut self.recent),
+            (FRIENDS_MODIFIER, &mut self.friends),
+            (INSTALLED_MODIFIER, &mut self.installed),
+            (UNINSTALLED_MODIFIER, &mut self.uninstalled),
+        ] {
+            if is(id) {
+                *flag = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Takes a genre or a collection, by what the catalog says there is.
+    fn take_listed(&mut self, modifier: &ModifierId, catalog: &GameCatalog) -> bool {
+        if let Some(collection) = catalog
+            .collections
+            .iter()
+            .find(|collection| collection_modifier(&collection.name) == *modifier)
+        {
+            self.collections
+                .push(collection.ids.iter().cloned().collect());
+            return true;
+        }
+        let genre = catalog
+            .genres
+            .values()
+            .flatten()
+            .find(|genre| genre_modifier(genre) == *modifier);
+        match genre {
+            Some(genre) => {
+                self.genres.push(genre.clone());
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn lists_owned(&self) -> bool {
+        !self.installed
+            && !self.running
+            && (self.uninstalled || !self.genres.is_empty() || !self.collections.is_empty())
+    }
+
+    fn admits(&self, game: &Game, genres: &BTreeMap<String, Vec<String>>) -> bool {
+        (!self.running || game.running)
+            && (!self.recent || game.last_played.is_some())
+            && (!self.installed || game.installed)
+            && (!self.uninstalled || !game.installed)
+            && self.genres.iter().all(|wanted| {
+                genres
+                    .get(&game.id)
+                    .is_some_and(|genres| genres.contains(wanted))
+            })
+            && self.collections.iter().all(|ids| ids.contains(&game.id))
+    }
+}
+
+fn genre_modifier(name: &str) -> ModifierId {
+    ModifierId::from_str(&format!("games:genre:{name}"))
+}
+
+fn collection_modifier(name: &str) -> ModifierId {
+    ModifierId::from_str(&format!("games:collection:{name}"))
+}
+
+/// A name as it is typed after `#`: lowercase, words joined by dashes.
+fn slug(name: &str) -> String {
+    name.to_lowercase()
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// The offer to start the library's client, when it is not running.
+fn client_item(client: &GameClient) -> Item {
+    let mut item = plain(
+        "game-place:client".to_string(),
+        "Place",
+        PLACE_FACET,
+        vec![text(PLACE_ATTRIBUTE, "library")],
+        (
+            "\u{f1e6}",
+            &format!("Start {}", client.name),
+            Some("Not running".to_string()),
+        ),
+    );
+    item.facets.insert(Facet(CLIENT_FACET.to_string()));
     item
 }
 
 /// Most recently played first; the never played follow by name.
 fn ordered(mut games: Vec<Game>, query: &str) -> Vec<Game> {
     games.retain(|game| query.is_empty() || matched(&game.name, query) > 0);
-    games.sort_by_cached_key(|game| (Reverse(game.last_played), game.name.to_lowercase()));
+    // What is here before what is only owned, then the most recently played.
+    games.sort_by_cached_key(|game| {
+        (
+            !game.installed,
+            Reverse(game.last_played),
+            game.name.to_lowercase(),
+        )
+    });
     games
 }
 
 /// The home screen: what is running, what was played last, and the ways in.
-fn home(games: Vec<Game>, friends: usize, now: SystemTime) -> Vec<Item> {
+fn home(
+    games: Vec<Game>,
+    friends: usize,
+    now: SystemTime,
+    client: Option<GameClient>,
+) -> Vec<Item> {
     let installed = games.len();
     let (running, idle): (Vec<Game>, Vec<Game>) = ordered(games, "")
         .into_iter()
         .partition(|game| game.running);
-    let mut items: Vec<Item> = running
-        .into_iter()
-        .map(|game| item(game, false, now))
-        .collect();
+    // The client not being up is the first thing, since much that follows
+    // asks it, and it starts itself when it is asked.
+    let mut items: Vec<Item> = client.iter().map(client_item).collect();
+    items.extend(running.into_iter().map(|game| item(game, false, now)));
     items.extend(
         idle.into_iter()
             .filter(|game| game.last_played.is_some())
@@ -385,6 +560,8 @@ impl Provider for GamesProvider {
                 GAME_FACET,
                 RECENT_FACET,
                 RUNNING_FACET,
+                UNINSTALLED_FACET,
+                CLIENT_FACET,
                 CONTACT_FACET,
                 PLACE_FACET,
                 HUB_FACET,
@@ -423,6 +600,7 @@ impl Provider for GamesProvider {
 
     fn sections(&self) -> Vec<Section> {
         [
+            (CLIENT_SECTION, "Not running"),
             (RUNNING_SECTION, "Running"),
             (RECENT_SECTION, "Recently played"),
             (LIBRARY_SECTION, "Library"),
@@ -440,6 +618,8 @@ impl Provider for GamesProvider {
         let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
         let section = if has(CHILD_FACET) {
             return None;
+        } else if has(CLIENT_FACET) {
+            CLIENT_SECTION
         } else if has(RUNNING_FACET) {
             RUNNING_SECTION
         } else if has(RECENT_FACET) {
@@ -484,21 +664,68 @@ impl Provider for GamesProvider {
     }
 
     fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
-        [
+        let mut taken = BTreeSet::new();
+        let mut offered = Vec::new();
+        let mut offer =
+            |id: ModifierId, name: String, glyph: &str, title: String, detail: String| {
+                if name.starts_with(partial) && taken.insert(name.clone()) {
+                    offered.push(SigilCandidate::Modifier(
+                        Modifier::new(id, &format!("#{name}"), glyph)
+                            .titled(&title)
+                            .about(&detail),
+                    ));
+                }
+            };
+        for (id, name, glyph, detail) in [
             (RUNNING_MODIFIER, "running", "\u{f144}", "Open games"),
             (RECENT_MODIFIER, "recent", "\u{f1da}", "Played before"),
             (FRIENDS_MODIFIER, "friends", "\u{f0c0}", "People"),
-        ]
-        .into_iter()
-        .filter(|(_, name, ..)| name.starts_with(partial))
-        .map(|(id, name, glyph, detail)| {
-            SigilCandidate::Modifier(
-                Modifier::new(ModifierId::from_str(id), &format!("#{name}"), glyph)
-                    .titled(name)
-                    .about(detail),
-            )
-        })
-        .collect()
+            (
+                INSTALLED_MODIFIER,
+                "installed",
+                "\u{f11b}",
+                "On this machine",
+            ),
+            (
+                UNINSTALLED_MODIFIER,
+                "uninstalled",
+                "\u{f019}",
+                "Owned, not installed",
+            ),
+        ] {
+            offer(
+                ModifierId::from_str(id),
+                name.to_string(),
+                glyph,
+                name.to_string(),
+                detail.to_string(),
+            );
+        }
+        // Collections and genres are the person's and the library's, so they
+        // are read, and a name already taken keeps its first meaning.
+        let Some(Ok(catalog)) = self.source.get().map(|source| catalog(source.as_ref())) else {
+            return offered;
+        };
+        for collection in &catalog.collections {
+            offer(
+                collection_modifier(&collection.name),
+                slug(&collection.name),
+                "\u{f1b3}",
+                format!("collection:{}", slug(&collection.name)),
+                format!("{} games", collection.ids.len()),
+            );
+        }
+        let genres: BTreeSet<&String> = catalog.genres.values().flatten().collect();
+        for genre in genres {
+            offer(
+                genre_modifier(genre),
+                slug(genre),
+                "\u{f02b}",
+                format!("genre:{}", slug(genre)),
+                genre.clone(),
+            );
+        }
+        offered
     }
 
     fn search(
@@ -507,23 +734,37 @@ impl Provider for GamesProvider {
         modifiers: &[ModifierId],
         source: &dyn SourceAccess,
     ) -> SearchResult {
-        let has = |id: &str| modifiers.contains(&ModifierId::from_str(id));
-        let (running, recent, friends) = (
-            has(RUNNING_MODIFIER),
-            has(RECENT_MODIFIER),
-            has(FRIENDS_MODIFIER),
-        );
-        // Another Provider's Modifier is one this cannot honour (§10.1).
-        let known = usize::from(running) + usize::from(recent) + usize::from(friends);
-        if known != modifiers.len() {
-            return SearchResult::default();
-        }
         let query = query.trim().to_lowercase();
         let now = SystemTime::now();
+        let mut filters = Filters::default();
+        let listed: Vec<&ModifierId> = modifiers
+            .iter()
+            .filter(|modifier| !filters.take_fixed(modifier))
+            .collect();
+        // The catalog costs more than the list, so it is read only when
+        // something needs it: a genre or collection, owned games, or typed
+        // text, which is looked for among everything owned.
+        let wanted = !listed.is_empty()
+            || filters.uninstalled
+            || (modifiers.is_empty() && !query.is_empty());
+        let catalog = wanted.then(|| catalog(source));
+        if !listed.is_empty() {
+            let Some(Ok(catalog)) = &catalog else {
+                return SearchResult::default();
+            };
+            // A Modifier that is neither fixed nor listed is another
+            // Provider's, and cannot be honoured (§10.1).
+            if !listed
+                .iter()
+                .all(|modifier| filters.take_listed(modifier, catalog))
+            {
+                return SearchResult::default();
+            }
+        }
         // People are not games: a game filter and `#friends` together are
         // nothing at all.
-        if friends {
-            if running || recent {
+        if filters.friends {
+            if modifiers.len() > 1 {
                 return SearchResult::default();
             }
             return found(contacts(source).map(|people| {
@@ -534,24 +775,43 @@ impl Provider for GamesProvider {
                     .collect()
             }));
         }
-        if running || recent {
-            return found(installed_games(source).map(|games| {
-                ordered(games, &query)
-                    .into_iter()
-                    .filter(|game| {
-                        (!running || game.running) && (!recent || game.last_played.is_some())
-                    })
-                    .map(|game| item(game, false, now))
-                    .collect()
-            }));
+        if !modifiers.is_empty() {
+            let owned = catalog.as_ref().and_then(|catalog| catalog.as_ref().ok());
+            let mut games = if filters.uninstalled {
+                Vec::new()
+            } else {
+                match installed_games(source) {
+                    Ok(games) => games,
+                    Err(reason) => return found(Err(reason)),
+                }
+            };
+            if filters.lists_owned() {
+                games.extend(
+                    owned
+                        .map(|catalog| catalog.uninstalled.clone())
+                        .unwrap_or_default(),
+                );
+            }
+            let none = BTreeMap::new();
+            let genres = owned.map_or(&none, |catalog| &catalog.genres);
+            games.retain(|game| filters.admits(game, genres));
+            return found(Ok(ordered(games, &query)
+                .into_iter()
+                .map(|game| item(game, false, now))
+                .collect()));
         }
+        let owned = catalog
+            .and_then(Result::ok)
+            .map(|catalog| catalog.uninstalled)
+            .unwrap_or_default();
         found(installed_games(source).map(|games| {
             // People are an extra: a library that cannot list them still
             // lists its games.
             let people = contacts(source).unwrap_or_default();
             if query.is_empty() {
-                return home(games, people.len(), now);
+                return home(games, people.len(), now, client_down(source));
             }
+            let games = games.into_iter().chain(owned).collect();
             ordered(games, &query)
                 .into_iter()
                 .map(|game| item(game, false, now))
@@ -619,6 +879,8 @@ impl Provider for GamesProvider {
     fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         let kind = match item.kind.as_str() {
             "Game" => 38,
+            // Owned and not here ranks below what is, and above people.
+            "UninstalledGame" => 30,
             "Contact" => 15,
             _ => 12,
         };
@@ -688,7 +950,7 @@ mod tests {
             game("Newer", Some(20)),
         ];
 
-        let listed = home(games.clone(), 0, SystemTime::now());
+        let listed = home(games.clone(), 0, SystemTime::now(), None);
 
         let names: Vec<_> = listed
             .iter()
@@ -792,7 +1054,7 @@ mod running_tests {
         // People are not games.
         let both = [recent[0].clone(), friends[0].clone()];
         assert!(provider.search("", &both, &library).items.is_empty());
-        assert_eq!(provider.modifier_candidates("").len(), 3);
+        assert_eq!(provider.modifier_candidates("").len(), 5);
     }
 
     #[test]
@@ -812,5 +1074,209 @@ mod running_tests {
         let library = Library(vec![game("Open", true)]);
         let result = GamesProvider::default().search("", &other, &library);
         assert!(result.items.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+    use manifold_protocols::GameCollection;
+    use manifold_vocab::SourceResponse;
+
+    struct Steam {
+        installed: Vec<Game>,
+        catalog: GameCatalog,
+        client_running: bool,
+    }
+
+    impl SourceAccess for Steam {
+        fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+            let payload: Box<dyn std::any::Any + Send + Sync> = match request.kind.0.as_str() {
+                "game-list" => Box::new(self.installed.clone()),
+                "game-catalog" => Box::new(self.catalog.clone()),
+                "game-client" => Box::new(GameClient {
+                    name: "Steam".to_string(),
+                    running: self.client_running,
+                }),
+                _ => return Err(Unavailable::NotApplicable),
+            };
+            Ok(SourceResponse { payload })
+        }
+    }
+
+    fn game(id: &str, name: &str, installed: bool, last_played: Option<i64>) -> Game {
+        Game {
+            source: "test".to_string(),
+            id: id.to_string(),
+            name: name.to_string(),
+            installed,
+            last_played,
+            ..Game::default()
+        }
+    }
+
+    fn library(client_running: bool) -> Steam {
+        let owned = game("2", "Owned Rogue", false, Some(50));
+        let other = game("3", "Owned Racer", false, None);
+        Steam {
+            installed: vec![game("1", "Installed Rogue", true, Some(900))],
+            catalog: GameCatalog {
+                uninstalled: vec![owned, other],
+                genres: BTreeMap::from([
+                    ("1".into(), vec!["RPG".into(), "Indie".into()]),
+                    ("2".into(), vec!["RPG".into()]),
+                    ("3".into(), vec!["Racing".into(), "Free to Play".into()]),
+                ]),
+                collections: vec![GameCollection {
+                    name: "Co-op Night".to_string(),
+                    ids: vec!["1".into(), "3".into()],
+                }],
+            },
+            client_running,
+        }
+    }
+
+    fn names(modifiers: &[ModifierId], query: &str, library: &Steam) -> Vec<String> {
+        GamesProvider::default()
+            .search(query, modifiers, library)
+            .items
+            .into_iter()
+            .map(|item| item.presentation_hints.primary)
+            .collect()
+    }
+
+    fn provider_with(library: Steam) -> GamesProvider {
+        let provider = GamesProvider::default();
+        provider.initialize(Arc::new(library));
+        provider
+    }
+
+    #[test]
+    fn typed_text_reaches_owned_games_after_the_installed_ones_and_says_so() {
+        let steam = library(true);
+        assert_eq!(
+            names(&[], "rogue", &steam),
+            ["Installed Rogue", "Owned Rogue"]
+        );
+        let found = GamesProvider::default().search("owned rogue", &[], &steam);
+        let owned = &found.items[0];
+        assert_eq!(owned.kind, "UninstalledGame");
+        assert!(owned.facets.contains(&Facet(UNINSTALLED_FACET.to_string())));
+        assert!(owned.presentation_hints.supporting[0].starts_with("Not installed"));
+        assert!(
+            owned
+                .presentation_hints
+                .trailing
+                .contains(&"not installed".to_string())
+        );
+        // Nothing of the install folder, which it has none of.
+        assert!(
+            !owned
+                .attributes
+                .contains_key(&AttributeName::new(DIRECTORY_ATTRIBUTE))
+        );
+    }
+
+    #[test]
+    fn installed_and_uninstalled_narrow_to_one_side() {
+        let steam = library(true);
+        let installed = [ModifierId::from_str(INSTALLED_MODIFIER)];
+        let uninstalled = [ModifierId::from_str(UNINSTALLED_MODIFIER)];
+        assert_eq!(names(&installed, "", &steam), ["Installed Rogue"]);
+        // Played ones first, then by name.
+        assert_eq!(
+            names(&uninstalled, "", &steam),
+            ["Owned Rogue", "Owned Racer"]
+        );
+        let both = [installed[0].clone(), uninstalled[0].clone()];
+        assert!(names(&both, "", &steam).is_empty());
+    }
+
+    #[test]
+    fn a_genre_and_a_collection_are_read_from_the_catalog_and_intersect() {
+        let steam = library(true);
+        let rpg = [genre_modifier("RPG")];
+        // Everything owned that is an RPG, installed or not.
+        assert_eq!(names(&rpg, "", &steam), ["Installed Rogue", "Owned Rogue"]);
+        let owned_rpg = [
+            genre_modifier("RPG"),
+            ModifierId::from_str(UNINSTALLED_MODIFIER),
+        ];
+        assert_eq!(names(&owned_rpg, "", &steam), ["Owned Rogue"]);
+        let coop = [collection_modifier("Co-op Night")];
+        assert_eq!(names(&coop, "", &steam), ["Installed Rogue", "Owned Racer"]);
+        let coop_rpg = [collection_modifier("Co-op Night"), genre_modifier("RPG")];
+        assert_eq!(names(&coop_rpg, "", &steam), ["Installed Rogue"]);
+        // A genre nothing has, and another Provider's modifier, are nothing.
+        assert!(names(&[genre_modifier("Horror")], "", &steam).is_empty());
+        assert!(names(&[ModifierId::from_str("files:hidden")], "", &steam).is_empty());
+    }
+
+    #[test]
+    fn genres_and_collections_are_offered_as_typed_names_and_the_first_claim_stands() {
+        let provider = provider_with(library(true));
+        let labels = |partial: &str| -> Vec<String> {
+            provider
+                .modifier_candidates(partial)
+                .into_iter()
+                .map(|candidate| match candidate {
+                    SigilCandidate::Modifier(modifier) => modifier.label,
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(labels("co"), ["#co-op-night"]);
+        assert_eq!(labels("free"), ["#free-to-play"]);
+        assert!(labels("").contains(&"#rpg".to_string()));
+        assert!(labels("").contains(&"#uninstalled".to_string()));
+        // A genre cannot take a name that is already taken.
+        let mut steam = library(true);
+        steam
+            .catalog
+            .genres
+            .insert("9".into(), vec!["Recent".into()]);
+        let provider = provider_with(steam);
+        let recent: Vec<_> = provider
+            .modifier_candidates("recent")
+            .into_iter()
+            .map(|candidate| match candidate {
+                SigilCandidate::Modifier(modifier) => modifier.id,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(recent, [ModifierId::from_str(RECENT_MODIFIER)]);
+    }
+
+    #[test]
+    fn a_client_that_is_not_running_is_offered_first_and_one_that_is_not_is_not() {
+        let home = |running: bool| -> Vec<String> {
+            GamesProvider::default()
+                .search("", &[], &library(running))
+                .items
+                .into_iter()
+                .map(|item| item.presentation_hints.primary)
+                .collect()
+        };
+        assert_eq!(home(false).first().map(String::as_str), Some("Start Steam"));
+        assert!(!home(true).iter().any(|name| name.starts_with("Start ")));
+        let down = GamesProvider::default().search("", &[], &library(false));
+        let offer = &down.items[0];
+        assert!(offer.facets.contains(&Facet(CLIENT_FACET.to_string())));
+        // It opens the library, which starts the client when it is asked.
+        assert_eq!(
+            offer.attributes.get(&AttributeName::new(PLACE_ATTRIBUTE)),
+            Some(&Attribute::Text("library".to_string()))
+        );
+        let section = GamesProvider::default().section_for(offer);
+        assert_eq!(section, Some(SectionId(CLIENT_SECTION.to_string())));
+    }
+
+    #[test]
+    fn owned_games_rank_below_installed_ones_and_above_people() {
+        let provider = GamesProvider::default();
+        let steam = library(true);
+        let found = provider.search("rogue", &[], &steam).items;
+        let weight = |item: &Item| provider.weight(item, "rogue", Used::default());
+        assert!(weight(&found[0]) > weight(&found[1]));
     }
 }
