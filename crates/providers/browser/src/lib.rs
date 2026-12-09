@@ -14,8 +14,8 @@ use manifold_protocols::{
 };
 use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess, age};
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, CommittedToken, CommittedTokenKind, Facet,
-    FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
+    Attachment, Attribute, AttributeName, AttributeShape, CommittedToken, CommittedTokenKind,
+    Facet, FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
     RequestKind, ScopeName, SourceRequest, Unavailable, Unit,
 };
 
@@ -50,6 +50,8 @@ pub struct BrowserProvider {
     downloads: PathBuf,
     /// Lower-cased once, since every keystroke searches all of it.
     history: OnceLock<Vec<(String, Page)>>,
+    /// The window the session was invoked from, when it is one of ours.
+    attached: OnceLock<String>,
 }
 
 impl BrowserProvider {
@@ -62,6 +64,7 @@ impl BrowserProvider {
         Self {
             downloads,
             history: OnceLock::new(),
+            attached: OnceLock::new(),
         }
     }
 }
@@ -257,6 +260,16 @@ impl Provider for BrowserProvider {
         let _ = ask::<()>(source.as_ref(), "browser-prepare", BrowserPrepareRequest);
     }
 
+    /// Ours if the window declares one of the browser's identities (§8.3).
+    fn attach(&self, attachment: &Attachment, source: &dyn SourceAccess) -> bool {
+        let ours = ask::<Arc<BrowserPages>>(source, "browser-pages", BrowserPagesRequest)
+            .is_ok_and(|pages| pages.window_applications.contains(&attachment.application));
+        if ours {
+            let _ = self.attached.set(attachment.window.clone());
+        }
+        ours
+    }
+
     fn registrations(&self) -> Registrations {
         let requires = |name: &str, shape| FacetContract::RequiresAttribute {
             name: AttributeName::new(name),
@@ -362,7 +375,16 @@ impl Provider for BrowserProvider {
                 if matches(&haystack(&tab.page), &words) {
                     seen.insert(&tab.page.url);
                     let window = compositor_window(tab, &pages.tabs, &ours, browser_windows);
-                    items.push(tab_item(tab, window, browser_windows == 1));
+                    let mut item = tab_item(tab, window, browser_windows == 1);
+                    // The page in front of the person leads (§8.3).
+                    let here = tab.current
+                        && window.is_some_and(|window| self.attached.get() == Some(&window.id));
+                    if here {
+                        item.presentation_hints.trailing = vec!["this page".to_string()];
+                        items.insert(0, item);
+                    } else {
+                        items.push(item);
+                    }
                 }
             }
         }
@@ -584,6 +606,28 @@ mod tests {
             .iter()
             .map(|item| item.presentation_hints.primary.as_str())
             .collect()
+    }
+
+    #[test]
+    fn the_attached_windows_page_leads_and_says_so() {
+        let browser = BrowserProvider::new("/nonexistent".into());
+        let window = |id: &str, application: &str| Attachment {
+            window: id.to_string(),
+            application: application.to_string(),
+            area: manifold_vocab::Area {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            output: (1, 1),
+        };
+        let source = Browser { running: true };
+        assert!(!browser.attach(&window("0xa", "term"), &source));
+        assert!(browser.attach(&window("0xb", "web"), &source));
+        let items = browser.search_limited("", &[], &source, 50).items;
+        assert_eq!(primaries(&items)[..2], ["beta", "alpha"]);
+        assert_eq!(items[0].presentation_hints.trailing, ["this page"]);
     }
 
     #[test]
