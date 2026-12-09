@@ -109,6 +109,7 @@ fn plain(
         attributes: attributes.into_iter().collect(),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            gauges: Default::default(),
             glyph: glyph.to_string(),
             primary: primary.to_string(),
             supporting: supporting.into_iter().collect(),
@@ -236,6 +237,7 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
         ]),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            gauges: Default::default(),
             glyph: "\u{f11b}".to_string(),
             primary: game.name,
             supporting: vec![supporting],

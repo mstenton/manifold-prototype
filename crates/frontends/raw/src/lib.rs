@@ -443,6 +443,7 @@ mod tests {
         let cards = [PresentedCard {
             key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str("image.png")),
             spec: CardSpec {
+                gauges: Default::default(),
                 primary_matches: Vec::new(),
                 glyph: "f".to_string(),
                 primary: "image.png".to_string(),
@@ -475,6 +476,7 @@ mod tests {
         let cards = [PresentedCard {
             key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str("notes.txt")),
             spec: CardSpec {
+                gauges: Default::default(),
                 primary_matches: Vec::new(),
                 glyph: "f".to_string(),
                 primary: "notes.txt".to_string(),
@@ -497,6 +499,7 @@ mod tests {
         let card = PresentedCard {
             key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str("a")),
             spec: CardSpec {
+                gauges: Default::default(),
                 primary_matches: Vec::new(),
                 glyph: ">".to_string(),
                 primary: "a".to_string(),
@@ -528,6 +531,7 @@ mod tests {
         let cards = [PresentedCard {
             key: manifold_vocab::CardKey::Item(manifold_vocab::ItemId::from_str("a")),
             spec: CardSpec {
+                gauges: Default::default(),
                 primary_matches: Vec::new(),
                 glyph: ">".to_string(),
                 primary: "a".to_string(),

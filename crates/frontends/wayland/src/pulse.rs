@@ -35,6 +35,8 @@ fn slot_text<'a>(spec: &'a CardSpec, slot: &CardSlot) -> Option<&'a str> {
         CardSlot::Primary => Some(&spec.primary),
         CardSlot::Marker(index) => spec.markers.get(*index).map(String::as_str),
         CardSlot::Supporting(index) => spec.supporting.get(*index).map(String::as_str),
+        // A gauge moves on every sample; flashing it would be noise.
+        CardSlot::Meter | CardSlot::Series | CardSlot::Status => None,
     }
 }
 

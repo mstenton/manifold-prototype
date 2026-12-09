@@ -874,6 +874,7 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&Mi
         attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            gauges: Default::default(),
             glyph: glyph.to_string(),
             primary: name,
             trailing: trailing_details(&BTreeMap::new(), is_directory, SystemTime::now()),
@@ -1906,6 +1907,7 @@ impl Provider for FilesProvider {
             }
         }
         Some(PresentationHints {
+            gauges: Default::default(),
             glyph: PARENT_GLYPH.to_string(),
             primary: PARENT_LABEL.to_string(),
             supporting: Vec::new(),

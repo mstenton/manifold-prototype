@@ -1104,6 +1104,7 @@ mod tests {
                 attributes: Default::default(),
                 provenance: "test".to_string(),
                 presentation_hints: manifold_vocab::PresentationHints {
+                    gauges: Default::default(),
                     glyph: ">".to_string(),
                     primary: name.to_string(),
                     supporting: Vec::new(),

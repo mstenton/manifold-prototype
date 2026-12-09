@@ -35,6 +35,7 @@ impl StdinProvider {
                 attributes: BTreeMap::new(),
                 provenance: PROVENANCE.to_string(),
                 presentation_hints: PresentationHints {
+                    gauges: Default::default(),
                     glyph: GLYPH.to_string(),
                     primary: line,
                     supporting: Vec::new(),

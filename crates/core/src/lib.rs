@@ -2304,6 +2304,7 @@ impl Core {
         };
 
         answered.unwrap_or_else(|| PresentationHints {
+            gauges: Default::default(),
             glyph: DEFAULT_BACK_GLYPH.to_string(),
             primary: DEFAULT_BACK_LABEL.to_string(),
             supporting: Vec::new(),
@@ -3754,6 +3755,7 @@ impl Core {
             None => (modifier.glyph.clone(), modifier.label.clone(), Vec::new()),
         };
         CardSpec {
+            gauges: Default::default(),
             primary_matches: Vec::new(),
             glyph,
             primary,
@@ -4290,6 +4292,7 @@ fn card_spec(item: &Item, markers: Vec<String>) -> CardSpec {
 fn card_spec_from_hints(hints: &PresentationHints, added: Vec<String>) -> CardSpec {
     let mut markers = hints.trailing.clone();
     markers.extend(added);
+    let markers_len = markers.len();
     CardSpec {
         primary_matches: Vec::new(),
         glyph: hints.glyph.clone(),
@@ -4299,6 +4302,8 @@ fn card_spec_from_hints(hints: &PresentationHints, added: Vec<String>) -> CardSp
         bound_slots: hints.bound_slots.clone(),
         bound_unavailable: BTreeMap::new(),
         visual: hints.visual.clone(),
+        // A gauge says what a marker already says, so it needs the marker.
+        gauges: hints.gauges.clone().within(markers_len),
     }
 }
 
@@ -4320,6 +4325,32 @@ fn set_slot_value(spec: &mut CardSpec, slot: &CardSlot, value: &str) {
                 *line = value.to_string();
             }
         }
+        // A gauge's value that is not in its documented form changes nothing:
+        // the card keeps what it last showed rather than show a guess.
+        CardSlot::Meter => {
+            if let (Some(meter), Some(permille)) = (
+                &mut spec.gauges.meter,
+                manifold_vocab::parse_permille(value),
+            ) {
+                meter.permille = permille;
+            }
+        }
+        CardSlot::Series => {
+            if let (Some(series), Some(samples)) = (
+                &mut spec.gauges.series,
+                manifold_vocab::parse_samples(value),
+            ) {
+                series.samples = samples;
+            }
+        }
+        CardSlot::Status => {
+            if let (Some(status), Some(level)) = (
+                &mut spec.gauges.status,
+                manifold_vocab::StatusLevel::from_name(value),
+            ) {
+                status.level = level;
+            }
+        }
     }
 }
 
@@ -4329,6 +4360,7 @@ fn set_slot_value(spec: &mut CardSpec, slot: &CardSlot, value: &str) {
 /// rather than a decision.
 fn action_card_spec(action: &Action) -> CardSpec {
     CardSpec {
+        gauges: Default::default(),
         primary_matches: Vec::new(),
         glyph: action.glyph.clone(),
         primary: action.label.clone(),
@@ -4347,6 +4379,7 @@ fn action_card_spec(action: &Action) -> CardSpec {
 /// not a decision.
 fn control_card_spec(control: &Control) -> CardSpec {
     CardSpec {
+        gauges: Default::default(),
         primary_matches: Vec::new(),
         glyph: control.glyph.clone(),
         primary: control.label.clone(),
@@ -4513,6 +4546,7 @@ mod tests {
                     attributes: BTreeMap::new(),
                     provenance: "test".to_string(),
                     presentation_hints: PresentationHints {
+                        gauges: Default::default(),
                         glyph: "*".to_string(),
                         primary: "static fallback".to_string(),
                         supporting: vec!["static copy".to_string(), "other fallback".to_string()],
@@ -4646,6 +4680,7 @@ mod tests {
             attributes: BTreeMap::new(),
             provenance: "test".to_string(),
             presentation_hints: PresentationHints {
+                gauges: Default::default(),
                 glyph: "*".to_string(),
                 primary: name.to_string(),
                 supporting: Vec::new(),
@@ -4816,6 +4851,7 @@ mod tests {
                     attributes: BTreeMap::new(),
                     provenance: self.name.to_string(),
                     presentation_hints: PresentationHints {
+                        gauges: Default::default(),
                         glyph: String::new(),
                         primary: self.name.to_string(),
                         supporting: Vec::new(),
@@ -5503,6 +5539,7 @@ mod tests {
                     attributes: BTreeMap::new(),
                     provenance: "subject".to_string(),
                     presentation_hints: PresentationHints {
+                        gauges: Default::default(),
                         glyph: "f".to_string(),
                         primary: "subject".to_string(),
                         supporting: Vec::new(),
@@ -5595,6 +5632,7 @@ mod tests {
                         attributes: BTreeMap::new(),
                         provenance: "lazy".to_string(),
                         presentation_hints: PresentationHints {
+                            gauges: Default::default(),
                             glyph: "f".to_string(),
                             primary: format!("lazy-{index}"),
                             supporting: Vec::new(),
@@ -5697,6 +5735,7 @@ mod tests {
                 attributes: BTreeMap::new(),
                 provenance: "relation".to_string(),
                 presentation_hints: PresentationHints {
+                    gauges: Default::default(),
                     glyph: "r".to_string(),
                     primary: "related".to_string(),
                     supporting: Vec::new(),
@@ -5994,6 +6033,7 @@ mod tests {
             attributes: Default::default(),
             provenance: "test".to_string(),
             presentation_hints: manifold_vocab::PresentationHints {
+                gauges: Default::default(),
                 glyph: glyph.to_string(),
                 primary: primary.to_string(),
                 supporting: Vec::new(),
@@ -6454,6 +6494,90 @@ mod tests {
             result.is_ok(),
             "expected the files Provider and both capabilities to register without conflict, got {:?}",
             result.err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod gauge_binding_tests {
+    use super::*;
+    use manifold_vocab::{Gauges, Meter, Series, Status, StatusLevel, VisualProminence};
+
+    fn spec() -> CardSpec {
+        let hints = PresentationHints {
+            glyph: "c".into(),
+            primary: "CPU".into(),
+            trailing: vec!["–".into()],
+            gauges: Gauges {
+                meter: Some(Meter {
+                    permille: 0,
+                    text: 0,
+                }),
+                series: Some(Series {
+                    samples: Vec::new(),
+                    prominence: VisualProminence::Prominent,
+                    text: 0,
+                }),
+                status: Some(Status {
+                    level: StatusLevel::Inactive,
+                    text: 0,
+                }),
+            },
+            ..PresentationHints::default()
+        };
+        card_spec_from_hints(&hints, Vec::new())
+    }
+
+    #[test]
+    fn bound_values_move_a_cards_gauges() {
+        let mut spec = spec();
+        set_slot_value(&mut spec, &CardSlot::Meter, "370");
+        set_slot_value(&mut spec, &CardSlot::Series, "100,400,370");
+        set_slot_value(&mut spec, &CardSlot::Status, "warning");
+        assert_eq!(spec.gauges.meter.as_ref().unwrap().permille, 370);
+        assert_eq!(
+            spec.gauges.series.as_ref().unwrap().samples,
+            [100, 400, 370]
+        );
+        assert_eq!(
+            spec.gauges.status.as_ref().unwrap().level,
+            StatusLevel::Warning
+        );
+    }
+
+    #[test]
+    fn a_value_not_in_its_form_leaves_the_gauge_as_it_was() {
+        let mut spec = spec();
+        set_slot_value(&mut spec, &CardSlot::Meter, "370");
+        set_slot_value(&mut spec, &CardSlot::Meter, "0.5");
+        set_slot_value(&mut spec, &CardSlot::Series, "1,x");
+        set_slot_value(&mut spec, &CardSlot::Status, "fine");
+        assert_eq!(spec.gauges.meter.as_ref().unwrap().permille, 370);
+        assert!(spec.gauges.series.as_ref().unwrap().samples.is_empty());
+        assert_eq!(
+            spec.gauges.status.as_ref().unwrap().level,
+            StatusLevel::Inactive
+        );
+    }
+
+    #[test]
+    fn a_gauge_whose_text_marker_is_missing_never_reaches_the_card() {
+        let hints = PresentationHints {
+            primary: "x".into(),
+            gauges: Gauges {
+                meter: Some(Meter {
+                    permille: 1,
+                    text: 0,
+                }),
+                ..Gauges::default()
+            },
+            ..PresentationHints::default()
+        };
+        assert!(
+            card_spec_from_hints(&hints, Vec::new())
+                .gauges
+                .meter
+                .is_none()
         );
     }
 }

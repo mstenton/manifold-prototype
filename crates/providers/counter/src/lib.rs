@@ -94,6 +94,7 @@ impl Provider for CounterProvider {
                 attributes: Default::default(),
                 provenance: "system-counter".to_string(),
                 presentation_hints: PresentationHints {
+                    gauges: Default::default(),
                     glyph: "\u{f201}".to_string(),
                     primary: format!("Counter {count}"),
                     supporting: Vec::new(),

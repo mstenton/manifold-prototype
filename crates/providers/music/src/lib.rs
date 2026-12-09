@@ -704,6 +704,7 @@ fn container_item(binding: LibraryContainer) -> Item {
         attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            gauges: Default::default(),
             glyph: glyph.to_string(),
             primary,
             supporting,
@@ -820,6 +821,7 @@ fn item_for_track(track: MusicTrack, source: &str) -> Item {
         attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            gauges: Default::default(),
             glyph: "\u{f001}".to_string(),
             primary,
             supporting,
@@ -847,6 +849,7 @@ fn item_for_player() -> Item {
         attributes: Default::default(),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            gauges: Default::default(),
             glyph: "\u{f001}".to_string(),
             primary: "MPD".to_string(),
             supporting: Vec::new(),

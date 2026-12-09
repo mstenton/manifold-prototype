@@ -73,6 +73,129 @@ pub enum CardSlot {
     Primary,
     Marker(usize),
     Supporting(usize),
+    /// A gauge's value (see [`Gauges`]): a meter's fill, a series' samples
+    /// or a status' level, in the text form each documents.
+    Meter,
+    Series,
+    Status,
+}
+
+/// What a card shows beyond words: a bar, a graph, a state. Each is
+/// enrichment over a marker that already says the same thing in text, named
+/// by its `text` index into the card's markers, so a Frontend with no bars
+/// or graphs still shows everything (§10.4). A gauge naming a marker the
+/// card does not have is dropped by Core rather than half-shown.
+///
+/// Values are fixed point, in thousandths (0 to 1000), so cards stay
+/// comparable and nothing here is a float.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Gauges {
+    /// A bar filled to a fraction (§10.2's progress accessory).
+    pub meter: Option<Meter>,
+    /// A graph of recent values, oldest first (§10.2's graph visual).
+    pub series: Option<Series>,
+    /// A state, as a tint on the card.
+    pub status: Option<Status>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Meter {
+    /// How full, in thousandths. Bound as a decimal integer: `370`.
+    pub permille: u16,
+    /// Which marker says it in words.
+    pub text: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Series {
+    /// Recent values in thousandths, oldest first. Bound as comma-separated
+    /// decimal integers: `100,400,370`. Their count never sets the card's
+    /// shape; `prominence` does (§10.5).
+    pub samples: Vec<u16>,
+    pub prominence: VisualProminence,
+    pub text: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// Bound as the level's name: `warning`.
+    pub level: StatusLevel,
+    pub text: usize,
+}
+
+/// How a thing is doing, in a closed set the theme gives one tint each. The
+/// meaning is the author's: a stopped game is `Inactive`, a hot chip
+/// `Critical`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusLevel {
+    Good,
+    Active,
+    Warning,
+    Critical,
+    Inactive,
+}
+
+/// The most samples a series keeps; more are dropped from the old end.
+pub const MAX_SAMPLES: usize = 240;
+
+impl StatusLevel {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Good => "good",
+            Self::Active => "active",
+            Self::Warning => "warning",
+            Self::Critical => "critical",
+            Self::Inactive => "inactive",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Good,
+            Self::Active,
+            Self::Warning,
+            Self::Critical,
+            Self::Inactive,
+        ]
+        .into_iter()
+        .find(|level| level.name() == name)
+    }
+}
+
+/// A thousandths value, as bound: a whole number, no more than 1000.
+pub fn parse_permille(text: &str) -> Option<u16> {
+    text.trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|value| *value <= 1000)
+}
+
+/// A series, as bound: `100,400,370`. Any value that is not a thousandths
+/// value makes the whole thing unusable, since a graph with a gap in it
+/// would say something false. The newest `MAX_SAMPLES` are kept.
+pub fn parse_samples(text: &str) -> Option<Vec<u16>> {
+    if text.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    let mut samples = text
+        .split(',')
+        .map(parse_permille)
+        .collect::<Option<Vec<_>>>()?;
+    if samples.len() > MAX_SAMPLES {
+        samples.drain(..samples.len() - MAX_SAMPLES);
+    }
+    Some(samples)
+}
+
+impl Gauges {
+    /// These gauges, less any whose `text` marker the card does not have.
+    pub fn within(self, markers: usize) -> Self {
+        Self {
+            meter: self.meter.filter(|meter| meter.text < markers),
+            series: self.series.filter(|series| series.text < markers),
+            status: self.status.filter(|status| status.text < markers),
+        }
+    }
 }
 
 /// Declares that `slot` is updated by `subscription`; its CardSpec field
@@ -186,6 +309,7 @@ pub struct PresentationHints {
     /// both are declared eagerly and never change once shown (§10.5).
     pub supporting: Vec<String>,
     pub visual: Option<CardVisual>,
+    pub gauges: Gauges,
     pub bound_slots: Vec<BoundSlot>,
 }
 
@@ -207,6 +331,7 @@ pub struct CardSpec {
     pub markers: Vec<String>,
     pub supporting: Vec<String>,
     pub visual: Option<CardVisual>,
+    pub gauges: Gauges,
     /// Bound slots retain their static fallback in the fields above (§10.5).
     pub bound_slots: Vec<BoundSlot>,
     /// Reasons for bound slots currently displaying their declared fallback.
@@ -1202,5 +1327,63 @@ mod tests {
             identical.payload.downcast_ref::<Vec<String>>(),
             Some(&vec!["one".to_string()])
         );
+    }
+}
+
+#[cfg(test)]
+mod gauge_tests {
+    use super::*;
+
+    #[test]
+    fn thousandths_are_whole_numbers_up_to_a_thousand() {
+        assert_eq!(parse_permille("370"), Some(370));
+        assert_eq!(parse_permille(" 1000 "), Some(1000));
+        assert_eq!(parse_permille("1001"), None);
+        assert_eq!(parse_permille("0.37"), None);
+        assert_eq!(parse_permille("-1"), None);
+    }
+
+    #[test]
+    fn a_series_with_one_bad_value_is_not_used_at_all() {
+        assert_eq!(parse_samples("100,400,370"), Some(vec![100, 400, 370]));
+        assert_eq!(parse_samples(""), Some(Vec::new()));
+        assert_eq!(parse_samples("100,x,370"), None);
+        assert_eq!(parse_samples("100,,370"), None);
+        let long = (0..300).map(|n| (n % 1000).to_string()).collect::<Vec<_>>();
+        let kept = parse_samples(&long.join(",")).unwrap();
+        assert_eq!(kept.len(), MAX_SAMPLES);
+        // The newest are kept.
+        assert_eq!(*kept.last().unwrap(), 299);
+    }
+
+    #[test]
+    fn a_status_level_round_trips_through_its_name() {
+        for level in [
+            StatusLevel::Good,
+            StatusLevel::Active,
+            StatusLevel::Warning,
+            StatusLevel::Critical,
+            StatusLevel::Inactive,
+        ] {
+            assert_eq!(StatusLevel::from_name(level.name()), Some(level));
+        }
+        assert_eq!(StatusLevel::from_name("fine"), None);
+    }
+
+    #[test]
+    fn a_gauge_without_its_text_marker_is_dropped() {
+        let gauges = Gauges {
+            meter: Some(Meter {
+                permille: 500,
+                text: 1,
+            }),
+            series: None,
+            status: Some(Status {
+                level: StatusLevel::Good,
+                text: 0,
+            }),
+        };
+        let kept = gauges.within(1);
+        assert!(kept.meter.is_none() && kept.status.is_some());
     }
 }

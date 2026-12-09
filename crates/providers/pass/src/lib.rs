@@ -51,6 +51,7 @@ fn item(name: &str, kind: &str, facet: &str, glyph: &str, primary: &str) -> Item
         .into(),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            gauges: Default::default(),
             glyph: glyph.to_string(),
             primary: primary.to_string(),
             supporting: Vec::new(),

@@ -137,6 +137,7 @@ fn window_item(window: Window, icon: Option<&PathBuf>) -> Item {
         )]),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            gauges: Default::default(),
             glyph: "\u{f2d0}".to_string(),
             primary,
             supporting: Vec::new(),
@@ -168,6 +169,7 @@ fn application_item(application: &Application) -> Item {
         )]),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            gauges: Default::default(),
             glyph: "\u{f135}".to_string(),
             primary: entry.name.clone(),
             supporting: entry.generic_name.iter().cloned().collect(),

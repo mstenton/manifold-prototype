@@ -98,6 +98,7 @@ fn item(name: &str) -> Item {
         attributes: Default::default(),
         provenance: "test".to_string(),
         presentation_hints: PresentationHints {
+            gauges: Default::default(),
             glyph: ">".to_string(),
             primary: name.to_string(),
             supporting: Vec::new(),
@@ -1485,6 +1486,7 @@ fn tree_dir(id: &str) -> Item {
         attributes: Default::default(),
         provenance: TREE_PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            gauges: Default::default(),
             glyph: "d".to_string(),
             primary: id.to_string(),
             supporting: Vec::new(),
@@ -1505,6 +1507,7 @@ fn tree_file(id: &str) -> Item {
         attributes: Default::default(),
         provenance: TREE_PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            gauges: Default::default(),
             glyph: "f".to_string(),
             primary: id.to_string(),
             supporting: Vec::new(),

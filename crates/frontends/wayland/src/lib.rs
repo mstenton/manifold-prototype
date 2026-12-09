@@ -1139,6 +1139,7 @@ mod fixtures {
         PresentedCard {
             key: CardKey::Item(ItemId::from_str(name)),
             spec: CardSpec {
+                gauges: Default::default(),
                 primary_matches: Vec::new(),
                 glyph: "f".to_string(),
                 primary: name.to_string(),

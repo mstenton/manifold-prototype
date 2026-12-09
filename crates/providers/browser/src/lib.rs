@@ -108,6 +108,7 @@ fn facets(names: &[&str]) -> BTreeSet<Facet> {
 
 fn hints(glyph: &str, primary: String) -> PresentationHints {
     PresentationHints {
+        gauges: Default::default(),
         glyph: glyph.to_string(),
         primary,
         supporting: Vec::new(),

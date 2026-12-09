@@ -74,6 +74,7 @@ fn item(clipping: Clipping) -> Item {
         attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
+            gauges: Default::default(),
             glyph: glyph.to_string(),
             primary,
             supporting: Vec::new(),
