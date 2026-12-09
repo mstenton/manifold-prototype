@@ -491,7 +491,7 @@ impl Provider for GamesProvider {
                     Modifier::new(
                         ModifierId::from_str(RUNNING_MODIFIER),
                         "#running",
-                        "\u{f11b}",
+                        "\u{f144}",
                     )
                     .titled("running")
                     .about("Open games"),

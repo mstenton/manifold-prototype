@@ -110,7 +110,7 @@ impl Adapter for UrlAdapter {
         // Copying one clipping is already offered; several addresses joined
         // one to a line is not.
         if !matches!(subject, [item] if has(item, CLIPPING_FACET)) {
-            actions.push(action(COPY_URL, "Copy URL", "\u{f0c5}"));
+            actions.push(action(COPY_URL, "Copy URL", "\u{f0c1}"));
         }
         // An open tab is already open; what it affords instead is its own.
         if !subject.iter().any(|item| has(item, TAB_FACET)) {

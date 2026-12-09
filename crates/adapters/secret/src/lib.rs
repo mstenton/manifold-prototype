@@ -27,7 +27,7 @@ const SECRET_ACTIONS: [(&str, &str, &str); 10] = [
     ("copy-secret-url", "Copy URL", "\u{f0c1}"),
     ("open-secret-url", "Open URL", "\u{f08e}"),
     ("show-secret", "Show fields", "\u{f06e}"),
-    ("show-whole-secret", "Show with password", "\u{f070}"),
+    ("show-whole-secret", "Show with password", "\u{f13e}"),
     ("edit-secret", "Edit", "\u{f044}"),
     (RENAME_ACTION, "Rename", "\u{f246}"),
     (DELETE_ACTION, "Delete", "\u{f1f8}"),

@@ -86,7 +86,9 @@ impl Fonts {
 /// shapes, so icons ask for the symbol face by name.
 fn family(text: &str) -> Family<'static> {
     match text.chars().next() {
-        Some('\u{e000}'..='\u{f8ff}') => Family::Name("Symbols Nerd Font"),
+        Some('\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{fffff}') => {
+            Family::Name("Symbols Nerd Font")
+        }
         _ => Family::Name("Noto Sans"),
     }
 }
@@ -98,6 +100,9 @@ mod tests {
     #[test]
     fn private_use_glyphs_ask_for_the_symbol_face() {
         assert_eq!(family("\u{f001}"), Family::Name("Symbols Nerd Font"));
+        // The Material Design set lives beyond the Basic Multilingual Plane
+        // (an album is U+F0025) and is in the same face.
+        assert_eq!(family("\u{f0025}"), Family::Name("Symbols Nerd Font"));
         assert_eq!(family("notes.txt"), Family::Name("Noto Sans"));
     }
 

@@ -204,7 +204,7 @@ impl Provider for ApplicationsProvider {
                 (AttributeName::new(LINK_ATTRIBUTE), AttributeShape::Text),
             ],
             scope: Some(ScopeName("apps".to_string())),
-            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f2d0}", "Applications")),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f009}", "Applications")),
             ..Registrations::default()
         }
     }
@@ -224,7 +224,7 @@ impl Provider for ApplicationsProvider {
                     Modifier::new(
                         ModifierId::from_str(RUNNING_MODIFIER),
                         "#running",
-                        "\u{f2d0}",
+                        "\u{f144}",
                     )
                     .titled("running")
                     .about("Open applications"),

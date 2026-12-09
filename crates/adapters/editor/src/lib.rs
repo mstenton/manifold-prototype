@@ -76,7 +76,7 @@ impl Adapter for EditorAdapter {
         };
         let mut actions = Vec::new();
         if has(item, "buffer") {
-            actions.push(action(SWITCH, "Switch to", "\u{f044}"));
+            actions.push(action(SWITCH, "Switch to", "\u{f061}"));
             if has(item, "unsaved") {
                 actions.push(staying(action(SAVE, "Save", "\u{f0c7}")));
             }
@@ -85,7 +85,7 @@ impl Adapter for EditorAdapter {
             actions.push(close);
         }
         if has(item, "agenda-entry") {
-            actions.push(action(VISIT, "Visit", "\u{f044}"));
+            actions.push(action(VISIT, "Visit", "\u{f124}"));
             actions.push(staying(action(DONE, "Mark done", "\u{f00c}")));
         }
         if has(item, "capture") {
