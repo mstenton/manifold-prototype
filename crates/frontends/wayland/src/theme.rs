@@ -136,7 +136,8 @@ pub(crate) const GRAPH_AREA_ALPHA: u8 = 56;
 /// A badge: a trailing marker set as a pill.
 pub(crate) const BADGE_HEIGHT: u32 = 18;
 pub(crate) const BADGE_PADDING: i32 = 6;
-pub(crate) const BADGE_RADIUS: f32 = 6.0;
+/// Half the height: a pill, the same shape as a chip.
+pub(crate) const BADGE_RADIUS: f32 = BADGE_HEIGHT as f32 / 2.0;
 pub(crate) const ACCESSORY_GAP: i32 = 6;
 pub(crate) const PROGRESS_HEIGHT: u32 = 4;
 /// Reserved for the time beside a progress bar, so the bar's end does not move
@@ -242,33 +243,74 @@ pub(crate) const PANEL_TEXT: Rgba = Rgba(210, 210, 210, 255);
 pub(crate) const MUTED: Rgba = Rgba(142, 142, 142, 255);
 
 /// What a committed token in the Entry looks like. The role is told by its
-/// glyph and label as well, so the tint is a second cue and never the only
-/// one (§10.4). The three sit at about the same lightness, so none shouts.
+/// glyph and label as well, so the colour is a second cue and never the only
+/// one (§10.4). The three differ in hue by a wide margin (teal, violet,
+/// amber) and sit at about the same lightness, so they tell apart at a
+/// glance and none shouts.
 #[derive(Clone, Copy)]
 pub(crate) struct Chip {
-    pub fill: Rgba,
+    /// The body, lit from above: a little lighter at the top than the foot.
+    pub top: Rgba,
+    pub bottom: Rgba,
+    /// The glyph, in the kind's own brighter colour, and the label beside it.
+    pub glyph: Rgba,
     pub text: Rgba,
+}
+
+impl Chip {
+    /// A body colour with its light and shade. Deliberately slight: the pop
+    /// is a few levels, enough to lift the chip off the field and no more.
+    fn lit(body: Rgba, glyph: Rgba, text: Rgba) -> Self {
+        let shift = |c: u8, by: i16| (i16::from(c) + by).clamp(0, 255) as u8;
+        let tone = |by: i16| {
+            Rgba(
+                shift(body.0, by),
+                shift(body.1, by),
+                shift(body.2, by),
+                body.3,
+            )
+        };
+        Self {
+            top: tone(CHIP_LIGHT),
+            bottom: tone(-CHIP_SHADE),
+            glyph,
+            text,
+        }
+    }
 }
 
 pub(crate) fn chip(kind: CommittedTokenKind) -> Chip {
     match kind {
-        // Somewhere entered: the cool blue the Cursor uses.
-        CommittedTokenKind::Container => Chip {
-            fill: ACCENT,
-            text: TOKEN_TEXT,
-        },
-        // A request changed, as `@` does: violet.
-        CommittedTokenKind::Modifier => Chip {
-            fill: Rgba(118, 100, 166, 180),
-            text: Rgba(224, 216, 238, 255),
-        },
-        // Something to be done: amber.
-        CommittedTokenKind::Action => Chip {
-            fill: Rgba(158, 122, 72, 180),
-            text: Rgba(238, 226, 208, 255),
-        },
+        // Somewhere entered: teal, cooler and greener than the Cursor's blue.
+        CommittedTokenKind::Container => Chip::lit(
+            Rgba(50, 124, 140, 190),
+            Rgba(138, 226, 236, 255),
+            Rgba(206, 230, 234, 255),
+        ),
+        // A request changed, as `@` does: violet leaning to magenta.
+        CommittedTokenKind::Modifier => Chip::lit(
+            Rgba(132, 88, 170, 190),
+            Rgba(214, 170, 248, 255),
+            Rgba(230, 218, 242, 255),
+        ),
+        // Something to be done: amber, warm and a touch orange.
+        CommittedTokenKind::Action => Chip::lit(
+            Rgba(172, 112, 50, 190),
+            Rgba(252, 196, 118, 255),
+            Rgba(244, 228, 208, 255),
+        ),
     }
 }
+
+/// A chip's height, fixed so a taller Entry does not stretch it.
+pub(crate) const CHIP_HEIGHT: u32 = 26;
+pub(crate) const CHIP_PADDING: i32 = 10;
+pub(crate) const CHIP_GAP: i32 = 6;
+/// How much lighter a chip is at the top and darker at the foot, per channel.
+pub(crate) const CHIP_LIGHT: i16 = 12;
+pub(crate) const CHIP_SHADE: i16 = 8;
+/// A newly committed chip fades in over this.
+pub(crate) const CHIP_FADE: Duration = Duration::from_millis(110);
 
 /// How much of its strength a card keeps when its action cannot run.
 pub(crate) const UNAVAILABLE_OPACITY: u8 = 115;

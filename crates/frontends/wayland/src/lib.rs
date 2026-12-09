@@ -73,7 +73,7 @@ use crate::{
     preview::Previews,
     pulse::Pulse,
     theme::{
-        ARRIVE_FADE, ICON_SIZE, Metrics, OPEN_FADE, OPEN_FROM, PANEL_VISUAL, PULSE_FADE,
+        ARRIVE_FADE, CHIP_FADE, ICON_SIZE, Metrics, OPEN_FADE, OPEN_FROM, PANEL_VISUAL, PULSE_FADE,
         SURFACE_HEIGHT,
     },
 };
@@ -81,6 +81,9 @@ use crate::{
 #[derive(Default, Clone)]
 struct Frame {
     tokens: Vec<manifold_vocab::CommittedToken>,
+    /// How much of the newest chip has faded in, while it is; None once it
+    /// is whole.
+    chip_fade: Option<u8>,
     tail: String,
     text_cursor: usize,
     ghost: Option<String>,
@@ -157,6 +160,9 @@ pub struct WaylandFrontend {
     caret_phase: u128,
     /// When the first frame was drawn; the window fades in from then.
     opened: Option<Instant>,
+    /// How many chips the last presentation had, and when one was added.
+    chips_seen: usize,
+    chip_since: Option<Instant>,
     /// Every card the last presentation had, so a new one can be told.
     known_cards: BTreeSet<manifold_vocab::CardKey>,
     /// Cards that were new, and when each arrived; they fade in.
@@ -373,6 +379,8 @@ impl WaylandFrontend {
             caret: 255,
             caret_phase: 0,
             opened: None,
+            chips_seen: 0,
+            chip_since: None,
             known_cards: BTreeSet::new(),
             arriving: BTreeMap::new(),
             bound_seen: BTreeMap::new(),
@@ -536,6 +544,12 @@ impl WaylandFrontend {
                 (key.clone(), alpha)
             })
             .collect();
+        self.chip_since = self
+            .chip_since
+            .filter(|since| now.duration_since(*since) < CHIP_FADE);
+        self.frame.chip_fade = self
+            .chip_since
+            .map(|since| motion::rise(0, CHIP_FADE, now.duration_since(since)).0);
         self.pulses
             .retain(|_, (since, _)| now.duration_since(*since) < PULSE_FADE);
         let pulsing: BTreeMap<_, _> = self
@@ -553,8 +567,12 @@ impl WaylandFrontend {
         let (caret, caret_moving) = motion::caret(self.blink_since, now);
         self.caret = caret;
         self.caret_phase = motion::blink_phase(self.blink_since, now);
-        self.animating =
-            moving || opening || caret_moving || !arriving.is_empty() || !pulsing.is_empty();
+        self.animating = moving
+            || opening
+            || caret_moving
+            || !arriving.is_empty()
+            || !pulsing.is_empty()
+            || self.chip_since.is_some();
         // The pool hands out memory the compositor is not still reading, and
         // grows if every buffer is busy. Fixed alternating slots could not,
         // and repeating keys can outrun buffer release.
@@ -785,6 +803,12 @@ impl Frontend for WaylandFrontend {
         hints: &[PresentedHint],
     ) {
         self.frame.hints = hints.to_vec();
+        // A chip that was not there fades in, but not the first frame's: the
+        // window's own fade covers that.
+        if self.pose.is_some() && entry.tokens.len() > self.chips_seen {
+            self.chip_since = Some(Instant::now());
+        }
+        self.chips_seen = entry.tokens.len();
         self.frame.tokens = entry.tokens.to_vec();
         self.frame.tail = entry.tail.to_string();
         self.frame.text_cursor = entry.text_cursor;

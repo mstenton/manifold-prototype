@@ -200,16 +200,25 @@ impl Painter<'_> {
         let right = rect.x + rect.width as i32 - INSET;
         let text_y = rect.y + (rect.height as i32 - LINE_HEIGHT as i32) / 2;
 
-        let tokens: Vec<(String, i32, Chip)> = frame
+        // Only the newest chip says its label; the rest are their glyph, so a
+        // deep path costs a few characters each and not a line.
+        let newest = frame.tokens.len().saturating_sub(1);
+        let tokens: Vec<(String, String, i32, Chip)> = frame
             .tokens
             .iter()
-            .map(|token| {
-                let text = chip_text(&token.glyph, &token.label);
-                let width = self.width(&text, Style::new(TEXT));
-                (text, width, chip(token.kind))
+            .enumerate()
+            .map(|(index, token)| {
+                let (glyph, rest) = chip_parts(&token.glyph, &token.label);
+                let rest = if index == newest { rest } else { String::new() };
+                let width =
+                    self.width(&glyph, Style::new(TEXT)) + self.width(&rest, Style::new(TEXT));
+                (glyph, rest, width, chip(token.kind))
             })
             .collect();
-        let tokens_width: i32 = tokens.iter().map(|(_, width, _)| width + 24).sum();
+        let tokens_width: i32 = tokens
+            .iter()
+            .map(|(_, _, width, _)| width + 2 * CHIP_PADDING + CHIP_GAP)
+            .sum();
         let cursor_bytes = frame.text_cursor.min(frame.tail.len());
         let before_cursor = self.width(&frame.tail[..cursor_bytes], Style::new(TEXT));
         let scroll = (left + tokens_width + before_cursor + 2 - right).max(0);
@@ -219,20 +228,41 @@ impl Painter<'_> {
             ..Style::new(color)
         };
         let mut x = left - scroll;
-        for (text, width, chip) in &tokens {
+        for (index, (glyph, rest, width, chip)) in tokens.iter().enumerate() {
+            // Only the newest can be arriving.
+            let seen = match frame.chip_fade {
+                Some(alpha) if index == newest => alpha,
+                _ => 255,
+            };
+            let outer = width + 2 * CHIP_PADDING;
             let chip_left = x.max(left);
-            let chip_right = (x + width + 16).min(right);
+            let chip_right = (x + outer).min(right);
             if chip_right > chip_left {
                 let shape = Rect {
                     x: chip_left,
-                    y: rect.y + 7,
+                    y: rect.y + (rect.height - CHIP_HEIGHT) as i32 / 2,
                     width: (chip_right - chip_left) as u32,
-                    height: rect.height - 14,
+                    height: CHIP_HEIGHT,
                 };
-                self.rounded(shape, 5.0, chip.fill);
+                self.shaded(
+                    shape,
+                    CHIP_HEIGHT as f32 / 2.0,
+                    chip.top.faded(seen),
+                    chip.bottom.faded(seen),
+                );
             }
-            self.text(x + 8, text_y, text, clipped(chip.text), None);
-            x += width + 24;
+            let inner = x + CHIP_PADDING;
+            let used = self.text(inner, text_y, glyph, clipped(chip.glyph.faded(seen)), None);
+            if !rest.is_empty() {
+                self.text(
+                    inner + used,
+                    text_y,
+                    rest,
+                    clipped(chip.text.faded(seen)),
+                    None,
+                );
+            }
+            x += outer + CHIP_GAP;
         }
 
         let cursor_x = x + before_cursor;
@@ -880,6 +910,43 @@ impl Painter<'_> {
             .expect("surface dimensions fit canvas")
     }
 
+    /// A rounded rectangle lit from above: `top` at its upper edge, `bottom`
+    /// at its foot.
+    fn shaded(&mut self, rect: Rect, radius: f32, top: Rgba, bottom: Rgba) {
+        let Some(path) = rounded_path(
+            rect.x as f32,
+            rect.y as f32,
+            rect.width as f32,
+            rect.height as f32,
+            radius,
+        ) else {
+            return;
+        };
+        let Some(shader) = LinearGradient::new(
+            Point::from_xy(0.0, rect.y as f32),
+            Point::from_xy(0.0, (rect.y + rect.height as i32) as f32),
+            vec![
+                GradientStop::new(0.0, top.fill()),
+                GradientStop::new(1.0, bottom.fill()),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) else {
+            return;
+        };
+        let paint = Paint {
+            shader,
+            ..Paint::default()
+        };
+        self.pixmap().fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+
     fn rounded(&mut self, rect: Rect, radius: f32, color: Rgba) {
         let Some(path) = rounded_path(
             rect.x as f32,
@@ -1001,11 +1068,14 @@ fn accessories(card: &PresentedCard) -> Vec<Accessory> {
     parts
 }
 
-fn chip_text(glyph: &str, label: &str) -> String {
-    if label.starts_with(glyph) {
-        label.to_string()
-    } else {
-        format!("{glyph} {label}")
+/// A chip's glyph and the rest of its text, split so each can have its own
+/// colour. A label that already starts with its glyph (`@files`) is not
+/// given it twice: the glyph is its first part and the rest follows with no
+/// gap.
+fn chip_parts(glyph: &str, label: &str) -> (String, String) {
+    match label.strip_prefix(glyph) {
+        Some(rest) => (glyph.to_string(), rest.to_string()),
+        None => (glyph.to_string(), format!(" {label}")),
     }
 }
 
@@ -1757,10 +1827,144 @@ mod tests {
     fn each_kind_of_token_has_its_own_tint() {
         use manifold_vocab::CommittedTokenKind::*;
         let fills = [Container, Modifier, Action].map(|kind| {
-            let fill = chip(kind).fill;
+            let fill = chip(kind).top;
             (fill.0, fill.1, fill.2)
         });
         assert!(fills[0] != fills[1] && fills[1] != fills[2] && fills[0] != fills[2]);
+    }
+
+    #[test]
+    fn the_three_kinds_differ_in_colour_by_a_clear_margin() {
+        use manifold_vocab::CommittedTokenKind::*;
+        let tops = [Container, Modifier, Action].map(|kind| chip(kind).top);
+        let apart = |a: Rgba, b: Rgba| {
+            (i32::from(a.0) - i32::from(b.0)).abs()
+                + (i32::from(a.1) - i32::from(b.1)).abs()
+                + (i32::from(a.2) - i32::from(b.2)).abs()
+        };
+        for (one, other) in [(0, 1), (1, 2), (0, 2)] {
+            assert!(apart(tops[one], tops[other]) > 120, "{one} against {other}");
+        }
+    }
+
+    fn token(
+        kind: manifold_vocab::CommittedTokenKind,
+        label: &str,
+    ) -> manifold_vocab::CommittedToken {
+        manifold_vocab::CommittedToken {
+            key: CardKey::Action(manifold_vocab::ActionId::from_str(label)),
+            label: label.to_string(),
+            glyph: "@".to_string(),
+            kind,
+        }
+    }
+
+    /// The Entry painted for `frame`, and the alpha of each pixel in a row
+    /// near the top of a chip, where there is body and no glyph.
+    fn chip_row(frame: &Frame) -> Vec<u8> {
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let previews = Previews::default();
+        let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 60 * 4) as usize];
+        let rect = Rect {
+            x: 0,
+            y: 4,
+            width: DEFAULT_WIDTH,
+            height: ENTRY_HEIGHT,
+        };
+        painter_on(&mut canvas, &mut fonts, &mut swash, &previews).entry(rect, frame);
+        let y = 4 + (ENTRY_HEIGHT - CHIP_HEIGHT) as usize / 2 + 3;
+        (0..DEFAULT_WIDTH as usize)
+            .map(|x| canvas[(y * DEFAULT_WIDTH as usize + x) * 4 + 3])
+            .collect()
+    }
+
+    /// Lengths of the unbroken runs of chip body along a row.
+    fn runs(row: &[u8]) -> Vec<usize> {
+        let mut found = Vec::new();
+        let mut length = 0;
+        for alpha in row {
+            if *alpha > 100 {
+                length += 1;
+            } else if length > 0 {
+                found.push(length);
+                length = 0;
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn only_the_newest_chip_keeps_its_label() {
+        use manifold_vocab::CommittedTokenKind::*;
+        let frame = Frame {
+            tokens: vec![
+                token(Container, "@a-long-container-name"),
+                token(Modifier, "@a-long-modifier-name"),
+            ],
+            ..Frame::default()
+        };
+        // The caret is a run too, but a thin one.
+        let widths: Vec<_> = runs(&chip_row(&frame))
+            .into_iter()
+            .filter(|run| *run > 8)
+            .collect();
+        assert_eq!(widths.len(), 2, "{widths:?}");
+        // The first is its glyph and its padding; the last has the words.
+        assert!(widths[0] < 40, "{widths:?}");
+        assert!(widths[1] > 2 * widths[0], "{widths:?}");
+    }
+
+    #[test]
+    fn a_lone_chip_is_the_newest_and_says_its_words() {
+        use manifold_vocab::CommittedTokenKind::*;
+        let frame = Frame {
+            tokens: vec![token(Action, "@a-long-action-name")],
+            ..Frame::default()
+        };
+        assert!(runs(&chip_row(&frame))[0] > 100);
+    }
+
+    #[test]
+    fn a_chip_that_is_arriving_is_fainter_than_the_same_chip_arrived() {
+        use manifold_vocab::CommittedTokenKind::*;
+        let mut frame = Frame {
+            tokens: vec![token(Action, "@x")],
+            ..Frame::default()
+        };
+        // What the chip adds over the Entry's own background.
+        let added = |frame: &Frame| -> u32 {
+            chip_row(frame)
+                .iter()
+                .map(|a| u32::from(a.saturating_sub(16)))
+                .sum()
+        };
+        let whole = added(&frame);
+        frame.chip_fade = Some(30);
+        let fading = added(&frame);
+        assert!(fading < whole / 2, "{fading} against {whole}");
+    }
+
+    #[test]
+    fn a_chip_is_a_little_lighter_at_the_top_than_at_the_foot() {
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let previews = Previews::default();
+        let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 60 * 4) as usize];
+        let rect = Rect {
+            x: 0,
+            y: 4,
+            width: 80,
+            height: CHIP_HEIGHT,
+        };
+        let top = Rgba(200, 200, 200, 255);
+        let bottom = Rgba(180, 180, 180, 255);
+        painter_on(&mut canvas, &mut fonts, &mut swash, &previews).shaded(rect, 13.0, top, bottom);
+        let at = |y: usize| canvas[(y * DEFAULT_WIDTH as usize + 40) * 4 + 1];
+        let (high, low) = (at(5), at(4 + CHIP_HEIGHT as usize - 2));
+        assert!(high > low, "{high} against {low}");
+        // Slight: well under a visible step.
+        assert!(high - low < 25);
     }
 
     #[test]
@@ -1770,8 +1974,8 @@ mod tests {
 
     #[test]
     fn a_label_carrying_its_own_sigil_is_not_prefixed_twice() {
-        assert_eq!(chip_text("@", "@files"), "@files");
-        assert_eq!(chip_text("#", "lua"), "# lua");
+        assert_eq!(chip_parts("@", "@files"), ("@".into(), "files".into()));
+        assert_eq!(chip_parts("#", "lua"), ("#".into(), " lua".into()));
     }
 
     #[test]
