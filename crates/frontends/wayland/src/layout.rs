@@ -4,7 +4,7 @@
 use manifold_frontend::{PresentedCard, PresentedPanel};
 use manifold_vocab::VisualProminence;
 
-use crate::{Frame, placement::Placement, theme::*};
+use crate::{Frame, theme::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Rect {
@@ -29,7 +29,6 @@ pub(crate) struct CardLayout {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Layout {
-    pub width: u32,
     pub height: u32,
     pub entry: Rect,
     pub panel: Option<Rect>,
@@ -43,12 +42,18 @@ pub(crate) struct Layout {
     pub hints: Vec<Rect>,
 }
 
+impl Layout {
+    pub(crate) fn anchor(&self) -> i32 {
+        SURFACE_MARGIN + self.entry.y
+    }
+}
+
 /// A full-width row of the content column.
-fn row(width: u32, y: i32, height: u32) -> Rect {
+fn row(y: i32, height: u32) -> Rect {
     Rect {
         x: PADDING as i32,
         y,
-        width: width - 2 * PADDING,
+        width: WIDTH - 2 * PADDING,
         height,
     }
 }
@@ -58,18 +63,11 @@ fn row(width: u32, y: i32, height: u32) -> Rect {
 pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layout {
     let cursor = frame.cards.iter().position(|card| card.cursor).unwrap_or(0);
     let costs = costs(frame);
-    let Placement {
-        width,
-        height: tallest,
-        ..
-    } = frame.placement;
-    let list = list_height(frame);
     let first_card = if follow {
-        viewport_start(current_start, &costs, cursor, list)
+        viewport_start(current_start, &costs, cursor)
     } else {
-        current_start.min(last_start(&costs, list))
+        current_start.min(last_start(&costs))
     };
-    let row = |y, height| row(width, y, height);
     let entry = row(PADDING as i32, ENTRY_HEIGHT);
     let mut y = entry.bottom();
 
@@ -92,7 +90,14 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
 
     // Sized from what is declared, never from the values (§10.5).
     let panel = frame.panel.as_ref().map(|panel| {
-        let rect = row(y, panel_height(panel));
+        let lines = 1 + panel.spec.fields.len() as u32;
+        let text = lines * LINE_HEIGHT as u32;
+        let visual = if has_visual_well(panel) {
+            PANEL_VISUAL
+        } else {
+            0
+        };
+        let rect = row(y, text.max(visual) + 2 * PANEL_PADDING);
         y = rect.bottom() + before_list;
         rect
     });
@@ -112,7 +117,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
         .cards
         .iter()
         .skip(first_card)
-        .take(fitting(&costs[first_card..], list))
+        .take(fitting(&costs[first_card..]))
         .map(|card| {
             let heading = frame.section_headings.contains_key(&card.key).then(|| {
                 let rect = row(y, HEADING_HEIGHT);
@@ -136,20 +141,18 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
     let mut hints = Vec::new();
     if !frame.hints.is_empty() {
         y += BLOCK_GAP as i32;
-        // A narrow window shares the line out rather than losing the last.
-        let slot = HINT_WIDTH.min((width - 2 * PADDING) / frame.hints.len() as u32);
         hints = (0..frame.hints.len() as u32)
             .map(|index| Rect {
-                x: (PADDING + index * slot) as i32,
+                x: (PADDING + index * HINT_WIDTH) as i32,
                 y,
-                width: slot,
+                width: HINT_WIDTH,
                 height: HINT_HEIGHT,
             })
             .collect();
         y += HINT_HEIGHT as i32;
     }
 
-    let scrollbar = scrollbar(width, &cards, first_card, frame.cards.len());
+    let scrollbar = scrollbar(&cards, first_card, frame.cards.len());
     let cursor = frame
         .cards
         .iter()
@@ -157,8 +160,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
         .take(cards.len())
         .position(|card| card.cursor);
     Layout {
-        width,
-        height: ((y + PADDING as i32) as u32).min(tallest),
+        height: ((y + PADDING as i32) as u32).min(SURFACE_HEIGHT),
         entry,
         panel,
         notices,
@@ -171,7 +173,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool) -> Layou
 }
 
 /// Lives in the right padding, so it takes no width from the cards.
-fn scrollbar(width: u32, visible: &[CardLayout], first: usize, total: usize) -> Option<Rect> {
+fn scrollbar(visible: &[CardLayout], first: usize, total: usize) -> Option<Rect> {
     if total <= visible.len() {
         return None;
     }
@@ -180,7 +182,7 @@ fn scrollbar(width: u32, visible: &[CardLayout], first: usize, total: usize) -> 
     let thumb = (track * visible.len() as u32 / total as u32).max(16);
     let travel = (track - thumb) as usize;
     Some(Rect {
-        x: (width - PADDING / 2 - 2) as i32,
+        x: (WIDTH - PADDING / 2 - 2) as i32,
         y: top + (travel * first / (total - visible.len())) as i32,
         width: 3,
         height: thumb,
@@ -211,34 +213,6 @@ fn height(card: &PresentedCard) -> u32 {
     }
 }
 
-/// Sized from what is declared, never from the values (§10.5).
-fn panel_height(panel: &PresentedPanel) -> u32 {
-    let lines = 1 + panel.spec.fields.len() as u32;
-    let text = lines * LINE_HEIGHT as u32;
-    let visual = if has_visual_well(panel) {
-        PANEL_VISUAL
-    } else {
-        0
-    };
-    text.max(visual) + 2 * PANEL_PADDING
-}
-
-/// What a short surface leaves the list once everything else has its room.
-fn list_height(frame: &Frame) -> u32 {
-    let panel = frame
-        .panel
-        .as_ref()
-        .map_or(0, |panel| panel_height(panel) + BLOCK_GAP);
-    let notices = frame.notices.len() as u32 * (HEADING_HEIGHT + ROW_GAP);
-    let hints = if frame.hints.is_empty() {
-        0
-    } else {
-        BLOCK_GAP + HINT_HEIGHT
-    };
-    let around = 2 * PADDING + ENTRY_HEIGHT + BLOCK_GAP + panel + notices + hints;
-    LIST_HEIGHT.min(frame.placement.height.saturating_sub(around))
-}
-
 /// How far down the list each card takes the next, its heading included.
 fn costs(frame: &Frame) -> Vec<u32> {
     frame
@@ -256,34 +230,34 @@ fn costs(frame: &Frame) -> Vec<u32> {
 }
 
 /// How many cards from the start of `costs` the list holds.
-fn fitting(costs: &[u32], list: u32) -> usize {
+fn fitting(costs: &[u32]) -> usize {
     let mut used = 0;
     costs
         .iter()
         .take(MAX_VISIBLE_CARDS)
         .take_while(|cost| {
             used += **cost;
-            used <= list + ROW_GAP
+            used <= LIST_HEIGHT + ROW_GAP
         })
         .count()
 }
 
 /// The furthest down the view can start.
-fn last_start(costs: &[u32], list: u32) -> usize {
+pub(crate) fn last_start(costs: &[u32]) -> usize {
     (0..costs.len())
-        .find(|start| start + fitting(&costs[*start..], list) == costs.len())
+        .find(|start| start + fitting(&costs[*start..]) == costs.len())
         .unwrap_or(0)
 }
 
 /// `last_start` for the cards of `frame`.
 pub(crate) fn scroll_limit(frame: &Frame) -> usize {
-    last_start(&costs(frame), list_height(frame))
+    last_start(&costs(frame))
 }
 
 /// Scrolls only when the Cursor would otherwise leave the viewport.
-fn viewport_start(current: usize, costs: &[u32], cursor: usize, list: u32) -> usize {
-    let mut start = current.min(last_start(costs, list)).min(cursor);
-    while start < cursor && cursor >= start + fitting(&costs[start..], list) {
+fn viewport_start(current: usize, costs: &[u32], cursor: usize) -> usize {
+    let mut start = current.min(last_start(costs)).min(cursor);
+    while start < cursor && cursor >= start + fitting(&costs[start..]) {
         start += 1;
     }
     start
@@ -301,7 +275,8 @@ mod tests {
         with_panel.panel = Some(panel(4));
         for frame in [frame(0), frame(1), frame(20), with_panel] {
             let layout = layout(&frame, 0, true);
-            assert_eq!(layout.entry, row(WIDTH, PADDING as i32, ENTRY_HEIGHT));
+            assert_eq!(layout.entry, row(PADDING as i32, ENTRY_HEIGHT));
+            assert_eq!(layout.anchor(), ENTRY_SCREEN_Y);
         }
     }
 
@@ -349,11 +324,11 @@ mod tests {
     #[test]
     fn viewport_scrolls_only_when_cursor_crosses_an_edge() {
         let costs = [ROW_HEIGHT + ROW_GAP; 20];
-        let down_past_tenth = viewport_start(0, &costs, 10, LIST_HEIGHT);
+        let down_past_tenth = viewport_start(0, &costs, 10);
         assert_eq!(down_past_tenth, 1);
-        assert_eq!(viewport_start(down_past_tenth, &costs, 9, LIST_HEIGHT), 1);
-        assert_eq!(viewport_start(down_past_tenth, &costs, 1, LIST_HEIGHT), 1);
-        assert_eq!(viewport_start(down_past_tenth, &costs, 0, LIST_HEIGHT), 0);
+        assert_eq!(viewport_start(down_past_tenth, &costs, 9), 1);
+        assert_eq!(viewport_start(down_past_tenth, &costs, 1), 1);
+        assert_eq!(viewport_start(down_past_tenth, &costs, 0), 0);
     }
 
     #[test]
@@ -456,22 +431,6 @@ mod tests {
             alone.height as i32,
             alone.panel.unwrap().bottom() + PADDING as i32
         );
-    }
-
-    #[test]
-    fn a_short_narrow_surface_still_holds_everything_it_shows() {
-        let mut frame = frame(30);
-        frame.placement.width = ATTACH_MIN_WIDTH as u32;
-        frame.placement.height = ATTACH_MIN_HEIGHT as u32;
-        frame.panel = Some(panel(3));
-        frame.cards[0].cursor = false;
-        frame.cards[29].cursor = true;
-        let layout = layout(&frame, 0, true);
-        assert!(!layout.cards.is_empty());
-        assert_eq!(layout.first_card + layout.cards.len(), 30);
-        let last = layout.cards.last().unwrap().rect;
-        assert!(last.bottom() + PADDING as i32 <= ATTACH_MIN_HEIGHT);
-        assert!(last.x + last.width as i32 <= ATTACH_MIN_WIDTH);
     }
 
     #[test]

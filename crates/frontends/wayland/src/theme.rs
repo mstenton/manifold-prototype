@@ -19,14 +19,6 @@ pub(crate) const SURFACE_MARGIN: i32 = ENTRY_SCREEN_Y - PADDING as i32;
 /// which shows as the window bouncing.
 pub(crate) const SURFACE_HEIGHT: u32 = 900;
 
-/// How far inside an attached window's edges the surface sits.
-pub(crate) const ATTACH_INSET: i32 = 16;
-/// Room for the hints and a readable row, whatever the window's size.
-pub(crate) const ATTACH_MIN_WIDTH: i32 = 560;
-/// Beyond this a row's two ends are too far apart to read as one.
-pub(crate) const ATTACH_MAX_WIDTH: i32 = 1400;
-pub(crate) const ATTACH_MIN_HEIGHT: i32 = 360;
-
 pub(crate) const ENTRY_HEIGHT: u32 = 40;
 /// Between the window's blocks: the Entry, the context panel and the list.
 pub(crate) const BLOCK_GAP: u32 = 8;
