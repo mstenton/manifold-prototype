@@ -134,6 +134,8 @@ pub struct Core {
     /// The user's `!` names and the scope each expands to (§12). Supplied by
     /// the session, so Core names no scope.
     bangs: Vec<(String, String)>,
+    /// Scopes a global search can be carried into, and what each card says.
+    fallbacks: Vec<(String, String, String)>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -373,6 +375,7 @@ impl Core {
             scope_modifiers,
             addressed_only,
             bangs: Vec::new(),
+            fallbacks: Vec::new(),
         })
     }
 
@@ -636,7 +639,10 @@ impl Core {
                         .move_down(&keys),
                     None => {
                         let leading = self.control_keys();
-                        self.interaction.layers.move_down_with_leading(&leading);
+                        let trailing = self.fallback_keys();
+                        self.interaction
+                            .layers
+                            .move_down_between(&leading, &trailing);
                     }
                 }
                 IntentOutcome::Continue
@@ -651,7 +657,8 @@ impl Core {
                         .move_up(&keys),
                     None => {
                         let leading = self.control_keys();
-                        self.interaction.layers.move_up_with_leading(&leading);
+                        let trailing = self.fallback_keys();
+                        self.interaction.layers.move_up_between(&leading, &trailing);
                     }
                 }
                 IntentOutcome::Continue
@@ -790,6 +797,9 @@ impl Core {
         if let Some(modifier) = self.modifier_under_cursor() {
             return self.commit_modifier(modifier);
         }
+        if self.commit_fallback() {
+            return IntentOutcome::Continue;
+        }
 
         if let Some(CardKey::Action(action_id)) = self.interaction.layers.top().cursor().current() {
             let Some(promoted) = self
@@ -878,6 +888,9 @@ impl Core {
             self.interaction.layers.top().cursor().current(),
             Some(CardKey::Control(_))
         ) {
+            return IntentOutcome::Continue;
+        }
+        if self.commit_fallback() {
             return IntentOutcome::Continue;
         }
 
@@ -2207,6 +2220,79 @@ impl Core {
         self.bangs.push((name.to_string(), scope.to_string()));
     }
 
+    /// Offers, after a global search's results, to ask `scope` for the same
+    /// text (§12). `label` completes as "label for text".
+    pub fn add_fallback(&mut self, scope: &str, label: &str, glyph: &str) {
+        self.fallbacks
+            .push((scope.to_string(), label.to_string(), glyph.to_string()));
+    }
+
+    /// The offers a global search ends with, each with the scope Modifier it
+    /// commits. Core authors these cards; they are never ranked against
+    /// results and never cut by the result budget.
+    fn fallback_cards(&self) -> Vec<(Modifier, Modifier)> {
+        let layers = &self.interaction.layers;
+        let query = layers.top().tail().buffer().trim();
+        if layers.depth() > 1
+            || self.providers.len() < 2
+            || query.is_empty()
+            || !matches!(layers.top().kind(), LayerKind::Scope { .. })
+            || layers.top().pending_argument().is_some()
+            || self.suggestions().is_some()
+            || self.sigil_controls().is_some()
+        {
+            return Vec::new();
+        }
+        self.fallbacks
+            .iter()
+            .filter_map(|(scope, label, glyph)| {
+                let card = Modifier {
+                    id: ModifierId::from_str(&format!("core:fallback:{scope}")),
+                    label: format!("{label} for {query}"),
+                    glyph: glyph.clone(),
+                };
+                Some((card, self.scope_modifier(scope)?))
+            })
+            .collect()
+    }
+
+    fn fallback_keys(&self) -> Vec<CardKey> {
+        self.fallback_cards()
+            .into_iter()
+            .map(|(card, _)| CardKey::Modifier(card.id))
+            .collect()
+    }
+
+    /// Carries the typed text into the scope of the offer under the Cursor, as
+    /// typing that scope's name and the text would (§12.3).
+    fn commit_fallback(&mut self) -> bool {
+        let Some(CardKey::Modifier(id)) = self.interaction.layers.top().cursor().current() else {
+            return false;
+        };
+        let Some((_, scope)) = self
+            .fallback_cards()
+            .into_iter()
+            .find(|(card, _)| card.id == *id)
+        else {
+            return false;
+        };
+        let query = self
+            .interaction
+            .layers
+            .top()
+            .tail()
+            .buffer()
+            .trim()
+            .to_string();
+        self.commit_modifier(scope);
+        self.interaction
+            .layers
+            .top_mut()
+            .tail_mut()
+            .set_buffer(&query);
+        true
+    }
+
     /// What `key` means (§9.5, §1.1): the fixed table, followed by
     /// suggested bindings resolved around Frontend reservations. `None`
     /// is a legitimate answer — an unbound key, or a non-fixed key the
@@ -2478,6 +2564,10 @@ impl Core {
     fn ordered_card_indices(&self) -> Vec<usize> {
         let mut indices: Vec<_> = (0..self.presented_cards.len()).collect();
         indices.sort_by_key(|index| {
+            // The only Modifiers among results are the closing offers.
+            if matches!(self.presented_cards[*index].key, CardKey::Modifier(_)) {
+                return usize::MAX;
+            }
             self.shown_section(*index)
                 .and_then(|id| {
                     self.declared_sections
@@ -3008,6 +3098,21 @@ impl Core {
                     }
                 }));
         }
+        let fallbacks = if sigil_active {
+            Vec::new()
+        } else {
+            self.fallback_cards()
+        };
+        for (card, _) in &fallbacks {
+            self.presented_cards.push(PresentedCard {
+                key: CardKey::Modifier(card.id.clone()),
+                spec: modifier_card_spec(card),
+                cursor: false,
+                selected: false,
+                unavailable: None,
+            });
+            self.presented_card_sections.push(None);
+        }
         let display_order = self
             .ordered_card_indices()
             .into_iter()
@@ -3022,7 +3127,20 @@ impl Core {
             .layers
             .top_mut()
             .replace_display_order(display_order);
-        if let Some(previous) = live_previous_keys {
+        let fallback_keys: Vec<CardKey> = fallbacks
+            .iter()
+            .map(|(card, _)| CardKey::Modifier(card.id.clone()))
+            .collect();
+        // A live update must not pull the Cursor off an offer it is on.
+        if let Some(previous) = live_previous_keys
+            && !self
+                .interaction
+                .layers
+                .top()
+                .cursor()
+                .current()
+                .is_some_and(|current| fallback_keys.contains(current))
+        {
             self.interaction.layers.top_mut().reanchor_cursor(&previous);
         }
         // §2's Cursor invariant is established from the same section order
@@ -3032,6 +3150,7 @@ impl Core {
         if !sigil_active {
             all_keys.extend(self.interaction.layers.top().own_keys());
         }
+        all_keys.extend(fallback_keys);
         self.interaction
             .layers
             .top_mut()

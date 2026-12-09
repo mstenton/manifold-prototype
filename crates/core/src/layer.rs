@@ -670,7 +670,7 @@ impl Layer {
     }
 
     /// Mutable access to this Layer's own Cursor (§2, §9.1) — used by
-    /// `move_down`/`move_up`/`*_with_leading` below, and by Core when a
+    /// `move_down`/`move_up`/`*_between` below, and by Core when a
     /// Control it authored is activated (§4.2) and the Cursor needs to
     /// keep pointing at whatever survives.
     pub(crate) fn cursor_mut(&mut self) -> &mut Cursor {
@@ -698,15 +698,17 @@ impl Layer {
     /// able to reach it the same way it reaches anything else. `leading`
     /// is empty on every Layer that gets no Controls, which makes this
     /// identical to `move_down` in that case.
-    pub(crate) fn move_down_with_leading(&mut self, leading: &[CardKey]) {
+    pub(crate) fn move_down_between(&mut self, leading: &[CardKey], trailing: &[CardKey]) {
         let mut keys = leading.to_vec();
         keys.extend(self.own_keys());
+        keys.extend_from_slice(trailing);
         self.cursor_mut().move_down(&keys);
     }
 
-    pub(crate) fn move_up_with_leading(&mut self, leading: &[CardKey]) {
+    pub(crate) fn move_up_between(&mut self, leading: &[CardKey], trailing: &[CardKey]) {
         let mut keys = leading.to_vec();
         keys.extend(self.own_keys());
+        keys.extend_from_slice(trailing);
         self.cursor_mut().move_up(&keys);
     }
 
@@ -981,15 +983,15 @@ impl LayerStack {
 
     /// Same as `move_down`/`move_up`, but with Core's own Controls
     /// prepended ahead of the top Layer's own cards (§4.2, §9.1) — see
-    /// `Layer::move_down_with_leading`. Only Core calls these: computing
+    /// `Layer::move_down_between`. Only Core calls these: computing
     /// `leading` needs the Providers Core holds, which this type does
     /// not.
-    pub(crate) fn move_down_with_leading(&mut self, leading: &[CardKey]) {
-        self.top_mut().move_down_with_leading(leading);
+    pub(crate) fn move_down_between(&mut self, leading: &[CardKey], trailing: &[CardKey]) {
+        self.top_mut().move_down_between(leading, trailing);
     }
 
-    pub(crate) fn move_up_with_leading(&mut self, leading: &[CardKey]) {
-        self.top_mut().move_up_with_leading(leading);
+    pub(crate) fn move_up_between(&mut self, leading: &[CardKey], trailing: &[CardKey]) {
+        self.top_mut().move_up_between(leading, trailing);
     }
 
     /// The Layer beneath the top (§9.1) — the destination a Back Control
@@ -1250,7 +1252,7 @@ mod tests {
         let leading = vec![CardKey::Control(manifold_vocab::ControlId::from_str(
             "back",
         ))];
-        stack.move_down_with_leading(&leading); // cursor -> Back
+        stack.move_down_between(&leading, &[]); // cursor -> Back
         assert_eq!(stack.top().cursor().current(), Some(&leading[0]));
 
         stack.toggle_selection();

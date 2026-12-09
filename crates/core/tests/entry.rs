@@ -232,3 +232,34 @@ fn a_name_the_user_did_not_define_stays_text() {
         assert_eq!(entry(&mut core), state(&[], typed), "typed {typed:?}");
     }
 }
+
+/// What is shown, and which card the Cursor is on.
+fn cards(core: &mut Core) -> Vec<(String, bool)> {
+    core.render()
+        .cards
+        .iter()
+        .map(|card| (card.spec.primary.clone(), card.cursor))
+        .collect()
+}
+
+#[test]
+fn a_global_search_ends_with_an_offer_that_carries_the_text_into_a_scope() {
+    let mut core = core();
+    core.add_fallback("music", "Search music", "?");
+    type_in(&mut core, "abc");
+    assert_eq!(
+        cards(&mut core),
+        [("Search music for abc".to_string(), true)]
+    );
+
+    core.handle_intent(Intent::Activate);
+    assert_eq!(entry(&mut core), state(&["@music"], "abc"));
+    assert!(cards(&mut core).is_empty(), "no offer inside a scope");
+}
+
+#[test]
+fn there_is_no_offer_without_text() {
+    let mut core = core();
+    core.add_fallback("music", "Search music", "?");
+    assert!(cards(&mut core).is_empty());
+}
