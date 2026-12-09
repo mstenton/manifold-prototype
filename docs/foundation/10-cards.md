@@ -76,6 +76,8 @@ Ordering is split, because the signal and its interpretation belong to different
 
 **A Provider supplies weight.** Match quality is its own business — fuzzy scoring, field priority, whatever suits the domain — and it may add historical weight on top. A Provider may cache whatever it needs to do this; a cache file is not a daemon and does not conflict with short-lived operation.
 
+**Weights share one scale**, or Core would be comparing numbers that mean different things. How well the typed text names a thing comes in steps; what kind of thing it is, how it has been used, how recent it is and how near the top of a tree are each capped, and the caps sum to less than a step. So those order equally good matches and never lift one over a better match. The scale is offered to Providers; what each of their things is worth on it is theirs to say, and Core holds no table of kinds. With nothing typed only the kind counts, leaving a Provider's listing in its own order.
+
 **Core owns final ordering and placement** — how weights resolve into a sequence, and how sections sit relative to one another. A Provider's section declaration order is a placement signal only within that Provider's own sections (§9.2); Core preserves it there and chooses the deterministic cross-Provider fallback.
 
 **Placement and survival are separate properties.** Placement is where a card sits, already Core's to decide from Provider-supplied weight. Survival is whether a card remains when the query narrows. They usually travel together — a Back Control is placed first and survives all filtering — but they are not the same property, and a card may want one without the other.

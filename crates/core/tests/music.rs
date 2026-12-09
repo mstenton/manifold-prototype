@@ -374,13 +374,13 @@ fn root_search_replaces_sections_ranks_the_merged_list_and_preserves_the_panel_l
                 .collect::<Vec<_>>(),
             [
                 "Aria",
+                "Aria Playlist",
                 "Aria Song",
                 "BAria",
-                "Aria Playlist",
                 "Artist album",
                 "Descendant",
             ],
-            "direct matches rank above descendants; prefix artist and track outrank the substring album"
+            "direct matches rank above descendants; names starting with the query outrank the substring album"
         );
     }
 
@@ -450,9 +450,9 @@ fn editing_a_music_modifier_removes_its_root_search_filter() {
             .collect::<Vec<_>>(),
         [
             "Aria",
+            "Aria Playlist",
             "Aria Song",
             "BAria",
-            "Aria Playlist",
             "Artist album",
             "Descendant",
         ]

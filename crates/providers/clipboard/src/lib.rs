@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use manifold_protocols::{Clipping, ClippingContent, ClippingListRequest};
-use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess};
+use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess, score::Score};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, Modifier,
     ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
@@ -123,6 +123,14 @@ impl Provider for ClipboardProvider {
                 })
             })
             .collect()
+    }
+
+    /// Equal matches keep the history's order, newest first.
+    fn weight(&self, item: &Item, query: &str) -> i64 {
+        Score::new(query)
+            .name(&item.presentation_hints.primary)
+            .kind(10)
+            .total()
     }
 
     fn search(

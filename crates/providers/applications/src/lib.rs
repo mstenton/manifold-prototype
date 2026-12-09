@@ -8,7 +8,10 @@ use std::{
 
 use manifold_desktop_entry::{DesktopEntry, Icons};
 use manifold_protocols::{Window, WindowListRequest};
-use manifold_provider::{Provider, SearchResult, SourceAccess, name_tier};
+use manifold_provider::{
+    Provider, SearchResult, SourceAccess,
+    score::{Score, matched},
+};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardVisual, Facet, FacetContract, IdentityKey, Item,
     ItemId, ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, Sighting,
@@ -241,7 +244,7 @@ impl Provider for ApplicationsProvider {
         let mut applications: Vec<(i64, &Application)> = self
             .entries()
             .iter()
-            .map(|application| (name_tier(&application.entry.name, &query), application))
+            .map(|application| (matched(&application.entry.name, &query), application))
             .filter(|(tier, application)| *tier > 0 || also_matches(&application.entry, &query))
             .collect();
         // Best first, so a result budget drops the weakest. Stable, so names
@@ -260,18 +263,26 @@ impl Provider for ApplicationsProvider {
         }
     }
 
-    /// Match tier in tens, as the other Providers weigh, so a global result
-    /// set interleaves; the unit breaks ties in favour of things to run.
+    /// A window ranks just ahead of the application that would open another.
     fn weight(&self, item: &Item, query: &str) -> i64 {
-        let query = query.trim().to_lowercase();
-        let best = item
-            .presentation_hints
-            .primary
-            .split(SEPARATOR)
-            .map(|name| name_tier(name, &query))
-            .max()
-            .unwrap_or(0);
-        best * 10 + if item.kind == WINDOW { 6 } else { 5 }
+        let mut score = Score::new(query);
+        for name in item.presentation_hints.primary.split(SEPARATOR) {
+            score = score.name(name);
+        }
+        if item.kind == WINDOW {
+            return score.kind(40).total();
+        }
+        let path = item.attributes.get(&AttributeName::new(ENTRY_ATTRIBUTE));
+        let entry = self.entries().iter().find(|application| {
+            matches!(path, Some(Attribute::Path(path)) if *path == application.entry.path)
+        });
+        if let Some(application) = entry {
+            let entry = &application.entry;
+            for other in entry.generic_name.iter().chain(&entry.keywords) {
+                score = score.also(other);
+            }
+        }
+        score.kind(39).total()
     }
 }
 
@@ -336,7 +347,7 @@ mod tests {
             .iter()
             .map(|item| provider.weight(item, "fire"))
             .collect();
-        assert_eq!(weights, [26, 25, 15]);
+        assert_eq!(weights, [240, 239, 139]);
     }
 
     #[test]

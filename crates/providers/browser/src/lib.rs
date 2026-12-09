@@ -2,17 +2,18 @@
 //! been downloaded.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeSet, HashSet},
     path::PathBuf,
     sync::{Arc, OnceLock},
-    time::SystemTime,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use manifold_protocols::{
     BrowserHistoryRequest, BrowserPages, BrowserPagesRequest, BrowserPrepareRequest, Page, Tab,
     Window, WindowListRequest,
 };
-use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess, age};
+use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess, age, score::Score};
 use manifold_vocab::{
     Attachment, Attribute, AttributeName, AttributeShape, CommittedToken, CommittedTokenKind,
     Facet, FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
@@ -29,6 +30,7 @@ const WINDOW_ID: &str = "window-id";
 const PATH: &str = "path";
 const CONTAINER: &str = "container";
 const OPENABLE: &str = "openable";
+const VISITED: &str = "visited";
 const DOWNLOADS_ID: &str = "browser:downloads";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +130,7 @@ fn described(glyph: &str, page: &Page) -> PresentationHints {
 }
 
 fn page_item(identity: &str, glyph: &str, page: &Page) -> Item {
-    Item {
+    let mut item = Item {
         identity: ItemId::from_str(identity),
         kind: "Page".to_string(),
         facets: facets(&[URL]),
@@ -142,7 +144,28 @@ fn page_item(identity: &str, glyph: &str, page: &Page) -> Item {
                 .collect(),
             ..described(glyph, page)
         },
+    };
+    if let Some(visited) = page.visited {
+        item.attributes.insert(
+            AttributeName::new(VISITED),
+            Attribute::Integer {
+                value: visited,
+                unit: Unit::new("seconds"),
+            },
+        );
     }
+    item
+}
+
+/// How a page matches: by its title, or less by its address.
+fn page_score(query: &str, page: &Page, visited: Option<i64>) -> Score {
+    let when = visited
+        .and_then(|seconds| u64::try_from(seconds).ok())
+        .map(|seconds| UNIX_EPOCH + Duration::from_secs(seconds));
+    Score::new(query)
+        .name(&page.title)
+        .also(short(&page.url))
+        .recent(when)
 }
 
 /// The compositor window showing a browser window. With one of each there is
@@ -296,6 +319,7 @@ impl Provider for BrowserProvider {
                 (AttributeName::new(TAB_INDEX), AttributeShape::Integer),
                 (AttributeName::new(WINDOW_ID), AttributeShape::Text),
                 (AttributeName::new(PATH), AttributeShape::Path),
+                (AttributeName::new(VISITED), AttributeShape::Integer),
             ],
             scope: Some(ScopeName(PROVENANCE.to_string())),
             ..Registrations::default()
@@ -411,12 +435,24 @@ impl Provider for BrowserProvider {
         }
         if wants(Source::History) {
             let room = limit.saturating_sub(items.len());
+            let mut found: Vec<&Page> = self
+                .history(source)
+                .iter()
+                .filter(|(text, page)| matches(text, &words) && !seen.contains(&*page.url))
+                .map(|(_, page)| page)
+                .collect();
+            // More matches than fit: keep the best, not just the latest.
+            // Stable, so equals stay newest first.
+            if !query.is_empty() && found.len() > room {
+                found.sort_by_cached_key(|page| {
+                    Reverse(page_score(&query, page, page.visited).total())
+                });
+            }
             items.extend(
-                self.history(source)
-                    .iter()
-                    .filter(|(text, page)| matches(text, &words) && !seen.contains(&*page.url))
+                found
+                    .into_iter()
                     .take(room)
-                    .map(|(_, page)| page_item(&format!("history:{}", page.url), "\u{f1da}", page)),
+                    .map(|page| page_item(&format!("history:{}", page.url), "\u{f1da}", page)),
             );
         }
         items.truncate(limit);
@@ -434,33 +470,28 @@ impl Provider for BrowserProvider {
         SearchResult { items, reason }
     }
 
-    /// Ranked below applications and repositories for as good a match, and
-    /// what was only visited below everything chosen.
+    /// What a person chose ranks above what they merely visited.
     fn weight(&self, item: &Item, query: &str) -> i64 {
-        let query = query.trim().to_lowercase();
-        let primary = item.presentation_hints.primary.to_lowercase();
-        let address = item.presentation_hints.supporting.join(" ").to_lowercase();
-        let tier = if query.is_empty() {
-            0
-        } else if primary == query {
-            3
-        } else if format!("{primary} {address}")
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word.starts_with(&query))
-        {
-            2
-        } else {
-            1
+        let url = url_of(item);
+        let is = |source: &str| item.identity == ItemId::from_str(&format!("{source}:{url}"));
+        let kind = match item.kind.as_str() {
+            "Tab" => 35,
+            "BrowserHost" => 38,
+            "Directory" => 20,
+            _ if is("quickmark") => 30,
+            _ if is("history") => 0,
+            _ => 25,
         };
-        let visited = item
-            .identity
-            .eq(&ItemId::from_str(&format!("history:{}", url_of(item))));
-        tier * 10
-            + match item.kind.as_str() {
-                "Tab" => 3,
-                _ if visited => 0,
-                _ => 2,
-            }
+        let visited = match item.attributes.get(&AttributeName::new(VISITED)) {
+            Some(Attribute::Integer { value, .. }) => Some(*value),
+            _ => None,
+        };
+        let page = Page {
+            title: item.presentation_hints.primary.clone(),
+            url: url.to_string(),
+            visited,
+        };
+        page_score(query, &page, visited).kind(kind).total()
     }
 
     /// What has been downloaded, newest first (§8.2). Files only: a folder

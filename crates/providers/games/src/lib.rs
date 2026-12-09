@@ -5,16 +5,19 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
-    time::SystemTime,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use manifold_protocols::{Contact, ContactListRequest, Game, GameListRequest};
-use manifold_provider::{Provider, SearchResult, SourceAccess, age, name_tier};
+use manifold_provider::{
+    Provider, SearchResult, SourceAccess, age,
+    score::{Score, matched},
+};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
     CommittedTokenKind, Facet, FacetContract, IdentityKey, Item, ItemId, ModifierId, PanelField,
     PanelSpec, PanelValue, PanelVisual, PresentationHints, Registrations, RequestKind, ScopeName,
-    Section, SectionId, Sighting, SourceRequest, Unavailable, VisualProminence,
+    Section, SectionId, Sighting, SourceRequest, Unavailable, Unit, VisualProminence,
 };
 
 const PROVENANCE: &str = "games";
@@ -24,6 +27,7 @@ const RECENT_FACET: &str = "recently-played";
 const SOURCE_ATTRIBUTE: &str = "game-source";
 const ID_ATTRIBUTE: &str = "game-id";
 const DIRECTORY_ATTRIBUTE: &str = "game-directory";
+const PLAYED_ATTRIBUTE: &str = "game-last-played";
 const LINK_ATTRIBUTE: &str = "game-link";
 /// Marks a game that is running now.
 const RUNNING_FACET: &str = "running";
@@ -136,7 +140,7 @@ fn contact_item(contact: Contact) -> Item {
 fn place_items(query: &str) -> impl Iterator<Item = Item> {
     PLACES
         .into_iter()
-        .filter(move |(_, label, _)| query.is_empty() || name_tier(label, query) > 0)
+        .filter(move |(_, label, _)| query.is_empty() || matched(label, query) > 0)
         .map(|(name, label, glyph)| {
             plain(
                 format!("game-place:{name}"),
@@ -209,6 +213,15 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
         facets.insert(Facet(RUNNING_FACET.to_string()));
     }
     let link = game.launch_link.map(|link| text(LINK_ATTRIBUTE, link));
+    let played = game.last_played.map(|seconds| {
+        (
+            AttributeName::new(PLAYED_ATTRIBUTE),
+            Attribute::Integer {
+                value: seconds,
+                unit: Unit::new("seconds"),
+            },
+        )
+    });
     let mut item = Item {
         identity: ItemId::from_str(&format!("game:{}:{}", game.source, game.id)),
         kind: "Game".to_string(),
@@ -235,12 +248,13 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
         },
     };
     item.attributes.extend(link);
+    item.attributes.extend(played);
     item
 }
 
 /// Most recently played first; the never played follow by name.
 fn ordered(mut games: Vec<Game>, query: &str) -> Vec<Game> {
-    games.retain(|game| query.is_empty() || name_tier(&game.name, query) > 0);
+    games.retain(|game| query.is_empty() || matched(&game.name, query) > 0);
     games.sort_by_cached_key(|game| (Reverse(game.last_played), game.name.to_lowercase()));
     games
 }
@@ -368,10 +382,16 @@ impl Provider for GamesProvider {
             ]
             .map(|name| (AttributeName::new(name), AttributeShape::Text))
             .into_iter()
-            .chain([(
-                AttributeName::new(DIRECTORY_ATTRIBUTE),
-                AttributeShape::Path,
-            )])
+            .chain([
+                (
+                    AttributeName::new(PLAYED_ATTRIBUTE),
+                    AttributeShape::Integer,
+                ),
+                (
+                    AttributeName::new(DIRECTORY_ATTRIBUTE),
+                    AttributeShape::Path,
+                ),
+            ])
             .collect(),
             scope: Some(ScopeName("games".to_string())),
             ..Registrations::default()
@@ -466,7 +486,7 @@ impl Provider for GamesProvider {
                 .chain(
                     people
                         .into_iter()
-                        .filter(|person| name_tier(&person.name, &query) > 0)
+                        .filter(|person| matched(&person.name, &query) > 0)
                         .map(contact_item),
                 )
                 .chain(place_items(&query))
@@ -497,7 +517,7 @@ impl Provider for GamesProvider {
         let now = SystemTime::now();
         Some(found(if name == FRIENDS {
             contacts(source).map(|mut people| {
-                people.retain(|person| query.is_empty() || name_tier(&person.name, &query) > 0);
+                people.retain(|person| query.is_empty() || matched(&person.name, &query) > 0);
                 people.sort_by_cached_key(|person| person.name.to_lowercase());
                 people.into_iter().map(contact_item).map(child).collect()
             })
@@ -524,19 +544,23 @@ impl Provider for GamesProvider {
         })
     }
 
-    /// Match tier in tens, as the other Providers weigh (§10.6), with games
-    /// ahead of people and places that match as well.
     fn weight(&self, item: &Item, query: &str) -> i64 {
-        let nudge = match item.kind.as_str() {
-            "Game" => 5,
-            "Contact" => 2,
-            _ => 1,
+        let kind = match item.kind.as_str() {
+            "Game" => 38,
+            "Contact" => 15,
+            _ => 12,
         };
-        name_tier(
-            &item.presentation_hints.primary,
-            &query.trim().to_lowercase(),
-        ) * 10
-            + nudge
+        let played = match item.attributes.get(&AttributeName::new(PLAYED_ATTRIBUTE)) {
+            Some(Attribute::Integer { value, .. }) => u64::try_from(*value)
+                .ok()
+                .map(|seconds| UNIX_EPOCH + Duration::from_secs(seconds)),
+            _ => None,
+        };
+        Score::new(query)
+            .name(&item.presentation_hints.primary)
+            .kind(kind)
+            .recent(played)
+            .total()
     }
 }
 

@@ -2053,6 +2053,7 @@ dependencies = [
  "manifold-adapter-web",
  "manifold-adapter-window",
  "manifold-core",
+ "manifold-desktop-entry",
  "manifold-integrator",
  "manifold-integrator-clipboard",
  "manifold-integrator-counter",

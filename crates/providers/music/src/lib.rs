@@ -7,7 +7,7 @@ use manifold_protocols::{
     MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicLibraryRequest, MusicLibraryResult, MusicPlaybackTarget,
     MusicQueue, MusicQueueRequest, MusicTrack,
 };
-use manifold_provider::{Provider, SearchResult, SourceAccess};
+use manifold_provider::{Provider, SearchResult, SourceAccess, score::Score};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
     FacetContract, IdentityKey, Item, ItemId, LiveOrdering, LiveResultSet, Modifier, ModifierId,
@@ -453,27 +453,19 @@ impl Provider for MusicProvider {
         {
             return 0;
         }
-        let kind = match item.kind.as_str() {
-            "Track" => 1,
-            "Directory"
-                if matches!(
-                    container_binding(item),
-                    Some(LibraryContainer::Album { .. })
-                ) =>
-            {
-                2
-            }
-            "Directory"
-                if matches!(
-                    container_binding(item),
-                    Some(LibraryContainer::Artist { .. })
-                ) =>
-            {
-                3
-            }
+        let kind = match (item.kind.as_str(), container_binding(item)) {
+            ("Track", _) => 20,
+            (_, Some(LibraryContainer::Album { .. })) => 22,
+            (_, Some(LibraryContainer::Artist { .. } | LibraryContainer::Playlist { .. })) => 25,
             _ => return 0,
         };
-        match_quality(&item.presentation_hints.primary, query) * 10 + kind
+        let mut score = Score::new(query)
+            .name(&item.presentation_hints.primary)
+            .kind(kind);
+        for line in &item.presentation_hints.supporting {
+            score = score.also(line);
+        }
+        score.total()
     }
 
     fn commit(&self, item: &Item) -> Option<CommittedToken> {
@@ -589,14 +581,6 @@ fn filter_result(mut result: SearchResult, query: &str) -> SearchResult {
     }
     result.items.retain(|item| matches_query(item, query));
     result
-}
-
-fn match_quality(value: &str, query: &str) -> i64 {
-    if value.to_lowercase().starts_with(&query.to_lowercase()) {
-        2
-    } else {
-        1
-    }
 }
 
 fn search_result(mut item: Item) -> Item {

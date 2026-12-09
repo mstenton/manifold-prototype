@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read};
 
-use manifold_provider::{Provider, SearchResult};
+use manifold_provider::{Provider, SearchResult, score::Score};
 use manifold_vocab::{Item, ItemId, PresentationHints, Registrations, ScopeName};
 
 const PROVENANCE: &str = "stdin";
@@ -55,6 +55,12 @@ impl Provider for StdinProvider {
             scope: Some(ScopeName("stdin".to_string())),
             ..Default::default()
         }
+    }
+
+    fn weight(&self, item: &Item, query: &str) -> i64 {
+        Score::new(query)
+            .name(&item.presentation_hints.primary)
+            .total()
     }
 
     /// Matches the query against each line's text (§7). §10.6: "A

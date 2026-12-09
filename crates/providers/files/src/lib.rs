@@ -13,6 +13,7 @@ use manifold_protocols::{
     ContentMatch, ContentMatches, ContentSearchRequest, FilesystemEntry, FilesystemExclusion,
     FilesystemSnapshot, FilesystemSnapshotReadRequest,
 };
+use manifold_provider::score::{DEPTH, Score, nearness};
 use manifold_provider::{Provider, SearchResult, SourceAccess, age};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
@@ -1019,9 +1020,12 @@ fn matches_query(name: &str, lower_query: &str) -> bool {
 /// reference input, so it cannot remain a comparator baked into this Provider.
 /// One name that matched, borrowed from the snapshot. The derived ordering is
 /// the ranking: prefix matches, then shorter names, then by name and path.
+/// Ordered as the weights will be, so the matches kept are those that would
+/// rank highest: how well the name matches, then how near the file is.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Match<'a> {
-    not_prefix: bool,
+    miss: i64,
+    far: i64,
     length: usize,
     name: &'a str,
     path: &'a Path,
@@ -1035,7 +1039,7 @@ struct Best<'a> {
     limit: usize,
     matches: Vec<Match<'a>>,
     /// Anything not ahead of this cannot make the cut.
-    cutoff: Option<(bool, usize)>,
+    cutoff: Option<(i64, i64, usize)>,
 }
 
 impl<'a> Best<'a> {
@@ -1047,11 +1051,19 @@ impl<'a> Best<'a> {
         }
     }
 
-    fn admits(&self, not_prefix: bool, length: usize) -> bool {
-        self.limit > 0
-            && self
-                .cutoff
-                .is_none_or(|cutoff| (not_prefix, length) <= cutoff)
+    /// `far` is asked for only when the match alone does not settle it.
+    fn admits(&self, miss: i64, far: impl FnOnce() -> i64, length: usize) -> Option<i64> {
+        if self.limit == 0 {
+            return None;
+        }
+        match self.cutoff {
+            Some((worst, ..)) if miss > worst => None,
+            Some(cutoff) => {
+                let far = far();
+                ((miss, far, length) <= cutoff).then_some(far)
+            }
+            None => Some(far()),
+        }
     }
 
     fn push(&mut self, found: Match<'a>) {
@@ -1069,7 +1081,7 @@ impl<'a> Best<'a> {
                 .matches
                 .iter()
                 .max()
-                .map(|worst| (worst.not_prefix, worst.length));
+                .map(|worst| (worst.miss, worst.far, worst.length));
         }
     }
 
@@ -1087,11 +1099,28 @@ const SCANNABLE_ENDINGS: usize = 8;
 /// Every name in the snapshot that contains `lower_query` and satisfies
 /// `admit`, best first. `endings`, when given, names the only ways an admitted
 /// name can end.
+/// How far short of an exact match `name` falls, in the steps names are
+/// weighed in. Both are already lower case, and nothing is allocated: this
+/// runs for every name in the tree.
+fn missed(name: &str, query: &str) -> i64 {
+    if name == query {
+        return 0;
+    }
+    let starts_a_word = name.match_indices(query).any(|(at, _)| {
+        name[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|before| !before.is_alphanumeric())
+    });
+    if starts_a_word { 1 } else { 2 }
+}
+
 fn search_names<'a>(
     snapshot: &'a FilesystemSnapshot,
     lower_query: &str,
     endings: Option<&HashSet<String>>,
     limit: usize,
+    root: &Path,
     admit: impl Fn(&str, bool) -> bool,
 ) -> Vec<Match<'a>> {
     // Each needle's matches are disjoint from the others': a query is one
@@ -1115,16 +1144,18 @@ fn search_names<'a>(
     for batch in &snapshot.batches {
         let mut consider = |index: usize| {
             let name = batch.name(index);
-            let not_prefix = !name.starts_with(lower_query);
+            let entry = &batch.entries()[index];
+            let miss = missed(name, lower_query);
             // Cheapest test first: once `limit` good matches are held, nearly
             // everything else is rejected here.
-            if !best.admits(not_prefix, name.len()) {
+            let far = || DEPTH - nearness(&entry.path, root);
+            let Some(far) = best.admits(miss, far, name.len()) else {
                 return;
-            }
-            let entry = &batch.entries()[index];
+            };
             if admit(name, entry.is_directory) {
                 best.push(Match {
-                    not_prefix,
+                    miss,
+                    far,
                     length: name.len(),
                     name,
                     path: &entry.path,
@@ -1391,6 +1422,7 @@ impl Provider for FilesProvider {
             &lower_query,
             endings,
             limit,
+            &self.dir,
             |name, is_directory| {
                 (hidden || !name.starts_with('.'))
                     && (!dirs || is_directory)
@@ -1446,21 +1478,21 @@ impl Provider for FilesProvider {
         }
     }
 
-    /// Match tier in tens, the scale the other Providers weigh on, so a
-    /// global result set interleaves by how well each name matches (§10.6).
     fn weight(&self, item: &Item, query: &str) -> i64 {
-        let name = item.presentation_hints.primary.to_lowercase();
-        let query = query.to_lowercase();
-        let tier = if query.is_empty() {
-            0
-        } else if name == query {
-            3
-        } else if name.starts_with(&query) {
-            2
-        } else {
-            1
-        };
-        tier * 10
+        let score = Score::new(query)
+            .name(&item.presentation_hints.primary)
+            .kind(10);
+        // Only the matches that made the cut are weighed, so reading when
+        // each was changed stays cheap.
+        match item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE)) {
+            Some(Attribute::Path(path)) => {
+                let changed = std::fs::metadata(path)
+                    .and_then(|file| file.modified())
+                    .ok();
+                score.recent(changed).near(path, &self.dir).total()
+            }
+            _ => score.total(),
+        }
     }
 
     /// This Provider is the first to register anything (§3.2): `path`
@@ -2366,7 +2398,7 @@ mod tests {
             .collect();
         let snapshot = FilesystemSnapshot::completed(entries);
         let ranked = |limit| {
-            search_names(&snapshot, "ab", None, limit, |_, _| true)
+            search_names(&snapshot, "ab", None, limit, Path::new("/"), |_, _| true)
                 .into_iter()
                 .map(|found| found.path.to_path_buf())
                 .collect::<Vec<_>>()
@@ -2397,10 +2429,12 @@ mod tests {
         let snapshot = FilesystemSnapshot::completed(entries);
         let endings = HashSet::from(["lua".to_string()]);
         let found = |endings| {
-            search_names(&snapshot, "", endings, 50, |name, _| name.ends_with(".lua"))
-                .into_iter()
-                .map(|found| found.path.to_path_buf())
-                .collect::<Vec<_>>()
+            search_names(&snapshot, "", endings, 50, Path::new("/"), |name, _| {
+                name.ends_with(".lua")
+            })
+            .into_iter()
+            .map(|found| found.path.to_path_buf())
+            .collect::<Vec<_>>()
         };
 
         assert_eq!(found(Some(&endings)), found(None));
@@ -2425,7 +2459,10 @@ mod tests {
             let mut times: Vec<_> = (0..21)
                 .map(|_| {
                     let started = Instant::now();
-                    std::hint::black_box(search_names(&snapshot, query, None, 50, |_, _| true));
+                    let root = Path::new("/tree");
+                    std::hint::black_box(search_names(&snapshot, query, None, 50, root, |_, _| {
+                        true
+                    }));
                     started.elapsed()
                 })
                 .collect();
@@ -2935,7 +2972,8 @@ mod tests {
             .map(|item| provider.weight(item, "note"))
             .collect();
 
-        assert_eq!(weights, [30, 20, 10]);
+        // Each is a new file directly in the folder, so only the match differs.
+        assert_eq!(weights, [339, 239, 139]);
     }
 
     #[test]
@@ -2958,7 +2996,7 @@ mod tests {
                 .into_iter()
                 .map(|item| item.presentation_hints.primary)
                 .collect::<Vec<_>>(),
-            [".hidden.lua", "visible.lua"]
+            ["visible.lua", ".hidden.lua"]
         );
     }
 

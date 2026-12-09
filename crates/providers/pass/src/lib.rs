@@ -4,7 +4,7 @@
 use std::sync::{Arc, OnceLock};
 
 use manifold_protocols::{SecretListRequest, SecretStore};
-use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess};
+use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess, score::Score};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, Modifier,
     ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
@@ -117,6 +117,17 @@ impl Provider for PassProvider {
                 })
             })
             .collect()
+    }
+
+    /// The offer to add one ranks below every entry that matches.
+    fn weight(&self, item: &Item, query: &str) -> i64 {
+        if item.kind != "Secret" {
+            return 0;
+        }
+        Score::new(query)
+            .name(&item.presentation_hints.primary)
+            .kind(20)
+            .total()
     }
 
     fn search(

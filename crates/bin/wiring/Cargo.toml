@@ -48,5 +48,6 @@ manifold-provider-stdin = { path = "../../providers/stdin" }
 manifold-provider-web = { path = "../../providers/web" }
 
 [dev-dependencies]
+manifold-desktop-entry = { path = "../../desktop-entry" }
 manifold-protocols = { path = "../../protocols" }
 manifold-vocab = { path = "../../vocab" }

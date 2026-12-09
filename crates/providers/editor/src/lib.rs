@@ -13,7 +13,10 @@ use manifold_protocols::{
     AgendaEntry, AgendaRequest, CaptureTarget, CaptureTargetsRequest, EditorBuffer, EditorState,
     EditorStateRequest,
 };
-use manifold_provider::{Provider, SearchResult, SourceAccess, name_tier};
+use manifold_provider::{
+    Provider, SearchResult, SourceAccess,
+    score::{Score, matched},
+};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
     FacetContract, IdentityKey, Item, ItemId, ModifierId, PanelField, PanelSpec, PanelValue,
@@ -250,7 +253,7 @@ fn home(state: &EditorState, agenda: &[AgendaEntry]) -> Vec<Item> {
 }
 
 fn matches(item: &Item, query: &str) -> bool {
-    query.is_empty() || name_tier(&item.presentation_hints.primary, query) > 0
+    query.is_empty() || matched(&item.presentation_hints.primary, query) > 0
 }
 
 fn found(result: Result<Vec<Item>, Unavailable>) -> SearchResult {
@@ -507,13 +510,24 @@ impl Provider for EditorProvider {
         })
     }
 
-    /// Match tier in tens, as the other Providers weigh (§10.6).
     fn weight(&self, item: &Item, query: &str) -> i64 {
-        name_tier(
-            &item.presentation_hints.primary,
-            &query.trim().to_lowercase(),
-        ) * 10
-            + 4
+        let kind = match item.kind.as_str() {
+            "Buffer" => 30,
+            "Agenda" => 25,
+            "File" => 15,
+            _ => 20,
+        };
+        let saved = match item.attributes.get(&AttributeName::new("path")) {
+            Some(Attribute::Path(file)) if item.kind == "File" => std::fs::metadata(file)
+                .and_then(|file| file.modified())
+                .ok(),
+            _ => None,
+        };
+        Score::new(query)
+            .name(&item.presentation_hints.primary)
+            .kind(kind)
+            .recent(saved)
+            .total()
     }
 }
 

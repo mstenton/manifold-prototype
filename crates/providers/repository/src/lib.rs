@@ -10,7 +10,7 @@ use manifold_protocols::{
     FilesystemEntry, FilesystemExclusion, FilesystemSnapshot, FilesystemSnapshotReadRequest,
     RepositoryDescription, RepositoryDescriptionRequest,
 };
-use manifold_provider::{Provider, SearchResult, SourceAccess};
+use manifold_provider::{Provider, SearchResult, SourceAccess, score::Score};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId,
     PresentationHints, Registrations, RelationName, RelationOffer, RequestKind, ScopeName,
@@ -130,22 +130,19 @@ impl Provider for RepositoryProvider {
         }
     }
 
-    /// Match tier in tens, as the other Providers weigh (§10.6). The unit
-    /// puts a repository ahead of the same-named directory the files domain
-    /// reports.
     fn weight(&self, item: &Item, query: &str) -> i64 {
-        let name = item.presentation_hints.primary.to_lowercase();
-        let query = query.to_lowercase();
-        let tier = if query.is_empty() {
-            0
-        } else if name == query {
-            3
-        } else if name.starts_with(&query) {
-            2
-        } else {
-            1
+        // Git's own folder changes with every commit, checkout and fetch.
+        let touched = match item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE)) {
+            Some(Attribute::Path(path)) => std::fs::metadata(path.join(".git"))
+                .and_then(|git| git.modified())
+                .ok(),
+            _ => None,
         };
-        tier * 10 + 4
+        Score::new(query)
+            .name(&item.presentation_hints.primary)
+            .kind(30)
+            .recent(touched)
+            .total()
     }
 
     fn registrations(&self) -> Registrations {
