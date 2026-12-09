@@ -345,7 +345,7 @@ impl Provider for BrowserProvider {
                 SigilCandidate::Modifier(
                     Modifier::new(modifier_id(name), &format!("#{name}"), "\u{f02b}")
                         .titled(&format!("from:{name}"))
-                        .about(&format!("Only from your {name}")),
+                        .about(&format!("Your {name}")),
                 )
             })
             .collect()

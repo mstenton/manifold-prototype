@@ -124,7 +124,7 @@ impl Provider for PassProvider {
                 SigilCandidate::Modifier(
                     Modifier::new(folder_modifier(folder), &format!("#{folder}"), "\u{f07b}")
                         .titled(&format!("folder:{folder}"))
-                        .about(&format!("Only what is stored in {folder}")),
+                        .about(&format!("In {folder}")),
                 )
             })
             .collect()

@@ -1481,22 +1481,16 @@ impl Provider for FilesProvider {
                 "#hidden",
                 "\u{f070}",
                 "hidden",
-                "Include hidden files and folders",
+                "Hidden files and folders",
             ),
-            (DIR_MODIFIER, "#dir", "\u{f07b}", "folders", "Folders only"),
-            (
-                FILE_MODIFIER,
-                "#file",
-                "\u{f15b}",
-                "files",
-                "Files only, no folders",
-            ),
+            (DIR_MODIFIER, "#dir", "\u{f07b}", "folders", "Folders"),
+            (FILE_MODIFIER, "#file", "\u{f15b}", "files", "Files"),
             (
                 CONTENT_MODIFIER,
                 "#content",
                 "\u{f002}",
                 "content",
-                "Search inside files, not just names",
+                "Search inside files",
             ),
         ]
         .into_iter()
@@ -1536,7 +1530,7 @@ impl Provider for FilesProvider {
                         "\u{f02b}",
                     )
                     .titled(&format!("type:{name}"))
-                    .about(&format!("Only {name} files")),
+                    .about(&format!("{name} files")),
                 )
             }));
         }

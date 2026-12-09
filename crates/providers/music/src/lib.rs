@@ -163,33 +163,15 @@ impl Provider for MusicProvider {
 
     fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
         [
-            (
-                ARTIST_MODIFIER,
-                "#artist",
-                "\u{f2bd}",
-                "artists",
-                "Only artists",
-            ),
-            (
-                ALBUM_MODIFIER,
-                "#album",
-                "\u{f0025}",
-                "albums",
-                "Only albums",
-            ),
-            (
-                TRACK_MODIFIER,
-                "#track",
-                "\u{f001}",
-                "tracks",
-                "Only single tracks",
-            ),
+            (ARTIST_MODIFIER, "#artist", "\u{f2bd}", "artists", "Artists"),
+            (ALBUM_MODIFIER, "#album", "\u{f0025}", "albums", "Albums"),
+            (TRACK_MODIFIER, "#track", "\u{f001}", "tracks", "Tracks"),
             (
                 PLAYLIST_MODIFIER,
                 "#playlist",
                 "\u{f03a}",
                 "playlists",
-                "Only saved playlists",
+                "Playlists",
             ),
         ]
         .into_iter()

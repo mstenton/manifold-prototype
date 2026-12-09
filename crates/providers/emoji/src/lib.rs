@@ -200,9 +200,9 @@ impl Provider for EmojiProvider {
             .filter(|(_, name)| name.starts_with(partial))
             .map(|(prefix, name)| {
                 let (kind, detail) = if prefix == GROUP_MODIFIER {
-                    ("group", format!("Only the {name} group"))
+                    ("group", format!("The {name} group"))
                 } else {
-                    ("tone", format!("In the {name} skin tone"))
+                    ("tone", format!("{name} skin tone"))
                 };
                 SigilCandidate::Modifier(
                     Modifier::new(

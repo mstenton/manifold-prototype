@@ -130,7 +130,7 @@ impl Provider for ClipboardProvider {
                 SigilCandidate::Modifier(
                     Modifier::new(modifier_id(name), &format!("#{name}"), "\u{f02b}")
                         .titled(&format!("kind:{name}"))
-                        .about(&format!("Only copied {name}")),
+                        .about(&format!("Copied {name}")),
                 )
             })
             .collect()

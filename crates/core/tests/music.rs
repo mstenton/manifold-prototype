@@ -928,7 +928,7 @@ fn a_committed_scope_is_its_domains_glyph_and_name_and_a_modifier_says_what_it_d
         .iter()
         .find(|card| card.spec.primary == "#dir")
         .expect("the #dir modifier is offered");
-    assert_eq!(dir.spec.supporting, ["folders · Folders only"]);
+    assert_eq!(dir.spec.supporting, ["folders · Folders"]);
 
     // Committed: the domain's own glyph and name, never the `@` typed.
     let _ = core.set_buffer("@files");
