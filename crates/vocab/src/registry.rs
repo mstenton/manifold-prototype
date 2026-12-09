@@ -78,6 +78,22 @@ pub enum RegistryError {
     },
 }
 
+/// A scope's face in the `@` list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeCard {
+    pub glyph: String,
+    pub name: String,
+}
+
+impl ScopeCard {
+    pub fn new(glyph: &str, name: &str) -> Self {
+        Self {
+            glyph: glyph.to_string(),
+            name: name.to_string(),
+        }
+    }
+}
+
 /// What a Provider or Adapter declares it needs registered (§3.2:
 /// "whoever needs a facet first registers it"). Narrow on purpose: only
 /// the vocabulary names this role needs, with their contracts. A Provider's
@@ -91,6 +107,9 @@ pub struct Registrations {
     pub lazy_attribute_names: Vec<AttributeName>,
     pub relation_names: Vec<RelationName>,
     pub scope: Option<ScopeName>,
+    /// How the scope's card looks when `@` offers it: a glyph and a name to
+    /// read. The `@name` that is typed stays beneath as the syntax.
+    pub scope_card: Option<ScopeCard>,
     /// This domain answers only once addressed by its scope (§8.5). For
     /// content that must not surface in a search for something else.
     pub addressed_only: bool,

@@ -104,6 +104,7 @@ impl Provider for PassProvider {
             ],
             attribute_names: vec![(AttributeName::new(NAME_ATTRIBUTE), AttributeShape::Text)],
             scope: Some(ScopeName(PROVENANCE.to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f084}", "Passwords")),
             // Account names are private too (§8.5).
             addressed_only: true,
             ..Registrations::default()

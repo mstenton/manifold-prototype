@@ -61,6 +61,7 @@ impl Provider for StdinProvider {
     fn registrations(&self) -> Registrations {
         Registrations {
             scope: Some(ScopeName("stdin".to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f120}", "Input")),
             ..Default::default()
         }
     }

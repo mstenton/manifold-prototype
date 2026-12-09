@@ -29,6 +29,7 @@ impl Provider for CounterProvider {
     fn registrations(&self) -> Registrations {
         Registrations {
             scope: Some(ScopeName("counter".to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f1ec}", "Counter")),
             ..Default::default()
         }
     }

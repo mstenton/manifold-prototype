@@ -320,6 +320,7 @@ impl Provider for EditorProvider {
             .map(|(name, shape)| (AttributeName::new(name), shape))
             .to_vec(),
             scope: Some(ScopeName("editor".to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f044}", "Editor")),
             ..Registrations::default()
         }
     }

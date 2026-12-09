@@ -183,6 +183,7 @@ impl Provider for EmojiProvider {
                 (AttributeName::new(RECENT_LIST), AttributeShape::Path),
             ],
             scope: Some(ScopeName("emoji".to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f118}", "Emoji")),
             // Nearly any word names some emoji (§8.5).
             addressed_only: true,
             ..Registrations::default()

@@ -141,6 +141,7 @@ impl Provider for MusicProvider {
             lazy_attribute_names: Vec::new(),
             relation_names: Vec::new(),
             scope: Some(ScopeName("music".to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f001}", "Music")),
             ..Registrations::default()
         }
     }

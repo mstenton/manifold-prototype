@@ -141,6 +141,8 @@ pub struct Core {
     /// Core-authored Provider-selection Modifiers (§4.2, §9.1, §10.1).
     /// The index is Core routing metadata and never reaches Provider search.
     scope_modifiers: Vec<(usize, Modifier)>,
+    /// How each scope's card reads and looks, by its Modifier.
+    scope_cards: BTreeMap<ModifierId, manifold_vocab::ScopeCard>,
     /// Parallel to `providers`: which sit out the global scope (§8.5).
     addressed_only: Vec<bool>,
     /// The user's `!` names and the scope each expands to (§12). Supplied by
@@ -273,6 +275,17 @@ impl Core {
             .map(|provider| providers.len() > 1 && provider.registrations().addressed_only)
             .collect();
 
+        let scope_cards = providers
+            .iter()
+            .filter_map(|provider| {
+                let declared = provider.registrations();
+                let scope = declared.scope?;
+                Some((
+                    ModifierId::from_str(&format!("core:scope:{}", scope.0)),
+                    declared.scope_card?,
+                ))
+            })
+            .collect();
         let scope_modifiers = providers
             .iter()
             .enumerate()
@@ -390,6 +403,7 @@ impl Core {
                 sigil::Sigil::new('@', vec![sigil::SigilAuthority::Scopes]),
             ],
             scope_modifiers,
+            scope_cards,
             addressed_only,
             usage: None,
             reminded: false,
@@ -3238,7 +3252,7 @@ impl Core {
         for (card, _) in &fallbacks {
             self.presented_cards.push(PresentedCard {
                 key: CardKey::Modifier(card.id.clone()),
-                spec: modifier_card_spec(card),
+                spec: self.modifier_card_spec(card),
                 cursor: false,
                 selected: false,
                 unavailable: None,
@@ -3715,6 +3729,28 @@ impl Core {
         self.sigil_controls().map(|_| self.control_keys())
     }
 
+    /// A scope reads as what it is, with a glyph, and keeps the `@name` that
+    /// is typed beneath it. Any other Modifier is shown as it is typed.
+    fn modifier_card_spec(&self, modifier: &Modifier) -> CardSpec {
+        let (glyph, primary, supporting) = match self.scope_cards.get(&modifier.id) {
+            Some(card) => (
+                card.glyph.clone(),
+                card.name.clone(),
+                vec![modifier.label.clone()],
+            ),
+            None => (modifier.glyph.clone(), modifier.label.clone(), Vec::new()),
+        };
+        CardSpec {
+            glyph,
+            primary,
+            markers: Vec::new(),
+            supporting,
+            bound_slots: Vec::new(),
+            bound_unavailable: BTreeMap::new(),
+            visual: None,
+        }
+    }
+
     fn is_scope_modifier(&self, modifier: &ModifierId) -> bool {
         self.scope_modifiers
             .iter()
@@ -3769,7 +3805,7 @@ impl Core {
             .iter()
             .map(|modifier| PresentedCard {
                 key: CardKey::Modifier(modifier.id.clone()),
-                spec: modifier_card_spec(modifier),
+                spec: self.modifier_card_spec(modifier),
                 cursor: cursor == Some(&CardKey::Modifier(modifier.id.clone())),
                 selected: false,
                 unavailable: None,
@@ -4293,18 +4329,6 @@ fn control_card_spec(control: &Control) -> CardSpec {
     CardSpec {
         glyph: control.glyph.clone(),
         primary: control.label.clone(),
-        markers: Vec::new(),
-        supporting: Vec::new(),
-        bound_slots: Vec::new(),
-        bound_unavailable: BTreeMap::new(),
-        visual: None,
-    }
-}
-
-fn modifier_card_spec(modifier: &Modifier) -> CardSpec {
-    CardSpec {
-        glyph: modifier.glyph.clone(),
-        primary: modifier.label.clone(),
         markers: Vec::new(),
         supporting: Vec::new(),
         bound_slots: Vec::new(),

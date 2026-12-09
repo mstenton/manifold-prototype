@@ -394,6 +394,7 @@ impl Provider for GamesProvider {
             ])
             .collect(),
             scope: Some(ScopeName("games".to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f11b}", "Games")),
             ..Registrations::default()
         }
     }

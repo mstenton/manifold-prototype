@@ -1640,6 +1640,7 @@ impl Provider for FilesProvider {
             ],
             relation_names: vec![RelationName::new(PARENT_RELATION)],
             scope: Some(ScopeName("files".to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f07b}", "Files")),
             ..Registrations::default()
         }
     }

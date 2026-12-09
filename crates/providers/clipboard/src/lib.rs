@@ -112,6 +112,7 @@ impl Provider for ClipboardProvider {
                 (AttributeName::new(URL), AttributeShape::Text),
             ],
             scope: Some(ScopeName(PROVENANCE.to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f0ea}", "Clipboard")),
             // Whatever was copied, secrets included, is not for a passing
             // search to show (§8.5).
             addressed_only: true,

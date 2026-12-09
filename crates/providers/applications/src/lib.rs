@@ -198,6 +198,7 @@ impl Provider for ApplicationsProvider {
                 (AttributeName::new(LINK_ATTRIBUTE), AttributeShape::Text),
             ],
             scope: Some(ScopeName("apps".to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f2d0}", "Applications")),
             ..Registrations::default()
         }
     }

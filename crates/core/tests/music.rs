@@ -68,8 +68,17 @@ fn music_scope_narrows_a_global_files_and_music_listing_and_escape_restores_it()
             .iter()
             .map(|card| card.spec.primary.as_str())
             .collect::<Vec<_>>(),
-        ["@files", "@music"],
+        ["Files", "Music"],
         "a bare scope sigil lists every loaded Provider scope"
+    );
+    // The `@name` that is typed stays beneath the name.
+    assert_eq!(
+        candidates
+            .cards
+            .iter()
+            .map(|card| card.spec.supporting.clone())
+            .collect::<Vec<_>>(),
+        [["@files"], ["@music"]]
     );
 
     let _ = core.set_buffer("@music");

@@ -111,6 +111,10 @@ impl Provider for SearchProvider {
             )],
             attribute_names: vec![(AttributeName::new(URL), AttributeShape::Text)],
             scope: Some(ScopeName(self.scope.to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new(
+                self.glyph,
+                self.label.strip_prefix("Search ").unwrap_or(self.label),
+            )),
             // Any text matches a search of it, so it waits to be asked (§8.5).
             addressed_only: true,
             ..Registrations::default()

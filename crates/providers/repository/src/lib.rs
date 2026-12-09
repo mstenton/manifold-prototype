@@ -169,6 +169,7 @@ impl Provider for RepositoryProvider {
             lazy_attribute_names: Vec::new(),
             relation_names: vec![RelationName::new(REPOSITORY_RELATION)],
             scope: Some(ScopeName("repository".to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f126}", "Repositories")),
             ..Registrations::default()
         }
     }

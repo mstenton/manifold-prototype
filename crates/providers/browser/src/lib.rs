@@ -330,6 +330,7 @@ impl Provider for BrowserProvider {
                 (AttributeName::new(FOUND_IN), AttributeShape::Integer),
             ],
             scope: Some(ScopeName(PROVENANCE.to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f0ac}", "Browser")),
             ..Registrations::default()
         }
     }
