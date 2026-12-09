@@ -4,7 +4,8 @@
 
 use std::{fs, path::PathBuf};
 
-use manifold_adapter_game::GameAdapter;
+use manifold_adapter_container::ContainerAdapter;
+use manifold_adapter_game::{ContactAdapter, GameAdapter, GamePlaceAdapter};
 use manifold_core::{Core, Intent, IntentOutcome};
 use manifold_integrator_steam::SteamIntegrator;
 use manifold_provider_games::GamesProvider;
@@ -24,8 +25,13 @@ fn library(name: &str) -> PathBuf {
 
 fn core(root: PathBuf) -> Core {
     Core::new(
-        vec![Box::new(GamesProvider)],
-        vec![Box::new(GameAdapter)],
+        vec![Box::new(GamesProvider::default())],
+        vec![
+            Box::new(GameAdapter),
+            Box::new(ContactAdapter),
+            Box::new(GamePlaceAdapter),
+            Box::new(ContainerAdapter),
+        ],
         vec![Box::new(SteamIntegrator::new(
             Some(root),
             vec!["true".to_string()],
@@ -96,5 +102,37 @@ fn a_typed_search_is_one_ranked_list_without_section_headings() {
             .iter()
             .all(|section| section.heading.is_none())
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn installed_games_and_friends_are_drilled_into() {
+    let root = library("drill");
+    fs::create_dir_all(root.join("userdata/7/config")).unwrap();
+    fs::write(
+        root.join("userdata/7/config/localconfig.vdf"),
+        "\"UserLocalConfigStore\" { \"friends\" { \"8\" { \"name\" \"Pal\" } } }",
+    )
+    .unwrap();
+    assert!(
+        !core(root.clone()).render().hints.is_empty(),
+        "the library has keys of its own"
+    );
+
+    for (container, inside) in [("Installed games", "Made Up"), ("Friends", "Pal")] {
+        let mut core = core(root.clone());
+        let at = core
+            .render()
+            .cards
+            .iter()
+            .position(|card| card.spec.primary == container)
+            .unwrap();
+        for _ in 0..at {
+            core.handle_intent(Intent::CursorDown);
+        }
+        core.handle_intent(Intent::Activate);
+        let drilled = core.render();
+        assert!(drilled.cards.iter().any(|card| card.spec.primary == inside));
+    }
     fs::remove_dir_all(root).unwrap();
 }

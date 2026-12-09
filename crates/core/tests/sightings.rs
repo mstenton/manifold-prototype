@@ -143,7 +143,7 @@ fn a_game_stands_for_its_shortcut() {
                 vec![entries],
                 Icons::new(Vec::new(), None, Vec::new()),
             )),
-            Box::new(GamesProvider),
+            Box::new(GamesProvider::default()),
         ],
         vec![Box::new(ApplicationAdapter), Box::new(GameAdapter)],
         vec![Box::new(SteamIntegrator::new(

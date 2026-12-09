@@ -9,7 +9,7 @@ use manifold_adapter_application::ApplicationAdapter;
 use manifold_adapter_clipping::ClippingAdapter;
 use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_file::FileAdapter;
-use manifold_adapter_game::GameAdapter;
+use manifold_adapter_game::{ContactAdapter, GameAdapter, GamePlaceAdapter};
 use manifold_adapter_media::{MediaAdapter, MusicLibraryAdapter};
 use manifold_adapter_repository::RepositoryAdapter;
 use manifold_adapter_secret::SecretAdapter;
@@ -72,7 +72,7 @@ pub fn core() -> Core {
                 })) as Box<dyn Provider>,
                 "repository" => Box::new(RepositoryProvider::from_environment()),
                 "counter" => Box::new(CounterProvider::new()),
-                "games" => Box::new(GamesProvider),
+                "games" => Box::new(GamesProvider::default()),
                 "music" => Box::new(MusicProvider::new()),
                 "emoji" => Box::new(EmojiProvider::from_environment()),
                 "clipboard" => Box::new(ClipboardProvider),
@@ -106,6 +106,8 @@ pub fn core() -> Core {
         Box::new(MediaAdapter),
         Box::new(MusicLibraryAdapter),
         Box::new(GameAdapter),
+        Box::new(ContactAdapter),
+        Box::new(GamePlaceAdapter),
     ];
     let integrators: Vec<Box<dyn Integrator>> = vec![
         Box::new(GitIntegrator),

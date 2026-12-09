@@ -13,7 +13,10 @@ use std::{
 };
 
 use manifold_integrator::Integrator;
-use manifold_protocols::{Game, GameListRequest, GamePage, LaunchGameRequest, ShowGameRequest};
+use manifold_protocols::{
+    Contact, ContactListRequest, ContactOperation, ContactRequest, Game, GameListRequest, GamePage,
+    GamePlace, LaunchGameRequest, OpenGamePlaceRequest, ShowGameRequest, UninstallGameRequest,
+};
 use manifold_vocab::{
     InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse, Unavailable,
 };
@@ -24,12 +27,18 @@ const INSTALLED: u64 = 4;
 /// Shared libraries Steam installs as though they were a game.
 const REDISTRIBUTABLES: &str = "228980";
 const ART: [&str; 2] = ["header.jpg", "library_header.jpg"];
+const COVER: [&str; 2] = ["library_600x900.jpg", "library_capsule.jpg"];
+/// A 64-bit Steam id is this plus the account number used on disk.
+const ID_BASE: u64 = 76_561_197_960_265_728;
 
 pub struct SteamIntegrator {
     root: Option<PathBuf>,
     program: Vec<String>,
     /// Read once: the process lives for one session.
     games: OnceLock<Vec<Game>>,
+    contacts: OnceLock<Vec<Contact>>,
+    /// Where running processes are listed.
+    processes: PathBuf,
 }
 
 impl SteamIntegrator {
@@ -58,12 +67,26 @@ impl SteamIntegrator {
             root,
             program,
             games: OnceLock::new(),
+            contacts: OnceLock::new(),
+            processes: PathBuf::from("/proc"),
         }
     }
 
     fn games(&self) -> Result<&[Game], Unavailable> {
         let root = self.root.as_deref().ok_or(Unavailable::NotInstalled)?;
-        Ok(self.games.get_or_init(|| read_games(root)))
+        Ok(self.games.get_or_init(|| {
+            let running = running(&self.processes);
+            let mut games = read_games(root);
+            for game in &mut games {
+                game.running = running.contains(&game.id);
+            }
+            games
+        }))
+    }
+
+    fn contacts(&self) -> Result<&[Contact], Unavailable> {
+        let root = self.root.as_deref().ok_or(Unavailable::NotInstalled)?;
+        Ok(self.contacts.get_or_init(|| read_contacts(root)))
     }
 
     /// Hands Steam one of its own links. It starts itself if need be.
@@ -84,6 +107,17 @@ impl SteamIntegrator {
             })
     }
 
+    /// Asked again at invocation: it may have gone since listing (§6.1).
+    fn still_installed(&self, id: &str) -> Result<(), Unavailable> {
+        let root = self.root.as_deref().ok_or(Unavailable::NotInstalled)?;
+        let manifest = format!("appmanifest_{id}.acf");
+        libraries(root)
+            .iter()
+            .any(|library| library.join(&manifest).is_file())
+            .then_some(())
+            .ok_or(Unavailable::NotInstalled)
+    }
+
     /// The id, if it is one of Steam's and so safe to put in a link.
     fn own<'a>(&self, source: &str, id: &'a str) -> Result<&'a str, Unavailable> {
         (source == SOURCE && !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
@@ -94,43 +128,134 @@ impl SteamIntegrator {
 
 impl Integrator for SteamIntegrator {
     fn serves(&self) -> Vec<RequestKind> {
-        ["game-list", "game-launch", "game-show"]
-            .map(|kind| RequestKind(kind.into()))
-            .to_vec()
+        [
+            "game-list",
+            "game-launch",
+            "game-show",
+            "game-uninstall",
+            "game-place",
+            "contact-list",
+            "contact-open",
+        ]
+        .map(|kind| RequestKind(kind.into()))
+        .to_vec()
     }
 
     fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
-        if request.payload.downcast_ref::<GameListRequest>().is_none() {
-            return Err(Unavailable::Failed);
+        let payload = &request.payload;
+        if payload.downcast_ref::<GameListRequest>().is_some() {
+            return Ok(SourceResponse {
+                payload: Box::new(self.games()?.to_vec()),
+            });
         }
-        Ok(SourceResponse {
-            payload: Box::new(self.games()?.to_vec()),
-        })
+        if payload.downcast_ref::<ContactListRequest>().is_some() {
+            return Ok(SourceResponse {
+                payload: Box::new(self.contacts()?.to_vec()),
+            });
+        }
+        Err(Unavailable::Failed)
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
-        if let Some(request) = request.payload.downcast_ref::<LaunchGameRequest>() {
+        let payload = &request.payload;
+        if let Some(request) = payload.downcast_ref::<LaunchGameRequest>() {
             let id = self.own(&request.source, &request.id)?;
-            // Asked again now: it may have been removed since listing (§6.1).
-            let root = self.root.as_deref().ok_or(Unavailable::NotInstalled)?;
-            let manifest = format!("appmanifest_{id}.acf");
-            if !libraries(root)
-                .iter()
-                .any(|library| library.join(&manifest).is_file())
-            {
-                return Err(Unavailable::NotInstalled);
-            }
+            self.still_installed(id)?;
             return self.open(&launch_link(id));
         }
-        let Some(request) = request.payload.downcast_ref::<ShowGameRequest>() else {
+        if let Some(request) = payload.downcast_ref::<UninstallGameRequest>() {
+            let id = self.own(&request.source, &request.id)?;
+            self.still_installed(id)?;
+            // Steam asks again before removing anything.
+            return self.open(&format!("steam://uninstall/{id}"));
+        }
+        if let Some(request) = payload.downcast_ref::<ShowGameRequest>() {
+            let id = self.own(&request.source, &request.id)?;
+            return self.open(&match request.page {
+                GamePage::Library => format!("steam://nav/games/details/{id}"),
+                GamePage::Store => format!("steam://store/{id}"),
+                GamePage::Community => format!("steam://url/GameHub/{id}"),
+                GamePage::News => format!("steam://appnews/{id}"),
+                GamePage::Properties => format!("steam://gameproperties/{id}"),
+            });
+        }
+        if let Some(request) = payload.downcast_ref::<ContactRequest>() {
+            let id = self.own(&request.source, &request.id)?;
+            return self.open(&match request.operation {
+                ContactOperation::Message => format!("steam://friends/message/{id}"),
+                ContactOperation::Profile => format!("steam://url/SteamIDPage/{id}"),
+            });
+        }
+        let Some(request) = payload.downcast_ref::<OpenGamePlaceRequest>() else {
             return Err(Unavailable::Failed);
         };
-        let id = self.own(&request.source, &request.id)?;
-        self.open(&match request.page {
-            GamePage::Library => format!("steam://nav/games/details/{id}"),
-            GamePage::Store => format!("steam://store/{id}"),
+        self.open(match request.place {
+            GamePlace::Store => "steam://store",
+            GamePlace::Library => "steam://nav/games",
+            GamePlace::Downloads => "steam://nav/downloads",
+            GamePlace::Chat => "steam://open/friends",
+            GamePlace::Community => "steam://url/CommunityHome",
+            GamePlace::Screenshots => "steam://open/screenshots",
+            GamePlace::Settings => "steam://open/settings",
         })
     }
+}
+
+/// The games Steam's launcher processes say they are running: each names its
+/// game as `AppId=` after `SteamLaunch`.
+fn running(processes: &Path) -> BTreeSet<String> {
+    let Ok(entries) = fs::read_dir(processes) else {
+        return BTreeSet::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| fs::read(entry.path().join("cmdline")).ok())
+        .filter_map(|command| {
+            let mut words = command.split(|byte| *byte == 0);
+            words.find(|word| *word == b"SteamLaunch")?;
+            let id = words.find_map(|word| word.strip_prefix(b"AppId="))?;
+            String::from_utf8(id.to_vec()).ok()
+        })
+        .collect()
+}
+
+/// The people each local account's client has cached, other than itself.
+/// Nothing on disk says whether they are online.
+fn read_contacts(root: &Path) -> Vec<Contact> {
+    let mut contacts = BTreeMap::new();
+    let mut own = BTreeSet::new();
+    for account in fs::read_dir(root.join("userdata"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        own.insert(account.file_name().to_string_lossy().into_owned());
+        let Some(config) = read(&account.path().join("config/localconfig.vdf")) else {
+            continue;
+        };
+        let friends = config
+            .block("UserLocalConfigStore")
+            .and_then(|store| store.block("friends"));
+        for (number, person) in friends.into_iter().flat_map(vdf::Block::blocks) {
+            let (Ok(number_value), Some(name)) = (number.parse::<u64>(), person.text("name"))
+            else {
+                continue;
+            };
+            let id = (ID_BASE + number_value).to_string();
+            let picture = root.join(format!("config/avatarcache/{id}.png"));
+            contacts.insert(
+                number.to_string(),
+                Contact {
+                    source: SOURCE.to_string(),
+                    name: name.to_string(),
+                    picture: picture.is_file().then_some(picture),
+                    id,
+                },
+            );
+        }
+    }
+    contacts.retain(|number, contact| !own.contains(number) && !contact.name.is_empty());
+    contacts.into_values().collect()
 }
 
 fn launch_link(id: &str) -> String {
@@ -191,18 +316,18 @@ fn history(root: &Path) -> BTreeMap<String, History> {
 }
 
 /// Steam has kept art flat, per game, and per game under a hashed directory.
-fn art(root: &Path, id: &str) -> Option<PathBuf> {
+fn art(root: &Path, id: &str, names: [&str; 2]) -> Option<PathBuf> {
     let cache = root.join("appcache/librarycache");
     let own = cache.join(id);
-    let direct = ART
+    let direct = names
         .iter()
         .map(|name| own.join(name))
-        .chain([cache.join(format!("{id}_header.jpg"))]);
+        .chain(names.map(|name| cache.join(format!("{id}_{name}"))));
     let nested = fs::read_dir(&own)
         .into_iter()
         .flatten()
         .flatten()
-        .flat_map(|entry| ART.map(|name| entry.path().join(name)));
+        .flat_map(|entry| names.map(|name| entry.path().join(name)));
     direct.chain(nested).find(|path| path.is_file())
 }
 
@@ -252,7 +377,9 @@ fn game(
         source: SOURCE.to_string(),
         id: id.to_string(),
         name: state.text("name")?.to_string(),
-        art: art(root, id),
+        art: art(root, id, ART),
+        cover: art(root, id, COVER),
+        running: false,
         directory,
         launch_link: Some(launch_link(id)),
         size_bytes: number("SizeOnDisk"),
@@ -330,5 +457,35 @@ mod tests {
         assert_eq!(steam.own("steam", "620"), Ok("620"));
         assert!(steam.own("steam", "620/../x").is_err());
         assert!(steam.own("other", "620").is_err());
+    }
+
+    #[test]
+    fn running_games_are_read_from_their_launcher_processes() {
+        let processes = env::temp_dir().join(format!("manifold-proc-{}", std::process::id()));
+        write(
+            processes.join("12/cmdline"),
+            "reaper\0SteamLaunch\0AppId=620\0--\0game\0",
+        );
+        write(processes.join("13/cmdline"), "editor\0AppId=999\0");
+
+        assert_eq!(running(&processes), BTreeSet::from(["620".to_string()]));
+        fs::remove_dir_all(&processes).unwrap();
+    }
+
+    #[test]
+    fn contacts_are_the_cached_people_other_than_the_account_itself() {
+        let root = env::temp_dir().join(format!("manifold-people-{}", std::process::id()));
+        write(
+            root.join("userdata/7/config/localconfig.vdf"),
+            "\"UserLocalConfigStore\" { \"friends\" { \"PersonaName\" \"me\" \
+             \"7\" { \"name\" \"Me\" } \"8\" { \"name\" \"Other\" } } }",
+        );
+
+        let contacts = read_contacts(&root);
+
+        assert_eq!(contacts.len(), 1);
+        assert_eq!(contacts[0].name, "Other");
+        assert_eq!(contacts[0].id, (ID_BASE + 8).to_string());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

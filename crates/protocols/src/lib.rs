@@ -35,7 +35,10 @@ pub use filesystem_enumeration::{
     FilesystemBatch, FilesystemEntry, FilesystemExclusion, FilesystemSnapshot,
     FilesystemSnapshotReadRequest,
 };
-pub use game::{Game, GameListRequest, GamePage, LaunchGameRequest, ShowGameRequest};
+pub use game::{
+    Contact, ContactListRequest, ContactOperation, ContactRequest, Game, GameListRequest, GamePage,
+    GamePlace, LaunchGameRequest, OpenGamePlaceRequest, ShowGameRequest, UninstallGameRequest,
+};
 pub use music::{
     MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicLibraryRequest, MusicLibraryResult,
     MusicPlaybackOperation, MusicPlaybackRequest, MusicPlaybackTarget, MusicQueue,
