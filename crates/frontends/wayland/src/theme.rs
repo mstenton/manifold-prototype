@@ -83,6 +83,16 @@ impl Rgba {
     }
 
     /// Glyph pixels are converted where they are blended, so no exchange here.
+    /// The same colour at `opacity` of its own strength, 0 to 255.
+    pub(crate) fn faded(self, opacity: u8) -> Self {
+        Self(
+            self.0,
+            self.1,
+            self.2,
+            (self.3 as u16 * opacity as u16 / 255) as u8,
+        )
+    }
+
     pub(crate) fn text(self) -> TextColor {
         TextColor::rgba(self.0, self.1, self.2, self.3)
     }
@@ -128,9 +138,11 @@ pub(crate) fn chip(kind: CommittedTokenKind) -> Chip {
     }
 }
 
+/// How much of its strength a card keeps when its action cannot run.
+pub(crate) const UNAVAILABLE_OPACITY: u8 = 115;
 pub(crate) const HINT_HEIGHT: u32 = 28;
 /// Fixed, so that Play becoming Pause moves nothing beside it (§10.5).
 pub(crate) const HINT_WIDTH: u32 = 180;
 /// The unfilled part of a progress bar.
 pub(crate) const TRACK: Rgba = Rgba(255, 255, 255, 40);
-pub(crate) const GHOST: Rgba = Rgba(150, 150, 150, 150);
+pub(crate) const GHOST: Rgba = Rgba(150, 150, 150, 255);

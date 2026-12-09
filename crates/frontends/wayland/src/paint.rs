@@ -231,6 +231,13 @@ impl Painter<'_> {
         let middle = rect.y + (rect.height as i32 - LINE_HEIGHT as i32) / 2;
         let right = rect.x + rect.width as i32 - INSET;
         let quiet = if card.cursor { TOKEN_TEXT } else { MUTED };
+        // An unavailable card is dimmed as a whole, picture and all. Its
+        // reason stays at full strength: that is the part to be read (§10.4).
+        let body = if card.unavailable.is_some() {
+            UNAVAILABLE_OPACITY
+        } else {
+            255
+        };
         // A mark rather than a tint: selection is never colour alone (§10.4).
         if card.selected {
             self.text(rect.x + 4, middle, "•", Style::new(TOKEN_TEXT), None);
@@ -239,11 +246,7 @@ impl Painter<'_> {
         let glyph = one_line(&card.spec.glyph);
         let glyph_width = self.width(&glyph, Style::new(TEXT)).min(GLYPH_WIDTH);
         let glyph_x = rect.x + GLYPH_COLUMN + (GLYPH_WIDTH - glyph_width) / 2;
-        let color = if card.unavailable.is_some() {
-            quiet
-        } else {
-            TEXT
-        };
+        let color = TEXT.faded(body);
         // An accessory visual takes the glyph's place once it is there; until
         // then, and if it cannot be read, the glyph holds it (§10.2).
         let icon = card
@@ -260,7 +263,7 @@ impl Painter<'_> {
                     width: ICON_SIZE,
                     height: ICON_SIZE,
                 };
-                self.picture(well, icon, PICTURE_RADIUS);
+                self.picture(well, icon, PICTURE_RADIUS, body);
             }
             None => {
                 self.text(glyph_x, middle, &glyph, Style::new(color), None);
@@ -278,8 +281,8 @@ impl Painter<'_> {
                 height: THUMBNAIL_HEIGHT,
             };
             match self.previews.get(&visual.image) {
-                Some(thumbnail) => self.picture(well, thumbnail, PICTURE_RADIUS),
-                None => self.rounded(well, PICTURE_RADIUS, RAISED),
+                Some(thumbnail) => self.picture(well, thumbnail, PICTURE_RADIUS, body),
+                None => self.rounded(well, PICTURE_RADIUS, RAISED.faded(body)),
             }
             primary_x += THUMBNAIL_WIDTH as i32 + INSET;
         }
@@ -316,13 +319,14 @@ impl Painter<'_> {
         );
         if let Some(line) = below {
             let y = primary_y + LINE_HEIGHT as i32;
-            self.text(primary_x, y, line, Style::small(quiet), room);
+            self.text(primary_x, y, line, Style::small(quiet.faded(body)), room);
         }
     }
 
     /// A thumbnail centred in its well, its corners rounded to `radius` so
-    /// that a picture and the empty well it replaces have the same shape.
-    fn picture(&mut self, well: Rect, thumbnail: &Thumbnail, radius: f32) {
+    /// that a picture and the empty well it replaces have the same shape, at
+    /// `opacity` of its own strength.
+    fn picture(&mut self, well: Rect, thumbnail: &Thumbnail, radius: f32, opacity: u8) {
         let left = well.x + (well.width.saturating_sub(thumbnail.width) / 2) as i32;
         let top = well.y + (well.height.saturating_sub(thumbnail.height) / 2) as i32;
         let rows = thumbnail.bgra.chunks_exact(thumbnail.width as usize * 4);
@@ -334,15 +338,16 @@ impl Painter<'_> {
                     (column as u32, row as u32),
                     (thumbnail.width, thumbnail.height),
                     radius,
-                );
+                ) as u16
+                    * opacity as u16
+                    / 255;
                 if coverage == 0 {
                     continue;
                 }
                 if let Some(under) = self.canvas.get_mut(offset..offset + 4) {
                     // Premultiplied, so scaling every channel scales the
                     // picture's opacity and keeps it a valid colour.
-                    let scaled =
-                        pixel.map(|channel| (channel as u16 * coverage as u16 / 255) as u8);
+                    let scaled = pixel.map(|channel| (channel as u16 * coverage / 255) as u8);
                     blend_premultiplied_bgra(under, scaled);
                 }
             }
@@ -366,7 +371,7 @@ impl Painter<'_> {
                     height: PANEL_VISUAL,
                 };
                 match self.previews.get(std::path::Path::new(&visual.image.value)) {
-                    Some(thumbnail) => self.picture(well, thumbnail, PANEL_PICTURE_RADIUS),
+                    Some(thumbnail) => self.picture(well, thumbnail, PANEL_PICTURE_RADIUS, 255),
                     None => {
                         self.rounded(well, PANEL_PICTURE_RADIUS, RAISED);
                         let x = well.x + (PANEL_VISUAL as i32 - GLYPH_WIDTH) / 2;
@@ -491,6 +496,7 @@ impl Painter<'_> {
         let full = advance(&buffer);
         let canvas = &mut *self.canvas;
         let (left, mut right) = (style.clip.0.max(0), style.clip.1.min(WIDTH as i32));
+        let strength = style.color.3;
         let mut width = full;
         let mut fade = None;
         if let Some(room) = max_width
@@ -516,9 +522,14 @@ impl Painter<'_> {
                     // wl_shm's ARGB8888 is premultiplied, and glyph passes can
                     // overlap, so this composites rather than copies.
                     let mut source = premultiplied_bgra(glyph_color.as_rgba());
+                    // The shaper takes only the colour's RGB for a glyph's mask,
+                    // so its alpha is applied here.
+                    let mut kept = u16::from(strength);
                     if let Some(edge) = fade {
-                        let kept = fade_alpha(edge - pixel_x);
-                        source = source.map(|part| (part as u16 * kept as u16 / 255) as u8);
+                        kept = kept * u16::from(fade_alpha(edge - pixel_x)) / 255;
+                    }
+                    if kept < 255 {
+                        source = source.map(|part| (u16::from(part) * kept / 255) as u8);
                     }
                     blend_premultiplied_bgra(&mut canvas[offset..offset + 4], source);
                 }
@@ -779,6 +790,63 @@ mod tests {
         let tracked = Style::label(MUTED);
         let width = |fonts: &mut Fonts, style| advance(&shape(fonts, "RECENT", style));
         assert!(width(&mut fonts, tracked) > width(&mut fonts, plain));
+    }
+
+    #[test]
+    fn an_unavailable_card_is_dimmer_than_an_available_one_but_its_reason_is_not() {
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let ink = |unavailable: bool, fonts: &mut Fonts, swash: &mut SwashCache| {
+            let mut card = card("notes");
+            card.unavailable = unavailable.then_some(manifold_vocab::Unavailable::Disabled);
+            let mut canvas = vec![0_u8; (WIDTH * 40 * 4) as usize];
+            let rect = Rect {
+                x: 0,
+                y: 4,
+                width: WIDTH,
+                height: ROW_HEIGHT,
+            };
+            Painter {
+                canvas: &mut canvas,
+                height: 40,
+                stale: 0,
+                caret: true,
+                pose: Pose {
+                    height: 40,
+                    highlight: None,
+                },
+                hover: None,
+                previews: &Previews::default(),
+                fonts,
+                swash,
+            }
+            .card(
+                &card,
+                CardLayout {
+                    rect,
+                    heading: None,
+                },
+            );
+            // The primary line, left of where the trailing reason sits.
+            let strongest = |from: usize, to: usize| {
+                (0..40)
+                    .flat_map(|y| (from..to).map(move |x| (x, y)))
+                    .map(|(x, y)| canvas[(y * WIDTH as usize + x) * 4 + 3])
+                    .max()
+                    .unwrap()
+            };
+            (
+                strongest(48, 120),
+                strongest(WIDTH as usize - 220, WIDTH as usize - 14),
+            )
+        };
+        let (available, _) = ink(false, &mut fonts, &mut swash);
+        let (dimmed, reason) = ink(true, &mut fonts, &mut swash);
+        assert!(
+            u32::from(dimmed) < u32::from(available) * 3 / 4,
+            "{dimmed} against {available}"
+        );
+        assert!(reason > dimmed);
     }
 
     #[test]
