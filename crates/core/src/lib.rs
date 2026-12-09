@@ -3803,13 +3803,21 @@ impl Core {
         query: &str,
         modifiers: &[ModifierId],
     ) -> Vec<(usize, Item)> {
+        let source = SourceRouter {
+            integrators: Arc::clone(&self.integrators),
+        };
         let found = self
             .providers
             .iter()
             .enumerate()
             .find_map(|(author, provider)| {
+                // Typing looks beneath the container, not only at its
+                // direct children, where the Provider can.
                 provider
-                    .children_limited(container, query, modifiers, RESULT_BUDGET)
+                    .search_within(container, query, modifiers, &source, RESULT_BUDGET)
+                    .or_else(|| {
+                        provider.children_limited(container, query, modifiers, RESULT_BUDGET)
+                    })
                     .map(|result| (author, result.items))
             });
         let Some((author, items)) = found else {

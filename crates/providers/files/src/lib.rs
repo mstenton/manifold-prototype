@@ -1124,6 +1124,7 @@ fn search_names<'a>(
     endings: Option<&HashSet<String>>,
     limit: usize,
     root: &Path,
+    beneath: &[u8],
     admit: impl Fn(&str, bool) -> bool,
 ) -> Vec<Match<'a>> {
     // Each needle's matches are disjoint from the others': a query is one
@@ -1155,6 +1156,16 @@ fn search_names<'a>(
             let Some(far) = best.admits(miss, far, name.len()) else {
                 return;
             };
+            // Only what lies under the directory being searched, if any.
+            if !beneath.is_empty()
+                && !entry
+                    .path
+                    .as_os_str()
+                    .as_encoded_bytes()
+                    .starts_with(beneath)
+            {
+                return;
+            }
             if admit(name, entry.is_directory) {
                 best.push(Match {
                     miss,
@@ -1188,6 +1199,150 @@ fn search_names<'a>(
 }
 
 impl FilesProvider {
+    /// The name search, over the whole tree or only beneath `within`.
+    fn find(
+        &self,
+        within: Option<&Path>,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        source: &dyn manifold_provider::SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        let hidden = modifiers.contains(&ModifierId::from_str(HIDDEN_MODIFIER));
+        let dirs = modifiers.contains(&ModifierId::from_str(DIR_MODIFIER));
+        let files = modifiers.contains(&ModifierId::from_str(FILE_MODIFIER));
+        let type_filters: Vec<_> = modifiers
+            .iter()
+            .filter_map(|modifier| self.mime.as_ref().and_then(|mime| mime.resolve(modifier)))
+            .collect();
+        let inside_only = modifiers.contains(&ModifierId::from_str(CONTENT_MODIFIER));
+        if modifiers.iter().any(|modifier| {
+            ![
+                HIDDEN_MODIFIER,
+                DIR_MODIFIER,
+                FILE_MODIFIER,
+                CONTENT_MODIFIER,
+            ]
+            .iter()
+            .any(|id| modifier == &ModifierId::from_str(id))
+                && !self
+                    .mime
+                    .as_ref()
+                    .is_some_and(|mime| mime.ids.contains_key(modifier))
+        }) || (dirs && (files || inside_only))
+        {
+            return SearchResult::default();
+        }
+        // A type narrows the whole tree, not one listing: `#lua` alone asks
+        // for Lua files wherever they are (§10.1).
+        if within.is_none() && query.is_empty() && type_filters.is_empty() && !inside_only {
+            return match list_dir(&self.dir) {
+                Ok(items) => SearchResult {
+                    items: items
+                        .into_iter()
+                        .filter(|(path, is_directory)| {
+                            (hidden || !is_hidden(path))
+                                && (!dirs || *is_directory)
+                                && (!files || !*is_directory)
+                                && type_filters
+                                    .iter()
+                                    .all(|filter| filter.matches(&lower_basename(path)))
+                        })
+                        .take(limit)
+                        .map(|(path, is_directory)| {
+                            item_from_path(path, is_directory, self.mime.as_ref())
+                        })
+                        .collect(),
+                    reason: None,
+                },
+                Err(_) => SearchResult {
+                    items: Vec::new(),
+                    reason: Some(Unavailable::Failed),
+                },
+            };
+        }
+
+        let Ok(snapshot) = self.snapshot(source, WALK_WAIT) else {
+            return SearchResult {
+                items: Vec::new(),
+                reason: Some(Unavailable::Failed),
+            };
+        };
+        let lower_query = query.to_lowercase();
+        let endings = type_filters.first().map(|filter| &filter.tails);
+        let admit = |name: &str, is_directory: bool| {
+            (hidden || !name.starts_with('.'))
+                && (!dirs || is_directory)
+                && (!files || !is_directory)
+                && type_filters.iter().all(|filter| filter.matches(name))
+        };
+        let root = within.unwrap_or(&self.dir);
+        let beneath = within.map_or(Vec::new(), |within| {
+            let mut bytes = within.as_os_str().as_encoded_bytes().to_vec();
+            bytes.push(b'/');
+            bytes
+        });
+        let found = search_names(
+            &snapshot,
+            &lower_query,
+            endings,
+            limit,
+            root,
+            &beneath,
+            admit,
+        );
+        let mut found: Vec<(PathBuf, bool)> = found
+            .into_iter()
+            .map(|found| (found.path.to_path_buf(), found.is_directory))
+            .collect();
+        if within.is_none() {
+            self.keep_chosen(&mut found, &lower_query, limit, admit);
+        }
+        let mut items: Vec<Item> = found
+            .into_iter()
+            .map(|(path, is_directory)| {
+                // Found anywhere in the tree, so say where. A listing need not.
+                let whereabouts = path.parent().map(location).into_iter().collect();
+                let mut item = item_from_path(path, is_directory, self.mime.as_ref());
+                item.presentation_hints.supporting = whereabouts;
+                item
+            })
+            .collect();
+
+        let mut complete = snapshot.complete;
+        if inside_only {
+            items.clear();
+        }
+        if !dirs && within.is_none() && query.chars().count() >= CONTENT_QUERY {
+            let shown = if inside_only {
+                limit.min(200)
+            } else {
+                CONTENT_SHOWN.min(limit)
+            };
+            let found = self.contents(source, query, shown, CONTENT_WAIT);
+            complete &= found.complete || !inside_only;
+            let named: BTreeSet<ItemId> = items.iter().map(|item| item.identity.clone()).collect();
+            let inside: Vec<Item> = found
+                .matches
+                .into_iter()
+                .filter(|found| {
+                    let name = lower_basename(&found.path);
+                    type_filters.iter().all(|filter| filter.matches(&name))
+                })
+                .map(|found| self.content_item(found))
+                .filter(|item| !named.contains(&item.identity))
+                .collect();
+            // Names come first, but leave room for what was found inside.
+            items.truncate(limit.saturating_sub(inside.len()));
+            items.extend(inside);
+        }
+
+        SearchResult {
+            items,
+            reason: (!complete).then_some(Unavailable::TimedOut),
+        }
+    }
+
     /// Puts back what has been chosen before and matches, should the limit
     /// have dropped it, in place of the weakest of the rest.
     fn keep_chosen(
@@ -1389,123 +1544,29 @@ impl Provider for FilesProvider {
         source: &dyn manifold_provider::SourceAccess,
         limit: usize,
     ) -> SearchResult {
-        let hidden = modifiers.contains(&ModifierId::from_str(HIDDEN_MODIFIER));
-        let dirs = modifiers.contains(&ModifierId::from_str(DIR_MODIFIER));
-        let files = modifiers.contains(&ModifierId::from_str(FILE_MODIFIER));
-        let type_filters: Vec<_> = modifiers
-            .iter()
-            .filter_map(|modifier| self.mime.as_ref().and_then(|mime| mime.resolve(modifier)))
-            .collect();
-        let inside_only = modifiers.contains(&ModifierId::from_str(CONTENT_MODIFIER));
-        if modifiers.iter().any(|modifier| {
-            ![
-                HIDDEN_MODIFIER,
-                DIR_MODIFIER,
-                FILE_MODIFIER,
-                CONTENT_MODIFIER,
-            ]
-            .iter()
-            .any(|id| modifier == &ModifierId::from_str(id))
-                && !self
-                    .mime
-                    .as_ref()
-                    .is_some_and(|mime| mime.ids.contains_key(modifier))
-        }) || (dirs && (files || inside_only))
-        {
-            return SearchResult::default();
-        }
-        // A type narrows the whole tree, not one listing: `#lua` alone asks
-        // for Lua files wherever they are (§10.1).
-        if query.is_empty() && type_filters.is_empty() && !inside_only {
-            return match list_dir(&self.dir) {
-                Ok(items) => SearchResult {
-                    items: items
-                        .into_iter()
-                        .filter(|(path, is_directory)| {
-                            (hidden || !is_hidden(path))
-                                && (!dirs || *is_directory)
-                                && (!files || !*is_directory)
-                                && type_filters
-                                    .iter()
-                                    .all(|filter| filter.matches(&lower_basename(path)))
-                        })
-                        .take(limit)
-                        .map(|(path, is_directory)| {
-                            item_from_path(path, is_directory, self.mime.as_ref())
-                        })
-                        .collect(),
-                    reason: None,
-                },
-                Err(_) => SearchResult {
-                    items: Vec::new(),
-                    reason: Some(Unavailable::Failed),
-                },
-            };
-        }
+        self.find(None, query, modifiers, source, limit)
+    }
 
-        let Ok(snapshot) = self.snapshot(source, WALK_WAIT) else {
-            return SearchResult {
-                items: Vec::new(),
-                reason: Some(Unavailable::Failed),
-            };
+    /// Typing inside a directory searches everything beneath it, not only
+    /// what it lists directly (§10.6). Nearness counts from that directory.
+    fn search_within(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[ModifierId],
+        source: &dyn manifold_provider::SourceAccess,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        if container.provenance != PROVENANCE || query.is_empty() {
+            return None;
+        }
+        let Some(Attribute::Path(path)) = container
+            .attributes
+            .get(&AttributeName::new(PATH_ATTRIBUTE))
+        else {
+            return None;
         };
-        let lower_query = query.to_lowercase();
-        let endings = type_filters.first().map(|filter| &filter.tails);
-        let admit = |name: &str, is_directory: bool| {
-            (hidden || !name.starts_with('.'))
-                && (!dirs || is_directory)
-                && (!files || !is_directory)
-                && type_filters.iter().all(|filter| filter.matches(name))
-        };
-        let found = search_names(&snapshot, &lower_query, endings, limit, &self.dir, admit);
-        let mut found: Vec<(PathBuf, bool)> = found
-            .into_iter()
-            .map(|found| (found.path.to_path_buf(), found.is_directory))
-            .collect();
-        self.keep_chosen(&mut found, &lower_query, limit, admit);
-        let mut items: Vec<Item> = found
-            .into_iter()
-            .map(|(path, is_directory)| {
-                // Found anywhere in the tree, so say where. A listing need not.
-                let whereabouts = path.parent().map(location).into_iter().collect();
-                let mut item = item_from_path(path, is_directory, self.mime.as_ref());
-                item.presentation_hints.supporting = whereabouts;
-                item
-            })
-            .collect();
-
-        let mut complete = snapshot.complete;
-        if inside_only {
-            items.clear();
-        }
-        if !dirs && query.chars().count() >= CONTENT_QUERY {
-            let shown = if inside_only {
-                limit.min(200)
-            } else {
-                CONTENT_SHOWN.min(limit)
-            };
-            let found = self.contents(source, query, shown, CONTENT_WAIT);
-            complete &= found.complete || !inside_only;
-            let named: BTreeSet<ItemId> = items.iter().map(|item| item.identity.clone()).collect();
-            let inside: Vec<Item> = found
-                .matches
-                .into_iter()
-                .filter(|found| {
-                    let name = lower_basename(&found.path);
-                    type_filters.iter().all(|filter| filter.matches(&name))
-                })
-                .map(|found| self.content_item(found))
-                .filter(|item| !named.contains(&item.identity))
-                .collect();
-            // Names come first, but leave room for what was found inside.
-            items.truncate(limit.saturating_sub(inside.len()));
-            items.extend(inside);
-        }
-
-        SearchResult {
-            items,
-            reason: (!complete).then_some(Unavailable::TimedOut),
-        }
+        Some(self.find(Some(path), query, modifiers, source, limit))
     }
 
     fn remember(&self, keys: &[Vec<u8>]) {
@@ -2436,10 +2497,12 @@ mod tests {
             .collect();
         let snapshot = FilesystemSnapshot::completed(entries);
         let ranked = |limit| {
-            search_names(&snapshot, "ab", None, limit, Path::new("/"), |_, _| true)
-                .into_iter()
-                .map(|found| found.path.to_path_buf())
-                .collect::<Vec<_>>()
+            search_names(&snapshot, "ab", None, limit, Path::new("/"), b"", |_, _| {
+                true
+            })
+            .into_iter()
+            .map(|found| found.path.to_path_buf())
+            .collect::<Vec<_>>()
         };
 
         let everything = ranked(usize::MAX);
@@ -2467,9 +2530,15 @@ mod tests {
         let snapshot = FilesystemSnapshot::completed(entries);
         let endings = HashSet::from(["lua".to_string()]);
         let found = |endings| {
-            search_names(&snapshot, "", endings, 50, Path::new("/"), |name, _| {
-                name.ends_with(".lua")
-            })
+            search_names(
+                &snapshot,
+                "",
+                endings,
+                50,
+                Path::new("/"),
+                b"",
+                |name, _| name.ends_with(".lua"),
+            )
             .into_iter()
             .map(|found| found.path.to_path_buf())
             .collect::<Vec<_>>()
@@ -2498,9 +2567,15 @@ mod tests {
                 .map(|_| {
                     let started = Instant::now();
                     let root = Path::new("/tree");
-                    std::hint::black_box(search_names(&snapshot, query, None, 50, root, |_, _| {
-                        true
-                    }));
+                    std::hint::black_box(search_names(
+                        &snapshot,
+                        query,
+                        None,
+                        50,
+                        root,
+                        b"",
+                        |_, _| true,
+                    ));
                     started.elapsed()
                 })
                 .collect();

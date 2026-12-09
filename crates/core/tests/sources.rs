@@ -108,7 +108,9 @@ fn folded_sightings_lend_their_weight_and_count_as_places() {
 #[test]
 fn what_is_inside_a_container_ranks_by_match_once_something_is_typed() {
     let root = std::env::temp_dir().join(format!("manifold-inside-{}", std::process::id()));
-    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::create_dir_all(root.join("sub/deep/deeper")).unwrap();
+    fs::write(root.join("sub/deep/deeper/plan-nested"), b"").unwrap();
+    fs::write(root.join("plan-outside"), b"").unwrap();
     for name in ["plan-old", "my-plan"] {
         fs::write(root.join("sub").join(name), b"").unwrap();
     }
@@ -136,8 +138,9 @@ fn what_is_inside_a_container_ranks_by_match_once_something_is_typed() {
     };
     let typed = names(&mut core, "plan");
     // Both start a word; the newer one is worth more.
-    assert_eq!(typed, ["my-plan", "plan-old"], "{typed:?}");
+    // Typing reaches into subdirectories, never outside the directory.
+    assert_eq!(typed, ["my-plan", "plan-nested", "plan-old"], "{typed:?}");
     // Nothing typed, the listing keeps its own order.
-    assert_eq!(names(&mut core, ""), ["my-plan", "plan-old"]);
+    assert_eq!(names(&mut core, ""), ["deep", "my-plan", "plan-old"]);
     fs::remove_dir_all(root).unwrap();
 }

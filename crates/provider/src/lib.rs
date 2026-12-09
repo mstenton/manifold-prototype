@@ -105,6 +105,21 @@ pub trait Provider {
         result
     }
 
+    /// What lies beneath a container that matches `query`, at any depth, when
+    /// something is typed inside it (§10.6). `None` keeps the listing's own
+    /// direct children, filtered by `children_limited`.
+    fn search_within(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        let _ = (container, query, modifiers, source, limit);
+        None
+    }
+
     /// How many places this Provider found `item` in, when it has folded
     /// several into one: an open tab that is also saved and visited.
     fn sources(&self, item: &Item) -> usize {
