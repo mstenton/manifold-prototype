@@ -14,6 +14,7 @@ const PROVENANCE: &str = "clipboard";
 const CLIPPING_FACET: &str = "clipping";
 const TYPABLE_FACET: &str = "typable";
 const ID_ATTRIBUTE: &str = "clipping-id";
+const URL: &str = "url";
 const KINDS: [(&str, ClippingContent); 2] = [
     ("text", ClippingContent::Text),
     ("image", ClippingContent::Binary),
@@ -33,8 +34,29 @@ fn history(source: &dyn SourceAccess) -> Result<Vec<Clipping>, Unavailable> {
         .map_err(|_| Unavailable::Failed)
 }
 
+/// A clipping that is one whole web address. The listing is a preview: it marks
+/// what it cut with an ellipsis, and half an address is not an address.
+fn address(preview: &str) -> Option<&str> {
+    let preview = preview.trim();
+    let rest = preview
+        .strip_prefix("https://")
+        .or_else(|| preview.strip_prefix("http://"))?;
+    (!rest.is_empty() && !rest.contains(char::is_whitespace) && !rest.ends_with('\u{2026}'))
+        .then_some(preview)
+}
+
 fn item(clipping: Clipping) -> Item {
     let mut facets = BTreeSet::from([Facet(CLIPPING_FACET.to_string())]);
+    let mut attributes = std::collections::BTreeMap::from([(
+        AttributeName::new(ID_ATTRIBUTE),
+        Attribute::Text(clipping.id.clone()),
+    )]);
+    if clipping.content == ClippingContent::Text
+        && let Some(url) = address(&clipping.preview)
+    {
+        facets.insert(Facet(URL.to_string()));
+        attributes.insert(AttributeName::new(URL), Attribute::Text(url.to_string()));
+    }
     let (glyph, primary) = match clipping.content {
         ClippingContent::Text => {
             facets.insert(Facet(TYPABLE_FACET.to_string()));
@@ -46,11 +68,7 @@ fn item(clipping: Clipping) -> Item {
         identity: ItemId::from_str(&format!("clipping:{}", clipping.id)),
         kind: "Clipping".to_string(),
         facets,
-        attributes: [(
-            AttributeName::new(ID_ATTRIBUTE),
-            Attribute::Text(clipping.id),
-        )]
-        .into(),
+        attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             glyph: glyph.to_string(),
@@ -73,8 +91,18 @@ impl Provider for ClipboardProvider {
             facets: vec![
                 (Facet(CLIPPING_FACET.to_string()), FacetContract::None),
                 (Facet(TYPABLE_FACET.to_string()), FacetContract::None),
+                (
+                    Facet(URL.to_string()),
+                    FacetContract::RequiresAttribute {
+                        name: AttributeName::new(URL),
+                        shape: AttributeShape::Text,
+                    },
+                ),
             ],
-            attribute_names: vec![(AttributeName::new(ID_ATTRIBUTE), AttributeShape::Text)],
+            attribute_names: vec![
+                (AttributeName::new(ID_ATTRIBUTE), AttributeShape::Text),
+                (AttributeName::new(URL), AttributeShape::Text),
+            ],
             scope: Some(ScopeName(PROVENANCE.to_string())),
             // Whatever was copied, secrets included, is not for a passing
             // search to show (§8.5).

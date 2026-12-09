@@ -44,3 +44,7 @@ manifold-provider-music = { path = "../../providers/music" }
 manifold-provider-pass = { path = "../../providers/pass" }
 manifold-provider-repository = { path = "../../providers/repository" }
 manifold-provider-stdin = { path = "../../providers/stdin" }
+
+[dev-dependencies]
+manifold-protocols = { path = "../../protocols" }
+manifold-vocab = { path = "../../vocab" }

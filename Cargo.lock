@@ -2046,6 +2046,7 @@ dependencies = [
  "manifold-integrator-process",
  "manifold-integrator-qutebrowser",
  "manifold-integrator-steam",
+ "manifold-protocols",
  "manifold-provider",
  "manifold-provider-applications",
  "manifold-provider-browser",
@@ -2059,6 +2060,7 @@ dependencies = [
  "manifold-provider-pass",
  "manifold-provider-repository",
  "manifold-provider-stdin",
+ "manifold-vocab",
 ]
 
 [[package]]

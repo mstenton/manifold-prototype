@@ -19,6 +19,8 @@ const HOST_FACET: &str = "browser-host";
 /// one window for it to be a position in.
 const SOLE_WINDOW_FACET: &str = "sole-window";
 const URL_ATTRIBUTE: &str = "url";
+/// A kept copy of something, which can already be copied back.
+const CLIPPING_FACET: &str = "clipping";
 const INDEX_ATTRIBUTE: &str = "tab-index";
 /// Optional on a tab: the window to bring forward for it.
 const WINDOW_ATTRIBUTE: &str = "window-id";
@@ -104,10 +106,12 @@ impl Adapter for UrlAdapter {
         if subject.is_empty() || !subject.iter().all(|item| url(item).is_some()) {
             return Vec::new();
         }
-        let mut actions = vec![
-            action(OPEN_WINDOW, "Open in new window", "\u{f2d0}"),
-            action(COPY_URL, "Copy URL", "\u{f0c5}"),
-        ];
+        let mut actions = vec![action(OPEN_WINDOW, "Open in new window", "\u{f2d0}")];
+        // Copying one clipping is already offered; several addresses joined
+        // one to a line is not.
+        if !matches!(subject, [item] if has(item, CLIPPING_FACET)) {
+            actions.push(action(COPY_URL, "Copy URL", "\u{f0c5}"));
+        }
         // An open tab is already open; what it affords instead is its own.
         if !subject.iter().any(|item| has(item, TAB_FACET)) {
             actions.push(action(OPEN, "Open", "\u{f08e}"));
