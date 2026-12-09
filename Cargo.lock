@@ -1887,6 +1887,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-system"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-protocols"
 version = "0.1.0"
 

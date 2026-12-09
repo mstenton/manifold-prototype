@@ -22,6 +22,7 @@ members = [
     "crates/integrators/git",
     "crates/integrators/filesystem",
     "crates/integrators/counter",
+    "crates/integrators/system",
     "crates/integrators/mpd",
     "crates/integrators/process",
     "crates/integrators/hyprland",
