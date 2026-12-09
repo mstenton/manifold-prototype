@@ -3,7 +3,7 @@
 
 use manifold_vocab::PresentedHint;
 use manifold_vocab::{CardKey, CardSlot, VisualProminence};
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{borrow::Cow, collections::BTreeMap, ops::Range};
 
 use cosmic_text::{Buffer, SwashCache};
 use manifold_frontend::{PresentedCard, PresentedPanel};
@@ -377,10 +377,11 @@ impl Painter<'_> {
         // The lines are centred in the row as one block.
         let block = (1 + below.len() as i32) * LINE_HEIGHT as i32;
         let primary_y = rect.y + (rect.height as i32 - block) / 2;
-        self.text(
+        self.marked_text(
             primary_x,
             primary_y,
             &card.spec.primary,
+            &card.spec.primary_matches,
             Style::new(live(CardSlot::Primary, color)),
             room,
         );
@@ -650,6 +651,55 @@ impl Painter<'_> {
         advance(&shape(self.fonts, text, style))
     }
 
+    /// A line of text with the runs in `matches` picked out: set in a
+    /// highlight colour over a faint fill. The pieces are drawn one after
+    /// another from running advances, so kerning across a boundary is lost,
+    /// which is not worth a second drawing pass over the same glyphs.
+    fn marked_text(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        matches: &[Range<usize>],
+        style: Style,
+        room: Option<i32>,
+    ) {
+        let pieces = pieces(text, matches);
+        if pieces.len() == 1 && !pieces[0].1 {
+            self.text(x, y, text, style, room);
+            return;
+        }
+        let mut at = x;
+        for (range, marked) in pieces {
+            let piece = &text[range];
+            let left = room.map(|room| room - (at - x));
+            if left.is_some_and(|left| left <= 0) {
+                break;
+            }
+            let piece_style = if marked {
+                Style {
+                    color: style.color.mixed(MATCH_TEXT, 255),
+                    ..style
+                }
+            } else {
+                style
+            };
+            let advance = self.width(piece, piece_style);
+            if marked {
+                let shown = left.map_or(advance, |left| advance.min(left));
+                let fill = Rect {
+                    x: at - 1,
+                    y: y + 1,
+                    width: (shown + 2).max(0) as u32,
+                    height: LINE_HEIGHT as u32 - 2,
+                };
+                self.rounded(fill, 3.0, MATCH_FILL.faded(style.color.3));
+            }
+            self.text(at, y, piece, piece_style, left);
+            at += advance;
+        }
+    }
+
     /// Draws one line and returns its advance. Text longer than `max_width`
     /// fades out over its last few pixels rather than ending in an ellipsis,
     /// which takes room from the words and shifts as they change.
@@ -810,6 +860,38 @@ fn advance(buffer: &Buffer) -> i32 {
         .map(|glyph| glyph.x + glyph.w)
         .fold(0.0, f32::max)
         .round() as i32
+}
+
+/// `text` cut into runs, each with whether it was matched. Matches that do
+/// not fit the text (out of order, past its end, or inside a character) are
+/// taken to mean there are none, so a stale list can never split a character
+/// or panic. Text with control characters is left whole: it is drawn with
+/// them replaced, which would move every offset.
+fn pieces(text: &str, matches: &[Range<usize>]) -> Vec<(Range<usize>, bool)> {
+    let sound = !text.contains(char::is_control)
+        && matches.iter().all(|m| {
+            m.start < m.end
+                && m.end <= text.len()
+                && text.is_char_boundary(m.start)
+                && text.is_char_boundary(m.end)
+        })
+        && matches.windows(2).all(|pair| pair[0].end <= pair[1].start);
+    if !sound {
+        return vec![(0..text.len(), false)];
+    }
+    let mut pieces = Vec::new();
+    let mut at = 0;
+    for m in matches {
+        if m.start > at {
+            pieces.push((at..m.start, false));
+        }
+        pieces.push((m.clone(), true));
+        at = m.end;
+    }
+    if at < text.len() || pieces.is_empty() {
+        pieces.push((at..text.len(), false));
+    }
+    pieces
 }
 
 /// How much of clipped text survives `distance` pixels short of where it is
@@ -1237,6 +1319,82 @@ mod tests {
         // TEXT is grey (equal channels); the highlight is bluer than red.
         assert!(plain_blue.abs_diff(plain_red) < plain_red / 20);
         assert!(pulsed_blue > pulsed_red);
+    }
+
+    #[test]
+    fn text_is_cut_into_matched_and_plain_runs() {
+        assert_eq!(pieces("my-notes.md", &[]), [(0..11, false)]);
+        let one = std::iter::once(3..8).collect::<Vec<_>>();
+        assert_eq!(
+            pieces("my-notes.md", &one),
+            [(0..3, false), (3..8, true), (8..11, false)]
+        );
+        let ends = [0..2, 9..11];
+        assert_eq!(
+            pieces("my-notes.md", &ends),
+            [(0..2, true), (2..9, false), (9..11, true)]
+        );
+    }
+
+    #[test]
+    fn matches_that_cannot_be_trusted_leave_the_text_whole() {
+        let one = |start, end| std::iter::once(start..end).collect::<Vec<_>>();
+        let whole = |matches: &[Range<usize>]| pieces("héllo", matches) == [(0..6, false)];
+        // Past the end, inside the two-byte é, backwards, overlapping, empty.
+        assert!(whole(&one(2, 9)));
+        assert!(whole(&one(2, 3)));
+        assert!(whole(&one(4, 2)));
+        assert!(whole(&[0..3, 2..5]));
+        assert!(whole(&one(3, 3)));
+        assert_eq!(
+            pieces("a\tb", &std::iter::once(0..1).collect::<Vec<_>>()),
+            [(0..3, false)]
+        );
+    }
+
+    #[test]
+    fn a_matched_run_is_painted_in_the_highlight_and_the_rest_is_not() {
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 40 * 4) as usize];
+        let mut painter = Painter {
+            canvas: &mut canvas,
+            width: DEFAULT_WIDTH,
+            height: 40,
+            stale: 0,
+            caret: 255,
+            opacity: 255,
+            arriving: &BTreeMap::new(),
+            pulsing: &BTreeMap::new(),
+            pose: Pose {
+                height: 40,
+                highlight: None,
+            },
+            hover: None,
+            previews: &Previews::default(),
+            fonts: &mut fonts,
+            swash: &mut swash,
+        };
+        let style = Style::new(TEXT);
+        let before = painter.width("aaaa", style);
+        let found = std::iter::once(4..8).collect::<Vec<_>>();
+        painter.marked_text(10, 0, "aaaabbbb", &found, style, Some(300));
+        // Grey text has equal channels; the highlight is bluer than red.
+        let bluish = |from: i32, to: i32| {
+            let mut sums = (0_u32, 0_u32);
+            for y in 0..40 {
+                for x in from..to {
+                    let at = (y * DEFAULT_WIDTH as usize + x as usize) * 4;
+                    sums.0 += u32::from(canvas[at]);
+                    sums.1 += u32::from(canvas[at + 2]);
+                }
+            }
+            sums
+        };
+        let (plain_blue, plain_red) = bluish(10, 10 + before);
+        let (marked_blue, marked_red) = bluish(12 + before, 10 + 2 * before);
+        assert!(plain_blue.abs_diff(plain_red) < plain_red / 10);
+        assert!(marked_blue > marked_red);
     }
 
     #[test]
