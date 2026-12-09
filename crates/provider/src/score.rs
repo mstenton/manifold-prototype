@@ -17,9 +17,9 @@ pub const INSIDE: i64 = 100;
 
 /// The most the kind of thing is worth.
 pub const KIND: i64 = 40;
-/// Kept for what the usage record will say (§10.6), so that adding it cannot
-/// push the caps past a step.
-pub const USE: i64 = 30;
+/// The most the usage record is worth (§10.6). Eight of the points under a
+/// step are left over, for a thing found in more than one place.
+pub const USE: i64 = 22;
 /// The most being recent is worth.
 pub const RECENCY: i64 = 20;
 /// The most being near the top of a tree is worth.
@@ -97,12 +97,33 @@ pub fn nearness(path: &Path, root: &Path) -> i64 {
     (DEPTH - folders).max(0)
 }
 
+/// What the usage record says about one thing (§10.6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Used {
+    /// Times it was chosen after typing what is typed now, or more of it.
+    pub for_query: u32,
+    /// Times it was chosen at all.
+    pub total: u32,
+}
+
+impl Used {
+    /// A habit with these letters outweighs any amount of use without them.
+    fn points(self) -> i64 {
+        let habit = match self.for_query {
+            0 => 0,
+            times => 10 + i64::from(times.min(5)),
+        };
+        (habit + i64::from(self.total.min(7))).min(USE)
+    }
+}
+
 /// One thing's weight, built from what its Provider knows about it.
 #[derive(Debug, Clone)]
 pub struct Score {
     query: String,
     matched: i64,
     kind: i64,
+    used: i64,
     recency: i64,
     nearness: i64,
 }
@@ -113,6 +134,7 @@ impl Score {
             query: query.trim().to_lowercase(),
             matched: 0,
             kind: 0,
+            used: 0,
             recency: 0,
             nearness: 0,
         }
@@ -136,6 +158,11 @@ impl Score {
         self
     }
 
+    pub fn used(mut self, used: Used) -> Self {
+        self.used = used.points();
+        self
+    }
+
     pub fn recent(mut self, when: Option<SystemTime>) -> Self {
         self.recency = recency(when, SystemTime::now());
         self
@@ -150,7 +177,7 @@ impl Score {
         if self.query.is_empty() {
             return self.kind;
         }
-        self.matched + self.kind + self.recency + self.nearness
+        self.matched + self.kind + self.used + self.recency + self.nearness
     }
 }
 
@@ -180,6 +207,14 @@ mod tests {
             .near(Path::new("/home/a"), Path::new("/home"));
         let plain = Score::new("fire").name("fire");
         assert!(favoured.total() < plain.total());
+    }
+
+    #[test]
+    fn a_habit_with_these_letters_beats_general_use() {
+        let points = |for_query, total| Used { for_query, total }.points();
+        assert!(points(1, 1) > points(0, 100));
+        assert!(points(3, 3) > points(1, 3));
+        assert_eq!(points(100, 100), USE);
     }
 
     #[test]

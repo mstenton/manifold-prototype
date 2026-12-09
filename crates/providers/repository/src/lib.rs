@@ -10,7 +10,10 @@ use manifold_protocols::{
     FilesystemEntry, FilesystemExclusion, FilesystemSnapshot, FilesystemSnapshotReadRequest,
     RepositoryDescription, RepositoryDescriptionRequest,
 };
-use manifold_provider::{Provider, SearchResult, SourceAccess, score::Score};
+use manifold_provider::{
+    Provider, SearchResult, SourceAccess,
+    score::{Score, Used},
+};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId,
     PresentationHints, Registrations, RelationName, RelationOffer, RequestKind, ScopeName,
@@ -130,7 +133,7 @@ impl Provider for RepositoryProvider {
         }
     }
 
-    fn weight(&self, item: &Item, query: &str) -> i64 {
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         // Git's own folder changes with every commit, checkout and fetch.
         let touched = match item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE)) {
             Some(Attribute::Path(path)) => std::fs::metadata(path.join(".git"))
@@ -139,6 +142,7 @@ impl Provider for RepositoryProvider {
             _ => None,
         };
         Score::new(query)
+            .used(used)
             .name(&item.presentation_hints.primary)
             .kind(30)
             .recent(touched)

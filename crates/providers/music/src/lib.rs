@@ -7,7 +7,10 @@ use manifold_protocols::{
     MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicLibraryRequest, MusicLibraryResult, MusicPlaybackTarget,
     MusicQueue, MusicQueueRequest, MusicTrack,
 };
-use manifold_provider::{Provider, SearchResult, SourceAccess, score::Score};
+use manifold_provider::{
+    Provider, SearchResult, SourceAccess,
+    score::{Score, Used},
+};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
     FacetContract, IdentityKey, Item, ItemId, LiveOrdering, LiveResultSet, Modifier, ModifierId,
@@ -446,7 +449,20 @@ impl Provider for MusicProvider {
         Some(container_children(filter_result(result, query)))
     }
 
-    fn weight(&self, item: &Item, query: &str) -> i64 {
+    /// A track is known by its file: queued or found in the library, it is the
+    /// same track, and a place in the queue means nothing tomorrow.
+    fn usage_key(&self, item: &Item) -> Option<Vec<u8>> {
+        match item.kind.as_str() {
+            "Track" => match item.attributes.get(&AttributeName::new(FILE_ATTRIBUTE)) {
+                Some(Attribute::Path(file)) => Some(file.as_os_str().as_encoded_bytes().to_vec()),
+                _ => None,
+            },
+            "Player" => None,
+            _ => Some(item.identity.recorded().to_vec()),
+        }
+    }
+
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         if item
             .facets
             .contains(&Facet(SEARCH_DESCENDANT_FACET.to_string()))
@@ -460,6 +476,7 @@ impl Provider for MusicProvider {
             _ => return 0,
         };
         let mut score = Score::new(query)
+            .used(used)
             .name(&item.presentation_hints.primary)
             .kind(kind);
         for line in &item.presentation_hints.supporting {
@@ -1147,8 +1164,8 @@ mod tests {
             ["Maphra", "Maphra song", "Tide", "Other song"]
         );
         assert!(
-            provider.weight(&result.items[1], "maphra")
-                > provider.weight(&result.items[3], "maphra")
+            provider.weight(&result.items[1], "maphra", Default::default())
+                > provider.weight(&result.items[3], "maphra", Default::default())
         );
     }
 

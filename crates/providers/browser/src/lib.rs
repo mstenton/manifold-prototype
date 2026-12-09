@@ -13,7 +13,10 @@ use manifold_protocols::{
     BrowserHistoryRequest, BrowserPages, BrowserPagesRequest, BrowserPrepareRequest, Page, Tab,
     Window, WindowListRequest,
 };
-use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess, age, score::Score};
+use manifold_provider::{
+    Provider, SearchResult, SigilCandidate, SourceAccess, age,
+    score::{Score, USE, Used},
+};
 use manifold_vocab::{
     Attachment, Attribute, AttributeName, AttributeShape, CommittedToken, CommittedTokenKind,
     Facet, FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
@@ -54,6 +57,8 @@ pub struct BrowserProvider {
     history: OnceLock<Vec<(String, Page)>>,
     /// The window the session was invoked from, when it is one of ours.
     attached: OnceLock<String>,
+    /// Addresses chosen before.
+    chosen: OnceLock<HashSet<String>>,
 }
 
 impl BrowserProvider {
@@ -67,6 +72,7 @@ impl BrowserProvider {
             downloads,
             history: OnceLock::new(),
             attached: OnceLock::new(),
+            chosen: OnceLock::new(),
         }
     }
 }
@@ -445,7 +451,12 @@ impl Provider for BrowserProvider {
             // Stable, so equals stay newest first.
             if !query.is_empty() && found.len() > room {
                 found.sort_by_cached_key(|page| {
-                    Reverse(page_score(&query, page, page.visited).total())
+                    let chosen = self
+                        .chosen
+                        .get()
+                        .is_some_and(|urls| urls.contains(&page.url));
+                    let habit = if chosen { USE } else { 0 };
+                    Reverse(page_score(&query, page, page.visited).total() + habit)
                 });
             }
             items.extend(
@@ -470,8 +481,23 @@ impl Provider for BrowserProvider {
         SearchResult { items, reason }
     }
 
+    /// A page is the same page whether it was open, saved or visited.
+    fn usage_key(&self, item: &Item) -> Option<Vec<u8>> {
+        match url_of(item) {
+            "" => Some(item.identity.recorded().to_vec()),
+            url => Some(url.as_bytes().to_vec()),
+        }
+    }
+
+    fn remember(&self, keys: &[Vec<u8>]) {
+        let urls = keys
+            .iter()
+            .filter_map(|key| String::from_utf8(key.clone()).ok());
+        let _ = self.chosen.set(urls.collect());
+    }
+
     /// What a person chose ranks above what they merely visited.
-    fn weight(&self, item: &Item, query: &str) -> i64 {
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         let url = url_of(item);
         let is = |source: &str| item.identity == ItemId::from_str(&format!("{source}:{url}"));
         let kind = match item.kind.as_str() {
@@ -491,7 +517,10 @@ impl Provider for BrowserProvider {
             url: url.to_string(),
             visited,
         };
-        page_score(query, &page, visited).kind(kind).total()
+        page_score(query, &page, visited)
+            .kind(kind)
+            .used(used)
+            .total()
     }
 
     /// What has been downloaded, newest first (§8.2). Files only: a folder

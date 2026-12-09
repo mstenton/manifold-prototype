@@ -3,7 +3,10 @@
 use std::collections::BTreeSet;
 
 use manifold_protocols::{Clipping, ClippingContent, ClippingListRequest};
-use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess, score::Score};
+use manifold_provider::{
+    Provider, SearchResult, SigilCandidate, SourceAccess,
+    score::{Score, Used},
+};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, Modifier,
     ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
@@ -86,6 +89,11 @@ fn modifier_id(name: &str) -> ModifierId {
 }
 
 impl Provider for ClipboardProvider {
+    /// What passed through the clipboard is never written down (§10.6).
+    fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
+        None
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: vec![
@@ -126,8 +134,9 @@ impl Provider for ClipboardProvider {
     }
 
     /// Equal matches keep the history's order, newest first.
-    fn weight(&self, item: &Item, query: &str) -> i64 {
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         Score::new(query)
+            .used(used)
             .name(&item.presentation_hints.primary)
             .kind(10)
             .total()

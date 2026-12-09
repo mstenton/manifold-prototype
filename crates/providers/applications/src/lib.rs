@@ -10,7 +10,7 @@ use manifold_desktop_entry::{DesktopEntry, Icons};
 use manifold_protocols::{Window, WindowListRequest};
 use manifold_provider::{
     Provider, SearchResult, SourceAccess,
-    score::{Score, matched},
+    score::{Score, Used, matched},
 };
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardVisual, Facet, FacetContract, IdentityKey, Item,
@@ -263,9 +263,20 @@ impl Provider for ApplicationsProvider {
         }
     }
 
+    /// A window's identity ends with it, so choosing one counts for the
+    /// application that owns it.
+    fn usage_key(&self, item: &Item) -> Option<Vec<u8>> {
+        if item.kind != WINDOW {
+            return Some(item.identity.recorded().to_vec());
+        }
+        let class = item.presentation_hints.primary.rsplit(SEPARATOR).next()?;
+        let owner = self.entries().iter().find(|app| app.owns(class))?;
+        Some(format!("application:{}", owner.entry.path.display()).into_bytes())
+    }
+
     /// A window ranks just ahead of the application that would open another.
-    fn weight(&self, item: &Item, query: &str) -> i64 {
-        let mut score = Score::new(query);
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
+        let mut score = Score::new(query).used(used);
         for name in item.presentation_hints.primary.split(SEPARATOR) {
             score = score.name(name);
         }
@@ -345,7 +356,7 @@ mod tests {
         let weights: Vec<_> = result
             .items
             .iter()
-            .map(|item| provider.weight(item, "fire"))
+            .map(|item| provider.weight(item, "fire", Default::default()))
             .collect();
         assert_eq!(weights, [240, 239, 139]);
     }

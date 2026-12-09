@@ -2,7 +2,7 @@
 //! Providers, Adapters and Integrators exist. Wiring only; it decides nothing
 //! any of them does.
 
-use std::os::unix::fs::FileTypeExt;
+use std::{os::unix::fs::FileTypeExt, path::PathBuf};
 
 use manifold_adapter::Adapter;
 use manifold_adapter_application::ApplicationAdapter;
@@ -66,6 +66,14 @@ pub fn invocation() -> Option<String> {
     std::env::var("MANIFOLD_PROVIDER")
         .ok()
         .or_else(|| (!stdin_is_content()).then(|| GLOBAL.to_string()))
+}
+
+/// Where the usage record lives (§10.6): state worth keeping, but not config.
+fn usage_record() -> Option<PathBuf> {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .map(|state| state.join("manifold/usage"))
 }
 
 /// Core with every role wired in. `MANIFOLD_PROVIDER` names the Providers,
@@ -143,6 +151,9 @@ pub fn core() -> Core {
         eprintln!("registration conflict at startup: {conflict:?}");
         std::process::exit(1);
     });
+    if let Some(record) = usage_record() {
+        core.record_usage_in(record);
+    }
     // A session without one of these scopes simply never offers it.
     core.add_bang("web", "web");
     core.add_bang("yt", "yt");

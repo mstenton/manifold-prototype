@@ -15,7 +15,7 @@ use manifold_protocols::{
 };
 use manifold_provider::{
     Provider, SearchResult, SourceAccess,
-    score::{Score, matched},
+    score::{Score, Used, matched},
 };
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
@@ -510,7 +510,7 @@ impl Provider for EditorProvider {
         })
     }
 
-    fn weight(&self, item: &Item, query: &str) -> i64 {
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         let kind = match item.kind.as_str() {
             "Buffer" => 30,
             "Agenda" => 25,
@@ -524,6 +524,7 @@ impl Provider for EditorProvider {
             _ => None,
         };
         Score::new(query)
+            .used(used)
             .name(&item.presentation_hints.primary)
             .kind(kind)
             .recent(saved)

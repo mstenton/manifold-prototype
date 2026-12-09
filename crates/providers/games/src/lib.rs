@@ -11,7 +11,7 @@ use std::{
 use manifold_protocols::{Contact, ContactListRequest, Game, GameListRequest};
 use manifold_provider::{
     Provider, SearchResult, SourceAccess, age,
-    score::{Score, matched},
+    score::{Score, Used, matched},
 };
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
@@ -544,7 +544,7 @@ impl Provider for GamesProvider {
         })
     }
 
-    fn weight(&self, item: &Item, query: &str) -> i64 {
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         let kind = match item.kind.as_str() {
             "Game" => 38,
             "Contact" => 15,
@@ -557,6 +557,7 @@ impl Provider for GamesProvider {
             _ => None,
         };
         Score::new(query)
+            .used(used)
             .name(&item.presentation_hints.primary)
             .kind(kind)
             .recent(played)

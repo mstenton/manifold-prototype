@@ -13,7 +13,7 @@ use manifold_protocols::{
     ContentMatch, ContentMatches, ContentSearchRequest, FilesystemEntry, FilesystemExclusion,
     FilesystemSnapshot, FilesystemSnapshotReadRequest,
 };
-use manifold_provider::score::{DEPTH, Score, nearness};
+use manifold_provider::score::{DEPTH, Score, Used, nearness};
 use manifold_provider::{Provider, SearchResult, SourceAccess, age};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
@@ -82,6 +82,8 @@ const IMAGE_HEADER_READ_LIMIT: u64 = 8 * 1024;
 /// query. No navigation: a directory becomes an Item, not a place
 /// `search` can descend into.
 pub struct FilesProvider {
+    /// What has been chosen before, so that a limit does not drop it.
+    chosen: OnceLock<Vec<PathBuf>>,
     dir: std::path::PathBuf,
     mime: Option<MimeIndex>,
     // Built on first use and then kept: the Integrator knows a collection by
@@ -253,6 +255,7 @@ impl FilesProvider {
         list_dir(&dir)?; // validate now, at construction, not silently deferred to the first search
         let mime = MimeIndex::load(mime_dir, overrides)?;
         Ok(Self {
+            chosen: OnceLock::new(),
             dir,
             mime,
             policy: OnceLock::new(),
@@ -1185,6 +1188,37 @@ fn search_names<'a>(
 }
 
 impl FilesProvider {
+    /// Puts back what has been chosen before and matches, should the limit
+    /// have dropped it, in place of the weakest of the rest.
+    fn keep_chosen(
+        &self,
+        found: &mut Vec<(PathBuf, bool)>,
+        query: &str,
+        limit: usize,
+        admit: impl Fn(&str, bool) -> bool,
+    ) {
+        let Some(chosen) = self.chosen.get().filter(|_| !query.is_empty()) else {
+            return;
+        };
+        let missing: Vec<(PathBuf, bool)> = chosen
+            .iter()
+            .filter(|path| path.starts_with(&self.dir))
+            .filter(|path| !found.iter().any(|(listed, _)| listed == *path))
+            .filter_map(|path| {
+                let name = lower_basename(path);
+                if !name.contains(query) {
+                    return None;
+                }
+                // Gone since it was chosen, it is not offered again.
+                let is_directory = std::fs::symlink_metadata(path).ok()?.is_dir();
+                admit(&name, is_directory).then(|| (path.clone(), is_directory))
+            })
+            .take(limit)
+            .collect();
+        found.truncate(limit.saturating_sub(missing.len()));
+        found.extend(missing);
+    }
+
     fn snapshot(
         &self,
         source: &dyn SourceAccess,
@@ -1417,32 +1451,28 @@ impl Provider for FilesProvider {
         };
         let lower_query = query.to_lowercase();
         let endings = type_filters.first().map(|filter| &filter.tails);
-        let mut items: Vec<Item> = search_names(
-            &snapshot,
-            &lower_query,
-            endings,
-            limit,
-            &self.dir,
-            |name, is_directory| {
-                (hidden || !name.starts_with('.'))
-                    && (!dirs || is_directory)
-                    && (!files || !is_directory)
-                    && type_filters.iter().all(|filter| filter.matches(name))
-            },
-        )
-        .into_iter()
-        .map(|found| {
-            let mut item = item_from_path(
-                found.path.to_path_buf(),
-                found.is_directory,
-                self.mime.as_ref(),
-            );
-            // Found anywhere in the tree, so say where. A listing need not.
-            item.presentation_hints.supporting =
-                found.path.parent().map(location).into_iter().collect();
-            item
-        })
-        .collect();
+        let admit = |name: &str, is_directory: bool| {
+            (hidden || !name.starts_with('.'))
+                && (!dirs || is_directory)
+                && (!files || !is_directory)
+                && type_filters.iter().all(|filter| filter.matches(name))
+        };
+        let found = search_names(&snapshot, &lower_query, endings, limit, &self.dir, admit);
+        let mut found: Vec<(PathBuf, bool)> = found
+            .into_iter()
+            .map(|found| (found.path.to_path_buf(), found.is_directory))
+            .collect();
+        self.keep_chosen(&mut found, &lower_query, limit, admit);
+        let mut items: Vec<Item> = found
+            .into_iter()
+            .map(|(path, is_directory)| {
+                // Found anywhere in the tree, so say where. A listing need not.
+                let whereabouts = path.parent().map(location).into_iter().collect();
+                let mut item = item_from_path(path, is_directory, self.mime.as_ref());
+                item.presentation_hints.supporting = whereabouts;
+                item
+            })
+            .collect();
 
         let mut complete = snapshot.complete;
         if inside_only {
@@ -1478,8 +1508,16 @@ impl Provider for FilesProvider {
         }
     }
 
-    fn weight(&self, item: &Item, query: &str) -> i64 {
+    fn remember(&self, keys: &[Vec<u8>]) {
+        let paths = keys.iter().map(|key| {
+            PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(key))
+        });
+        let _ = self.chosen.set(paths.collect());
+    }
+
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         let score = Score::new(query)
+            .used(used)
             .name(&item.presentation_hints.primary)
             .kind(10);
         // Only the matches that made the cut are weighed, so reading when
@@ -2959,6 +2997,30 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_does_not_drop_what_was_chosen_before() {
+        let dir = TempDir::new();
+        for name in ["plan", "plan-b", "plan-chosen-long-ago", "other"] {
+            std::fs::write(dir.path.join(name), b"").unwrap();
+        }
+        let provider = provider_with_fixture(&dir);
+        let chosen = |name: &str| dir.path.join(name).into_os_string().into_encoded_bytes();
+        provider.remember(&[
+            chosen("plan-chosen-long-ago"),
+            chosen("other"),
+            chosen("plan-gone"),
+        ]);
+        let mut found = vec![
+            (dir.path.join("plan"), false),
+            (dir.path.join("plan-b"), false),
+        ];
+
+        provider.keep_chosen(&mut found, "plan", 2, |_, _| true);
+
+        let names: Vec<_> = found.iter().map(|(path, _)| lower_basename(path)).collect();
+        assert_eq!(names, ["plan", "plan-chosen-long-ago"]);
+    }
+
+    #[test]
     fn better_name_matches_weigh_more() {
         let dir = TempDir::new();
         for name in ["note", "notes.txt", "keynote"] {
@@ -2969,7 +3031,7 @@ mod tests {
             .search("note", &[])
             .items
             .iter()
-            .map(|item| provider.weight(item, "note"))
+            .map(|item| provider.weight(item, "note", Used::default()))
             .collect();
 
         // Each is a new file directly in the folder, so only the match differs.

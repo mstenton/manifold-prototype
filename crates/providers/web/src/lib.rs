@@ -4,7 +4,7 @@
 //! arrive after the keystroke that asked for them (§7.1).
 
 use manifold_protocols::SuggestRequest;
-use manifold_provider::{Provider, SearchResult, SourceAccess};
+use manifold_provider::{Provider, SearchResult, SourceAccess, score::Used};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, LiveOrdering,
     LiveResultSet, ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, Section,
@@ -95,6 +95,11 @@ fn encode(text: &str) -> String {
 }
 
 impl Provider for SearchProvider {
+    /// A search is not a thing to find again, and says too much to keep.
+    fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
+        None
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: vec![(
@@ -143,7 +148,7 @@ impl Provider for SearchProvider {
         }]
     }
 
-    fn weight(&self, item: &Item, _: &str) -> i64 {
+    fn weight(&self, item: &Item, _: &str, _: Used) -> i64 {
         i64::from(item.identity == ItemId::from_str(&format!("{}:typed", self.scope)))
     }
 

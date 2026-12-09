@@ -105,10 +105,25 @@ pub trait Provider {
         result
     }
 
+    /// What the usage record knows `item` by, which has to mean the same thing
+    /// the next time. `None` keeps it out of the record altogether: the choice
+    /// for a domain of secrets, or of whatever happened to pass through.
+    fn usage_key(&self, item: &Item) -> Option<Vec<u8>> {
+        Some(item.identity.recorded().to_vec())
+    }
+
+    /// Told, before the first search with text, which keys have been chosen
+    /// from this domain, so that a result limit need not drop them.
+    fn remember(&self, keys: &[Vec<u8>]) {
+        let _ = keys;
+    }
+
     /// Where `item` belongs among everything found for `query` (§10.6),
     /// built with `score::Score` so that it compares with other domains'.
-    fn weight(&self, item: &Item, query: &str) -> i64 {
-        let _ = (item, query);
+    /// `used` is what the usage record holds about it, for the Provider to
+    /// take into account as it sees fit.
+    fn weight(&self, item: &Item, query: &str, used: score::Used) -> i64 {
+        let _ = (item, query, used);
         0
     }
 

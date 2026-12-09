@@ -4,7 +4,10 @@
 use std::sync::{Arc, OnceLock};
 
 use manifold_protocols::{SecretListRequest, SecretStore};
-use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess, score::Score};
+use manifold_provider::{
+    Provider, SearchResult, SigilCandidate, SourceAccess,
+    score::{Score, Used},
+};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, Modifier,
     ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
@@ -88,6 +91,11 @@ impl Provider for PassProvider {
         let _ = self.source.set(source);
     }
 
+    /// Which secrets are used, and when, is never written down (§10.6).
+    fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
+        None
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: vec![
@@ -120,11 +128,12 @@ impl Provider for PassProvider {
     }
 
     /// The offer to add one ranks below every entry that matches.
-    fn weight(&self, item: &Item, query: &str) -> i64 {
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         if item.kind != "Secret" {
             return 0;
         }
         Score::new(query)
+            .used(used)
             .name(&item.presentation_hints.primary)
             .kind(20)
             .total()

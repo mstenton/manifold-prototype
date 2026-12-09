@@ -3,7 +3,10 @@
 
 use std::{collections::BTreeSet, path::PathBuf, sync::OnceLock};
 
-use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess, score::Score};
+use manifold_provider::{
+    Provider, SearchResult, SigilCandidate, SourceAccess,
+    score::{Score, Used},
+};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, Modifier,
     ModifierId, PresentationHints, Registrations, ScopeName,
@@ -202,9 +205,9 @@ impl Provider for EmojiProvider {
             .collect()
     }
 
-    fn weight(&self, item: &Item, query: &str) -> i64 {
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         let name = &item.presentation_hints.primary;
-        let mut score = Score::new(query).name(name).kind(10);
+        let mut score = Score::new(query).used(used).name(name).kind(10);
         if let Some(emoji) = table().iter().find(|emoji| emoji.name == name) {
             for tag in emoji.tags.split('|') {
                 score = score.also(tag);

@@ -86,4 +86,6 @@ Ordering is split, because the signal and its interpretation belong to different
 
 This makes the usage record the one thing Core persists between invocations. It is append-only and read lazily, so it never touches cold start.
 
+**The record holds what was typed** along with what was chosen, because "these letters mean that" is the most useful thing it can say. It is kept on the machine, readable by its owner alone. A choice is an action that succeeded, or a container entered, on something a result list offered. A Provider names what each of its things is known by across sessions, since an identity that is a window or a place in a queue means nothing later.
+
 **A Provider may opt out of the usage record.** Core routes every invocation and writes it, which for a secrets domain would produce a plaintext log of which credentials were accessed and when — written by a role the Integrator cannot reach. Opting out costs the Provider historical weighting, which is the correct trade for it to make.

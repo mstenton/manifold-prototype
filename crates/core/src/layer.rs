@@ -784,6 +784,23 @@ pub struct LayerStack {
 }
 
 impl LayerStack {
+    /// The author of the listing that offered `identity`, and the text typed
+    /// on it: the topmost result list holding it. A list picking an argument
+    /// offers destinations, not choices of its own.
+    pub(crate) fn listing_of(&self, identity: &ItemId) -> Option<(usize, &str)> {
+        self.stack
+            .iter()
+            .rev()
+            .filter(|layer| layer.pending_argument().is_none())
+            .find_map(|layer| {
+                let at = layer
+                    .items()
+                    .iter()
+                    .position(|item| item.identity == *identity)?;
+                Some((*layer.item_authors().get(at)?, layer.tail().buffer()))
+            })
+    }
+
     pub fn new() -> Self {
         Self {
             stack: vec![Layer::scope()],

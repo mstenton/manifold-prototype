@@ -278,6 +278,12 @@ impl ItemId {
         use std::os::unix::ffi::OsStrExt;
         Self(value.as_bytes().to_vec())
     }
+
+    /// The bytes to write into the usage record (§10.6), so that a later
+    /// session can compare them. Not for reading.
+    pub fn recorded(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 impl std::fmt::Debug for ItemId {

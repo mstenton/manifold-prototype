@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use manifold_adapter::Adapter;
 use manifold_integrator::Integrator;
-use manifold_provider::{Provider, SourceAccess};
+use manifold_provider::{Provider, SourceAccess, score::Used};
 use manifold_vocab::{
     Action, ActionId, Argument, ArgumentRequirement, Attachment, AttachmentRequest, Attribute,
     AttributeName, BindValue, CardKey, CardSlot, CardSpec, CommittedToken, CommittedTokenKind,
@@ -31,12 +31,19 @@ mod bindings;
 mod interaction;
 mod layer;
 mod sigil;
+mod usage;
 pub use bindings::Bindings;
 pub use interaction::{Cursor, Entry, Intent, Interaction, PendingCompletion, Selection, subject};
 pub use layer::{Layer, LayerKind, LayerStack, PendingArgument, PopOutcome};
 pub use manifold_vocab::{Key, KeyCode, Modifiers, NamedKey};
 
 pub struct Core {
+    /// Where choices are recorded and remembered (§10.6); none records nothing.
+    usage: Option<usage::Usage>,
+    /// Whether the Providers have been told what was chosen from them.
+    reminded: bool,
+    /// Each Provider's scope name, which the record files its things under.
+    domains: Vec<Option<String>>,
     /// The window this session was invoked from, if it attached (§8.3).
     attachment: Option<Attachment>,
     /// The Provider that claimed that window: the root Layer's scope.
@@ -255,6 +262,11 @@ impl Core {
             }
         }
 
+        let domains = providers
+            .iter()
+            .map(|provider| provider.registrations().scope.map(|scope| scope.0))
+            .collect();
+
         // A session of one Provider is already addressed to it.
         let addressed_only = providers
             .iter()
@@ -379,6 +391,9 @@ impl Core {
             ],
             scope_modifiers,
             addressed_only,
+            usage: None,
+            reminded: false,
+            domains,
             attachment: None,
             rooted: None,
             bangs: Vec::new(),
@@ -412,6 +427,56 @@ impl Core {
 
     pub fn attachment(&self) -> Option<&Attachment> {
         self.attachment.as_ref()
+    }
+
+    /// Keeps the usage record at `path` (§10.6).
+    pub fn record_usage_in(&mut self, path: std::path::PathBuf) {
+        self.usage = Some(usage::Usage::new(path));
+    }
+
+    /// Records a choice of things a result list offered, with what had been
+    /// typed to reach them.
+    fn record_choice(&self, subject: &[Item]) {
+        let Some(usage) = &self.usage else { return };
+        for item in subject {
+            let Some((author, typed)) = self.interaction.layers.listing_of(&item.identity) else {
+                continue;
+            };
+            if let Some(domain) = &self.domains[author]
+                && let Some(key) = self.providers[author].usage_key(item)
+            {
+                // Words that narrow the request name nothing.
+                let typed: Vec<&str> = typed
+                    .split_whitespace()
+                    .filter(|word| !word.starts_with(['@', '#', '!', ':']))
+                    .collect();
+                usage.record(domain, &key, &typed.join(" ").to_lowercase());
+            }
+        }
+    }
+
+    fn used(&self, author: usize, item: &Item, typed: &str) -> Used {
+        match (&self.usage, &self.domains[author]) {
+            // With nothing typed there is nothing to refine, and the record
+            // is not read.
+            (Some(usage), Some(domain)) if !typed.is_empty() => self.providers[author]
+                .usage_key(item)
+                .map(|key| usage.used(domain, &key, typed))
+                .unwrap_or_default(),
+            _ => Used::default(),
+        }
+    }
+
+    fn remind_providers(&mut self) {
+        let Some(usage) = &self.usage else { return };
+        if std::mem::replace(&mut self.reminded, true) {
+            return;
+        }
+        for (provider, domain) in self.providers.iter().zip(&self.domains) {
+            if let Some(domain) = domain {
+                provider.remember(&usage.keys(domain));
+            }
+        }
     }
 
     /// When construction finished, including registration (§1.2).
@@ -1273,6 +1338,7 @@ impl Core {
     ) -> IntentOutcome {
         match (effect, subject) {
             (CoreEffect::EnterContainer, [container]) => {
+                self.record_choice(subject);
                 self.enter_container(container);
                 IntentOutcome::Continue
             }
@@ -1493,6 +1559,10 @@ impl Core {
         };
 
         let outcome = aggregate_outcome(outcomes);
+        // Before the Layers unwind, while the listing it came from is there.
+        if matches!(outcome, Ok(Outcome::Succeeded)) {
+            self.record_choice(subject);
+        }
         // The invocation may have changed what the premises asked about.
         self.evict_probe_cache();
 
@@ -3362,6 +3432,11 @@ impl Core {
             integrators: Arc::clone(&self.integrators),
         };
         self.search_unavailable.clear();
+        if !query.is_empty() {
+            self.remind_providers();
+        }
+        let typed = query.trim().to_lowercase();
+        let mut searched_unavailable = Vec::new();
         let mut items: Vec<_> = self
             .providers
             .iter()
@@ -3370,7 +3445,7 @@ impl Core {
             .flat_map(|(author, provider)| {
                 let result = provider.search_limited(query, modifiers, &source, RESULT_BUDGET);
                 if let Some(reason) = result.reason {
-                    self.search_unavailable.push((
+                    searched_unavailable.push((
                         provider
                             .sections()
                             .first()
@@ -3381,9 +3456,14 @@ impl Core {
                 result
                     .items
                     .into_iter()
-                    .map(move |item| (author, provider.weight(&item, query), item))
+                    .map(|item| {
+                        let used = self.used(author, &item, &typed);
+                        (author, provider.weight(&item, query, used), item)
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect();
+        self.search_unavailable = searched_unavailable;
         // Stable sorting keeps a Provider's deterministic fallback intact when
         // weights tie, while Core remains the owner of the final sequence.
         items.sort_by_key(|item| std::cmp::Reverse(item.1));

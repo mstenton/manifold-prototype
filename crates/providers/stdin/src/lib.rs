@@ -5,7 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read};
 
-use manifold_provider::{Provider, SearchResult, score::Score};
+use manifold_provider::{
+    Provider, SearchResult,
+    score::{Score, Used},
+};
 use manifold_vocab::{Item, ItemId, PresentationHints, Registrations, ScopeName};
 
 const PROVENANCE: &str = "stdin";
@@ -50,6 +53,11 @@ impl StdinProvider {
 }
 
 impl Provider for StdinProvider {
+    /// Piped lines are whatever a script had to hand: none are written down.
+    fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
+        None
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             scope: Some(ScopeName("stdin".to_string())),
@@ -57,8 +65,9 @@ impl Provider for StdinProvider {
         }
     }
 
-    fn weight(&self, item: &Item, query: &str) -> i64 {
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         Score::new(query)
+            .used(used)
             .name(&item.presentation_hints.primary)
             .total()
     }
