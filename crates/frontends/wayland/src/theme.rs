@@ -55,6 +55,9 @@ pub(crate) const BLINK: Duration = Duration::from_millis(530);
 /// change rows.
 pub(crate) const GLIDE: Duration = Duration::from_millis(90);
 
+/// How far in from its edge a clipped line of text starts to fade.
+pub(crate) const FADE_WIDTH: i32 = 28;
+
 pub(crate) const TEXT_SIZE: f32 = 16.0;
 pub(crate) const SMALL_TEXT_SIZE: f32 = 13.0;
 /// Section headings: smaller than other small text, and spaced.

@@ -480,15 +480,26 @@ impl Painter<'_> {
     }
 
     fn width(&mut self, text: &str, style: Style) -> i32 {
-        advance(&shape(self.fonts, text, style, None))
+        advance(&shape(self.fonts, text, style))
     }
 
-    /// Draws one line and returns its advance. `max_width` ellipsizes.
+    /// Draws one line and returns its advance. Text longer than `max_width`
+    /// fades out over its last few pixels rather than ending in an ellipsis,
+    /// which takes room from the words and shifts as they change.
     fn text(&mut self, x: i32, y: i32, text: &str, style: Style, max_width: Option<i32>) -> i32 {
-        let buffer = shape(self.fonts, text, style, max_width);
-        let width = advance(&buffer);
+        let buffer = shape(self.fonts, text, style);
+        let full = advance(&buffer);
         let canvas = &mut *self.canvas;
-        let (left, right) = (style.clip.0.max(0), style.clip.1.min(WIDTH as i32));
+        let (left, mut right) = (style.clip.0.max(0), style.clip.1.min(WIDTH as i32));
+        let mut width = full;
+        let mut fade = None;
+        if let Some(room) = max_width
+            && full > room
+        {
+            right = right.min(x + room);
+            fade = Some(right);
+            width = room.max(0);
+        }
         let mut buffer = buffer;
         buffer.draw(
             &mut self.fonts.system,
@@ -504,7 +515,11 @@ impl Painter<'_> {
                 if offset + 3 < canvas.len() {
                     // wl_shm's ARGB8888 is premultiplied, and glyph passes can
                     // overlap, so this composites rather than copies.
-                    let source = premultiplied_bgra(glyph_color.as_rgba());
+                    let mut source = premultiplied_bgra(glyph_color.as_rgba());
+                    if let Some(edge) = fade {
+                        let kept = fade_alpha(edge - pixel_x);
+                        source = source.map(|part| (part as u16 * kept as u16 / 255) as u8);
+                    }
                     blend_premultiplied_bgra(&mut canvas[offset..offset + 4], source);
                 }
             },
@@ -584,14 +599,8 @@ fn chip_text(glyph: &str, label: &str) -> String {
     }
 }
 
-fn shape(fonts: &mut Fonts, text: &str, style: Style, max_width: Option<i32>) -> Buffer {
-    fonts.shape(
-        &one_line(text),
-        style.size,
-        LINE_HEIGHT,
-        max_width,
-        style.tracking,
-    )
+fn shape(fonts: &mut Fonts, text: &str, style: Style) -> Buffer {
+    fonts.shape(&one_line(text), style.size, LINE_HEIGHT, style.tracking)
 }
 
 fn advance(buffer: &Buffer) -> i32 {
@@ -601,6 +610,12 @@ fn advance(buffer: &Buffer) -> i32 {
         .map(|glyph| glyph.x + glyph.w)
         .fold(0.0, f32::max)
         .round() as i32
+}
+
+/// How much of clipped text survives `distance` pixels short of where it is
+/// cut: all of it until `FADE_WIDTH` from the edge, then a straight ramp.
+fn fade_alpha(distance: i32) -> u8 {
+    (distance.clamp(0, FADE_WIDTH) * 255 / FADE_WIDTH) as u8
 }
 
 /// How much of the pixel at `(x, y)` of a `width` by `height` picture lies
@@ -708,11 +723,50 @@ mod tests {
     }
 
     #[test]
-    fn long_text_is_ellipsized_inside_its_width() {
+    fn long_text_stops_at_its_room_and_fades_into_it() {
         let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let mut canvas = vec![0_u8; (WIDTH * 40 * 4) as usize];
         let text = "a-very-long-file-name".repeat(20);
-        assert!(advance(&shape(&mut fonts, &text, Style::new(TEXT), None)) > 200);
-        assert!(advance(&shape(&mut fonts, &text, Style::new(TEXT), Some(200))) <= 200);
+        let mut painter = Painter {
+            canvas: &mut canvas,
+            height: 40,
+            stale: 0,
+            caret: true,
+            pose: Pose {
+                height: 40,
+                highlight: None,
+            },
+            hover: None,
+            previews: &Previews::default(),
+            fonts: &mut fonts,
+            swash: &mut swash,
+        };
+        let drawn = painter.text(10, 0, &text, Style::new(TEXT), Some(200));
+        assert_eq!(drawn, 200);
+
+        let column_ink = |x: usize| -> u32 {
+            (0..40)
+                .map(|y| canvas[(y * WIDTH as usize + x) * 4 + 3] as u32)
+                .sum()
+        };
+        // Nothing at or past the edge; something well inside it.
+        assert_eq!(column_ink(210), 0);
+        assert_eq!(column_ink(300), 0);
+        assert!((10..180).any(|x| column_ink(x) > 0));
+        // The last pixels are fainter than the same glyphs further in: compare
+        // the strongest column of each band.
+        let strongest = |range: std::ops::Range<usize>| range.map(column_ink).max().unwrap();
+        assert!(strongest(205..210) < strongest(100..150));
+    }
+
+    #[test]
+    fn the_fade_ramps_from_nothing_at_the_edge_to_everything() {
+        assert_eq!(fade_alpha(0), 0);
+        assert_eq!(fade_alpha(-5), 0);
+        assert_eq!(fade_alpha(FADE_WIDTH), 255);
+        assert_eq!(fade_alpha(FADE_WIDTH * 3), 255);
+        assert!(fade_alpha(FADE_WIDTH / 2) > 100 && fade_alpha(FADE_WIDTH / 2) < 155);
     }
 
     #[test]
@@ -723,7 +777,7 @@ mod tests {
             ..Style::new(MUTED)
         };
         let tracked = Style::label(MUTED);
-        let width = |fonts: &mut Fonts, style| advance(&shape(fonts, "RECENT", style, None));
+        let width = |fonts: &mut Fonts, style| advance(&shape(fonts, "RECENT", style));
         assert!(width(&mut fonts, tracked) > width(&mut fonts, plain));
     }
 
