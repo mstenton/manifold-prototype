@@ -2,7 +2,7 @@
 //! decides nothing about where things go.
 
 use manifold_vocab::PresentedHint;
-use manifold_vocab::{CardKey, VisualProminence};
+use manifold_vocab::{CardKey, CardSlot, VisualProminence};
 use std::{borrow::Cow, collections::BTreeMap};
 
 use cosmic_text::{Buffer, SwashCache};
@@ -18,6 +18,7 @@ use crate::{
     layout::{CardLayout, Layout, Rect, card_shape, has_visual_well},
     motion::Pose,
     preview::{Previews, Thumbnail},
+    pulse::Pulse,
     theme::*,
 };
 
@@ -42,6 +43,8 @@ pub(crate) struct Painter<'a> {
     /// Cards still arriving, by how much of each has: those not here are
     /// whole.
     pub arriving: &'a BTreeMap<CardKey, u8>,
+    /// Cards whose live values just changed.
+    pub pulsing: &'a BTreeMap<CardKey, Pulse>,
     /// The window's height and highlight, which may still be on their way.
     pub pose: Pose,
     /// Which of the layout's cards the pointer is over.
@@ -297,6 +300,9 @@ impl Painter<'_> {
         let glyph_width = self.width(&glyph, Style::new(TEXT)).min(GLYPH_WIDTH);
         let glyph_x = rect.x + GLYPH_COLUMN + (GLYPH_WIDTH - glyph_width) / 2;
         let color = TEXT.faded(body);
+        let pulsing = self.pulsing;
+        let pulse = pulsing.get(&card.key);
+        let live = |slot: CardSlot, base: Rgba| pulse.map_or(base, |pulse| pulse.tint(&slot, base));
         // An accessory visual takes the glyph's place once it is there; until
         // then, and if it cannot be read, the glyph holds it (§10.2).
         let icon = card
@@ -316,7 +322,13 @@ impl Painter<'_> {
                 self.picture(well, icon, PICTURE_RADIUS, body);
             }
             None => {
-                self.text(glyph_x, middle, &glyph, Style::new(color), None);
+                self.text(
+                    glyph_x,
+                    middle,
+                    &glyph,
+                    Style::new(live(CardSlot::Glyph, color)),
+                    None,
+                );
             }
         }
 
@@ -340,7 +352,16 @@ impl Painter<'_> {
         let accessories = accessories(card);
         if !accessories.is_empty() {
             let room = (right - primary_x) * 3 / 5;
-            let used = self.accessories(&accessories, right, middle, room, quiet, body, appear);
+            let used = self.accessories(
+                &accessories,
+                right,
+                middle,
+                room,
+                quiet,
+                body,
+                appear,
+                pulse,
+            );
             primary_right = right - used - INSET;
         }
 
@@ -353,12 +374,13 @@ impl Painter<'_> {
             primary_x,
             primary_y,
             &card.spec.primary,
-            Style::new(color),
+            Style::new(live(CardSlot::Primary, color)),
             room,
         );
         for (index, line) in below.iter().enumerate() {
             let y = primary_y + (index as i32 + 1) * LINE_HEIGHT as i32;
-            self.text(primary_x, y, line, Style::small(quiet.faded(body)), room);
+            let color = live(CardSlot::Supporting(index), quiet.faded(body));
+            self.text(primary_x, y, line, Style::small(color), room);
         }
     }
 
@@ -416,13 +438,18 @@ impl Painter<'_> {
         quiet: Rgba,
         body: u8,
         appear: u8,
+        pulse: Option<&Pulse>,
     ) -> i32 {
         let mut used = 0;
         // The last is placed first, so when room runs out it is the earliest
         // that goes.
         for accessory in accessories.iter().rev() {
             let (text, pad, color) = match accessory {
-                Accessory::Badge(text) => (text, BADGE_PADDING, quiet.faded(body)),
+                Accessory::Badge(text, marker) => {
+                    let color = quiet.faded(body);
+                    let color = pulse.map_or(color, |p| p.tint(&CardSlot::Marker(*marker), color));
+                    (text, BADGE_PADDING, color)
+                }
                 Accessory::Note(text) => (text, 0, quiet.faded(appear)),
             };
             let style = Style::small(color);
@@ -726,7 +753,7 @@ fn one_line(text: &str) -> Cow<'_, str> {
 #[derive(Debug, PartialEq, Eq)]
 enum Accessory {
     /// A short marker the author or Core declared, set as a pill.
-    Badge(String),
+    Badge(String, usize),
     /// The reason an unavailable card cannot run (§5.10), as plain words.
     Note(String),
 }
@@ -737,7 +764,8 @@ fn accessories(card: &PresentedCard) -> Vec<Accessory> {
         .spec
         .markers
         .iter()
-        .map(|marker| Accessory::Badge(one_line(marker).into_owned()))
+        .enumerate()
+        .map(|(index, marker)| Accessory::Badge(one_line(marker).into_owned(), index))
         .collect();
     if let Some(reason) = &card.unavailable {
         parts.push(Accessory::Note(format!("unavailable: {}", reason.text())));
@@ -831,6 +859,7 @@ mod tests {
                 caret: 255,
                 opacity: 255,
                 arriving: &BTreeMap::new(),
+                pulsing: &BTreeMap::new(),
                 pose: Pose::of(&layout),
                 hover: None,
                 fonts: &mut fonts,
@@ -893,6 +922,7 @@ mod tests {
             caret: 255,
             opacity: 255,
             arriving: &BTreeMap::new(),
+            pulsing: &BTreeMap::new(),
             pose: Pose {
                 height: 40,
                 highlight: None,
@@ -963,6 +993,7 @@ mod tests {
                 caret: 255,
                 opacity: 255,
                 arriving: &BTreeMap::new(),
+                pulsing: &BTreeMap::new(),
                 pose: Pose {
                     height: 40,
                     highlight: None,
@@ -1018,6 +1049,7 @@ mod tests {
             caret: 255,
             opacity,
             arriving,
+            pulsing: &BTreeMap::new(),
             pose: Pose::of(&layout),
             hover: None,
             previews: &Previews::default(),
@@ -1089,6 +1121,7 @@ mod tests {
             caret: 255,
             opacity: 255,
             arriving: &BTreeMap::new(),
+            pulsing: &BTreeMap::new(),
             pose: Pose {
                 height: 40,
                 highlight: None,
@@ -1116,6 +1149,76 @@ mod tests {
         let red_at = |x: usize| canvas[(20 * DEFAULT_WIDTH as usize + x) * 4 + 2];
         let (near, far) = (red_at(2), red_at(DEFAULT_WIDTH as usize - 20));
         assert!(near > 0 && far == 0, "{near} then {far}");
+    }
+
+    #[test]
+    fn a_pulsing_slot_is_painted_toward_the_highlight() {
+        let mut card = card("0:30");
+        card.spec.bound_slots = vec![manifold_vocab::BoundSlot {
+            slot: CardSlot::Primary,
+            subscription: manifold_vocab::SubscriptionName("player".into()),
+            field: "position".into(),
+        }];
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let mut redness = |strength: Option<u8>| {
+            let pulsing = strength
+                .map(|strength| {
+                    BTreeMap::from([(
+                        card.key.clone(),
+                        Pulse {
+                            strength,
+                            slots: [CardSlot::Primary].into(),
+                        },
+                    )])
+                })
+                .unwrap_or_default();
+            let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 40 * 4) as usize];
+            Painter {
+                canvas: &mut canvas,
+                width: DEFAULT_WIDTH,
+                height: 40,
+                stale: 0,
+                caret: 255,
+                opacity: 255,
+                arriving: &BTreeMap::new(),
+                pulsing: &pulsing,
+                pose: Pose {
+                    height: 40,
+                    highlight: None,
+                },
+                hover: None,
+                previews: &Previews::default(),
+                fonts: &mut fonts,
+                swash: &mut swash,
+            }
+            .card(
+                &card,
+                CardLayout {
+                    rect: Rect {
+                        x: 0,
+                        y: 4,
+                        width: DEFAULT_WIDTH,
+                        height: ROW_HEIGHT,
+                    },
+                    heading: None,
+                },
+                255,
+            );
+            // Text colour is the same in every pixel it covers; red is the
+            // weaker of the two channels once it is pulled toward blue-white.
+            let (mut red, mut blue) = (0_u32, 0_u32);
+            for pixel in canvas.as_chunks::<4>().0 {
+                blue += u32::from(pixel[0]);
+                red += u32::from(pixel[2]);
+            }
+            (red, blue)
+        };
+        let (plain_red, plain_blue) = redness(None);
+        let (pulsed_red, pulsed_blue) = redness(Some(255));
+        // TEXT is grey (equal channels); the highlight is bluer than red.
+        assert!(plain_blue.abs_diff(plain_red) < plain_red / 20);
+        assert!(pulsed_blue > pulsed_red);
     }
 
     #[test]
@@ -1160,8 +1263,8 @@ mod tests {
         assert_eq!(
             accessories(&card),
             [
-                Accessory::Badge("M".into()),
-                Accessory::Badge("↑".into()),
+                Accessory::Badge("M".into(), 0),
+                Accessory::Badge("↑".into(), 1),
                 Accessory::Note("unavailable: disabled".into())
             ]
         );
@@ -1180,6 +1283,7 @@ mod tests {
             caret: 255,
             opacity: 255,
             arriving: &BTreeMap::new(),
+            pulsing: &BTreeMap::new(),
             pose: Pose {
                 height: 40,
                 highlight: None,
@@ -1190,10 +1294,10 @@ mod tests {
             swash: &mut swash,
         };
         let badges: Vec<_> = ["first", "second", "third"]
-            .map(|name| Accessory::Badge(name.to_string()))
+            .map(|name| Accessory::Badge(name.to_string(), 0))
             .into();
-        let wide = painter.accessories(&badges, 900, 8, 600, MUTED, 255, 255);
-        let narrow = painter.accessories(&badges, 900, 8, 90, MUTED, 255, 255);
+        let wide = painter.accessories(&badges, 900, 8, 600, MUTED, 255, 255, None);
+        let narrow = painter.accessories(&badges, 900, 8, 90, MUTED, 255, 255, None);
         assert!(wide <= 600 && narrow <= 90);
         assert!(narrow > 0 && narrow < wide);
     }

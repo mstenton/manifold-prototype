@@ -102,6 +102,9 @@ pub(crate) const PANEL_VISUAL: u32 = 110;
 /// card it reaches.
 pub(crate) const WASH_ALPHA: u8 = 46;
 pub(crate) const WASH_REACH: f32 = 0.55;
+/// What a changed live value flashes toward, and for how long.
+pub(crate) const PULSE: Rgba = Rgba(150, 200, 255, 255);
+pub(crate) const PULSE_FADE: Duration = Duration::from_millis(900);
 /// A badge: a trailing marker set as a pill.
 pub(crate) const BADGE_HEIGHT: u32 = 18;
 pub(crate) const BADGE_PADDING: i32 = 6;
@@ -164,6 +167,20 @@ impl Rgba {
     }
 
     /// Glyph pixels are converted where they are blended, so no exchange here.
+    /// This colour moved `toward` another by `amount` of 255.
+    pub(crate) fn mixed(self, toward: Rgba, amount: u8) -> Self {
+        let mix = |from: u8, to: u8| {
+            ((u16::from(from) * (255 - u16::from(amount)) + u16::from(to) * u16::from(amount))
+                / 255) as u8
+        };
+        Self(
+            mix(self.0, toward.0),
+            mix(self.1, toward.1),
+            mix(self.2, toward.2),
+            self.3,
+        )
+    }
+
     /// The same colour at `opacity` of its own strength, 0 to 255.
     pub(crate) fn faded(self, opacity: u8) -> Self {
         Self(

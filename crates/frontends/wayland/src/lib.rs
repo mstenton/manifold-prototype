@@ -17,6 +17,7 @@ mod motion;
 mod paint;
 mod pointer;
 mod preview;
+mod pulse;
 mod theme;
 
 use std::{
@@ -70,7 +71,11 @@ use crate::{
     paint::Painter,
     pointer::{Click, Mouse},
     preview::Previews,
-    theme::{ARRIVE_FADE, ICON_SIZE, Metrics, OPEN_FADE, OPEN_FROM, PANEL_VISUAL, SURFACE_HEIGHT},
+    pulse::Pulse,
+    theme::{
+        ARRIVE_FADE, ICON_SIZE, Metrics, OPEN_FADE, OPEN_FROM, PANEL_VISUAL, PULSE_FADE,
+        SURFACE_HEIGHT,
+    },
 };
 
 #[derive(Default, Clone)]
@@ -156,6 +161,16 @@ pub struct WaylandFrontend {
     known_cards: BTreeSet<manifold_vocab::CardKey>,
     /// Cards that were new, and when each arrived; they fade in.
     arriving: BTreeMap<manifold_vocab::CardKey, Instant>,
+    /// What each live card's bound slots showed in the last presentation.
+    bound_seen: BTreeMap<manifold_vocab::CardKey, Vec<(manifold_vocab::CardSlot, String)>>,
+    /// Live cards whose values just changed, when, and which slots.
+    pulses: BTreeMap<
+        manifold_vocab::CardKey,
+        (
+            Instant,
+            std::collections::BTreeSet<manifold_vocab::CardSlot>,
+        ),
+    >,
     /// Something on screen is still moving, so the next frame callback draws
     /// again. Everything that animates feeds this one flag.
     animating: bool,
@@ -360,6 +375,8 @@ impl WaylandFrontend {
             opened: None,
             known_cards: BTreeSet::new(),
             arriving: BTreeMap::new(),
+            bound_seen: BTreeMap::new(),
+            pulses: BTreeMap::new(),
             animating: false,
             keys: VecDeque::new(),
             events: VecDeque::new(),
@@ -430,6 +447,31 @@ impl WaylandFrontend {
             .iter()
             .map(|card| card.key.clone())
             .collect();
+        // A live value that changed flashes, once the first frame is up.
+        let mut seen = BTreeMap::new();
+        for card in self
+            .frame
+            .cards
+            .iter()
+            .filter(|card| !card.spec.bound_slots.is_empty())
+        {
+            let reading = pulse::bound_values(card);
+            if self.pose.is_some()
+                && let Some(before) = self.bound_seen.get(&card.key)
+            {
+                let moved = pulse::changed(before, &reading);
+                if !moved.is_empty() {
+                    let entry = self
+                        .pulses
+                        .entry(card.key.clone())
+                        .or_insert_with(|| (now, Default::default()));
+                    entry.0 = now;
+                    entry.1.extend(moved);
+                }
+            }
+            seen.insert(card.key.clone(), reading);
+        }
+        self.bound_seen = seen;
         self.layout = Some(layout);
         self.draw();
     }
@@ -494,10 +536,25 @@ impl WaylandFrontend {
                 (key.clone(), alpha)
             })
             .collect();
+        self.pulses
+            .retain(|_, (since, _)| now.duration_since(*since) < PULSE_FADE);
+        let pulsing: BTreeMap<_, _> = self
+            .pulses
+            .iter()
+            .map(|(key, (since, slots))| {
+                let (faded, _) = motion::rise(0, PULSE_FADE, now.duration_since(*since));
+                let pulse = Pulse {
+                    strength: 255 - faded,
+                    slots: slots.clone(),
+                };
+                (key.clone(), pulse)
+            })
+            .collect();
         let (caret, caret_moving) = motion::caret(self.blink_since, now);
         self.caret = caret;
         self.caret_phase = motion::blink_phase(self.blink_since, now);
-        self.animating = moving || opening || caret_moving || !arriving.is_empty();
+        self.animating =
+            moving || opening || caret_moving || !arriving.is_empty() || !pulsing.is_empty();
         // The pool hands out memory the compositor is not still reading, and
         // grows if every buffer is busy. Fixed alternating slots could not,
         // and repeating keys can outrun buffer release.
@@ -518,6 +575,7 @@ impl WaylandFrontend {
             caret: self.caret,
             opacity,
             arriving: &arriving,
+            pulsing: &pulsing,
             pose,
             hover,
             previews: &self.previews,
