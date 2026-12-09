@@ -293,11 +293,11 @@ impl Core {
                 provider.registrations().scope.map(|scope| {
                     (
                         author,
-                        Modifier {
-                            id: ModifierId::from_str(&format!("core:scope:{}", scope.0)),
-                            label: format!("@{}", scope.0),
-                            glyph: "@".to_string(),
-                        },
+                        Modifier::new(
+                            ModifierId::from_str(&format!("core:scope:{}", scope.0)),
+                            &format!("@{}", scope.0),
+                            "@",
+                        ),
                     )
                 })
             })
@@ -1117,11 +1117,17 @@ impl Core {
             .tail_mut()
             .commit_pending_completion();
         let pending = self.interaction.layers.top().pending_argument().cloned();
+        // A scope is its domain's own glyph and name, as its card shows it,
+        // not the `@` it is typed with; anything else says what it declared.
+        let (glyph, label) = match self.scope_cards.get(&modifier.id) {
+            Some(card) => (card.glyph.clone(), card.name.clone()),
+            None => (modifier.glyph.clone(), modifier.name().to_string()),
+        };
         self.interaction.layers.push_scope_with_token(
             CommittedToken {
                 key: CardKey::Modifier(modifier.id),
-                label: modifier.label,
-                glyph: modifier.glyph,
+                label,
+                glyph,
                 kind: CommittedTokenKind::Modifier,
             },
             pending,
@@ -2390,11 +2396,11 @@ impl Core {
         self.fallbacks
             .iter()
             .filter_map(|(scope, label, glyph)| {
-                let card = Modifier {
-                    id: ModifierId::from_str(&format!("core:fallback:{scope}")),
-                    label: format!("{label} for {query}"),
-                    glyph: glyph.clone(),
-                };
+                let card = Modifier::new(
+                    ModifierId::from_str(&format!("core:fallback:{scope}")),
+                    &format!("{label} for {query}"),
+                    glyph,
+                );
                 Some((card, self.scope_modifier(scope)?))
             })
             .collect()
@@ -3752,7 +3758,19 @@ impl Core {
                 card.name.clone(),
                 vec![modifier.label.clone()],
             ),
-            None => (modifier.glyph.clone(), modifier.label.clone(), Vec::new()),
+            // The typed form stays the primary: the ghost text completes
+            // from it (§12.2). What it means goes beneath, as the name it
+            // takes once committed and what it does, where the Provider
+            // said.
+            None => {
+                let meaning = match (&modifier.title, &modifier.detail) {
+                    (Some(title), Some(detail)) => vec![format!("{title} · {detail}")],
+                    (Some(title), None) => vec![title.clone()],
+                    (None, Some(detail)) => vec![detail.clone()],
+                    (None, None) => Vec::new(),
+                };
+                (modifier.glyph.clone(), modifier.label.clone(), meaning)
+            }
         };
         CardSpec {
             gauges: Default::default(),
@@ -6214,11 +6232,11 @@ mod tests {
             .into_iter()
             .filter(|(_, label)| label[1..].starts_with(partial))
             .map(|(id, label)| {
-                manifold_provider::SigilCandidate::Modifier(manifold_vocab::Modifier {
-                    id: manifold_vocab::ModifierId::from_str(id),
-                    label: label.to_string(),
-                    glyph: "?".to_string(),
-                })
+                manifold_provider::SigilCandidate::Modifier(manifold_vocab::Modifier::new(
+                    manifold_vocab::ModifierId::from_str(id),
+                    label,
+                    "?",
+                ))
             })
             .collect()
     }

@@ -126,11 +126,11 @@ impl Provider for ClipboardProvider {
             .iter()
             .filter(|(name, _)| name.starts_with(partial))
             .map(|(name, _)| {
-                SigilCandidate::Modifier(Modifier {
-                    id: modifier_id(name),
-                    label: format!("#{name}"),
-                    glyph: "#".to_string(),
-                })
+                SigilCandidate::Modifier(
+                    Modifier::new(modifier_id(name), &format!("#{name}"), "\u{f02b}")
+                        .titled(&format!("kind:{name}"))
+                        .about(&format!("Only copied {name}")),
+                )
             })
             .collect()
     }

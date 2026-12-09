@@ -341,11 +341,11 @@ impl Provider for BrowserProvider {
             .iter()
             .filter(|(name, _)| name.starts_with(partial))
             .map(|(name, _)| {
-                SigilCandidate::Modifier(Modifier {
-                    id: modifier_id(name),
-                    label: format!("#{name}"),
-                    glyph: "#".to_string(),
-                })
+                SigilCandidate::Modifier(
+                    Modifier::new(modifier_id(name), &format!("#{name}"), "\u{f02b}")
+                        .titled(&format!("from:{name}"))
+                        .about(&format!("Only from your {name}")),
+                )
             })
             .collect()
     }

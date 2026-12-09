@@ -535,7 +535,7 @@ fn an_out_of_scope_files_modifier_cannot_be_committed_under_an_active_music_scop
             .iter()
             .map(|token| token.label.as_str())
             .collect::<Vec<_>>(),
-        ["@music"],
+        ["Music"],
         "a Modifier declared by a Provider the active scope excludes must not commit, \
          even when typed in full and Completed directly rather than picked from candidates"
     );
@@ -580,7 +580,7 @@ fn a_modifier_committed_before_entering_a_scope_that_excludes_its_provider_leave
             .iter()
             .map(|token| token.label.as_str())
             .collect::<Vec<_>>(),
-        ["#dir", "@music"],
+        ["folders", "Music"],
         "the two committed tokens coexist rather than one invalidating the other"
     );
 
@@ -905,4 +905,35 @@ fn the_player_is_driven_from_the_hint_bar_and_is_not_a_row() {
     assert_eq!(hints(&mut core), ["Ctrl+P Play", "Ctrl+N Next"]);
     // Previous is not relevant, so its key means nothing.
     assert_eq!(core.resolve_key(Key::char('b').with_control()), None);
+}
+
+#[test]
+fn a_committed_scope_is_its_domains_glyph_and_name_and_a_modifier_says_what_it_does() {
+    let directory =
+        std::env::temp_dir().join(format!("manifold-chip-words-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut core = Core::new(
+        vec![Box::new(FilesProvider::from_dir(&directory).unwrap())],
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
+
+    // Listed: the typed form leads, so it completes; the meaning follows.
+    let offered = core.set_buffer("#di");
+    let dir = offered
+        .cards
+        .iter()
+        .find(|card| card.spec.primary == "#dir")
+        .expect("the #dir modifier is offered");
+    assert_eq!(dir.spec.supporting, ["folders · Folders only"]);
+
+    // Committed: the domain's own glyph and name, never the `@` typed.
+    let _ = core.set_buffer("@files");
+    core.handle_intent(Intent::Complete);
+    let token = core.committed_tokens().remove(0);
+    assert_eq!(token.label, "Files");
+    assert_ne!(token.glyph, "@");
+    assert!(!token.glyph.is_empty());
+    let _ = std::fs::remove_dir_all(directory);
 }

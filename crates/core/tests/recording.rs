@@ -1639,11 +1639,11 @@ impl Provider for ModifierTreeProvider {
     fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
         ("lua".starts_with(partial))
             .then(|| {
-                manifold_provider::SigilCandidate::Modifier(Modifier {
-                    id: ModifierId::from_str("tree:lua"),
-                    label: "#lua".to_string(),
-                    glyph: "t".to_string(),
-                })
+                manifold_provider::SigilCandidate::Modifier(Modifier::new(
+                    ModifierId::from_str("tree:lua"),
+                    "#lua",
+                    "t",
+                ))
             })
             .into_iter()
             .collect()

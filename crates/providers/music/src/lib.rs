@@ -163,19 +163,43 @@ impl Provider for MusicProvider {
 
     fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
         [
-            (ARTIST_MODIFIER, "#artist", "\u{f2bd}"),
-            (ALBUM_MODIFIER, "#album", "\u{f0025}"),
-            (TRACK_MODIFIER, "#track", "\u{f001}"),
-            (PLAYLIST_MODIFIER, "#playlist", "\u{f03a}"),
+            (
+                ARTIST_MODIFIER,
+                "#artist",
+                "\u{f2bd}",
+                "artists",
+                "Only artists",
+            ),
+            (
+                ALBUM_MODIFIER,
+                "#album",
+                "\u{f0025}",
+                "albums",
+                "Only albums",
+            ),
+            (
+                TRACK_MODIFIER,
+                "#track",
+                "\u{f001}",
+                "tracks",
+                "Only single tracks",
+            ),
+            (
+                PLAYLIST_MODIFIER,
+                "#playlist",
+                "\u{f03a}",
+                "playlists",
+                "Only saved playlists",
+            ),
         ]
         .into_iter()
-        .filter(|(_, label, _)| label[1..].starts_with(partial))
-        .map(|(id, label, glyph)| {
-            manifold_provider::SigilCandidate::Modifier(Modifier {
-                id: ModifierId::from_str(id),
-                label: label.to_string(),
-                glyph: glyph.to_string(),
-            })
+        .filter(|(_, label, ..)| label[1..].starts_with(partial))
+        .map(|(id, label, glyph, title, detail)| {
+            manifold_provider::SigilCandidate::Modifier(
+                Modifier::new(ModifierId::from_str(id), label, glyph)
+                    .titled(title)
+                    .about(detail),
+            )
         })
         .collect()
     }

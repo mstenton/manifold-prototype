@@ -120,11 +120,11 @@ impl Provider for PassProvider {
             .into_iter()
             .filter(|folder| folder.starts_with(partial))
             .map(|folder| {
-                SigilCandidate::Modifier(Modifier {
-                    id: folder_modifier(folder),
-                    label: format!("#{folder}"),
-                    glyph: "#".to_string(),
-                })
+                SigilCandidate::Modifier(
+                    Modifier::new(folder_modifier(folder), &format!("#{folder}"), "\u{f07b}")
+                        .titled(&format!("folder:{folder}"))
+                        .about(&format!("Only what is stored in {folder}")),
+                )
             })
             .collect()
     }

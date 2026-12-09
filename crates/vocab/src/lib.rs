@@ -541,8 +541,46 @@ pub struct Lease {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Modifier {
     pub id: ModifierId,
+    /// The form typed to name it, sigil included (`#lua`): what completion
+    /// and matching work on, and the text form of the Modifier (§10.4).
     pub label: String,
     pub glyph: String,
+    /// What it is called once committed, listed or shown as a chip, in the
+    /// plain form it means (`type:lua`). Without one, the typed form less its
+    /// sigil stands in.
+    pub title: Option<String>,
+    /// A line on what it does, shown beside the typed form when it is
+    /// offered.
+    pub detail: Option<String>,
+}
+
+impl Modifier {
+    pub fn new(id: ModifierId, label: &str, glyph: &str) -> Self {
+        Self {
+            id,
+            label: label.to_string(),
+            glyph: glyph.to_string(),
+            title: None,
+            detail: None,
+        }
+    }
+
+    pub fn titled(mut self, title: &str) -> Self {
+        self.title = Some(title.to_string());
+        self
+    }
+
+    pub fn about(mut self, detail: &str) -> Self {
+        self.detail = Some(detail.to_string());
+        self
+    }
+
+    /// The name a committed chip or a listing shows.
+    pub fn name(&self) -> &str {
+        self.title
+            .as_deref()
+            .unwrap_or_else(|| self.label.strip_prefix(['#', '@']).unwrap_or(&self.label))
+    }
 }
 
 /// An addressable thing (§3, §3.2). Carries no actions and no styling.

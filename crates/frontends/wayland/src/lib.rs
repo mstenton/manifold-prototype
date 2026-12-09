@@ -1235,11 +1235,11 @@ mod tests {
                 .iter()
                 .filter(|name| name.starts_with(partial))
                 .map(|name| {
-                    SigilCandidate::Modifier(Modifier {
-                        id: ModifierId::from_str(name),
-                        label: format!("#{name}"),
-                        glyph: "#".to_string(),
-                    })
+                    SigilCandidate::Modifier(Modifier::new(
+                        ModifierId::from_str(name),
+                        &format!("#{name}"),
+                        "#",
+                    ))
                 })
                 .collect()
         }

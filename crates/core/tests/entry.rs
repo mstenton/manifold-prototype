@@ -22,11 +22,11 @@ impl Provider for Names {
             .iter()
             .filter(|name| name.starts_with(partial))
             .map(|name| {
-                SigilCandidate::Modifier(Modifier {
-                    id: ModifierId::from_str(&format!("{}:{name}", self.0)),
-                    label: format!("#{name}"),
-                    glyph: "#".to_string(),
-                })
+                SigilCandidate::Modifier(Modifier::new(
+                    ModifierId::from_str(&format!("{}:{name}", self.0)),
+                    &format!("#{name}"),
+                    "#",
+                ))
             })
             .collect()
     }
@@ -80,21 +80,21 @@ fn state(tokens: &[&str], tail: &str) -> (Vec<String>, String) {
 fn a_space_commits_a_fully_typed_modifier() {
     let mut core = core();
     type_in(&mut core, "#lua ");
-    assert_eq!(entry(&mut core), state(&["#lua"], ""));
+    assert_eq!(entry(&mut core), state(&["lua"], ""));
 }
 
 #[test]
 fn a_space_commits_a_fully_typed_scope() {
     let mut core = core();
     type_in(&mut core, "@music ");
-    assert_eq!(entry(&mut core), state(&["@music"], ""));
+    assert_eq!(entry(&mut core), state(&["music"], ""));
 }
 
 #[test]
 fn search_text_before_the_expression_is_kept() {
     let mut core = core();
     type_in(&mut core, "init #lua ");
-    assert_eq!(entry(&mut core), state(&["#lua"], "init "));
+    assert_eq!(entry(&mut core), state(&["lua"], "init "));
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn arrows_move_through_suggested_modifiers_and_tab_takes_the_highlighted_one() {
     core.handle_intent(Intent::CursorDown);
     core.render();
     core.handle_intent(Intent::Complete);
-    assert_eq!(entry(&mut core), state(&["#luau"], ""));
+    assert_eq!(entry(&mut core), state(&["luau"], ""));
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn arrows_move_through_suggested_scopes_and_enter_takes_the_highlighted_one() {
     core.handle_intent(Intent::CursorDown);
     assert_eq!(highlighted(&mut core), "@music");
     core.handle_intent(Intent::Activate);
-    assert_eq!(entry(&mut core), state(&["@music"], ""));
+    assert_eq!(entry(&mut core), state(&["music"], ""));
 }
 
 #[test]
@@ -220,7 +220,7 @@ fn a_bang_expands_to_its_scope_when_a_space_closes_it() {
     let mut core = core();
     core.add_bang("m", "music");
     type_in(&mut core, "!m ");
-    assert_eq!(entry(&mut core), state(&["@music"], ""));
+    assert_eq!(entry(&mut core), state(&["music"], ""));
 }
 
 #[test]
@@ -253,7 +253,7 @@ fn a_global_search_ends_with_an_offer_that_carries_the_text_into_a_scope() {
     );
 
     core.handle_intent(Intent::Activate);
-    assert_eq!(entry(&mut core), state(&["@music"], "abc"));
+    assert_eq!(entry(&mut core), state(&["music"], "abc"));
     assert!(cards(&mut core).is_empty(), "no offer inside a scope");
 }
 

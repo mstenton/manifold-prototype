@@ -1470,19 +1470,37 @@ impl Provider for FilesProvider {
 
     fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
         let mut candidates: Vec<_> = [
-            (HIDDEN_MODIFIER, "#hidden", "\u{f070}"),
-            (DIR_MODIFIER, "#dir", "\u{f07b}"),
-            (FILE_MODIFIER, "#file", "\u{f15b}"),
-            (CONTENT_MODIFIER, "#content", "\u{f002}"),
+            (
+                HIDDEN_MODIFIER,
+                "#hidden",
+                "\u{f070}",
+                "hidden",
+                "Include hidden files and folders",
+            ),
+            (DIR_MODIFIER, "#dir", "\u{f07b}", "folders", "Folders only"),
+            (
+                FILE_MODIFIER,
+                "#file",
+                "\u{f15b}",
+                "files",
+                "Files only, no folders",
+            ),
+            (
+                CONTENT_MODIFIER,
+                "#content",
+                "\u{f002}",
+                "content",
+                "Search inside files, not just names",
+            ),
         ]
         .into_iter()
-        .filter(|(_, label, _)| label[1..].starts_with(partial))
-        .map(|(id, label, glyph)| {
-            manifold_provider::SigilCandidate::Modifier(Modifier {
-                id: ModifierId::from_str(id),
-                label: label.to_string(),
-                glyph: glyph.to_string(),
-            })
+        .filter(|(_, label, ..)| label[1..].starts_with(partial))
+        .map(|(id, label, glyph, title, detail)| {
+            manifold_provider::SigilCandidate::Modifier(
+                Modifier::new(ModifierId::from_str(id), label, glyph)
+                    .titled(title)
+                    .about(detail),
+            )
         })
         .collect();
         if let Some(mime) = &self.mime {
@@ -1505,11 +1523,15 @@ impl Provider for FilesProvider {
                 names = matches;
             }
             candidates.extend(names.into_iter().map(|name| {
-                manifold_provider::SigilCandidate::Modifier(Modifier {
-                    id: ModifierId::from_str(&format!("{TYPE_MODIFIER_PREFIX}{name}")),
-                    label: format!("#{name}"),
-                    glyph: "\u{f02b}".to_string(),
-                })
+                manifold_provider::SigilCandidate::Modifier(
+                    Modifier::new(
+                        ModifierId::from_str(&format!("{TYPE_MODIFIER_PREFIX}{name}")),
+                        &format!("#{name}"),
+                        "\u{f02b}",
+                    )
+                    .titled(&format!("type:{name}"))
+                    .about(&format!("Only {name} files")),
+                )
             }));
         }
         candidates

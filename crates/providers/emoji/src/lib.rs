@@ -198,11 +198,20 @@ impl Provider for EmojiProvider {
             .chain(tones)
             .filter(|(_, name)| name.starts_with(partial))
             .map(|(prefix, name)| {
-                SigilCandidate::Modifier(Modifier {
-                    id: ModifierId::from_str(&format!("{prefix}{name}")),
-                    label: format!("#{name}"),
-                    glyph: "#".to_string(),
-                })
+                let (kind, detail) = if prefix == GROUP_MODIFIER {
+                    ("group", format!("Only the {name} group"))
+                } else {
+                    ("tone", format!("In the {name} skin tone"))
+                };
+                SigilCandidate::Modifier(
+                    Modifier::new(
+                        ModifierId::from_str(&format!("{prefix}{name}")),
+                        &format!("#{name}"),
+                        "\u{f02b}",
+                    )
+                    .titled(&format!("{kind}:{name}"))
+                    .about(&detail),
+                )
             })
             .collect()
     }
