@@ -2,8 +2,8 @@
 //! decides nothing about where things go.
 
 use manifold_vocab::PresentedHint;
-use manifold_vocab::VisualProminence;
-use std::borrow::Cow;
+use manifold_vocab::{CardKey, VisualProminence};
+use std::{borrow::Cow, collections::BTreeMap};
 
 use cosmic_text::{Buffer, SwashCache};
 use manifold_frontend::{PresentedCard, PresentedPanel};
@@ -30,8 +30,13 @@ pub(crate) struct Painter<'a> {
     pub height: u32,
     /// Rows from the top that any buffer may hold paint in.
     pub stale: u32,
-    /// Whether the text cursor is in the shown half of its blink.
-    pub caret: bool,
+    /// How strongly the text cursor shows in its blink, 0 to 255.
+    pub caret: u8,
+    /// How much of the whole window shows, for its first moments.
+    pub opacity: u8,
+    /// Cards still arriving, by how much of each has: those not here are
+    /// whole.
+    pub arriving: &'a BTreeMap<CardKey, u8>,
     /// The window's height and highlight, which may still be on their way.
     pub pose: Pose,
     /// Which of the layout's cards the pointer is over.
@@ -128,19 +133,40 @@ impl Painter<'_> {
             if !fits(card_layout.rect) {
                 break;
             }
+            let appear = self.arriving.get(&card.key).copied().unwrap_or(255);
             if let (Some(heading), Some(rect)) =
                 (frame.section_headings.get(&card.key), card_layout.heading)
             {
                 // Upper case is how this theme sets a label. The words are the
                 // Provider's, unchanged (§10.4).
-                self.line(rect, INSET, &heading.to_uppercase(), Style::label(MUTED));
+                self.line(
+                    rect,
+                    INSET,
+                    &heading.to_uppercase(),
+                    Style::label(MUTED.faded(appear)),
+                );
             }
-            self.card(card, *card_layout);
+            self.card(card, *card_layout, appear);
         }
         if let Some(thumb) = layout.scrollbar
             && fits(thumb)
         {
             self.rounded(thumb, 1.5, ACCENT);
+        }
+        self.veil();
+    }
+
+    /// Scales the whole window toward nothing while it opens. The canvas is
+    /// premultiplied, so scaling every byte scales opacity and keeps each
+    /// pixel a valid colour.
+    fn veil(&mut self) {
+        if self.opacity == 255 {
+            return;
+        }
+        let rows = (self.pose.height.min(self.height) * WIDTH * 4) as usize;
+        let opacity = u16::from(self.opacity);
+        for byte in &mut self.canvas[..rows] {
+            *byte = (u16::from(*byte) * opacity / 255) as u8;
         }
     }
 
@@ -218,29 +244,36 @@ impl Painter<'_> {
             width: 2,
             height: LINE_HEIGHT as u32 - 2,
         };
-        if self.caret {
-            self.rounded(caret, 0.0, TEXT);
+        if self.caret > 0 {
+            self.rounded(caret, 0.0, TEXT.faded(self.caret));
         }
     }
 
     /// Selection mark, glyph, any visual, then the primary line with its
     /// supporting line beneath, and trailing accessories flush right (§10.2).
     /// Only the first supporting line is shown; a card has room for one.
-    fn card(&mut self, card: &PresentedCard, layout: CardLayout) {
+    fn card(&mut self, card: &PresentedCard, layout: CardLayout, appear: u8) {
         let rect = layout.rect;
         let middle = rect.y + (rect.height as i32 - LINE_HEIGHT as i32) / 2;
         let right = rect.x + rect.width as i32 - INSET;
         let quiet = if card.cursor { TOKEN_TEXT } else { MUTED };
         // An unavailable card is dimmed as a whole, picture and all. Its
         // reason stays at full strength: that is the part to be read (§10.4).
-        let body = if card.unavailable.is_some() {
+        let kept = if card.unavailable.is_some() {
             UNAVAILABLE_OPACITY
         } else {
             255
         };
+        let body = (u16::from(kept) * u16::from(appear) / 255) as u8;
         // A mark rather than a tint: selection is never colour alone (§10.4).
         if card.selected {
-            self.text(rect.x + 4, middle, "•", Style::new(TOKEN_TEXT), None);
+            self.text(
+                rect.x + 4,
+                middle,
+                "•",
+                Style::new(TOKEN_TEXT.faded(appear)),
+                None,
+            );
         }
 
         let glyph = one_line(&card.spec.glyph);
@@ -298,7 +331,7 @@ impl Painter<'_> {
                 right - width,
                 middle,
                 &trailing,
-                Style::small(quiet),
+                Style::small(quiet.faded(appear)),
                 Some(room),
             );
             primary_right = right - width - INSET;
@@ -684,7 +717,9 @@ mod tests {
                 canvas,
                 height: SURFACE_HEIGHT,
                 stale,
-                caret: true,
+                caret: 255,
+                opacity: 255,
+                arriving: &BTreeMap::new(),
                 pose: Pose::of(&layout),
                 hover: None,
                 fonts: &mut fonts,
@@ -743,7 +778,9 @@ mod tests {
             canvas: &mut canvas,
             height: 40,
             stale: 0,
-            caret: true,
+            caret: 255,
+            opacity: 255,
+            arriving: &BTreeMap::new(),
             pose: Pose {
                 height: 40,
                 highlight: None,
@@ -810,7 +847,9 @@ mod tests {
                 canvas: &mut canvas,
                 height: 40,
                 stale: 0,
-                caret: true,
+                caret: 255,
+                opacity: 255,
+                arriving: &BTreeMap::new(),
                 pose: Pose {
                     height: 40,
                     highlight: None,
@@ -826,6 +865,7 @@ mod tests {
                     rect,
                     heading: None,
                 },
+                255,
             );
             // The primary line, left of where the trailing reason sits.
             let strongest = |from: usize, to: usize| {
@@ -847,6 +887,70 @@ mod tests {
             "{dimmed} against {available}"
         );
         assert!(reason > dimmed);
+    }
+
+    /// Paints `count` cards with the given opening opacity and arrivals, and
+    /// returns the canvas and the window's height.
+    fn painted(opacity: u8, arriving: &BTreeMap<CardKey, u8>) -> (Vec<u8>, u32) {
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let frame = frame(3);
+        let layout = layout(&frame, 0, true);
+        let mut canvas = vec![0_u8; (WIDTH * SURFACE_HEIGHT * 4) as usize];
+        Painter {
+            canvas: &mut canvas,
+            height: SURFACE_HEIGHT,
+            stale: 0,
+            caret: 255,
+            opacity,
+            arriving,
+            pose: Pose::of(&layout),
+            hover: None,
+            previews: &Previews::default(),
+            fonts: &mut fonts,
+            swash: &mut swash,
+        }
+        .paint(&layout, &frame);
+        (canvas, layout.height)
+    }
+
+    #[test]
+    fn a_window_that_is_opening_is_fainter_and_stays_inside_itself() {
+        let (whole, height) = painted(255, &BTreeMap::new());
+        let (opening, _) = painted(100, &BTreeMap::new());
+        let window = (WIDTH * height * 4) as usize;
+        let alpha = |canvas: &[u8]| {
+            canvas[3..window]
+                .iter()
+                .step_by(4)
+                .map(|a| *a as u32)
+                .sum::<u32>()
+        };
+        assert!(alpha(&opening) < alpha(&whole) * 2 / 3);
+        assert!(opening[window..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn a_card_that_is_arriving_is_fainter_than_the_same_card_arrived() {
+        let frame = frame(3);
+        let second = frame.cards[1].key.clone();
+        let (whole, _) = painted(255, &BTreeMap::new());
+        let (arriving, _) = painted(255, &BTreeMap::from([(second, 20)]));
+        // The second card's row; only its text can differ from the window.
+        let layout = layout(&frame, 0, true);
+        let rect = layout.cards[1].rect;
+        let ink = |canvas: &[u8]| {
+            let mut best = 0_u32;
+            for y in rect.y..rect.bottom() {
+                for x in 48..400 {
+                    let at = (y as usize * WIDTH as usize + x) * 4;
+                    // Text is lighter than the window it sits on.
+                    best = best.max(u32::from(canvas[at + 2]));
+                }
+            }
+            best
+        };
+        assert!(ink(&arriving) < ink(&whole));
     }
 
     #[test]

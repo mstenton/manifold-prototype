@@ -2,9 +2,12 @@
 //! painted moves: layout, input and the Entry's anchor (§9.3) take their new
 //! values at once, so no key ever waits on an animation (§1.2).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::{layout::Layout, theme::GLIDE};
+use crate::{
+    layout::Layout,
+    theme::{BLINK, CARET_FADE, GLIDE},
+};
 
 /// Where the animated parts of a frame stand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,9 +57,83 @@ impl Glide {
     }
 }
 
+/// How far a fade that starts at `from` and ends at full strength has got,
+/// `elapsed` into `over`, and whether it has further to go. Eased out, like
+/// the glide: most of the change comes first.
+pub(crate) fn rise(from: u8, over: Duration, elapsed: Duration) -> (u8, bool) {
+    let t = elapsed.as_secs_f32() / over.as_secs_f32();
+    if t >= 1.0 {
+        return (255, false);
+    }
+    let eased = 1.0 - (1.0 - t.max(0.0)).powi(3);
+    let from = f32::from(from);
+    ((from + (255.0 - from) * eased).round() as u8, true)
+}
+
+/// Which half-period of the blink `now` is in: even ones are shown.
+pub(crate) fn blink_phase(since: Instant, now: Instant) -> u128 {
+    now.duration_since(since).as_millis() / BLINK.as_millis()
+}
+
+pub(crate) fn next_blink(since: Instant, now: Instant) -> Instant {
+    since + BLINK * (blink_phase(since, now) as u32 + 1)
+}
+
+/// The text cursor's strength, and whether it is still changing. It is solid
+/// from a key press until its first hidden phase, and each change after that
+/// is a short fade rather than a cut.
+pub(crate) fn caret(since: Instant, now: Instant) -> (u8, bool) {
+    let phase = blink_phase(since, now);
+    if phase == 0 {
+        return (255, false);
+    }
+    let into = now.duration_since(since) - BLINK * phase as u32;
+    let (rising, moving) = rise(0, CARET_FADE, into);
+    if phase.is_multiple_of(2) {
+        (rising, moving)
+    } else {
+        (255 - rising, moving)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn a_fade_runs_from_where_it_starts_to_everything_and_then_stops() {
+        assert_eq!(rise(0, MS(100), MS(0)), (0, true));
+        assert_eq!(rise(100, MS(100), MS(0)), (100, true));
+        let (halfway, moving) = rise(0, MS(100), MS(50));
+        assert!(moving && halfway > 128, "eased out: {halfway}");
+        assert_eq!(rise(0, MS(100), MS(100)), (255, false));
+        assert_eq!(rise(0, MS(100), MS(5000)), (255, false));
+    }
+
+    #[test]
+    fn the_caret_is_solid_after_a_key_then_fades_out_and_back() {
+        let key = Instant::now();
+        let at = |ms: u64| caret(key, key + MS(ms));
+        assert_eq!(at(0), (255, false));
+        assert_eq!(at(BLINK.as_millis() as u64 - 1), (255, false));
+        // Just into the hidden phase it is on its way out...
+        let (leaving, moving) = at(BLINK.as_millis() as u64 + 20);
+        assert!(moving && leaving < 255 && leaving > 0);
+        // ...and then gone, until the next phase fades it back.
+        assert_eq!(at(BLINK.as_millis() as u64 + 400), (0, false));
+        let (returning, moving) = at(2 * BLINK.as_millis() as u64 + 20);
+        assert!(moving && returning > 0 && returning < 255);
+        assert_eq!(at(2 * BLINK.as_millis() as u64 + 400), (255, false));
+    }
+
+    #[test]
+    fn the_next_blink_is_the_end_of_the_current_phase() {
+        let key = Instant::now();
+        assert_eq!(next_blink(key, key + MS(10)), key + BLINK);
+        assert_eq!(next_blink(key, key + BLINK + MS(10)), key + BLINK * 2);
+    }
 
     #[test]
     fn a_glide_starts_where_it_was_and_ends_where_it_is_going() {

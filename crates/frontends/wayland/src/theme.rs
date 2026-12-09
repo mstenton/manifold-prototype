@@ -51,6 +51,17 @@ pub(crate) const MAX_VISIBLE_CARDS: usize = 10;
 /// How long the text cursor spends shown, then hidden.
 pub(crate) const BLINK: Duration = Duration::from_millis(530);
 
+/// How long the text cursor takes to fade between shown and hidden.
+pub(crate) const CARET_FADE: Duration = Duration::from_millis(140);
+
+/// The window opens from this much of its strength, so the first frame is
+/// already readable (§1.2), and settles to all of it over `OPEN_FADE`.
+pub(crate) const OPEN_FROM: u8 = 110;
+pub(crate) const OPEN_FADE: Duration = Duration::from_millis(80);
+
+/// A card new to the list rises from nothing over this long.
+pub(crate) const ARRIVE_FADE: Duration = Duration::from_millis(90);
+
 /// How long the window takes to change height, and the Cursor's highlight to
 /// change rows.
 pub(crate) const GLIDE: Duration = Duration::from_millis(90);

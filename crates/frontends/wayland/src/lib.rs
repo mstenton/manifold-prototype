@@ -72,8 +72,8 @@ use crate::{
     pointer::{Click, Mouse},
     preview::Previews,
     theme::{
-        BLINK, ENTRY_SCREEN_Y, ICON_SIZE, PANEL_VISUAL, SURFACE_HEIGHT, SURFACE_MARGIN,
-        THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, WIDTH,
+        ARRIVE_FADE, ENTRY_SCREEN_Y, ICON_SIZE, OPEN_FADE, OPEN_FROM, PANEL_VISUAL, SURFACE_HEIGHT,
+        SURFACE_MARGIN, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, WIDTH,
     },
 };
 
@@ -145,8 +145,19 @@ pub struct WaylandFrontend {
     /// When the text cursor last started a blink, restarted by every key so it
     /// stays solid while typing.
     blink_since: Instant,
-    /// Whether the frame on screen shows the text cursor.
-    caret: bool,
+    /// How strongly the frame on screen shows the text cursor.
+    caret: u8,
+    /// The blink phase that frame was drawn in, so a new one is noticed.
+    caret_phase: u128,
+    /// When the first frame was drawn; the window fades in from then.
+    opened: Option<Instant>,
+    /// Every card the last presentation had, so a new one can be told.
+    known_cards: BTreeSet<manifold_vocab::CardKey>,
+    /// Cards that were new, and when each arrived; they fade in.
+    arriving: BTreeMap<manifold_vocab::CardKey, Instant>,
+    /// Something on screen is still moving, so the next frame callback draws
+    /// again. Everything that animates feeds this one flag.
+    animating: bool,
     keys: VecDeque<Press>,
     events: VecDeque<IntegratorEvent>,
     fonts: Fonts,
@@ -243,7 +254,7 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
         }
         // Sleeps until whichever is due first: a live re-run or the blink.
         let now = Instant::now();
-        let blink = next_blink(frontend.blink_since, now);
+        let blink = motion::next_blink(frontend.blink_since, now);
         let deadline = core.next_live_rerun().map_or(blink, |live| live.min(blink));
         event_loop.dispatch(deadline.saturating_duration_since(now), &mut frontend)?;
         if !frontend.keys.is_empty() {
@@ -285,7 +296,10 @@ pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
         if std::mem::take(&mut frontend.report_due) {
             report(core, &mut frontend);
         }
-        if !frontend.closed && frontend.caret != caret_shown(frontend.blink_since, Instant::now()) {
+        // A new phase starts a fade, which the frame callbacks then carry.
+        if !frontend.closed
+            && frontend.caret_phase != motion::blink_phase(frontend.blink_since, Instant::now())
+        {
             frontend.draw();
         }
     }
@@ -336,7 +350,12 @@ impl WaylandFrontend {
             frame_pending: false,
             painted_height: 0,
             blink_since: Instant::now(),
-            caret: true,
+            caret: 255,
+            caret_phase: 0,
+            opened: None,
+            known_cards: BTreeSet::new(),
+            arriving: BTreeMap::new(),
+            animating: false,
             keys: VecDeque::new(),
             events: VecDeque::new(),
             fonts: Fonts::named()?,
@@ -382,6 +401,25 @@ impl WaylandFrontend {
             }
             Glide::new(from, Instant::now())
         });
+        // A card the last list did not have fades in, unless it is the first
+        // list: the window's own fade covers that. A card only scrolled into
+        // view is not new, and fading it would make moving the Cursor lag.
+        let now = Instant::now();
+        if self.pose.is_some() {
+            for card in self.frame.cards[layout.first_card..]
+                .iter()
+                .take(layout.cards.len())
+                .filter(|card| !self.known_cards.contains(&card.key))
+            {
+                self.arriving.insert(card.key.clone(), now);
+            }
+        }
+        self.known_cards = self
+            .frame
+            .cards
+            .iter()
+            .map(|card| card.key.clone())
+            .collect();
         self.layout = Some(layout);
         self.draw();
     }
@@ -433,7 +471,24 @@ impl WaylandFrontend {
             .mouse
             .position
             .and_then(|position| pointer::card_at(layout, position));
-        self.caret = caret_shown(self.blink_since, Instant::now());
+        let now = Instant::now();
+        let opened = *self.opened.get_or_insert(now);
+        let (opacity, opening) = motion::rise(OPEN_FROM, OPEN_FADE, now.duration_since(opened));
+        // A finished arrival is whole, so it leaves the map.
+        self.arriving
+            .retain(|_, since| now.duration_since(*since) < ARRIVE_FADE);
+        let arriving: BTreeMap<_, _> = self
+            .arriving
+            .iter()
+            .map(|(key, since)| {
+                let (alpha, _) = motion::rise(0, ARRIVE_FADE, now.duration_since(*since));
+                (key.clone(), alpha)
+            })
+            .collect();
+        let (caret, caret_moving) = motion::caret(self.blink_since, now);
+        self.caret = caret;
+        self.caret_phase = motion::blink_phase(self.blink_since, now);
+        self.animating = moving || opening || caret_moving || !arriving.is_empty();
         // The pool hands out memory the compositor is not still reading, and
         // grows if every buffer is busy. Fixed alternating slots could not,
         // and repeating keys can outrun buffer release.
@@ -451,6 +506,8 @@ impl WaylandFrontend {
             height: surface_height,
             stale: self.painted_height,
             caret: self.caret,
+            opacity,
+            arriving: &arriving,
             pose,
             hover,
             previews: &self.previews,
@@ -550,16 +607,6 @@ impl WaylandFrontend {
             self.keys.push_back(Press { key, held });
         }
     }
-}
-
-/// The text cursor is shown for one `BLINK` and hidden for the next.
-fn caret_shown(since: Instant, now: Instant) -> bool {
-    (now.duration_since(since).as_millis() / BLINK.as_millis()).is_multiple_of(2)
-}
-
-fn next_blink(since: Instant, now: Instant) -> Instant {
-    let phases = now.duration_since(since).as_millis() / BLINK.as_millis();
-    since + BLINK * (phases as u32 + 1)
 }
 
 /// A key as it arrived. Only here is a held key told from a pressed one.
@@ -769,7 +816,7 @@ impl CompositorHandler for WaylandFrontend {
             self.closed = true;
         }
         self.frame_pending = false;
-        if self.glide.is_some() {
+        if self.animating {
             self.draw();
         }
     }
