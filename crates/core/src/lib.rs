@@ -14,12 +14,12 @@ use manifold_provider::{Provider, SourceAccess};
 use manifold_vocab::{
     Action, ActionId, Argument, ArgumentRequirement, Attribute, AttributeName, BindValue, CardKey,
     CardSlot, CardSpec, CommittedToken, CommittedTokenKind, Control, ControlEmphasis, ControlId,
-    CoreEffect, Disposition, EntryView, Exposure, IntegratorEvent, Item, ItemId, Lease,
-    LeaseElement, LiveOrdering, LiveResultSet, Modifier, ModifierId, Outcome, PanelField,
+    CoreEffect, Disposition, EntryView, Exposure, IdentityKey, IntegratorEvent, Item, ItemId,
+    Lease, LeaseElement, LiveOrdering, LiveResultSet, Modifier, ModifierId, Outcome, PanelField,
     PanelSpec, PanelValue, Performer, PremiseFailure, PremiseRequest, PresentationHints,
     PresentedCard, PresentedHint, PresentedPanel, PresentedSection, Registry, RegistryError,
-    RelationName, RelationOffer, SecretPrompt, Section, SectionId, SourceRequest, SourceResponse,
-    SubscriptionName, Unavailable,
+    RelationName, RelationOffer, SecretPrompt, Section, SectionId, Sighting, SourceRequest,
+    SourceResponse, SubscriptionName, Unavailable,
 };
 
 /// Core's ordinary result budget (§1.2). A Provider receives this limit so it
@@ -37,6 +37,11 @@ pub use manifold_vocab::{Key, KeyCode, Modifiers, NamedKey};
 
 pub struct Core {
     providers: Vec<Box<dyn Provider>>,
+    /// Sightings folded into another card by the last root search, by the
+    /// identity of the card that stands for them.
+    folded: BTreeMap<ItemId, Vec<Item>>,
+    /// The open action Layer's cards that act on a folded sighting.
+    borrowed: BTreeMap<ActionId, Borrowed>,
     adapters: Vec<Box<dyn Adapter>>,
     /// Held the same way as `providers` and `adapters` — trait objects
     /// Core routes to without ever naming which one it holds (§4.2). Core
@@ -189,6 +194,14 @@ pub struct Presentation<'a> {
     pub timings: QueryTimings,
 }
 
+/// An action offered on a card that is really another sighting's (§5.13): its
+/// own subject travels with it.
+struct Borrowed {
+    adapter: usize,
+    action: Action,
+    subject: Item,
+}
+
 /// The loop owner's advisory report of what it presented (§9.1). It carries
 /// no semantic action and therefore cannot cause a render.
 #[derive(Debug, Clone, Default)]
@@ -319,6 +332,8 @@ impl Core {
             declared_sections: Vec::new(),
             presented_panel: None,
             presented_hints: Vec::new(),
+            folded: BTreeMap::new(),
+            borrowed: BTreeMap::new(),
             presented_placeholder: None,
             presented_tokens: Vec::new(),
             constructed_at,
@@ -1264,11 +1279,15 @@ impl Core {
     /// intent reached it.
     fn push_action_layer_for(&mut self, subject_ids: Vec<ItemId>, subject_items: &[Item]) {
         let offered = self.offered_actions_for(subject_items);
-        let action_authors = offered
+        let mut action_authors: BTreeMap<_, _> = offered
             .iter()
             .map(|(adapter, action)| (action.id.clone(), *adapter))
             .collect();
-        let actions = offered.into_iter().map(|(_, action)| action).collect();
+        let mut actions: Vec<_> = offered.into_iter().map(|(_, action)| action).collect();
+        for card in self.borrow_actions(subject_items) {
+            action_authors.insert(card.id.clone(), self.borrowed[&card.id].adapter);
+            actions.push(card);
+        }
         let authors: Vec<_> = subject_items
             .iter()
             .filter_map(|item| {
@@ -1334,6 +1353,10 @@ impl Core {
         let Some(adapter) = action_authors.get(&action.id).copied() else {
             return IntentOutcome::Continue;
         };
+        if let Some(borrowed) = self.borrowed.get(&action.id) {
+            let (action, subject) = (borrowed.action.clone(), borrowed.subject.clone());
+            return self.dispatch_action(&action, adapter, &[subject]);
+        }
 
         // The fixed subject is a set of `ItemId`s (§4.4, §5.13); the
         // `Item`s themselves live on the Scope layer beneath, which is
@@ -2717,7 +2740,14 @@ impl Core {
                 {
                     Vec::new()
                 }
-                None => self.search_all(&query, &modifiers, &scope_authors),
+                None => {
+                    let found = self.search_all(&query, &modifiers, &scope_authors);
+                    // A picker offers every candidate as itself (§11.3).
+                    match self.interaction.layers.top().pending_argument() {
+                        Some(_) => found,
+                        None => self.join_sightings(found),
+                    }
+                }
             }
         });
         let live_items = (sigil_controls.is_none() && !live_authors.is_empty()).then(|| {
@@ -3009,9 +3039,14 @@ impl Core {
                     unavailable: match card {
                         layer::ActionCard::Action(action) => {
                             action.unavailable.clone().or_else(|| {
+                                // A failure is recorded under the real id.
+                                let id = self
+                                    .borrowed
+                                    .get(&action.id)
+                                    .map_or(&action.id, |borrowed| &borrowed.action.id);
                                 top.action_author(&action.id).and_then(|adapter| {
                                     self.invocation_unavailable
-                                        .get(&(adapter, action.id.clone()))
+                                        .get(&(adapter, id.clone()))
                                         .cloned()
                                 })
                             })
@@ -3123,6 +3158,100 @@ impl Core {
             .map(|(author, _, item)| (author, item))
             .take(RESULT_BUDGET)
             .collect()
+    }
+
+    /// One card per thing: where exactly one result recognises a key, the raw
+    /// sightings of that key fold into it, and it takes the best place any of
+    /// them had. Two recognitions are left alone rather than guessed between.
+    fn join_sightings(&mut self, items: Vec<(usize, Item)>) -> Vec<(usize, Item)> {
+        self.folded.clear();
+        let seen: Vec<Option<Sighting>> = items
+            .iter()
+            .map(|(author, item)| self.providers[*author].sighting(item))
+            .collect();
+        let mut recognised = BTreeMap::<&IdentityKey, Vec<usize>>::new();
+        for (index, sighting) in seen.iter().enumerate() {
+            if let Some(Sighting::Recognised(key)) = sighting {
+                recognised.entry(key).or_default().push(index);
+            }
+        }
+        if recognised.is_empty() {
+            return items;
+        }
+        // Where each result goes: itself, or into the card that leads it.
+        let leads: Vec<Option<usize>> = seen
+            .iter()
+            .map(|sighting| match sighting {
+                Some(Sighting::Raw(key)) => match recognised.get(key)?.as_slice() {
+                    [leader] => Some(*leader),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let mut place: Vec<usize> = (0..items.len()).collect();
+        for (index, leader) in leads.iter().enumerate() {
+            if let Some(leader) = leader {
+                place[*leader] = place[*leader].min(index);
+            }
+        }
+        let mut shown = Vec::new();
+        for (index, (author, item)) in items.iter().enumerate() {
+            match leads[index] {
+                Some(leader) => self
+                    .folded
+                    .entry(items[leader].1.identity.clone())
+                    .or_default()
+                    .push(item.clone()),
+                None => shown.push((place[index], *author, item.clone())),
+            }
+        }
+        shown.sort_by_key(|(place, ..)| *place);
+        shown
+            .into_iter()
+            .map(|(_, author, item)| (author, item))
+            .collect()
+    }
+
+    /// The actions of whatever folded into `subject`, each saying what it acts
+    /// on. A sighting's default is left out: the card's own default stands for
+    /// opening the thing.
+    fn borrow_actions(&mut self, subject: &[Item]) -> Vec<Action> {
+        self.borrowed.clear();
+        let [leader] = subject else {
+            return Vec::new();
+        };
+        let mut shown = Vec::new();
+        for sighting in self
+            .folded
+            .get(&leader.identity)
+            .cloned()
+            .unwrap_or_default()
+        {
+            let subject = std::slice::from_ref(&sighting);
+            let default = self
+                .default_action_for(subject)
+                .map(|(_, action)| action.id);
+            for (adapter, action) in self.offered_actions_for(subject) {
+                if Some(&action.id) == default.as_ref() {
+                    continue;
+                }
+                let id = ActionId::from_str(&format!("sighting:{}", self.borrowed.len()));
+                let mut card = action.clone();
+                card.id = id.clone();
+                card.label = format!("{} {}", card.label, sighting.kind.to_lowercase());
+                shown.push(card);
+                self.borrowed.insert(
+                    id,
+                    Borrowed {
+                        adapter,
+                        action,
+                        subject: sighting.clone(),
+                    },
+                );
+            }
+        }
+        shown
     }
 
     fn modifier_request(&self, tail: &str) -> (String, Vec<ModifierId>) {

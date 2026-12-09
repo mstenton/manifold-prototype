@@ -120,7 +120,7 @@ impl Integrator for SteamIntegrator {
             {
                 return Err(Unavailable::NotInstalled);
             }
-            return self.open(&format!("steam://rungameid/{id}"));
+            return self.open(&launch_link(id));
         }
         let Some(request) = request.payload.downcast_ref::<ShowGameRequest>() else {
             return Err(Unavailable::Failed);
@@ -131,6 +131,10 @@ impl Integrator for SteamIntegrator {
             GamePage::Store => format!("steam://store/{id}"),
         })
     }
+}
+
+fn launch_link(id: &str) -> String {
+    format!("steam://rungameid/{id}")
 }
 
 fn read(path: &Path) -> Option<vdf::Block> {
@@ -250,6 +254,7 @@ fn game(
         name: state.text("name")?.to_string(),
         art: art(root, id),
         directory,
+        launch_link: Some(launch_link(id)),
         size_bytes: number("SizeOnDisk"),
         // Zero is Steam's "never".
         last_played: played.last_played.max(on_manifest).filter(|time| *time > 0),

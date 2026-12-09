@@ -15,9 +15,9 @@ use manifold_protocols::{
 use manifold_provider::{Provider, SearchResult, SourceAccess, age};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
-    CommittedTokenKind, Facet, FacetContract, Item, ItemId, Modifier, ModifierId,
-    PresentationHints, Registrations, RelationName, RelationOffer, ScopeName, SourceRequest,
-    Unavailable, Unit, VisualProminence,
+    CommittedTokenKind, Facet, FacetContract, IdentityKey, Item, ItemId, Modifier, ModifierId,
+    PresentationHints, Registrations, RelationName, RelationOffer, ScopeName, Sighting,
+    SourceRequest, Unavailable, Unit, VisualProminence,
 };
 
 const PARENT_GLYPH: &str = "\u{f060}";
@@ -1183,6 +1183,15 @@ impl Provider for FilesProvider {
     /// background walk's current path-set snapshot, waiting only briefly
     /// for completion; an unfinished answer carries §11.5's `TimedOut`
     /// rather than pretending a partial set is a successful empty one.
+    fn sighting(&self, item: &Item) -> Option<Sighting> {
+        match item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE)) {
+            Some(Attribute::Path(path)) if item.kind == "File" => {
+                Some(Sighting::Raw(IdentityKey::Path(path.clone())))
+            }
+            _ => None,
+        }
+    }
+
     fn search(
         &self,
         query: &str,

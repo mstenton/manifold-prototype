@@ -10,9 +10,9 @@ use std::{
 use manifold_protocols::{Game, GameListRequest};
 use manifold_provider::{Provider, SearchResult, SourceAccess, age, name_tier};
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, CardVisual, Facet, FacetContract, Item, ItemId,
-    ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, Section, SectionId,
-    SourceRequest, Unavailable, VisualProminence,
+    Attribute, AttributeName, AttributeShape, CardVisual, Facet, FacetContract, IdentityKey, Item,
+    ItemId, ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, Section,
+    SectionId, Sighting, SourceRequest, Unavailable, VisualProminence,
 };
 
 const PROVENANCE: &str = "games";
@@ -22,6 +22,7 @@ const RECENT_FACET: &str = "recently-played";
 const SOURCE_ATTRIBUTE: &str = "game-source";
 const ID_ATTRIBUTE: &str = "game-id";
 const DIRECTORY_ATTRIBUTE: &str = "game-directory";
+const LINK_ATTRIBUTE: &str = "game-link";
 const RECENT_SECTION: &str = "games-recent";
 const LIBRARY_SECTION: &str = "games-library";
 const RECENT_SHOWN: usize = 3;
@@ -76,7 +77,8 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
         facets.insert(Facet(RECENT_FACET.to_string()));
     }
     let text = |name: &str, value: String| (AttributeName::new(name), Attribute::Text(value));
-    Item {
+    let link = game.launch_link.map(|link| text(LINK_ATTRIBUTE, link));
+    let mut item = Item {
         identity: ItemId::from_str(&format!("game:{}:{}", game.source, game.id)),
         kind: "Game".to_string(),
         facets,
@@ -100,7 +102,9 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
                 prominence: VisualProminence::Prominent,
             }),
         },
-    }
+    };
+    item.attributes.extend(link);
+    item
 }
 
 /// Most recently played first; the never played follow by name.
@@ -128,6 +132,7 @@ impl Provider for GamesProvider {
             attribute_names: vec![
                 (AttributeName::new(SOURCE_ATTRIBUTE), AttributeShape::Text),
                 (AttributeName::new(ID_ATTRIBUTE), AttributeShape::Text),
+                (AttributeName::new(LINK_ATTRIBUTE), AttributeShape::Text),
                 (
                     AttributeName::new(DIRECTORY_ATTRIBUTE),
                     AttributeShape::Path,
@@ -157,6 +162,15 @@ impl Provider for GamesProvider {
             LIBRARY_SECTION
         };
         Some(SectionId(section.to_string()))
+    }
+
+    fn sighting(&self, item: &Item) -> Option<Sighting> {
+        match item.attributes.get(&AttributeName::new(LINK_ATTRIBUTE)) {
+            Some(Attribute::Text(link)) => {
+                Some(Sighting::Recognised(IdentityKey::Link(link.clone())))
+            }
+            _ => None,
+        }
     }
 
     /// This Provider declares no Modifiers, so under one it contributes
@@ -202,6 +216,7 @@ mod tests {
             id: name.to_string(),
             name: name.to_string(),
             directory: "/games".into(),
+            launch_link: None,
             art: None,
             size_bytes: Some(2_100_000_000),
             last_played,

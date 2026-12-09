@@ -1,0 +1,161 @@
+//! One card per thing (`docs/notes/sightings-and-things.md`): a recognition
+//! leads over the raw sightings of the same key, which stay usable from it.
+
+use std::{collections::BTreeMap, fs, path::PathBuf};
+
+use manifold_adapter_application::ApplicationAdapter;
+use manifold_adapter_file::FileAdapter;
+use manifold_adapter_game::GameAdapter;
+use manifold_core::{Core, Intent};
+use manifold_desktop_entry::Icons;
+use manifold_integrator_filesystem::FilesystemIntegrator;
+use manifold_integrator_steam::SteamIntegrator;
+use manifold_provider::{Provider, SearchResult, SourceAccess};
+use manifold_provider_applications::ApplicationsProvider;
+use manifold_provider_files::FilesProvider;
+use manifold_provider_games::GamesProvider;
+use manifold_vocab::{
+    IdentityKey, Item, ItemId, ModifierId, PresentationHints, Registrations, ScopeName, Sighting,
+};
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("manifold-sight-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Recognises one file as a song, without saying anything about files.
+struct Library(PathBuf);
+
+impl Provider for Library {
+    fn registrations(&self) -> Registrations {
+        Registrations {
+            scope: Some(ScopeName("songs".to_string())),
+            ..Registrations::default()
+        }
+    }
+
+    fn search(&self, _: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+        SearchResult {
+            items: vec![Item {
+                identity: ItemId::from_str("song"),
+                kind: "Song".to_string(),
+                facets: Default::default(),
+                attributes: BTreeMap::new(),
+                provenance: "songs".to_string(),
+                presentation_hints: PresentationHints {
+                    primary: "Tune".to_string(),
+                    ..PresentationHints::default()
+                },
+            }],
+            reason: None,
+        }
+    }
+
+    fn sighting(&self, _: &Item) -> Option<Sighting> {
+        Some(Sighting::Recognised(IdentityKey::Path(self.0.clone())))
+    }
+}
+
+fn shown(core: &mut Core) -> Vec<String> {
+    core.render()
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.clone())
+        .collect()
+}
+
+fn songs_and_files(dir: &std::path::Path) -> Core {
+    Core::new(
+        vec![
+            Box::new(FilesProvider::from_dir(dir).unwrap()),
+            Box::new(Library(dir.join("tune.flac"))),
+        ],
+        vec![Box::new(FileAdapter)],
+        vec![Box::new(FilesystemIntegrator::default())],
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_song_stands_for_its_file_and_can_still_delete_it() {
+    let dir = scratch("song");
+    fs::write(dir.join("tune.flac"), b"").unwrap();
+    let mut core = songs_and_files(&dir);
+
+    let _ = core.set_buffer("tune");
+    assert_eq!(shown(&mut core), ["Tune"]);
+
+    core.handle_intent(Intent::ShowActions);
+    let actions = shown(&mut core);
+    assert!(actions.contains(&"Delete file".to_string()), "{actions:?}");
+
+    // Typed to, confirmed, and carried out against the file.
+    let _ = core.set_buffer("Delete");
+    core.handle_intent(Intent::Activate);
+    core.render();
+    assert!(dir.join("tune.flac").exists(), "deleting asks first");
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::Activate);
+    assert!(!dir.join("tune.flac").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn asking_for_files_shows_the_file() {
+    let dir = scratch("scoped");
+    fs::write(dir.join("tune.flac"), b"").unwrap();
+    let mut core = songs_and_files(&dir);
+
+    let _ = core.set_buffer("@files");
+    core.handle_intent(Intent::Complete);
+    let _ = core.set_buffer("tune");
+    assert_eq!(shown(&mut core), ["tune.flac"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_game_stands_for_its_shortcut() {
+    let root = scratch("game");
+    fs::create_dir_all(root.join("steamapps")).unwrap();
+    fs::write(
+        root.join("steamapps/appmanifest_10.acf"),
+        "\"AppState\" { \"appid\" \"10\" \"name\" \"Made Up\" \"StateFlags\" \"4\" \
+         \"installdir\" \"Made Up\" }",
+    )
+    .unwrap();
+    let entries = root.join("applications");
+    fs::create_dir_all(&entries).unwrap();
+    for (file, name, exec) in [
+        ("shortcut", "Made Up", "steam steam://rungameid/10"),
+        ("other", "Made Up Editor", "made-up-editor"),
+    ] {
+        fs::write(
+            entries.join(format!("{file}.desktop")),
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\n"),
+        )
+        .unwrap();
+    }
+    let mut core = Core::new(
+        vec![
+            Box::new(ApplicationsProvider::new(
+                vec![entries],
+                Icons::new(Vec::new(), None, Vec::new()),
+            )),
+            Box::new(GamesProvider),
+        ],
+        vec![Box::new(ApplicationAdapter), Box::new(GameAdapter)],
+        vec![Box::new(SteamIntegrator::new(
+            Some(root.clone()),
+            vec!["true".to_string()],
+        ))],
+    )
+    .unwrap();
+
+    let _ = core.set_buffer("made");
+    let found = shown(&mut core);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.contains(&"Made Up Editor".to_string()));
+    fs::remove_dir_all(root).unwrap();
+}

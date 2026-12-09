@@ -10,9 +10,9 @@ use manifold_desktop_entry::{DesktopEntry, Icons};
 use manifold_protocols::{Window, WindowListRequest};
 use manifold_provider::{Provider, SearchResult, SourceAccess, name_tier};
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, CardVisual, Facet, FacetContract, Item, ItemId,
-    ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
-    Unavailable, VisualProminence,
+    Attribute, AttributeName, AttributeShape, CardVisual, Facet, FacetContract, IdentityKey, Item,
+    ItemId, ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, Sighting,
+    SourceRequest, Unavailable, VisualProminence,
 };
 
 const PROVENANCE: &str = "applications";
@@ -21,6 +21,7 @@ const WINDOW: &str = "Window";
 const LAUNCHABLE_FACET: &str = "launchable";
 const WINDOW_FACET: &str = "window";
 const ENTRY_ATTRIBUTE: &str = "desktop-entry";
+const LINK_ATTRIBUTE: &str = "launch-link";
 const ID_ATTRIBUTE: &str = "window-id";
 const SEPARATOR: &str = " · ";
 
@@ -143,9 +144,18 @@ fn window_item(window: Window, icon: Option<&PathBuf>) -> Item {
     }
 }
 
+/// The link a shortcut stands for: one that does nothing but hand a program a
+/// link. Anything with more to say is its own thing.
+fn shortcut_link(entry: &DesktopEntry) -> Option<&str> {
+    match entry.command.as_slice() {
+        [_, link] if link.contains("://") => Some(link),
+        _ => None,
+    }
+}
+
 fn application_item(application: &Application) -> Item {
     let entry = &application.entry;
-    Item {
+    let mut item = Item {
         identity: ItemId::from_str(&format!("application:{}", entry.path.display())),
         kind: APPLICATION.to_string(),
         facets: BTreeSet::from([Facet(LAUNCHABLE_FACET.to_string())]),
@@ -162,7 +172,14 @@ fn application_item(application: &Application) -> Item {
             trailing: Vec::new(),
             visual: icon_visual(application.icon.as_ref()),
         },
+    };
+    if let Some(link) = shortcut_link(entry) {
+        item.attributes.insert(
+            AttributeName::new(LINK_ATTRIBUTE),
+            Attribute::Text(link.to_string()),
+        );
     }
+    item
 }
 
 impl Provider for ApplicationsProvider {
@@ -175,9 +192,17 @@ impl Provider for ApplicationsProvider {
             attribute_names: vec![
                 (AttributeName::new(ENTRY_ATTRIBUTE), AttributeShape::Path),
                 (AttributeName::new(ID_ATTRIBUTE), AttributeShape::Text),
+                (AttributeName::new(LINK_ATTRIBUTE), AttributeShape::Text),
             ],
             scope: Some(ScopeName("apps".to_string())),
             ..Registrations::default()
+        }
+    }
+
+    fn sighting(&self, item: &Item) -> Option<Sighting> {
+        match item.attributes.get(&AttributeName::new(LINK_ATTRIBUTE)) {
+            Some(Attribute::Text(link)) => Some(Sighting::Raw(IdentityKey::Link(link.clone()))),
+            _ => None,
         }
     }
 

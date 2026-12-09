@@ -332,6 +332,7 @@ fn track(id: &str, album: &str, title: &str) -> MusicTrack {
         album: Some(album.to_string()),
         year: None,
         duration_seconds: None,
+        file: None,
     }
 }
 

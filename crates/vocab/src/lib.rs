@@ -1034,6 +1034,22 @@ pub enum CommittedTokenKind {
     Modifier,
 }
 
+/// What two sources can be talking about at once, compared exactly.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IdentityKey {
+    Path(std::path::PathBuf),
+    Link(String),
+}
+
+/// How a source saw a thing (`docs/notes/sightings-and-things.md`): `Raw` says
+/// where something is, `Recognised` says what it is. A source says this of its
+/// own items and never names another source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sighting {
+    Raw(IdentityKey),
+    Recognised(IdentityKey),
+}
+
 /// A binding Core has resolved, for a Frontend's hint bar (§9.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresentedHint {

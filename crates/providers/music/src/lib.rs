@@ -10,13 +10,15 @@ use manifold_protocols::{
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
-    FacetContract, Item, ItemId, LiveOrdering, LiveResultSet, Modifier, ModifierId, PanelBinding,
-    PanelField, PanelSpec, PanelValue, PanelVisual, PresentationHints, Registrations, ScopeName,
-    Section, SectionId, SourceRequest, SubscriptionName, Unavailable, VisualProminence,
+    FacetContract, IdentityKey, Item, ItemId, LiveOrdering, LiveResultSet, Modifier, ModifierId,
+    PanelBinding, PanelField, PanelSpec, PanelValue, PanelVisual, PresentationHints, Registrations,
+    ScopeName, Section, SectionId, Sighting, SourceRequest, SubscriptionName, Unavailable,
+    VisualProminence,
 };
 
 const PROVENANCE: &str = "music";
 /// Marks a card that opens onto more.
+const FILE_ATTRIBUTE: &str = "music-file";
 const CHEVRON: &str = "\u{f105}";
 /// How many upcoming songs the idle view lists.
 const QUEUE_SHOWN: usize = 3;
@@ -123,6 +125,7 @@ impl Provider for MusicProvider {
                 ),
             ],
             attribute_names: vec![
+                (AttributeName::new(FILE_ATTRIBUTE), AttributeShape::Path),
                 (
                     AttributeName::new(CONTAINER_ATTRIBUTE),
                     AttributeShape::Text,
@@ -240,6 +243,15 @@ impl Provider for MusicProvider {
                 },
             ],
         })
+    }
+
+    fn sighting(&self, item: &Item) -> Option<Sighting> {
+        match item.attributes.get(&AttributeName::new(FILE_ATTRIBUTE)) {
+            Some(Attribute::Path(file)) => {
+                Some(Sighting::Recognised(IdentityKey::Path(file.clone())))
+            }
+            _ => None,
+        }
     }
 
     fn standing_subject(&self, container: Option<&Item>) -> Option<Item> {
@@ -782,6 +794,9 @@ fn item_for_track(track: MusicTrack, source: &str) -> Item {
     let library_track = source != "queue";
     let mut facets = BTreeSet::from([Facet(QUEUE_ENTRY_FACET.to_string())]);
     let mut attributes = BTreeMap::new();
+    if let Some(file) = track.file {
+        attributes.insert(AttributeName::new(FILE_ATTRIBUTE), Attribute::Path(file));
+    }
     if library_track {
         facets.insert(Facet(LIBRARY_PLAYABLE_FACET.to_string()));
         attributes.insert(
@@ -902,6 +917,7 @@ mod tests {
                 album: Some("Dawn".to_string()),
                 year: None,
                 duration_seconds: Some(180),
+                file: None,
             };
             let result = match request {
                 MusicLibraryRequest::Search { .. } => MusicLibraryResult::Search {
@@ -947,6 +963,7 @@ mod tests {
                 album: Some(album.to_string()),
                 year: None,
                 duration_seconds: None,
+                file: None,
             };
             let result = match query.as_str() {
                 "maphra" => MusicLibraryResult::Search {
@@ -1073,6 +1090,7 @@ mod tests {
                 album: None,
                 year: None,
                 duration_seconds: None,
+                file: None,
             },
             "queue",
         );
@@ -1261,6 +1279,7 @@ mod tests {
                     album: None,
                     year: None,
                     duration_seconds: None,
+                    file: None,
                 },
                 "library",
             )
@@ -1292,6 +1311,7 @@ mod tests {
             album: Some(album.to_string()),
             year: Some("2019".to_string()),
             duration_seconds: None,
+            file: None,
         };
         let tracks = vec![track("Sunset", "Dawn"), track("Noon", "Dawn")];
         let primaries = |result: SearchResult| {

@@ -62,6 +62,8 @@ pub struct MusicTrack {
     pub album: Option<String>,
     pub year: Option<String>,
     pub duration_seconds: Option<u64>,
+    /// Where the song is on this machine, when that is knowable.
+    pub file: Option<std::path::PathBuf>,
 }
 
 /// One library shape a playback request can address. It deliberately mirrors

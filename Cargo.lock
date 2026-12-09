@@ -1662,11 +1662,13 @@ name = "manifold-core"
 version = "0.1.0"
 dependencies = [
  "manifold-adapter",
+ "manifold-adapter-application",
  "manifold-adapter-container",
  "manifold-adapter-file",
  "manifold-adapter-game",
  "manifold-adapter-media",
  "manifold-adapter-repository",
+ "manifold-desktop-entry",
  "manifold-frontend",
  "manifold-frontend-recording",
  "manifold-integrator",
@@ -1675,6 +1677,7 @@ dependencies = [
  "manifold-integrator-steam",
  "manifold-protocols",
  "manifold-provider",
+ "manifold-provider-applications",
  "manifold-provider-files",
  "manifold-provider-games",
  "manifold-provider-music",

@@ -13,6 +13,8 @@ pub struct Game {
     pub id: String,
     pub name: String,
     pub directory: PathBuf,
+    /// The link that starts it, as a shortcut elsewhere would write it.
+    pub launch_link: Option<String>,
     /// A wide picture, where one is already on disk.
     pub art: Option<PathBuf>,
     pub size_bytes: Option<u64>,

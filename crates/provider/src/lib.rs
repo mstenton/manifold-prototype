@@ -9,7 +9,7 @@ use std::{
 use manifold_vocab::{
     Attribute, AttributeName, CommittedToken, Control, Item, LiveResultSet, Modifier, PanelSpec,
     PresentationHints, Registrations, RelationName, RelationOffer, ScopeName, Section, SectionId,
-    SourceRequest, SourceResponse, Unavailable,
+    Sighting, SourceRequest, SourceResponse, Unavailable,
 };
 
 /// How well `query` names `name`: 3 exactly, 2 at the start of a word, 1
@@ -161,6 +161,14 @@ pub trait Provider {
     /// Assigns one of this Provider's cards to a declared section (§9.2).
     /// `None` leaves it in the implicit default section.
     fn section_for(&self, item: &Item) -> Option<SectionId> {
+        let _ = item;
+        None
+    }
+
+    /// Which thing one of this Provider's items is a sighting of, so that
+    /// Core can show one card for it. `None` is an item that joins nothing.
+    /// "Is" only: a folder a thing merely has is not its identity.
+    fn sighting(&self, item: &Item) -> Option<Sighting> {
         let _ = item;
         None
     }

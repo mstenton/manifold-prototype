@@ -90,6 +90,8 @@ enum SourceJob {
 
 pub struct MpdIntegrator {
     address: String,
+    /// The library's directory, when the server is on this machine.
+    music_directory: Option<PathBuf>,
     command: Arc<Mutex<Option<BufReader<TcpStream>>>>,
     sources: SharedSourceCache,
     source_jobs: Sender<SourceJob>,
@@ -103,7 +105,12 @@ impl MpdIntegrator {
     pub fn new() -> Self {
         let host = std::env::var("MPD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
         let port = std::env::var("MPD_PORT").unwrap_or_else(|_| "6600".to_string());
-        Self::at(format!("{host}:{port}"))
+        let mut integrator = Self::at(format!("{host}:{port}"));
+        // A remote server's paths mean nothing here.
+        if ["127.0.0.1", "localhost", "::1"].contains(&host.as_str()) {
+            integrator.music_directory = music_directory();
+        }
+        integrator
     }
 
     fn at(address: String) -> Self {
@@ -112,6 +119,7 @@ impl MpdIntegrator {
         start_source_worker(address.clone(), source_receiver, Arc::clone(&sources));
         Self {
             address,
+            music_directory: None,
             command: Arc::new(Mutex::new(None)),
             sources,
             source_jobs,
@@ -141,6 +149,39 @@ impl MpdIntegrator {
     /// `SOURCE_WAIT`. The socket stays on the worker, so a stalled server
     /// costs the deadline and no more. Past it, an older snapshot is better
     /// than none.
+    /// Turns each song's path within the library into one on this machine.
+    /// The server will only say where its library is to a local socket, so
+    /// that comes from its configuration.
+    fn locate(&self, response: SourceResponse) -> SourceResponse {
+        let place = |tracks: &mut Vec<MusicTrack>| {
+            for track in tracks {
+                track.file = track
+                    .file
+                    .take()
+                    .filter(|file| !file.to_string_lossy().contains("://"))
+                    .and_then(|file| Some(self.music_directory.as_ref()?.join(file)));
+            }
+        };
+        let payload = match response.payload.downcast::<MusicQueue>() {
+            Ok(mut queue) => {
+                place(&mut queue.tracks);
+                return SourceResponse { payload: queue };
+            }
+            Err(payload) => payload,
+        };
+        match payload.downcast::<MusicLibraryResult>() {
+            Ok(mut result) => {
+                match result.as_mut() {
+                    MusicLibraryResult::Search { tracks, .. }
+                    | MusicLibraryResult::Tracks(tracks) => place(tracks),
+                    MusicLibraryResult::Names(_) => {}
+                }
+                SourceResponse { payload: result }
+            }
+            Err(payload) => SourceResponse { payload },
+        }
+    }
+
     fn source_snapshot(&self, job: SourceJob, key: String) -> Result<SourceResponse, Unavailable> {
         let (cache, landed) = &*self.sources;
         let mut cache = cache.lock().unwrap();
@@ -239,7 +280,9 @@ impl Integrator for MpdIntegrator {
             .is_some()
         {
             let key = "queue".to_string();
-            return self.source_snapshot(SourceJob::Queue { key: key.clone() }, key);
+            return self
+                .source_snapshot(SourceJob::Queue { key: key.clone() }, key)
+                .map(|response| self.locate(response));
         }
         let Some(library) = request.payload.downcast_ref::<MusicLibraryRequest>() else {
             return Err(Unavailable::Failed);
@@ -252,6 +295,7 @@ impl Integrator for MpdIntegrator {
             },
             key,
         )
+        .map(|response| self.locate(response))
     }
 
     fn probes(&self) -> Vec<RequestKind> {
@@ -1037,6 +1081,31 @@ fn track_from_fields(fields: &BTreeMap<String, String>) -> Option<MusicTrack> {
             .or_else(|| fields.get("Time"))
             .and_then(|value| value.parse::<f64>().ok())
             .map(|seconds| seconds as u64),
+        file: fields.get("file").map(PathBuf::from),
+    })
+}
+
+/// `music_directory` from the first configuration file that sets one.
+fn music_directory() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    [
+        home.join(".config/mpd/mpd.conf"),
+        home.join(".mpdconf"),
+        PathBuf::from("/etc/mpd.conf"),
+    ]
+    .iter()
+    .filter_map(|file| std::fs::read_to_string(file).ok())
+    .find_map(|config| configured_directory(&config, &home))
+}
+
+fn configured_directory(config: &str, home: &Path) -> Option<PathBuf> {
+    let value = config.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("music_directory")?;
+        rest.trim().strip_prefix('"')?.split('"').next()
+    })?;
+    Some(match value.strip_prefix("~/") {
+        Some(within) => home.join(within),
+        None => PathBuf::from(value),
     })
 }
 
@@ -1524,5 +1593,14 @@ mod tests {
         let lines = ["file: a", "Time: 92", "duration: 92.099"];
         let tracks = parse_queue(lines.map(str::to_string).to_vec());
         assert_eq!(tracks[0].duration_seconds, Some(92));
+    }
+
+    #[test]
+    fn the_library_directory_is_read_from_configuration() {
+        let config = "# music_directory \"/no\"\nmusic_directory  \"~/Music\"\n";
+        assert_eq!(
+            configured_directory(config, Path::new("/home/a")),
+            Some(PathBuf::from("/home/a/Music"))
+        );
     }
 }
