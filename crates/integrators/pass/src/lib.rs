@@ -72,9 +72,10 @@ impl PassIntegrator {
             .listed
             .get_or_init(|| {
                 let mut entries = Vec::new();
-                collect(&self.store, "", &mut entries);
+                let mut modified = std::collections::BTreeMap::new();
+                collect(&self.store, "", &mut entries, &mut modified);
                 entries.sort();
-                SecretStore { entries }
+                SecretStore { entries, modified }
             })
             .clone())
     }
@@ -206,9 +207,14 @@ impl PassIntegrator {
     }
 }
 
-/// Every `*.gpg` below `directory` as a store entry name. Hidden directories
-/// are `pass`'s and git's own.
-fn collect(directory: &Path, prefix: &str, entries: &mut Vec<String>) {
+/// Every `*.gpg` below `directory` as a store entry name, and when its file
+/// was last written. Hidden directories are `pass`'s and git's own.
+fn collect(
+    directory: &Path,
+    prefix: &str,
+    entries: &mut Vec<String>,
+    modified: &mut std::collections::BTreeMap<String, i64>,
+) {
     let Ok(listing) = std::fs::read_dir(directory) else {
         return;
     };
@@ -218,9 +224,24 @@ fn collect(directory: &Path, prefix: &str, entries: &mut Vec<String>) {
             continue;
         };
         if found.path().is_dir() {
-            collect(&found.path(), &format!("{prefix}{name}/"), entries);
+            collect(
+                &found.path(),
+                &format!("{prefix}{name}/"),
+                entries,
+                modified,
+            );
         } else if let Some(entry) = name.strip_suffix(".gpg") {
-            entries.push(format!("{prefix}{entry}"));
+            let entry = format!("{prefix}{entry}");
+            let written = found
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|since| i64::try_from(since.as_secs()).ok());
+            if let Some(written) = written {
+                modified.insert(entry.clone(), written);
+            }
+            entries.push(entry);
         }
     }
 }
@@ -371,6 +392,17 @@ mod tests {
         }
         let listed = integrator(&root).list().unwrap();
         assert_eq!(listed.entries, ["web/example.org/ann", "wifi"]);
+        // When each was written, from the files, and nothing of git's.
+        assert_eq!(
+            listed.modified.keys().collect::<Vec<_>>(),
+            ["web/example.org/ann", "wifi"]
+        );
+        assert!(
+            listed
+                .modified
+                .values()
+                .all(|seconds| *seconds > 1_000_000_000)
+        );
     }
 
     /// Stand-ins record what they were given, so the script can be checked

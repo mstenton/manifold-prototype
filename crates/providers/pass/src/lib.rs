@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use manifold_protocols::{SecretListRequest, SecretStore};
 use manifold_provider::{
-    Provider, SearchResult, SigilCandidate, SourceAccess,
+    Provider, SearchResult, SigilCandidate, SourceAccess, age,
     score::{Score, Used},
 };
 use manifold_vocab::{
@@ -37,6 +37,25 @@ fn store(source: &dyn SourceAccess) -> Result<SecretStore, Unavailable> {
         .downcast::<SecretStore>()
         .map(|store| *store)
         .map_err(|_| Unavailable::Failed)
+}
+
+/// A secret as a card says it: the last part of its name, with where it is
+/// kept and when it last changed beneath. `web/example.org/ann` is `ann`,
+/// in `web › example.org`.
+fn secret(name: &str, written: Option<i64>, now: std::time::SystemTime) -> Item {
+    let (path, last) = name.rsplit_once('/').unwrap_or(("", name));
+    let mut found = item(name, "Secret", SECRET_FACET, "\u{f084}", last);
+    let mut line = Vec::new();
+    if !path.is_empty() {
+        line.push(path.replace('/', " \u{203a} "));
+    }
+    if let Some(changed) = written.and_then(|seconds| age(seconds, now)) {
+        line.push(format!("changed {changed}"));
+    }
+    if !line.is_empty() {
+        found.presentation_hints.supporting = vec![line.join(" \u{b7} ")];
+    }
+    found
 }
 
 fn item(name: &str, kind: &str, facet: &str, glyph: &str, primary: &str) -> Item {
@@ -135,11 +154,12 @@ impl Provider for PassProvider {
         if item.kind != "Secret" {
             return 0;
         }
-        Score::new(query)
-            .used(used)
-            .name(&item.presentation_hints.primary)
-            .kind(20)
-            .total()
+        // Ranked by the whole name, so a folder the user typed still counts.
+        let whole = match item.attributes.get(&AttributeName::new(NAME_ATTRIBUTE)) {
+            Some(Attribute::Text(name)) => name.as_str(),
+            _ => item.presentation_hints.primary.as_str(),
+        };
+        Score::new(query).used(used).name(whole).kind(20).total()
     }
 
     fn search(
@@ -198,13 +218,14 @@ impl Provider for PassProvider {
             .collect();
         found.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
 
+        let now = std::time::SystemTime::now();
         let adding = ADD_LABEL.to_lowercase();
         let add = (modifiers.is_empty() && words.iter().all(|word| adding.contains(word)))
             .then(|| item("", "SecretStore", STORE_FACET, "\u{f067}", ADD_LABEL));
         SearchResult {
             items: found
                 .into_iter()
-                .map(|(_, entry)| item(entry, "Secret", SECRET_FACET, "\u{f084}", entry))
+                .map(|(_, entry)| secret(entry, store.modified.get(entry).copied(), now))
                 // Adding keeps its place at the end of a full list.
                 .take(limit.saturating_sub(usize::from(add.is_some())))
                 .chain(add)
@@ -228,6 +249,7 @@ mod tests {
                     entries: ["web/example.org/ann", "web/shop.net", "work/vpn"]
                         .map(String::from)
                         .into(),
+                    ..Default::default()
                 }),
             })
         }
@@ -243,10 +265,24 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_is_named_by_its_last_part_with_its_place_beneath() {
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(10_000_000);
+        let found = secret("web/example.org/ann", Some(10_000_000 - 3 * 86_400), now);
+        assert_eq!(found.presentation_hints.primary, "ann");
+        assert_eq!(
+            found.presentation_hints.supporting,
+            ["web \u{203a} example.org \u{b7} changed 3 days ago"]
+        );
+        let top = secret("wifi", None, now);
+        assert_eq!(top.presentation_hints.primary, "wifi");
+        assert!(top.presentation_hints.supporting.is_empty());
+    }
+
+    #[test]
     fn words_and_folders_narrow_and_adding_stays_last() {
-        assert_eq!(primaries("ex ann", &[], 10), ["web/example.org/ann"]);
-        assert_eq!(primaries("", &[folder_modifier("work")], 10), ["work/vpn"]);
-        assert_eq!(primaries("", &[], 2), ["web/example.org/ann", ADD_LABEL]);
+        assert_eq!(primaries("ex ann", &[], 10), ["ann"]);
+        assert_eq!(primaries("", &[folder_modifier("work")], 10), ["vpn"]);
+        assert_eq!(primaries("", &[], 2), ["ann", ADD_LABEL]);
         assert!(primaries("", &[ModifierId::from_str("files:lua")], 10).is_empty());
     }
 }

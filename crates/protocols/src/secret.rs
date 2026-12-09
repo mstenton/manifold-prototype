@@ -6,6 +6,10 @@ pub struct SecretListRequest;
 pub struct SecretStore {
     /// Entry names, `/` separated, sorted.
     pub entries: Vec<String>,
+    /// When each entry's file was last written, in seconds since the epoch.
+    /// Of the file, not of what is in it, which is never read for a listing.
+    /// An entry the filesystem would not say about has none.
+    pub modified: std::collections::BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
