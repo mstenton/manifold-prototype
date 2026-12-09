@@ -1861,27 +1861,41 @@ mod tests {
         assert!((1..255).contains(&(corner_coverage((1, 1), size, 5.0) as u32)));
     }
 
-    #[test]
-    fn each_kind_of_token_has_its_own_tint() {
-        use manifold_vocab::CommittedTokenKind::*;
-        let fills = [Container, Modifier, Action].map(|kind| {
-            let fill = chip(kind).top;
-            (fill.0, fill.1, fill.2)
-        });
-        assert!(fills[0] != fills[1] && fills[1] != fills[2] && fills[0] != fills[2]);
+    /// A colour's hue in degrees, 0 to 360.
+    fn hue(color: Rgba) -> f32 {
+        let [red, green, blue] = [color.0, color.1, color.2].map(|c| f32::from(c) / 255.0);
+        let (high, low) = (red.max(green).max(blue), red.min(green).min(blue));
+        let spread = high - low;
+        let degrees = if spread == 0.0 {
+            0.0
+        } else if high == red {
+            60.0 * (((green - blue) / spread) % 6.0)
+        } else if high == green {
+            60.0 * ((blue - red) / spread + 2.0)
+        } else {
+            60.0 * ((red - green) / spread + 4.0)
+        };
+        degrees.rem_euclid(360.0)
     }
 
+    /// Hue, because it is what reads as a different kind of thing: a sum of
+    /// channel differences rewards extremes and calls muted colours alike.
     #[test]
-    fn the_three_kinds_differ_in_colour_by_a_clear_margin() {
+    fn every_kind_of_token_has_a_hue_clearly_apart_from_every_other() {
         use manifold_vocab::CommittedTokenKind::*;
-        let tops = [Container, Modifier, Action].map(|kind| chip(kind).top);
-        let apart = |a: Rgba, b: Rgba| {
-            (i32::from(a.0) - i32::from(b.0)).abs()
-                + (i32::from(a.1) - i32::from(b.1)).abs()
-                + (i32::from(a.2) - i32::from(b.2)).abs()
-        };
-        for (one, other) in [(0, 1), (1, 2), (0, 2)] {
-            assert!(apart(tops[one], tops[other]) > 120, "{one} against {other}");
+        let kinds = [Container, Modifier, Scope, Action];
+        let hues = kinds.map(|kind| hue(chip(kind).top));
+        for one in 0..kinds.len() {
+            for other in one + 1..kinds.len() {
+                let gap = (hues[one] - hues[other]).abs();
+                let gap = gap.min(360.0 - gap);
+                assert!(
+                    gap >= 40.0,
+                    "{:?} against {:?}: {gap} degrees",
+                    kinds[one],
+                    kinds[other]
+                );
+            }
         }
     }
 
@@ -2376,6 +2390,71 @@ mod tests {
         cards[2].cursor = true;
         let (mut canvas, height) = paint_rows(&cards, &previews, [16, 16, 18, 255]);
         // wl_shm order is blue, green, red; a PNG wants red, green, blue.
+        for pixel in canvas.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+            pixel[3] = 255;
+        }
+        image::save_buffer(
+            path,
+            &canvas,
+            DEFAULT_WIDTH,
+            height,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+
+    /// Entries with each kind of chip, to a PNG, to be looked at while tuning.
+    #[test]
+    #[ignore = "writes a picture for a person to look at"]
+    fn chip_fixture() {
+        use manifold_vocab::CommittedTokenKind::*;
+        let Some(path) = std::env::var_os("MANIFOLD_FIXTURE_PNG") else {
+            return;
+        };
+        let glyph = |kind, label: &str, glyph: &str| {
+            let mut token = token(kind, label);
+            token.glyph = glyph.to_string();
+            token
+        };
+        let files = glyph(Scope, "Files", "\u{f07b}");
+        let lua = glyph(Modifier, "type:lua", "\u{f02b}");
+        let frames = [
+            vec![files.clone()],
+            vec![files.clone(), lua.clone()],
+            vec![glyph(Container, "projects", "\u{f07b}")],
+            vec![glyph(Action, "Open", "\u{f08e}")],
+            vec![
+                glyph(Scope, "Music", "\u{f001}"),
+                glyph(Modifier, "albums", "\u{f0025}"),
+            ],
+        ];
+        let height = frames.len() as u32 * (ENTRY_HEIGHT + 6) + 6;
+        let mut canvas: Vec<u8> = [16_u8, 16, 18, 255]
+            .iter()
+            .copied()
+            .cycle()
+            .take((DEFAULT_WIDTH * height * 4) as usize)
+            .collect();
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let previews = Previews::default();
+        for (index, tokens) in frames.into_iter().enumerate() {
+            let frame = Frame {
+                tokens,
+                ..Frame::default()
+            };
+            let rect = Rect {
+                x: 0,
+                y: 6 + index as i32 * (ENTRY_HEIGHT as i32 + 6),
+                width: DEFAULT_WIDTH,
+                height: ENTRY_HEIGHT,
+            };
+            let mut painter = painter_on(&mut canvas, &mut fonts, &mut swash, &previews);
+            painter.height = height;
+            painter.pose.height = height;
+            painter.entry(rect, &frame);
+        }
         for pixel in canvas.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
             pixel[3] = 255;

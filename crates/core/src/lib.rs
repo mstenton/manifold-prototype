@@ -1162,16 +1162,24 @@ impl Core {
         let pending = self.interaction.layers.top().pending_argument().cloned();
         // A scope is its domain's own glyph and name, as its card shows it,
         // not the `@` it is typed with; anything else says what it declared.
-        let (glyph, label) = match self.scope_cards.get(&modifier.id) {
-            Some(card) => (card.glyph.clone(), card.name.clone()),
-            None => (modifier.glyph.clone(), modifier.name().to_string()),
+        let (glyph, label, kind) = match self.scope_cards.get(&modifier.id) {
+            Some(card) => (
+                card.glyph.clone(),
+                card.name.clone(),
+                CommittedTokenKind::Scope,
+            ),
+            None => (
+                modifier.glyph.clone(),
+                modifier.name().to_string(),
+                CommittedTokenKind::Modifier,
+            ),
         };
         self.interaction.layers.push_scope_with_token(
             CommittedToken {
                 key: CardKey::Modifier(modifier.id),
                 label,
                 glyph,
-                kind: CommittedTokenKind::Modifier,
+                kind,
             },
             pending,
         );
@@ -6191,7 +6199,7 @@ mod tests {
         assert!(matches!(
             core.committed_tokens().as_slice(),
             [CommittedToken {
-                kind: CommittedTokenKind::Modifier,
+                kind: CommittedTokenKind::Scope,
                 ..
             }]
         ));

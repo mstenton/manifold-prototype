@@ -352,6 +352,13 @@ pub(crate) fn chip(kind: CommittedTokenKind) -> Chip {
             Rgba(190, 154, 226, 255),
             Rgba(202, 192, 214, 255),
         ),
+        // A domain addressed with `@`: rose, apart from the violet of the
+        // filters that narrow it, so `@files #lua` reads as two kinds.
+        CommittedTokenKind::Scope => Chip::lit(
+            Rgba(202, 94, 136, 72),
+            Rgba(232, 150, 172, 255),
+            Rgba(214, 192, 198, 255),
+        ),
         // Something to be done: amber, warm and a touch orange.
         CommittedTokenKind::Action => Chip::lit(
             Rgba(204, 124, 40, 72),

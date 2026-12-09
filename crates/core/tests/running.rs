@@ -76,6 +76,10 @@ fn beginning_on_running_commits_it_and_lists_only_the_open_windows_in_order() {
     assert_eq!(tokens.len(), 2);
     // The domain, as its card names it, and then the filter.
     assert_eq!(tokens[0].label, "Applications");
+    // `@` says where to look and `#` how to narrow it, and a Frontend can
+    // tell them apart, so they need not share a colour.
+    assert_eq!(tokens[0].kind, manifold_vocab::CommittedTokenKind::Scope);
+    assert_eq!(tokens[1].kind, manifold_vocab::CommittedTokenKind::Modifier);
     let token = &tokens[1];
     // A chip reads as its short name, not the typed form.
     assert_eq!(token.label, "running");

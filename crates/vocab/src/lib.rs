@@ -1269,6 +1269,10 @@ pub enum CommittedTokenKind {
     /// A request Modifier completed with Tab (§12). Its identity remains in
     /// the token's `CardKey` for Core to forward to Providers on this Layer.
     Modifier,
+    /// A domain addressed with `@` (§8.3). Also a Modifier, but one that
+    /// says where to look and not how to narrow, so a Frontend can tell the
+    /// two apart: `@files` and `#lua` are different kinds of thing.
+    Scope,
 }
 
 /// What two sources can be talking about at once, compared exactly.
