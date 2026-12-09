@@ -1686,6 +1686,7 @@ dependencies = [
  "manifold-integrator-filesystem",
  "manifold-integrator-git",
  "manifold-integrator-steam",
+ "manifold-integrator-system",
  "manifold-protocols",
  "manifold-provider",
  "manifold-provider-applications",
@@ -1693,6 +1694,7 @@ dependencies = [
  "manifold-provider-files",
  "manifold-provider-games",
  "manifold-provider-music",
+ "manifold-provider-system",
  "manifold-vocab",
 ]
 
@@ -2014,6 +2016,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-provider-system"
+version = "0.1.0"
+dependencies = [
+ "manifold-provider",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-provider-web"
 version = "0.1.0"
 dependencies = [
@@ -2076,6 +2086,7 @@ dependencies = [
  "manifold-integrator-process",
  "manifold-integrator-qutebrowser",
  "manifold-integrator-steam",
+ "manifold-integrator-system",
  "manifold-protocols",
  "manifold-provider",
  "manifold-provider-applications",
@@ -2090,6 +2101,7 @@ dependencies = [
  "manifold-provider-pass",
  "manifold-provider-repository",
  "manifold-provider-stdin",
+ "manifold-provider-system",
  "manifold-provider-web",
  "manifold-vocab",
 ]

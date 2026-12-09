@@ -32,6 +32,7 @@ use manifold_integrator_pass::PassIntegrator;
 use manifold_integrator_process::ProcessIntegrator;
 use manifold_integrator_qutebrowser::QutebrowserIntegrator;
 use manifold_integrator_steam::SteamIntegrator;
+use manifold_integrator_system::SystemIntegrator;
 use manifold_provider::Provider;
 use manifold_provider_applications::ApplicationsProvider;
 use manifold_provider_browser::BrowserProvider;
@@ -45,11 +46,13 @@ use manifold_provider_music::MusicProvider;
 use manifold_provider_pass::PassProvider;
 use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
+use manifold_provider_system::SystemProvider;
 use manifold_provider_web::SearchProvider;
 
 /// The global session. Order only breaks ties between equal weights (§10.6).
 /// Domains that must be addressed are here so that `@` can reach them (§8.5).
-const GLOBAL: &str = "apps,games,editor,repository,browser,files,music,emoji,clipboard,pass,web,yt";
+const GLOBAL: &str =
+    "apps,games,editor,repository,browser,files,music,emoji,clipboard,pass,system,web,yt";
 
 /// A pipe or redirected file is content to choose from (§7.2). A terminal, or
 /// the `/dev/null` a key binding supplies, is not.
@@ -91,6 +94,7 @@ pub fn core() -> Core {
                 })) as Box<dyn Provider>,
                 "repository" => Box::new(RepositoryProvider::from_environment()),
                 "counter" => Box::new(CounterProvider::new()),
+                "system" => Box::new(SystemProvider),
                 "games" => Box::new(GamesProvider::default()),
                 "editor" => Box::new(EditorProvider::default()),
                 "music" => Box::new(MusicProvider::new()),
@@ -136,6 +140,7 @@ pub fn core() -> Core {
         Box::new(GitIntegrator),
         Box::new(FilesystemIntegrator::default()),
         Box::new(CounterIntegrator::new()),
+        Box::new(SystemIntegrator::new()),
         Box::new(MpdIntegrator::new()),
         Box::new(MpvIntegrator::default()),
         Box::new(ProcessIntegrator),

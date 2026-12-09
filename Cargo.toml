@@ -44,6 +44,7 @@ members = [
     "crates/providers/files",
     "crates/providers/repository",
     "crates/providers/counter",
+    "crates/providers/system",
     "crates/providers/music",
     "crates/providers/applications",
     "crates/providers/emoji",

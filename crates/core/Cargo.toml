@@ -22,6 +22,8 @@ manifold-frontend-recording = { path = "../frontends/recording" }
 manifold-protocols = { path = "../protocols" }
 manifold-provider-music = { path = "../providers/music" }
 manifold-adapter-game = { path = "../adapters/game" }
+manifold-provider-system = { path = "../providers/system" }
+manifold-integrator-system = { path = "../integrators/system" }
 manifold-adapter-editor = { path = "../adapters/editor" }
 manifold-integrator-emacs = { path = "../integrators/emacs" }
 manifold-provider-editor = { path = "../providers/editor" }

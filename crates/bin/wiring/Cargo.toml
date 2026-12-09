@@ -24,6 +24,7 @@ manifold-integrator = { path = "../../integrator" }
 manifold-integrator-clipboard = { path = "../../integrators/clipboard" }
 manifold-integrator-duckduckgo = { path = "../../integrators/duckduckgo" }
 manifold-integrator-counter = { path = "../../integrators/counter" }
+manifold-integrator-system = { path = "../../integrators/system" }
 manifold-integrator-filesystem = { path = "../../integrators/filesystem" }
 manifold-integrator-steam = { path = "../../integrators/steam" }
 manifold-integrator-git = { path = "../../integrators/git" }
@@ -38,6 +39,7 @@ manifold-provider-applications = { path = "../../providers/applications" }
 manifold-provider-browser = { path = "../../providers/browser" }
 manifold-provider-clipboard = { path = "../../providers/clipboard" }
 manifold-provider-counter = { path = "../../providers/counter" }
+manifold-provider-system = { path = "../../providers/system" }
 manifold-provider-emoji = { path = "../../providers/emoji" }
 manifold-provider-files = { path = "../../providers/files" }
 manifold-provider-games = { path = "../../providers/games" }
