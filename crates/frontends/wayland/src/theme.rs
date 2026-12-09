@@ -105,6 +105,8 @@ pub(crate) const WASH_REACH: f32 = 0.55;
 /// What a changed live value flashes toward, and for how long.
 pub(crate) const PULSE: Rgba = Rgba(150, 200, 255, 255);
 pub(crate) const PULSE_FADE: Duration = Duration::from_millis(900);
+/// How far a live slot showing its fallback moves toward muted, of 255.
+pub(crate) const STALE_MIX: u8 = 200;
 /// A badge: a trailing marker set as a pill.
 pub(crate) const BADGE_HEIGHT: u32 = 18;
 pub(crate) const BADGE_PADDING: i32 = 6;

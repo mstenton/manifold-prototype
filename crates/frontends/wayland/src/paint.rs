@@ -302,7 +302,14 @@ impl Painter<'_> {
         let color = TEXT.faded(body);
         let pulsing = self.pulsing;
         let pulse = pulsing.get(&card.key);
-        let live = |slot: CardSlot, base: Rgba| pulse.map_or(base, |pulse| pulse.tint(&slot, base));
+        // A live slot showing its fallback is muted; one that just changed
+        // flashes. The reason it is muted is said in words beside the card.
+        let live = |slot: CardSlot, base: Rgba| {
+            if card.spec.bound_unavailable.contains_key(&slot) {
+                return base.mixed(MUTED, STALE_MIX);
+            }
+            pulse.map_or(base, |pulse| pulse.tint(&slot, base))
+        };
         // An accessory visual takes the glyph's place once it is there; until
         // then, and if it cannot be read, the glyph holds it (§10.2).
         let icon = card
@@ -360,7 +367,7 @@ impl Painter<'_> {
                 quiet,
                 body,
                 appear,
-                pulse,
+                &live,
             );
             primary_right = right - used - INSET;
         }
@@ -438,7 +445,7 @@ impl Painter<'_> {
         quiet: Rgba,
         body: u8,
         appear: u8,
-        pulse: Option<&Pulse>,
+        live: &dyn Fn(CardSlot, Rgba) -> Rgba,
     ) -> i32 {
         let mut used = 0;
         // The last is placed first, so when room runs out it is the earliest
@@ -447,7 +454,7 @@ impl Painter<'_> {
             let (text, pad, color) = match accessory {
                 Accessory::Badge(text, marker) => {
                     let color = quiet.faded(body);
-                    let color = pulse.map_or(color, |p| p.tint(&CardSlot::Marker(*marker), color));
+                    let color = live(CardSlot::Marker(*marker), color);
                     (text, BADGE_PADDING, color)
                 }
                 Accessory::Note(text) => (text, 0, quiet.faded(appear)),
@@ -767,9 +774,20 @@ fn accessories(card: &PresentedCard) -> Vec<Accessory> {
         .enumerate()
         .map(|(index, marker)| Accessory::Badge(one_line(marker).into_owned(), index))
         .collect();
-    if let Some(reason) = &card.unavailable {
-        parts.push(Accessory::Note(format!("unavailable: {}", reason.text())));
+    // Why live slots are showing what they last had, once for each reason.
+    let mut said = Vec::new();
+    let reasons = card
+        .spec
+        .bound_unavailable
+        .values()
+        .chain(card.unavailable.as_ref());
+    for reason in reasons {
+        let note = format!("unavailable: {}", reason.text());
+        if !said.contains(&note) {
+            said.push(note);
+        }
     }
+    parts.extend(said.into_iter().map(Accessory::Note));
     parts
 }
 
@@ -1271,6 +1289,26 @@ mod tests {
     }
 
     #[test]
+    fn a_live_slot_showing_its_fallback_is_named_in_words_once_per_reason() {
+        let mut card = card("a");
+        card.spec.bound_unavailable = [
+            (CardSlot::Primary, manifold_vocab::Unavailable::NotRunning),
+            (
+                CardSlot::Supporting(0),
+                manifold_vocab::Unavailable::NotRunning,
+            ),
+        ]
+        .into();
+        assert_eq!(
+            accessories(&card),
+            [Accessory::Note("unavailable: not running".into())]
+        );
+        // The card's own reason, when it is the same, is not said twice.
+        card.unavailable = Some(manifold_vocab::Unavailable::NotRunning);
+        assert_eq!(accessories(&card).len(), 1);
+    }
+
+    #[test]
     fn badges_that_do_not_fit_drop_from_the_left_and_the_last_always_stays() {
         let mut fonts = Fonts::named().unwrap();
         let mut swash = SwashCache::new();
@@ -1296,8 +1334,8 @@ mod tests {
         let badges: Vec<_> = ["first", "second", "third"]
             .map(|name| Accessory::Badge(name.to_string(), 0))
             .into();
-        let wide = painter.accessories(&badges, 900, 8, 600, MUTED, 255, 255, None);
-        let narrow = painter.accessories(&badges, 900, 8, 90, MUTED, 255, 255, None);
+        let wide = painter.accessories(&badges, 900, 8, 600, MUTED, 255, 255, &|_, base| base);
+        let narrow = painter.accessories(&badges, 900, 8, 90, MUTED, 255, 255, &|_, base| base);
         assert!(wide <= 600 && narrow <= 90);
         assert!(narrow > 0 && narrow < wide);
     }
