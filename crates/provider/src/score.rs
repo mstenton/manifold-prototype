@@ -9,7 +9,7 @@
 //! With nothing typed there is no match to refine, and only the kind of thing
 //! counts, leaving each Provider's own listing order alone.
 
-use std::{path::Path, time::SystemTime};
+use std::{ops::Range, path::Path, time::SystemTime};
 
 pub const EXACT: i64 = 300;
 pub const WORD: i64 = 200;
@@ -57,6 +57,58 @@ pub fn matched(name: &str, query: &str) -> i64 {
             .map_or(0, |weakest| weakest.min(WORD)),
         found => found,
     }
+}
+
+/// Where `query`, already lower case, appears in `name`, as byte ranges in
+/// `name` in order and not overlapping: the sibling of [`matched`], so that a
+/// Frontend can show what the weight was earned by. The whole query where it
+/// is found together, else each of its words, if all of them are. A word is taken at the start of
+/// a word in `name` where it appears there, and anywhere otherwise, as
+/// `matched` prefers.
+///
+/// Empty where nothing is found, and also where lower-casing changes the
+/// text's length, since offsets in the lower-cased copy would then not be
+/// offsets in `name`.
+pub fn spans(name: &str, query: &str) -> Vec<Range<usize>> {
+    let lower = name.to_lowercase();
+    if lower.len() != name.len() || query.is_empty() {
+        return Vec::new();
+    }
+    let find = |needle: &str| -> Option<Range<usize>> {
+        let at_word_start = |at: &usize| {
+            *at == 0
+                || lower[..*at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|before| !before.is_alphanumeric())
+        };
+        let starts: Vec<usize> = lower.match_indices(needle).map(|(at, _)| at).collect();
+        let start = starts
+            .iter()
+            .copied()
+            .find(at_word_start)
+            .or_else(|| starts.first().copied())?;
+        Some(start..start + needle.len())
+    };
+    let mut found: Vec<Range<usize>> = match find(query) {
+        Some(whole) => vec![whole],
+        // Every word, or nothing: `matched` gives no credit for some of them.
+        None => query
+            .split_whitespace()
+            .map(find)
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default(),
+    };
+    found.sort_by_key(|range| range.start);
+    // Words that touch or overlap are one run.
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in found {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
 }
 
 /// Points for how long ago something last happened.
@@ -208,6 +260,46 @@ mod tests {
         assert_eq!(matched("Steam", "fire"), 0);
         assert_eq!(matched("My Notes", "notes my"), WORD);
         assert_eq!(matched("My Notes", "notes fire"), 0);
+    }
+
+    #[test]
+    fn spans_show_where_the_query_was_found() {
+        assert_eq!(spans("Steam", "steam"), [0..5]);
+        assert_eq!(spans("my-notes.md", "notes"), [3..8]);
+        // A word start is preferred to an earlier match inside a word.
+        assert_eq!(spans("snotes notes", "notes"), [7..12]);
+        // Words not found together are each marked, in text order.
+        assert_eq!(spans("My Notes", "notes my"), [0..2, 3..8]);
+        // Touching words are one run.
+        assert_eq!(spans("notesmy", "my notes"), [0..7]);
+        assert!(spans("Steam", "fire").is_empty());
+        assert!(spans("Steam", "").is_empty());
+        // One word missing is no match at all.
+        assert!(spans("My Notes", "notes fire").is_empty());
+    }
+
+    #[test]
+    fn spans_and_matched_agree_on_whether_anything_was_found() {
+        for (name, query) in [
+            ("Steam", "steam"),
+            ("steam.txt", "steam"),
+            ("qutebrowser", "browser"),
+            ("My Notes", "notes my"),
+            ("My Notes", "notes fire"),
+            ("Steam", "fire"),
+        ] {
+            assert_eq!(
+                matched(name, query) > 0,
+                !spans(name, query).is_empty(),
+                "{name:?} for {query:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn spans_are_given_up_where_lowercasing_moves_the_offsets() {
+        // U+0130 lower-cases to two characters, so offsets would be wrong.
+        assert!(spans("İstanbul", "stan").is_empty());
     }
 
     #[test]
