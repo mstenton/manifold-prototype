@@ -15,9 +15,10 @@ use manifold_provider::{
 };
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
-    CommittedTokenKind, Facet, FacetContract, IdentityKey, Item, ItemId, ModifierId, PanelField,
-    PanelSpec, PanelValue, PanelVisual, PresentationHints, Registrations, RequestKind, ScopeName,
-    Section, SectionId, Sighting, SourceRequest, Unavailable, Unit, VisualProminence,
+    CommittedTokenKind, Facet, FacetContract, Gauges, IdentityKey, Item, ItemId, ModifierId,
+    PanelField, PanelSpec, PanelValue, PanelVisual, PresentationHints, Registrations, RequestKind,
+    ScopeName, Section, SectionId, Sighting, SourceRequest, Status, StatusLevel, Unavailable, Unit,
+    VisualProminence,
 };
 
 const PROVENANCE: &str = "games";
@@ -223,6 +224,7 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
             },
         )
     });
+    let running = game.running;
     let mut item = Item {
         identity: ItemId::from_str(&format!("game:{}:{}", game.source, game.id)),
         kind: "Game".to_string(),
@@ -237,12 +239,25 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
         ]),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
-            gauges: Default::default(),
+            // Only a game that is running has anything to say: an idle one
+            // is not "inactive" so much as simply not doing anything.
+            gauges: Gauges {
+                status: running.then_some(Status {
+                    level: StatusLevel::Active,
+                    text: 0,
+                }),
+                ..Gauges::default()
+            },
             glyph: "\u{f11b}".to_string(),
             primary: game.name,
             supporting: vec![supporting],
             bound_slots: Vec::new(),
-            trailing: game.size_bytes.map(size).into_iter().collect(),
+            // The word first, since the status tints the marker that says it.
+            trailing: running
+                .then(|| "running".to_string())
+                .into_iter()
+                .chain(game.size_bytes.map(size))
+                .collect(),
             visual: game.art.map(|image| CardVisual {
                 image,
                 prominence: VisualProminence::Prominent,
@@ -586,6 +601,25 @@ mod tests {
             last_played,
             playtime_minutes: Some(150),
         }
+    }
+
+    #[test]
+    fn a_running_game_says_so_in_words_and_in_its_status_and_an_idle_one_says_nothing() {
+        let now = SystemTime::now();
+        let mut running = game("Open", Some(5));
+        running.running = true;
+        let hints = item(running, false, now).presentation_hints;
+        assert_eq!(hints.trailing[0], "running");
+        let status = hints.gauges.status.expect("a running game has a status");
+        assert_eq!(status.level, StatusLevel::Active);
+        // The status names the marker that carries the word.
+        assert_eq!(hints.trailing[status.text], "running");
+        // Its size follows, still there.
+        assert_eq!(hints.trailing.len(), 2);
+
+        let idle = item(game("Closed", Some(5)), false, now).presentation_hints;
+        assert!(idle.gauges.status.is_none());
+        assert!(!idle.trailing.iter().any(|marker| marker == "running"));
     }
 
     #[test]
