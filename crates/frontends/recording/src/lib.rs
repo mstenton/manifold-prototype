@@ -92,6 +92,7 @@ mod tests {
 
         let entry = || EntryView {
             tokens: &[],
+            pinned: 0,
             tail: "",
             text_cursor: 0,
             ghost: None,

@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use manifold_core::{Core, Intent};
+use manifold_core::{Core, Intent, IntentOutcome};
 use manifold_desktop_entry::Icons;
 use manifold_integrator::Integrator;
 use manifold_protocols::Window;
@@ -102,4 +102,38 @@ fn a_start_expression_nothing_offers_opens_plainly_and_activates_nothing() {
     assert_eq!(core.entry().buffer(), "");
     // The Cursor can still move; nothing was launched or entered.
     core.handle_intent(Intent::CursorDown);
+}
+
+#[test]
+fn what_a_session_began_with_is_pinned_so_escape_leaves_and_backspace_keeps_it() {
+    let mut core = core("pinned");
+    core.begin("#running");
+    assert_eq!(core.render().entry.pinned, 1);
+
+    // Backspace with nothing typed would take a typed chip off; not this.
+    core.handle_intent(Intent::DeleteBackward);
+    assert_eq!(core.committed_tokens().len(), 1);
+    assert_eq!(primaries(&mut core).len(), 3);
+
+    // Escape is the way out, in one press.
+    assert_eq!(core.handle_intent(Intent::Back), IntentOutcome::Exited);
+}
+
+#[test]
+fn a_plain_session_has_nothing_pinned_and_escape_still_leaves_at_its_root() {
+    let mut core = core("plain");
+    assert_eq!(core.render().entry.pinned, 0);
+    assert_eq!(core.handle_intent(Intent::Back), IntentOutcome::Exited);
+}
+
+#[test]
+fn a_typed_modifier_is_not_pinned() {
+    let mut core = core("typed");
+    let _ = core.set_buffer("#running");
+    core.handle_intent(Intent::Complete);
+    assert_eq!(core.committed_tokens().len(), 1);
+    assert_eq!(core.render().entry.pinned, 0);
+    // Typed, so Backspace takes it off and Escape steps back before leaving.
+    core.handle_intent(Intent::DeleteBackward);
+    assert!(core.committed_tokens().is_empty());
 }

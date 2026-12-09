@@ -84,6 +84,11 @@ pub struct Core {
     presented_hints: Vec<PresentedHint>,
     presented_placeholder: Option<String>,
     presented_tokens: Vec<CommittedToken>,
+    /// The Layer depth the session began on, and how many tokens that took:
+    /// a start expression (`begin`) is the floor, not a commitment to undo.
+    /// One, and none, for a session that began plain.
+    floor: usize,
+    pinned: usize,
     /// When construction — including registration — finished (§1.2).
     /// Recorded because Core owns this phase of the query lifecycle, not
     /// because Core has any opinion on whether it should be reported;
@@ -374,6 +379,8 @@ impl Core {
             borrowed: BTreeMap::new(),
             presented_placeholder: None,
             presented_tokens: Vec::new(),
+            floor: 1,
+            pinned: 0,
             constructed_at,
             interaction: Interaction::new(),
             bindings: Bindings::new(),
@@ -444,6 +451,9 @@ impl Core {
     /// that does not commit (nothing offers it, or its Provider is not
     /// loaded) ends it there and is dropped, so a stale invocation opens
     /// plainly and never activates whatever the Cursor happens to be on.
+    ///
+    /// What it commits is pinned: this is the mode the session was opened
+    /// as, so Escape beneath it exits and Backspace does not take it off.
     pub fn begin(&mut self, expression: &str) {
         for token in expression.split_whitespace() {
             let before = self.committed_tokens().len();
@@ -451,9 +461,11 @@ impl Core {
             self.handle_intent(Intent::Complete);
             if self.committed_tokens().len() == before {
                 let _ = self.set_buffer("");
-                return;
+                break;
             }
         }
+        self.floor = self.interaction.layers.depth();
+        self.pinned = self.committed_tokens().len();
     }
 
     pub fn attachment(&self) -> Option<&Attachment> {
@@ -753,6 +765,10 @@ impl Core {
             Intent::Activate => self.activate(),
             Intent::Shortcut(key) => self.invoke_shortcut(key),
             Intent::ShowActions => self.show_actions(),
+            // The floor is the root of this session: Escape there leaves.
+            Intent::Back if self.interaction.layers.depth() <= self.floor && self.floor > 1 => {
+                IntentOutcome::Exited
+            }
             Intent::Back => match self.interaction.layers.pop() {
                 PopOutcome::Popped => {
                     self.evict_probe_cache();
@@ -877,7 +893,8 @@ impl Core {
     /// At the root there is none, and Backspace never exits.
     fn delete_backward(&mut self) -> IntentOutcome {
         let layers = &self.interaction.layers;
-        let behind_is_a_layer = layers.top().tail().buffer().is_empty() && layers.depth() > 1;
+        let behind_is_a_layer =
+            layers.top().tail().buffer().is_empty() && layers.depth() > self.floor.max(1);
         if !behind_is_a_layer {
             self.interaction.handle(Intent::DeleteBackward);
         } else if matches!(self.interaction.layers.pop(), PopOutcome::Popped) {
@@ -2595,6 +2612,7 @@ impl Core {
         Presentation {
             entry: EntryView {
                 tokens: &self.presented_tokens,
+                pinned: self.pinned,
                 tail,
                 text_cursor,
                 placeholder: self.presented_placeholder.as_deref(),

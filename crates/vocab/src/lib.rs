@@ -386,6 +386,11 @@ pub struct PresentedSection {
 /// borrowed view avoids copying them across the role boundary.
 pub struct EntryView<'a> {
     pub tokens: &'a [CommittedToken],
+    /// How many of the leading tokens are pinned: the session began with
+    /// them, so they are what it is rather than something typed. They are
+    /// not removed by Backspace and Escape beneath them exits, and a
+    /// Frontend should show them as the mode, not as a chip to clear.
+    pub pinned: usize,
     pub tail: &'a str,
     /// The text cursor's byte offset within `tail` (§1.1, §12.3).
     pub text_cursor: usize,
