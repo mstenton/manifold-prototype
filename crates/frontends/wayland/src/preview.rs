@@ -46,7 +46,7 @@ impl Thumbnail {
 /// gives a visible wash. None where the picture is grey throughout.
 fn characteristic_colour(bgra: &[u8]) -> Option<[u8; 3]> {
     let (mut sum, mut weights, mut vividness) = ([0_u64; 3], 0_u64, 0_u64);
-    let mut counted = 0_u64;
+    let (mut counted, mut light) = (0_u64, 0_u64);
     for pixel in bgra.as_chunks::<4>().0 {
         let alpha = u64::from(pixel[3]);
         if alpha < 128 {
@@ -62,11 +62,19 @@ fn characteristic_colour(bgra: &[u8]) -> Option<[u8; 3]> {
         sum[2] += blue * weight;
         weights += weight;
         vividness += spread;
+        light += (red + green + blue) / 3;
         counted += 1;
     }
-    // On average barely off grey: no colour worth washing with.
-    if counted == 0 || vividness / counted < TINT_MIN_VIVIDNESS {
+    if counted == 0 {
         return None;
+    }
+    // On average barely off grey: no colour to wash with, but a grey picture
+    // is still a picture, and a row with no wash would read as a plain one.
+    // A neutral wash instead, lighter for a lighter picture and never so dim
+    // that it vanishes.
+    if vividness / counted < TINT_MIN_VIVIDNESS {
+        let level = (GREY_FLOOR + (light / counted) as f32 * GREY_RANGE).round() as u8;
+        return Some([level; 3]);
     }
     let mean = sum.map(|channel| (channel / weights) as f32);
     let strongest = mean[0].max(mean[1]).max(mean[2]).max(1.0);
@@ -75,6 +83,10 @@ fn characteristic_colour(bgra: &[u8]) -> Option<[u8; 3]> {
 
 /// The least average spread between a picture's channels to have a tint.
 const TINT_MIN_VIVIDNESS: u64 = 24;
+/// A grey picture's neutral wash runs from this level up, by this much of
+/// the picture's own lightness.
+const GREY_FLOOR: f32 = 110.0;
+const GREY_RANGE: f32 = 0.5;
 /// The brightest channel of a tint.
 const TINT_STRENGTH: f32 = 210.0;
 
@@ -223,10 +235,16 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_is_remembered_by_its_vivid_colour_and_grey_has_none() {
+    fn a_picture_is_remembered_by_its_vivid_colour_and_grey_by_its_lightness() {
         let tint = characteristic_colour(&solid(0, 0, 200, 64)).expect("red has a tint");
         assert!(tint[0] > 150 && tint[1] < 30 && tint[2] < 30, "{tint:?}");
-        assert_eq!(characteristic_colour(&solid(90, 90, 90, 64)), None);
+        // Grey is washed grey, neutral and lighter for a lighter picture, so
+        // its row is still told from one with no picture.
+        let dim = characteristic_colour(&solid(40, 40, 40, 64)).expect("grey has a wash");
+        let bright = characteristic_colour(&solid(220, 220, 220, 64)).unwrap();
+        assert!(dim[0] == dim[1] && dim[1] == dim[2], "{dim:?}");
+        assert!(dim[0] >= GREY_FLOOR as u8, "{dim:?}");
+        assert!(bright[0] > dim[0] + 40, "{bright:?} against {dim:?}");
         // A dark picture is brightened to the same strength.
         let dark = characteristic_colour(&solid(0, 0, 40, 64)).unwrap();
         assert_eq!(dark[0], TINT_STRENGTH as u8);

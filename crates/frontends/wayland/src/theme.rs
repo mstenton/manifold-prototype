@@ -260,19 +260,21 @@ pub(crate) struct Chip {
 impl Chip {
     /// A body colour with its light and shade. Deliberately slight: the pop
     /// is a few levels, enough to lift the chip off the field and no more.
+    /// The alpha moves with it, since a see-through body shows its lift in
+    /// how much of it there is.
     fn lit(body: Rgba, glyph: Rgba, text: Rgba) -> Self {
         let shift = |c: u8, by: i16| (i16::from(c) + by).clamp(0, 255) as u8;
-        let tone = |by: i16| {
+        let tone = |by: i16, alpha: i16| {
             Rgba(
                 shift(body.0, by),
                 shift(body.1, by),
                 shift(body.2, by),
-                body.3,
+                shift(body.3, alpha),
             )
         };
         Self {
-            top: tone(CHIP_LIGHT),
-            bottom: tone(-CHIP_SHADE),
+            top: tone(CHIP_LIGHT, CHIP_LIGHT_ALPHA),
+            bottom: tone(-CHIP_SHADE, -CHIP_SHADE_ALPHA),
             glyph,
             text,
         }
@@ -283,21 +285,21 @@ pub(crate) fn chip(kind: CommittedTokenKind) -> Chip {
     match kind {
         // Somewhere entered: teal, cooler and greener than the Cursor's blue.
         CommittedTokenKind::Container => Chip::lit(
-            Rgba(50, 124, 140, 190),
-            Rgba(138, 226, 236, 255),
-            Rgba(206, 230, 234, 255),
+            Rgba(54, 150, 170, 72),
+            Rgba(122, 200, 214, 255),
+            Rgba(186, 200, 206, 255),
         ),
         // A request changed, as `@` does: violet leaning to magenta.
         CommittedTokenKind::Modifier => Chip::lit(
-            Rgba(132, 88, 170, 190),
-            Rgba(214, 170, 248, 255),
-            Rgba(230, 218, 242, 255),
+            Rgba(148, 92, 196, 72),
+            Rgba(190, 154, 226, 255),
+            Rgba(202, 192, 214, 255),
         ),
         // Something to be done: amber, warm and a touch orange.
         CommittedTokenKind::Action => Chip::lit(
-            Rgba(172, 112, 50, 190),
-            Rgba(252, 196, 118, 255),
-            Rgba(244, 228, 208, 255),
+            Rgba(204, 124, 40, 72),
+            Rgba(226, 170, 98, 255),
+            Rgba(214, 200, 184, 255),
         ),
     }
 }
@@ -309,6 +311,8 @@ pub(crate) const CHIP_GAP: i32 = 6;
 /// How much lighter a chip is at the top and darker at the foot, per channel.
 pub(crate) const CHIP_LIGHT: i16 = 12;
 pub(crate) const CHIP_SHADE: i16 = 8;
+pub(crate) const CHIP_LIGHT_ALPHA: i16 = 14;
+pub(crate) const CHIP_SHADE_ALPHA: i16 = 10;
 /// A newly committed chip fades in over this.
 pub(crate) const CHIP_FADE: Duration = Duration::from_millis(110);
 

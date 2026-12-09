@@ -1884,7 +1884,7 @@ mod tests {
         let mut found = Vec::new();
         let mut length = 0;
         for alpha in row {
-            if *alpha > 100 {
+            if *alpha > 40 {
                 length += 1;
             } else if length > 0 {
                 found.push(length);
