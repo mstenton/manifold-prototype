@@ -103,6 +103,8 @@ mod tests {
 
     fn entry(command: &str, terminal: bool) -> DesktopEntry {
         DesktopEntry {
+            icon: None,
+            window_class: None,
             path: "/apps/a.desktop".into(),
             name: "A".to_string(),
             generic_name: None,

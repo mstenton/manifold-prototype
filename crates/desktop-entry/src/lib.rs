@@ -3,6 +3,9 @@
 //! program's format (§5.1), shared by the Provider that lists applications
 //! and the Integrator that starts them.
 
+mod icons;
+pub use icons::Icons;
+
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
@@ -19,6 +22,10 @@ pub struct DesktopEntry {
     pub command: Vec<String>,
     pub terminal: bool,
     pub directory: Option<PathBuf>,
+    /// An icon name or absolute path, as written. See [`Icons`].
+    pub icon: Option<String>,
+    /// The class its windows announce, where the entry says.
+    pub window_class: Option<String>,
 }
 
 /// The application directories, most preferred first.
@@ -127,6 +134,8 @@ fn parse(path: &Path, text: &str, desktop: &str) -> Option<DesktopEntry> {
             .unwrap_or_default(),
         command,
         terminal: flag("Terminal"),
+        icon: get("Icon").map(str::to_string),
+        window_class: get("StartupWMClass").map(str::to_string),
         directory: get("Path").filter(|p| !p.is_empty()).map(PathBuf::from),
         name,
     })
@@ -289,5 +298,19 @@ mod tests {
             (entry.name.as_str(), entry.command.as_slice()),
             ("A", &["a".to_string()][..])
         );
+    }
+
+    #[test]
+    fn an_icon_is_found_by_name_in_a_theme() {
+        let base = env::temp_dir().join(format!("manifold-icons-{}", std::process::id()));
+        let apps = base.join("hicolor/48x48/apps");
+        fs::create_dir_all(&apps).unwrap();
+        fs::write(apps.join("thing.png"), b"png").unwrap();
+        let icons = Icons::new(vec![base.clone()], None, Vec::new());
+
+        assert_eq!(icons.find("thing"), Some(apps.join("thing.png")));
+        assert_eq!(icons.find("other"), None);
+        assert_eq!(icons.find("../thing"), None);
+        fs::remove_dir_all(&base).unwrap();
     }
 }

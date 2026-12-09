@@ -6,12 +6,13 @@ use std::{
     sync::OnceLock,
 };
 
-use manifold_desktop_entry::DesktopEntry;
+use manifold_desktop_entry::{DesktopEntry, Icons};
 use manifold_protocols::{Window, WindowListRequest};
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, ModifierId,
-    PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest, Unavailable,
+    Attribute, AttributeName, AttributeShape, CardVisual, Facet, FacetContract, Item, ItemId,
+    ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
+    Unavailable, VisualProminence,
 };
 
 const PROVENANCE: &str = "applications";
@@ -25,27 +26,56 @@ const SEPARATOR: &str = " · ";
 
 pub struct ApplicationsProvider {
     dirs: Vec<PathBuf>,
+    icons: Icons,
     /// Read on the first search, not at start-up (§1.2).
-    entries: OnceLock<Vec<DesktopEntry>>,
+    entries: OnceLock<Vec<Application>>,
+}
+
+struct Application {
+    entry: DesktopEntry,
+    icon: Option<PathBuf>,
+}
+
+impl Application {
+    /// Whether a window of this class is one of this application's.
+    fn owns(&self, class: &str) -> bool {
+        let named = self.entry.path.file_stem().and_then(|stem| stem.to_str());
+        self.entry
+            .window_class
+            .as_deref()
+            .into_iter()
+            .chain(named)
+            .any(|name| name.eq_ignore_ascii_case(class))
+    }
 }
 
 impl ApplicationsProvider {
     pub fn from_environment() -> Self {
-        Self::new(manifold_desktop_entry::application_dirs())
+        Self::new(
+            manifold_desktop_entry::application_dirs(),
+            Icons::from_environment(),
+        )
     }
 
-    pub fn new(dirs: Vec<PathBuf>) -> Self {
+    pub fn new(dirs: Vec<PathBuf>, icons: Icons) -> Self {
         Self {
             dirs,
+            icons,
             entries: OnceLock::new(),
         }
     }
 
-    fn entries(&self) -> &[DesktopEntry] {
+    fn entries(&self) -> &[Application] {
         self.entries.get_or_init(|| {
             let mut entries = manifold_desktop_entry::discover(&self.dirs);
             entries.sort_by_cached_key(|entry| entry.name.to_lowercase());
             entries
+                .into_iter()
+                .map(|entry| Application {
+                    icon: entry.icon.as_deref().and_then(|icon| self.icons.find(icon)),
+                    entry,
+                })
+                .collect()
         })
     }
 }
@@ -97,7 +127,16 @@ fn also_matches(entry: &DesktopEntry, query: &str) -> bool {
         .any(|name| name.to_lowercase().contains(query))
 }
 
-fn window_item(window: Window) -> Item {
+/// The application's own icon, beside a glyph that stands where it cannot be
+/// shown (§10.2, §10.4). An accessory, so it never changes a card's shape.
+fn icon_visual(icon: Option<&PathBuf>) -> Option<CardVisual> {
+    icon.map(|image| CardVisual {
+        image: image.clone(),
+        prominence: VisualProminence::Accessory,
+    })
+}
+
+fn window_item(window: Window, icon: Option<&PathBuf>) -> Item {
     let primary = match (window.title.is_empty(), window.application.is_empty()) {
         (false, false) => format!("{}{SEPARATOR}{}", window.title, window.application),
         (false, true) => window.title,
@@ -118,12 +157,13 @@ fn window_item(window: Window) -> Item {
             supporting: Vec::new(),
             bound_slots: Vec::new(),
             trailing: vec![format!("\u{f24d} {}", window.workspace)],
-            visual: None,
+            visual: icon_visual(icon),
         },
     }
 }
 
-fn application_item(entry: &DesktopEntry) -> Item {
+fn application_item(application: &Application) -> Item {
+    let entry = &application.entry;
     Item {
         identity: ItemId::from_str(&format!("application:{}", entry.path.display())),
         kind: APPLICATION.to_string(),
@@ -139,7 +179,7 @@ fn application_item(entry: &DesktopEntry) -> Item {
             supporting: entry.generic_name.iter().cloned().collect(),
             bound_slots: Vec::new(),
             trailing: Vec::new(),
-            visual: None,
+            visual: icon_visual(application.icon.as_ref()),
         },
     }
 }
@@ -184,13 +224,19 @@ impl Provider for ApplicationsProvider {
                 window.title.to_lowercase().contains(&query)
                     || window.application.to_lowercase().contains(&query)
             })
-            .map(window_item);
+            .map(|window| {
+                let application = self
+                    .entries()
+                    .iter()
+                    .find(|application| application.owns(&window.application));
+                window_item(window, application.and_then(|found| found.icon.as_ref()))
+            });
 
-        let mut applications: Vec<(i64, &DesktopEntry)> = self
+        let mut applications: Vec<(i64, &Application)> = self
             .entries()
             .iter()
-            .map(|entry| (tier(&entry.name, &query), entry))
-            .filter(|(tier, entry)| *tier > 0 || also_matches(entry, &query))
+            .map(|application| (tier(&application.entry.name, &query), application))
+            .filter(|(tier, application)| *tier > 0 || also_matches(&application.entry, &query))
             .collect();
         // Best first, so a result budget drops the weakest. Stable, so names
         // stay alphabetical within a tier.
@@ -201,7 +247,7 @@ impl Provider for ApplicationsProvider {
                 .chain(
                     applications
                         .into_iter()
-                        .map(|(_, entry)| application_item(entry)),
+                        .map(|(_, application)| application_item(application)),
                 )
                 .collect(),
             reason,
@@ -257,7 +303,7 @@ mod tests {
             )
             .unwrap();
         }
-        ApplicationsProvider::new(vec![dir])
+        ApplicationsProvider::new(vec![dir], Icons::new(Vec::new(), None, Vec::new()))
     }
 
     fn primaries(result: &SearchResult) -> Vec<&str> {
