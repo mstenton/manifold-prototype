@@ -2,6 +2,7 @@
 //! decides nothing about where things go.
 
 use manifold_vocab::PresentedHint;
+use manifold_vocab::VisualProminence;
 use std::borrow::Cow;
 
 use cosmic_text::{Buffer, SwashCache};
@@ -228,11 +229,32 @@ impl Painter<'_> {
         } else {
             TEXT
         };
-        self.text(glyph_x, middle, &glyph, Style::new(color), None);
+        // An accessory visual takes the glyph's place once it is there; until
+        // then, and if it cannot be read, the glyph holds it (§10.2).
+        let icon = card
+            .spec
+            .visual
+            .as_ref()
+            .filter(|visual| visual.prominence == VisualProminence::Accessory)
+            .and_then(|visual| self.previews.get(&visual.image));
+        match icon {
+            Some(icon) => {
+                let well = Rect {
+                    x: rect.x + GLYPH_COLUMN + (GLYPH_WIDTH - ICON_SIZE as i32) / 2,
+                    y: rect.y + (rect.height - ICON_SIZE) as i32 / 2,
+                    width: ICON_SIZE,
+                    height: ICON_SIZE,
+                };
+                self.picture(well, icon);
+            }
+            None => {
+                self.text(glyph_x, middle, &glyph, Style::new(color), None);
+            }
+        }
 
         let mut primary_x = rect.x + PRIMARY_COLUMN;
         if let Some(visual) = &card.spec.visual
-            && rect.height >= VISUAL_ROW_HEIGHT
+            && visual.prominence != VisualProminence::Accessory
         {
             let well = Rect {
                 x: primary_x,

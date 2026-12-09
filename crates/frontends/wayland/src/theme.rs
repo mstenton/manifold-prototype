@@ -32,6 +32,8 @@ pub(crate) const TALL_ROW_HEIGHT: u32 = 50;
 pub(crate) const VISUAL_ROW_HEIGHT: u32 = 64;
 pub(crate) const THUMBNAIL_WIDTH: u32 = 88;
 pub(crate) const THUMBNAIL_HEIGHT: u32 = 56;
+/// An accessory visual, drawn in the glyph's place.
+pub(crate) const ICON_SIZE: u32 = 24;
 /// The side of the square a panel's prominent visual takes.
 pub(crate) const PANEL_VISUAL: u32 = 110;
 pub(crate) const PROGRESS_HEIGHT: u32 = 4;
