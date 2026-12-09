@@ -14,14 +14,14 @@ use manifold_protocols::{
     EditorStateRequest,
 };
 use manifold_provider::{
-    Provider, SearchResult, SourceAccess,
+    Provider, SearchResult, SigilCandidate, SourceAccess,
     score::{Score, Used, matched},
 };
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
-    FacetContract, IdentityKey, Item, ItemId, ModifierId, PanelField, PanelSpec, PanelValue,
-    PresentationHints, Registrations, RequestKind, ScopeName, Section, SectionId, Sighting,
-    SourceRequest, Unavailable,
+    FacetContract, IdentityKey, Item, ItemId, Modifier, ModifierId, PanelField, PanelSpec,
+    PanelValue, PresentationHints, Registrations, RequestKind, ScopeName, Section, SectionId,
+    Sighting, SourceRequest, Unavailable,
 };
 
 const PROVENANCE: &str = "editor";
@@ -29,6 +29,38 @@ const CONTAINER_ATTRIBUTE: &str = "editor-container";
 /// Marks what is listed inside a container, which needs no heading.
 const CHILD_FACET: &str = "editor-child";
 const SHOWN: usize = 4;
+/// Each filter, by what an item already is: its id, its name, its glyph, what
+/// it means, and the facet an item must carry. Together they intersect.
+const FILTERS: [(&str, &str, &str, &str, &str); 4] = [
+    (
+        "editor:buffers",
+        "buffers",
+        "\u{f044}",
+        "Open buffers",
+        "buffer",
+    ),
+    (
+        "editor:recent",
+        "recent",
+        "\u{f1da}",
+        "Recent files",
+        "editor-recent",
+    ),
+    (
+        "editor:agenda",
+        "agenda",
+        "\u{f073}",
+        "Agenda entries",
+        "agenda-entry",
+    ),
+    (
+        "editor:unsaved",
+        "unsaved",
+        "\u{f0c7}",
+        "Unsaved buffers",
+        "unsaved",
+    ),
+];
 /// A shorter query is not worth waking the agenda for.
 const AGENDA_QUERY: usize = 3;
 
@@ -327,6 +359,20 @@ impl Provider for EditorProvider {
         }
     }
 
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        FILTERS
+            .iter()
+            .filter(|(_, name, ..)| name.starts_with(partial))
+            .map(|(id, name, glyph, detail, _)| {
+                SigilCandidate::Modifier(
+                    Modifier::new(ModifierId::from_str(id), &format!("#{name}"), glyph)
+                        .titled(name)
+                        .about(detail),
+                )
+            })
+            .collect()
+    }
+
     fn sections(&self) -> Vec<Section> {
         [
             ("editor-start", "Write"),
@@ -428,10 +474,43 @@ impl Provider for EditorProvider {
         modifiers: &[ModifierId],
         source: &dyn SourceAccess,
     ) -> SearchResult {
-        if !modifiers.is_empty() {
+        // Filters name what an item is; one this does not know is another
+        // Provider's, and cannot be honoured (§10.1).
+        let facets: Option<Vec<&str>> = modifiers
+            .iter()
+            .map(|modifier| {
+                FILTERS
+                    .iter()
+                    .find(|(id, ..)| ModifierId::from_str(id) == *modifier)
+                    .map(|(.., facet)| *facet)
+            })
+            .collect();
+        let Some(facets) = facets else {
             return SearchResult::default();
-        }
+        };
         let query = query.trim().to_lowercase();
+        if !facets.is_empty() {
+            return found(state(source).map(|state| {
+                let agenda = facets
+                    .contains(&"agenda-entry")
+                    .then(|| agenda(source).ok())
+                    .flatten()
+                    .unwrap_or_default();
+                state
+                    .buffers
+                    .iter()
+                    .map(buffer_item)
+                    .chain(recent(&state))
+                    .chain(agenda.iter().map(agenda_item))
+                    .filter(|item| {
+                        facets
+                            .iter()
+                            .all(|facet| item.facets.contains(&Facet(facet.to_string())))
+                    })
+                    .filter(|item| matches(item, &query))
+                    .collect()
+            }));
+        }
         found(state(source).map(|state| {
             // An editor without an agenda still has its buffers.
             let wanted = query.is_empty() || query.chars().count() >= AGENDA_QUERY;
@@ -538,6 +617,66 @@ impl Provider for EditorProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Emacs(EditorState);
+
+    impl SourceAccess for Emacs {
+        fn source(
+            &self,
+            request: &SourceRequest,
+        ) -> Result<manifold_vocab::SourceResponse, Unavailable> {
+            match request.kind.0.as_str() {
+                "editor-state" => Ok(manifold_vocab::SourceResponse {
+                    payload: Box::new(self.0.clone()),
+                }),
+                _ => Err(Unavailable::NotApplicable),
+            }
+        }
+    }
+
+    fn names(modifiers: &[&str], query: &str) -> Vec<String> {
+        let state = EditorState {
+            buffers: vec![
+                EditorBuffer {
+                    name: "saved.org".to_string(),
+                    file: Some("/n/saved.org".into()),
+                    unsaved: false,
+                },
+                EditorBuffer {
+                    name: "dirty.org".to_string(),
+                    file: Some("/n/dirty.org".into()),
+                    unsaved: true,
+                },
+            ],
+            recent: vec!["/n/old.org".into()],
+        };
+        let modifiers: Vec<ModifierId> = modifiers
+            .iter()
+            .map(|id| ModifierId::from_str(id))
+            .collect();
+        EditorProvider::default()
+            .search(query, &modifiers, &Emacs(state))
+            .items
+            .into_iter()
+            .map(|item| item.presentation_hints.primary)
+            .collect()
+    }
+
+    #[test]
+    fn filters_narrow_by_what_an_item_is_and_intersect() {
+        assert_eq!(names(&["editor:buffers"], ""), ["saved.org", "dirty.org"]);
+        assert_eq!(names(&["editor:recent"], ""), ["old.org"]);
+        assert_eq!(names(&["editor:unsaved"], ""), ["dirty.org"]);
+        assert_eq!(
+            names(&["editor:buffers", "editor:unsaved"], ""),
+            ["dirty.org"]
+        );
+        assert!(names(&["editor:recent", "editor:unsaved"], "").is_empty());
+        assert_eq!(names(&["editor:buffers"], "dir"), ["dirty.org"]);
+        // Another Provider's filter is not this one's to honour.
+        assert!(names(&["files:hidden"], "").is_empty());
+        assert_eq!(EditorProvider::default().modifier_candidates("").len(), 4);
+    }
 
     #[test]
     fn an_open_file_is_not_also_listed_as_recent() {

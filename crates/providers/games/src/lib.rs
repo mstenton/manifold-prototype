@@ -33,6 +33,8 @@ const LINK_ATTRIBUTE: &str = "game-link";
 /// Marks a game that is running now.
 const RUNNING_FACET: &str = "running";
 const RUNNING_MODIFIER: &str = "games:running";
+const RECENT_MODIFIER: &str = "games:recent";
+const FRIENDS_MODIFIER: &str = "games:friends";
 const CONTACT_FACET: &str = "contact";
 const PLACE_FACET: &str = "game-place";
 /// The library as a whole: what its keys act on (§9.5).
@@ -481,24 +483,22 @@ impl Provider for GamesProvider {
         })
     }
 
-    /// This Provider declares no Modifiers, so under one it contributes
-    /// nothing (§10.1).
     fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
-        "running"
-            .starts_with(partial)
-            .then(|| {
-                SigilCandidate::Modifier(
-                    Modifier::new(
-                        ModifierId::from_str(RUNNING_MODIFIER),
-                        "#running",
-                        "\u{f144}",
-                    )
-                    .titled("running")
-                    .about("Open games"),
-                )
-            })
-            .into_iter()
-            .collect()
+        [
+            (RUNNING_MODIFIER, "running", "\u{f144}", "Open games"),
+            (RECENT_MODIFIER, "recent", "\u{f1da}", "Played before"),
+            (FRIENDS_MODIFIER, "friends", "\u{f0c0}", "People"),
+        ]
+        .into_iter()
+        .filter(|(_, name, ..)| name.starts_with(partial))
+        .map(|(id, name, glyph, detail)| {
+            SigilCandidate::Modifier(
+                Modifier::new(ModifierId::from_str(id), &format!("#{name}"), glyph)
+                    .titled(name)
+                    .about(detail),
+            )
+        })
+        .collect()
     }
 
     fn search(
@@ -507,18 +507,40 @@ impl Provider for GamesProvider {
         modifiers: &[ModifierId],
         source: &dyn SourceAccess,
     ) -> SearchResult {
-        // Only `#running` is understood: the games that are open now.
-        let running = ModifierId::from_str(RUNNING_MODIFIER);
-        if modifiers.iter().any(|modifier| *modifier != running) {
+        let has = |id: &str| modifiers.contains(&ModifierId::from_str(id));
+        let (running, recent, friends) = (
+            has(RUNNING_MODIFIER),
+            has(RECENT_MODIFIER),
+            has(FRIENDS_MODIFIER),
+        );
+        // Another Provider's Modifier is one this cannot honour (§10.1).
+        let known = usize::from(running) + usize::from(recent) + usize::from(friends);
+        if known != modifiers.len() {
             return SearchResult::default();
         }
         let query = query.trim().to_lowercase();
         let now = SystemTime::now();
-        if !modifiers.is_empty() {
+        // People are not games: a game filter and `#friends` together are
+        // nothing at all.
+        if friends {
+            if running || recent {
+                return SearchResult::default();
+            }
+            return found(contacts(source).map(|people| {
+                people
+                    .into_iter()
+                    .filter(|person| query.is_empty() || matched(&person.name, &query) > 0)
+                    .map(contact_item)
+                    .collect()
+            }));
+        }
+        if running || recent {
             return found(installed_games(source).map(|games| {
                 ordered(games, &query)
                     .into_iter()
-                    .filter(|game| game.running)
+                    .filter(|game| {
+                        (!running || game.running) && (!recent || game.last_played.is_some())
+                    })
                     .map(|game| item(game, false, now))
                     .collect()
             }));
@@ -747,6 +769,28 @@ mod running_tests {
             names(provider.search("also", &running, &library)),
             ["Also open"]
         );
+    }
+
+    #[test]
+    fn recent_lists_games_played_before_newest_first_and_friends_lists_only_people() {
+        let mut old = game("Old", false);
+        old.last_played = Some(100);
+        let mut new = game("New", false);
+        new.last_played = Some(900);
+        let library = Library(vec![game("Never", false), old, new]);
+        let provider = GamesProvider::default();
+        let recent = [ModifierId::from_str(RECENT_MODIFIER)];
+        assert_eq!(
+            names(provider.search("", &recent, &library)),
+            ["New", "Old"]
+        );
+        // The library has no people to list; games never appear under it.
+        let friends = [ModifierId::from_str(FRIENDS_MODIFIER)];
+        assert!(provider.search("", &friends, &library).items.is_empty());
+        // People are not games.
+        let both = [recent[0].clone(), friends[0].clone()];
+        assert!(provider.search("", &both, &library).items.is_empty());
+        assert_eq!(provider.modifier_candidates("").len(), 3);
     }
 
     #[test]
