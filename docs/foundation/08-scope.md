@@ -16,11 +16,13 @@ A container is an item with children, owned by the Provider that owns the parent
 
 ### 8.3 Attachment
 
-Attachment is session context: the user invoked Manifold from inside something. It does two things, both through mechanisms that already exist.
+Attachment is session context: the user invoked Manifold from inside something. It is asked for by the invocation, not assumed: one key can mean "anything" and another "about what is in front of me", and only the second attaches. It does three things, each through mechanisms that already exist.
 
-It **biases the root Layer's scope** (§9.1) — invoking from a browser roots the session in the browser scope rather than global.
+It **biases the root Layer's scope** (§9.1) — invoking from a browser roots the session in the browser scope rather than global. The Provider that claims the window is the root's scope; Escape exits, as from any root, and an `@` address still reaches elsewhere. A window no Provider claims leaves the root global.
 
 It is **readable by Providers**, which may use it to section their own results. A browser Provider may place the attached instance's tabs in one section and other instances in another. That is a Provider decision about its own domain, not a framework rule, and a Provider that ignores attachment is not doing anything wrong.
+
+It **is readable by the Frontend**, which may place its surface against the window. Where and how large is the Frontend's to decide (§10.3).
 
 Attachment facts describe a window manager, which is an external program, so they arrive **through its Integrator** like everything else. Core holds no compositor knowledge.
 

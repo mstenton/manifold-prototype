@@ -2,6 +2,10 @@
 
 fn main() {
     let mut core = manifold_wiring::core();
+    // A key binding that means "about the window I am in" says so (§8.3).
+    if std::env::var_os("MANIFOLD_ATTACH").is_some() {
+        core.attach();
+    }
     // Benchmark-only prefill: process startup remains in the measured interval,
     // while the first visible frame exercises an actual query.
     if let Some(query) = std::env::var_os("MANIFOLD_INITIAL_QUERY") {

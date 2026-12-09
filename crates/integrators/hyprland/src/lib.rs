@@ -11,8 +11,8 @@ use std::{
 use manifold_integrator::Integrator;
 use manifold_protocols::{CloseWindowRequest, FocusWindowRequest, Window, WindowListRequest};
 use manifold_vocab::{
-    InvocationRequest, Outcome, RaiseApplicationRequest, RequestKind, SourceRequest,
-    SourceResponse, Unavailable,
+    Area, Attachment, AttachmentRequest, InvocationRequest, Outcome, RaiseApplicationRequest,
+    RequestKind, SourceRequest, SourceResponse, Unavailable,
 };
 
 /// The window list is read on the keystroke path (§1.2).
@@ -76,6 +76,7 @@ impl HyprlandIntegrator {
 impl Integrator for HyprlandIntegrator {
     fn serves(&self) -> Vec<RequestKind> {
         [
+            "attachment",
             "window-list",
             "window-focus",
             "window-close",
@@ -86,16 +87,18 @@ impl Integrator for HyprlandIntegrator {
     }
 
     fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
-        if request
-            .payload
-            .downcast_ref::<WindowListRequest>()
-            .is_none()
-        {
-            return Err(Unavailable::Failed);
-        }
-        Ok(SourceResponse {
-            payload: Box::new(windows(&self.request("j/clients")?)?),
-        })
+        let payload: Box<dyn std::any::Any + Send + Sync> =
+            if request.payload.is::<WindowListRequest>() {
+                Box::new(windows(&self.request("j/clients")?)?)
+            } else if request.payload.is::<AttachmentRequest>() {
+                Box::new(focused(
+                    &self.request("j/activewindow")?,
+                    &self.request("j/monitors")?,
+                )?)
+            } else {
+                return Err(Unavailable::Failed);
+            };
+        Ok(SourceResponse { payload })
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
@@ -115,6 +118,50 @@ impl Integrator for HyprlandIntegrator {
             Err(Unavailable::Failed)
         }
     }
+}
+
+/// The window with the keyboard, placed on its own monitor. An empty
+/// workspace has none, which Hyprland says with an empty object.
+fn focused(window: &str, monitors: &str) -> Result<Option<Attachment>, Unavailable> {
+    let parse = |json: &str| {
+        serde_json::from_str::<serde_json::Value>(json).map_err(|_| Unavailable::Failed)
+    };
+    let (window, monitors) = (parse(window)?, parse(monitors)?);
+    let Some(id) = window["address"].as_str() else {
+        return Ok(None);
+    };
+    let monitor = monitors
+        .as_array()
+        .and_then(|all| {
+            all.iter()
+                .find(|monitor| monitor["id"] == window["monitor"])
+        })
+        .ok_or(Unavailable::Failed)?;
+    let number = |value: &serde_json::Value| {
+        value
+            .as_i64()
+            .map(|number| number as i32)
+            .ok_or(Unavailable::Failed)
+    };
+    // A monitor's size is in device pixels and unrotated, while window
+    // positions are logical.
+    let scale = monitor["scale"].as_f64().unwrap_or(1.0);
+    let logical = |value| Ok((f64::from(number(value)?) / scale).round() as i32);
+    let mut output = (logical(&monitor["width"])?, logical(&monitor["height"])?);
+    if monitor["transform"].as_i64().unwrap_or(0) % 2 == 1 {
+        output = (output.1, output.0);
+    }
+    Ok(Some(Attachment {
+        window: id.to_string(),
+        application: window["class"].as_str().unwrap_or_default().to_string(),
+        area: Area {
+            x: number(&window["at"][0])? - number(&monitor["x"])?,
+            y: number(&window["at"][1])? - number(&monitor["y"])?,
+            width: number(&window["size"][0])?,
+            height: number(&window["size"][1])?,
+        },
+        output,
+    }))
 }
 
 /// The first of the listed applications' windows, in a list that is most
@@ -192,6 +239,28 @@ mod tests {
         let wanted = ["other".to_string(), "web".to_string()];
         assert_eq!(recent(&open, &wanted).unwrap().id, "0x2");
         assert_eq!(recent(&open, &["none".to_string()]), None);
+    }
+
+    #[test]
+    fn the_focused_window_is_placed_on_its_own_monitor() {
+        let monitors = r#"[
+            {"id":0,"x":0,"y":0,"width":1920,"height":1080,"scale":1.0,"transform":0},
+            {"id":1,"x":1920,"y":0,"width":3840,"height":2160,"scale":2.0,"transform":1}
+        ]"#;
+        let window =
+            r#"{"address":"0x1","class":"web","monitor":1,"at":[1940,30],"size":[800,600]}"#;
+        let attached = focused(window, monitors).unwrap().unwrap();
+        assert_eq!(
+            attached.area,
+            Area {
+                x: 20,
+                y: 30,
+                width: 800,
+                height: 600
+            }
+        );
+        assert_eq!(attached.output, (1080, 1920));
+        assert_eq!(focused("{}", monitors), Ok(None));
     }
 
     #[test]

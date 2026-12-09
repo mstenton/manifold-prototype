@@ -563,6 +563,32 @@ pub struct RaiseApplicationRequest {
     pub applications: Vec<String>,
 }
 
+/// A rectangle in a compositor's logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// The window the session was invoked from (§8.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    /// Opaque to everyone but the Integrator that issued it.
+    pub window: String,
+    /// The application identity the window declares for itself.
+    pub application: String,
+    /// Where the window is on its output.
+    pub area: Area,
+    /// That output's size.
+    pub output: (i32, i32),
+}
+
+/// What Core asks, of whoever manages windows, when an invocation attaches
+/// (§8.3). The answer is an `Option<Attachment>`: there may be no window.
+pub struct AttachmentRequest;
+
 /// What is being asked for, in the words of the Integrator that is locked
 /// out: only it knows what the secret opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -12,15 +12,15 @@ use manifold_adapter::Adapter;
 use manifold_integrator::Integrator;
 use manifold_provider::{Provider, SourceAccess};
 use manifold_vocab::{
-    Action, ActionId, Argument, ArgumentRequirement, Attribute, AttributeName, BindValue, CardKey,
-    CardSlot, CardSpec, CommittedToken, CommittedTokenKind, Control, ControlEmphasis, ControlId,
-    CoreEffect, Disposition, EntryView, Exposure, IdentityKey, IntegratorEvent, InvocationRequest,
-    Item, ItemId, Lease, LeaseElement, LiveOrdering, LiveResultSet, Modifier, ModifierId, Outcome,
-    PanelField, PanelSpec, PanelValue, Performer, PremiseFailure, PremiseRequest,
-    PresentationHints, PresentedCard, PresentedHint, PresentedPanel, PresentedSection,
-    RaiseApplicationRequest, Registry, RegistryError, RelationName, RelationOffer, RequestKind,
-    SecretPrompt, Section, SectionId, Sighting, SourceRequest, SourceResponse, SubscriptionName,
-    Unavailable,
+    Action, ActionId, Argument, ArgumentRequirement, Attachment, AttachmentRequest, Attribute,
+    AttributeName, BindValue, CardKey, CardSlot, CardSpec, CommittedToken, CommittedTokenKind,
+    Control, ControlEmphasis, ControlId, CoreEffect, Disposition, EntryView, Exposure, IdentityKey,
+    IntegratorEvent, InvocationRequest, Item, ItemId, Lease, LeaseElement, LiveOrdering,
+    LiveResultSet, Modifier, ModifierId, Outcome, PanelField, PanelSpec, PanelValue, Performer,
+    PremiseFailure, PremiseRequest, PresentationHints, PresentedCard, PresentedHint,
+    PresentedPanel, PresentedSection, RaiseApplicationRequest, Registry, RegistryError,
+    RelationName, RelationOffer, RequestKind, SecretPrompt, Section, SectionId, Sighting,
+    SourceRequest, SourceResponse, SubscriptionName, Unavailable,
 };
 
 /// Core's ordinary result budget (§1.2). A Provider receives this limit so it
@@ -37,6 +37,10 @@ pub use layer::{Layer, LayerKind, LayerStack, PendingArgument, PopOutcome};
 pub use manifold_vocab::{Key, KeyCode, Modifiers, NamedKey};
 
 pub struct Core {
+    /// The window this session was invoked from, if it attached (§8.3).
+    attachment: Option<Attachment>,
+    /// The Provider that claimed that window: the root Layer's scope.
+    rooted: Option<usize>,
     providers: Vec<Box<dyn Provider>>,
     /// Sightings folded into another card by the last root search, by the
     /// identity of the card that stands for them.
@@ -375,9 +379,39 @@ impl Core {
             ],
             scope_modifiers,
             addressed_only,
+            attachment: None,
+            rooted: None,
             bangs: Vec::new(),
             fallbacks: Vec::new(),
         })
+    }
+
+    /// Attaches the session to the window it was invoked from (§8.3). Called
+    /// before the first render by an invocation that asks for it. With no
+    /// window, or no window manager to say, the session is unattached.
+    pub fn attach(&mut self) {
+        let source = SourceRouter {
+            integrators: Arc::clone(&self.integrators),
+        };
+        let request = SourceRequest {
+            kind: RequestKind("attachment".into()),
+            payload: Box::new(AttachmentRequest),
+        };
+        self.attachment = source
+            .source(&request)
+            .ok()
+            .and_then(|response| response.payload.downcast::<Option<Attachment>>().ok())
+            .and_then(|window| *window);
+        if let Some(window) = &self.attachment {
+            self.rooted = self
+                .providers
+                .iter()
+                .position(|provider| provider.attach(window, &source));
+        }
+    }
+
+    pub fn attachment(&self) -> Option<&Attachment> {
+        self.attachment.as_ref()
     }
 
     /// When construction finished, including registration (§1.2).
@@ -2259,6 +2293,7 @@ impl Core {
         let query = layers.top().tail().buffer().trim();
         if layers.depth() > 1
             || self.providers.len() < 2
+            || self.rooted.is_some()
             || query.is_empty()
             || !matches!(layers.top().kind(), LayerKind::Scope { .. })
             || layers.top().pending_argument().is_some()
@@ -3588,11 +3623,19 @@ impl Core {
             .any(|(_, candidate)| candidate.id == *modifier)
     }
 
+    /// The domains addressed: by an `@` Modifier, or failing that by the
+    /// window the session is attached to (§8.3). A picker (§11.3) is looking
+    /// for a destination, which attachment says nothing about.
     fn scope_authors(&self, modifiers: &[ModifierId]) -> Vec<usize> {
-        self.scope_modifiers
+        let mut authors: Vec<usize> = self
+            .scope_modifiers
             .iter()
             .filter_map(|(author, candidate)| modifiers.contains(&candidate.id).then_some(*author))
-            .collect()
+            .collect();
+        if authors.is_empty() && self.interaction.layers.top().pending_argument().is_none() {
+            authors.extend(self.rooted);
+        }
+        authors
     }
 
     /// Whether the Provider at `author` takes part in a request addressed to

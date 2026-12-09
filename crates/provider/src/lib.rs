@@ -7,9 +7,9 @@ use std::{
 };
 
 use manifold_vocab::{
-    Attribute, AttributeName, CommittedToken, Control, Item, LiveResultSet, Modifier, PanelSpec,
-    PresentationHints, Registrations, RelationName, RelationOffer, ScopeName, Section, SectionId,
-    Sighting, SourceRequest, SourceResponse, Unavailable,
+    Attachment, Attribute, AttributeName, CommittedToken, Control, Item, LiveResultSet, Modifier,
+    PanelSpec, PresentationHints, Registrations, RelationName, RelationOffer, ScopeName, Section,
+    SectionId, Sighting, SourceRequest, SourceResponse, Unavailable,
 };
 
 /// How well `query` names `name`: 3 exactly, 2 at the start of a word, 1
@@ -291,6 +291,14 @@ pub trait Provider {
     fn back_presentation(&self, container: Option<&Item>) -> Option<PresentationHints> {
         let _ = container;
         None
+    }
+
+    /// Told which window the session was invoked from (§8.3). Returning true
+    /// claims it as this domain's, which roots the session in this scope. A
+    /// Provider may also remember it, to arrange its own results.
+    fn attach(&self, attachment: &Attachment, source: &dyn SourceAccess) -> bool {
+        let _ = (attachment, source);
+        false
     }
 
     /// The Item this Provider-authored scope Layer's key bindings act on
