@@ -39,15 +39,27 @@ fn store(source: &dyn SourceAccess) -> Result<SecretStore, Unavailable> {
         .map_err(|_| Unavailable::Failed)
 }
 
-/// A secret as a card says it: the last part of its name, with where it is
-/// kept and when it last changed beneath. `web/example.org/ann` is `ann`,
-/// in `web › example.org`.
+/// What a secret is called: the second part of its name, since the first is
+/// the kind of thing (`web`, `accounts`) and a third, where there is one, is
+/// the login within it. `web/chatgpt/marcus` is `chatgpt`; `accounts/apple`,
+/// with nothing after it, is `apple`; a lone `wifi` is itself.
+fn title(name: &str) -> &str {
+    let mut parts = name.split('/');
+    let first = parts.next().unwrap_or(name);
+    parts.next().unwrap_or(first)
+}
+
+/// A secret as a card says it: that title, with the rest of its path and when
+/// it last changed beneath. `web/chatgpt/marcus` is `chatgpt`, in
+/// `web › marcus`.
 fn secret(name: &str, written: Option<i64>, now: std::time::SystemTime) -> Item {
-    let (path, last) = name.rsplit_once('/').unwrap_or(("", name));
-    let mut found = item(name, "Secret", SECRET_FACET, "\u{f084}", last);
+    let name_title = title(name);
+    let mut found = item(name, "Secret", SECRET_FACET, "\u{f084}", name_title);
     let mut line = Vec::new();
-    if !path.is_empty() {
-        line.push(path.replace('/', " \u{203a} "));
+    let mut rest: Vec<&str> = name.split('/').collect();
+    if rest.len() > 1 {
+        rest.remove(1);
+        line.push(rest.join(" \u{203a} "));
     }
     if let Some(changed) = written.and_then(|seconds| age(seconds, now)) {
         line.push(format!("changed {changed}"));
@@ -268,11 +280,15 @@ mod tests {
     fn a_secret_is_named_by_its_last_part_with_its_place_beneath() {
         let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(10_000_000);
         let found = secret("web/example.org/ann", Some(10_000_000 - 3 * 86_400), now);
-        assert_eq!(found.presentation_hints.primary, "ann");
+        assert_eq!(found.presentation_hints.primary, "example.org");
         assert_eq!(
             found.presentation_hints.supporting,
-            ["web \u{203a} example.org \u{b7} changed 3 days ago"]
+            ["web \u{203a} ann \u{b7} changed 3 days ago"]
         );
+        // Two parts: the second is the title and nothing is left but the kind.
+        let two = secret("accounts/apple", None, now);
+        assert_eq!(two.presentation_hints.primary, "apple");
+        assert_eq!(two.presentation_hints.supporting, ["accounts"]);
         let top = secret("wifi", None, now);
         assert_eq!(top.presentation_hints.primary, "wifi");
         assert!(top.presentation_hints.supporting.is_empty());
@@ -280,9 +296,9 @@ mod tests {
 
     #[test]
     fn words_and_folders_narrow_and_adding_stays_last() {
-        assert_eq!(primaries("ex ann", &[], 10), ["ann"]);
+        assert_eq!(primaries("ex ann", &[], 10), ["example.org"]);
         assert_eq!(primaries("", &[folder_modifier("work")], 10), ["vpn"]);
-        assert_eq!(primaries("", &[], 2), ["ann", ADD_LABEL]);
+        assert_eq!(primaries("", &[], 2), ["example.org", ADD_LABEL]);
         assert!(primaries("", &[ModifierId::from_str("files:lua")], 10).is_empty());
     }
 }
