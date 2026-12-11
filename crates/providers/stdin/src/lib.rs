@@ -26,10 +26,13 @@ pub struct StdinProvider {
 impl StdinProvider {
     pub fn from_reader<R: Read>(reader: R) -> io::Result<Self> {
         let mut items = Vec::new();
-        for line in io::BufReader::new(reader).lines() {
+        for (position, line) in io::BufReader::new(reader).lines().enumerate() {
             let line = line?;
             items.push(Item {
-                identity: ItemId::from_str(&line),
+                // Unique within the provenance (§3.2): two identical lines are
+                // two items, and Cursor and Selection anchor by identity
+                // (§7.1), so the text alone would make the second the first.
+                identity: ItemId::from_str(&format!("{position}\0{line}")),
                 kind: "Line".to_string(),
                 facets: BTreeSet::new(),
                 attributes: BTreeMap::new(),

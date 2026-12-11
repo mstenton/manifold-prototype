@@ -77,3 +77,22 @@ fn leaving_without_choosing_writes_nothing() {
     assert!(written.0.lock().unwrap().is_empty());
     assert!(!chosen.load(Ordering::SeqCst));
 }
+
+#[test]
+fn repeated_lines_are_each_offered_and_each_selectable() {
+    let (mut core, written, _) = session("x\nx\ny\n");
+    let shown: Vec<String> = core
+        .set_buffer("")
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.clone())
+        .collect();
+    assert_eq!(shown, ["x", "x", "y"]);
+    // Selecting the second `x` must not select the first.
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::ToggleSelection);
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::ToggleSelection);
+    assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
+    assert_eq!(*written.0.lock().unwrap(), b"x\ny\n");
+}
