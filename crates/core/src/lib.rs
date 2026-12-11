@@ -14,13 +14,13 @@ use manifold_provider::{Provider, SourceAccess, score::Used};
 use manifold_vocab::{
     Action, ActionId, Argument, ArgumentRequirement, Attachment, AttachmentRequest, Attribute,
     AttributeName, BindValue, CardKey, CardSlot, CardSpec, CommittedToken, CommittedTokenKind,
-    Control, ControlEmphasis, ControlId, CoreEffect, Disposition, EntryView, Exposure, IdentityKey,
-    IntegratorEvent, InvocationRequest, Item, ItemId, Lease, LeaseElement, LiveOrdering,
-    LiveResultSet, Modifier, ModifierId, Outcome, PanelField, PanelSpec, PanelValue, PanelVisual,
-    Performer, PremiseFailure, PremiseRequest, PresentationHints, PresentedCard, PresentedHint,
-    PresentedPanel, PresentedSection, RaiseApplicationRequest, Registry, RegistryError,
-    RelationName, RelationOffer, RequestKind, SecretPrompt, Section, SectionId, Sighting,
-    SourceRequest, SourceResponse, SubscriptionName, Unavailable, VisualProminence,
+    Control, ControlEmphasis, ControlId, CoreEffect, Detail, Disposition, EntryView, Exposure,
+    IdentityKey, IntegratorEvent, InvocationRequest, Item, ItemId, Lease, LeaseElement,
+    LiveOrdering, LiveResultSet, Modifier, ModifierId, Outcome, PanelField, PanelSpec, PanelValue,
+    PanelVisual, Performer, PremiseFailure, PremiseRequest, PresentationHints, PresentedCard,
+    PresentedHint, PresentedPanel, PresentedSection, RaiseApplicationRequest, Registry,
+    RegistryError, RelationName, RelationOffer, RequestKind, SecretPrompt, Section, SectionId,
+    Sighting, SourceRequest, SourceResponse, SubscriptionName, Unavailable, VisualProminence,
 };
 
 /// Core's ordinary result budget (§1.2). A Provider receives this limit so it
@@ -1536,12 +1536,21 @@ impl Core {
             .iter()
             .flat_map(|(author, item)| self.related_items_for(*author, item))
             .collect();
+        // One subject has facts to say; several have only a count (§13.1).
+        let details = match subject_items {
+            [item] => self
+                .providers
+                .iter()
+                .flat_map(|provider| provider.details(item))
+                .collect(),
+            _ => Vec::new(),
+        };
         self.interaction.layers.push_action_with_relations(
             subject_ids,
             actions,
             action_authors,
             related,
-            action_panel(subject_items),
+            action_panel(subject_items, details),
             item_token(subject_items),
         );
     }
@@ -2738,6 +2747,12 @@ impl Core {
     /// The implicit default section comes first and has no heading, so the
     /// all-default case remains flat.
     fn section_presentation(&self) -> Vec<PresentedSection> {
+        if matches!(
+            self.interaction.layers.top().kind(),
+            LayerKind::Action { .. }
+        ) {
+            return self.item_layer_sections();
+        }
         if self.declared_sections.is_empty() {
             return Vec::new();
         }
@@ -2792,6 +2807,26 @@ impl Core {
                 }),
         );
         presented
+    }
+
+    /// The item Layer's cards in the two groups they come in: what can be done
+    /// to the subject, and what is related to it (§13.3). Headings say what a
+    /// group is, so the panel can name the subject alone.
+    fn item_layer_sections(&self) -> Vec<PresentedSection> {
+        let (actions, related): (Vec<_>, Vec<_>) = self
+            .presented_cards
+            .iter()
+            .cloned()
+            .partition(|card| matches!(card.key, CardKey::Action(_)));
+        [("Actions", actions), ("Related", related)]
+            .into_iter()
+            .filter(|(_, cards)| !cards.is_empty())
+            .map(|(heading, cards)| PresentedSection {
+                heading: Some(heading.to_string()),
+                cards,
+                unavailable: None,
+            })
+            .collect()
     }
 
     /// The section a card is shown under (§9.2). It belongs to its section
@@ -4545,27 +4580,30 @@ fn text_prompt(action: &Action, subject: &[Item]) -> String {
     }
 }
 
-/// The chip an Item leaves in the Entry once committed as a subject (§12.4).
-/// The key is the Item's identity, not its text: two items may share a title,
-/// and editing the text must not silently rebind the subject. Several
-/// subjects have no single identity to carry, so they leave no chip.
+/// The chip a subject leaves in the Entry once committed (§12.4). One Item's
+/// key is its identity, not its text: two items may share a title, and editing
+/// the text must not silently rebind the subject. Several subjects have no
+/// single identity, so the chip says how many and its key names the first;
+/// nothing reads a subject chip's key to act, only to tell it apart.
 fn item_token(subject: &[Item]) -> Option<CommittedToken> {
-    let [item] = subject else {
-        return None;
+    let first = subject.first()?;
+    let label = match subject {
+        [only] => only.presentation_hints.primary.clone(),
+        several => format!("{} items", several.len()),
     };
     Some(CommittedToken {
-        key: CardKey::Item(item.identity.clone()),
-        label: item.presentation_hints.primary.clone(),
-        glyph: item.presentation_hints.glyph.clone(),
+        key: CardKey::Item(first.identity.clone()),
+        label,
+        glyph: first.presentation_hints.glyph.clone(),
         kind: CommittedTokenKind::Item,
     })
 }
 
-fn action_panel(subject: &[Item]) -> PanelSpec {
+fn action_panel(subject: &[Item], details: Vec<Detail>) -> PanelSpec {
     let [item] = subject else {
         return PanelSpec {
             heading: PanelValue {
-                value: format!("Actions for {} items", subject.len()),
+                value: format!("{} items", subject.len()),
                 binding: None,
             },
             visual: None,
@@ -4595,11 +4633,26 @@ fn action_panel(subject: &[Item]) -> PanelSpec {
         value: value(text),
         progress: None,
     };
+    // Labelled facts first: they are what the Provider chose to say. Its
+    // supporting lines follow only when it said nothing labelled, so the same
+    // fact is not shown twice in two shapes.
+    let said: Vec<_> = if details.is_empty() {
+        hints
+            .supporting
+            .iter()
+            .map(|line| field("", line))
+            .collect()
+    } else {
+        details
+            .iter()
+            .map(|detail| field(&detail.label, &detail.value))
+            .collect()
+    };
     let fields = std::iter::once(field("Kind", &item.kind))
-        .chain(hints.supporting.iter().map(|line| field("", line)))
+        .chain(said)
         .collect();
     PanelSpec {
-        heading: value(&format!("Actions for {}", hints.primary)),
+        heading: value(&hints.primary),
         visual: Some(visual),
         fields,
     }

@@ -5263,3 +5263,46 @@ fn the_item_layer_panel_describes_its_subject() {
         manifold_vocab::VisualProminence::Accessory
     );
 }
+
+/// §12.4, §13.3: the item Layer names its subject in the panel and heads its
+/// cards by what they are, so "Actions" is a section and not a title.
+#[test]
+fn the_item_layer_names_the_subject_in_the_panel_and_heads_the_actions() {
+    let (mut core, mut frontend) = core_with_both_default_capabilities(vec![file_item("a")]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    core.handle_intent(Intent::CursorDown);
+    core.render();
+    core.handle_intent(Intent::Complete);
+    let presentation = core.render();
+
+    assert_eq!(presentation.panel.expect("a panel").spec.heading.value, "a");
+    let headings: Vec<_> = presentation
+        .sections
+        .iter()
+        .map(|section| section.heading.as_deref())
+        .collect();
+    assert_eq!(headings, [Some("Actions")]);
+}
+
+/// §12.4: several subjects leave one chip that says how many.
+#[test]
+fn a_selection_commits_as_one_chip_that_counts_its_subjects() {
+    let (mut core, mut frontend) =
+        core_with_both_default_capabilities(vec![file_item("a"), file_item("b")]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    // The Cursor already starts on the first card (§2, §7.1).
+    core.handle_intent(Intent::ToggleSelection);
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::ToggleSelection);
+    core.render();
+    core.handle_intent(Intent::Complete);
+    core.render();
+
+    let tokens = core.committed_tokens();
+    let [chip] = tokens.as_slice() else {
+        panic!("one chip for the selection, got {tokens:?}");
+    };
+    assert_eq!(chip.label, "2 items");
+}

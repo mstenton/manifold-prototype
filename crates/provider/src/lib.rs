@@ -9,9 +9,9 @@ use std::{
 pub mod score;
 
 use manifold_vocab::{
-    Attachment, Attribute, AttributeName, CommittedToken, Control, Item, LiveResultSet, Modifier,
-    PanelSpec, PresentationHints, Registrations, RelationName, RelationOffer, ScopeName, Section,
-    SectionId, Sighting, SourceRequest, SourceResponse, Unavailable,
+    Attachment, Attribute, AttributeName, CommittedToken, Control, Detail, Item, LiveResultSet,
+    Modifier, PanelSpec, PresentationHints, Registrations, RelationName, RelationOffer, ScopeName,
+    Section, SectionId, Sighting, SourceRequest, SourceResponse, Unavailable,
 };
 
 /// How long before `now` a moment was, as a card says it: "3 days ago".
@@ -223,6 +223,16 @@ pub trait Provider {
     ) -> BTreeMap<AttributeName, Attribute> {
         let _ = (item, names, source);
         BTreeMap::new()
+    }
+
+    /// Labelled facts about `item`, shown in the panel of the Layer that opens
+    /// on it (§9.4, §13.1). Every Provider is asked and answers only for Items
+    /// it recognises, as it does for relations; the default has nothing to say.
+    /// It reads what the Item already carries, so opening the Layer costs no
+    /// probe. Anything slower belongs to a lazy attribute or a probe (§6.2).
+    fn details(&self, item: &Item) -> Vec<Detail> {
+        let _ = item;
+        Vec::new()
     }
 
     /// Formats this Provider's presentation from eager and resolved lazy

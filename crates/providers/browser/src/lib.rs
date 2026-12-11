@@ -19,8 +19,8 @@ use manifold_provider::{
 };
 use manifold_vocab::{
     Attachment, Attribute, AttributeName, AttributeShape, CommittedToken, CommittedTokenKind,
-    Facet, FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations,
-    RequestKind, ScopeName, SourceRequest, Unavailable, Unit,
+    Detail, Facet, FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints,
+    Registrations, RequestKind, ScopeName, SourceRequest, Unavailable, Unit,
 };
 
 const PROVENANCE: &str = "browser";
@@ -562,6 +562,29 @@ impl Provider for BrowserProvider {
             .total()
     }
 
+    fn details(&self, item: &Item) -> Vec<Detail> {
+        if item.provenance != PROVENANCE || !matches!(item.kind.as_str(), "Page" | "Tab") {
+            return Vec::new();
+        }
+        let mut details = Vec::new();
+        if let Some(Attribute::Text(url)) = item.attributes.get(&AttributeName::new(URL)) {
+            details.push(Detail {
+                label: "Address".to_string(),
+                value: url.clone(),
+            });
+        }
+        if let Some(Attribute::Integer { value, .. }) =
+            item.attributes.get(&AttributeName::new(VISITED))
+            && let Some(when) = age(*value, SystemTime::now())
+        {
+            details.push(Detail {
+                label: "Visited".to_string(),
+                value: when,
+            });
+        }
+        details
+    }
+
     /// What has been downloaded, newest first (§8.2). Files only: a folder
     /// here is usually something unpacked, which the files domain browses.
     fn children(
@@ -790,5 +813,21 @@ mod tests {
         let found = provider.children(&downloads_item(), "", &[]).unwrap();
         assert_eq!(primaries(&found.items), ["new.pdf", "old.zip"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_page_states_its_full_address_and_when_it_was_visited() {
+        let page = Page {
+            title: "Title".into(),
+            url: "https://www.example.org/a/b".into(),
+            visited: Some(0),
+        };
+        let item = page_item("history:https://www.example.org/a/b", "g", &page);
+        let said: Vec<_> = BrowserProvider::new("/nonexistent".into())
+            .details(&item)
+            .into_iter()
+            .map(|detail| detail.label)
+            .collect();
+        assert_eq!(said, ["Address", "Visited"]);
     }
 }

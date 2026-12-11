@@ -12,16 +12,20 @@ use manifold_provider::{
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
-    FacetContract, IdentityKey, Item, ItemId, LiveOrdering, LiveResultSet, Modifier, ModifierId,
-    PanelBinding, PanelField, PanelSpec, PanelValue, PanelVisual, PresentationHints, Registrations,
-    ScopeName, Section, SectionId, Sighting, SourceRequest, SubscriptionName, Unavailable,
-    VisualProminence,
+    Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Detail,
+    Facet, FacetContract, IdentityKey, Item, ItemId, LiveOrdering, LiveResultSet, Modifier,
+    ModifierId, PanelBinding, PanelField, PanelSpec, PanelValue, PanelVisual, PresentationHints,
+    Registrations, ScopeName, Section, SectionId, Sighting, SourceRequest, SubscriptionName,
+    Unavailable, Unit, VisualProminence,
 };
 
 const PROVENANCE: &str = "music";
 /// Marks a card that opens onto more.
 const FILE_ATTRIBUTE: &str = "music-file";
+const ARTIST_ATTRIBUTE: &str = "music-artist";
+const ALBUM_ATTRIBUTE: &str = "music-album";
+const YEAR_ATTRIBUTE: &str = "music-year";
+const DURATION_ATTRIBUTE: &str = "music-duration";
 const CHEVRON: &str = "\u{f105}";
 /// How many upcoming songs the idle view lists.
 const QUEUE_SHOWN: usize = 3;
@@ -129,6 +133,13 @@ impl Provider for MusicProvider {
             ],
             attribute_names: vec![
                 (AttributeName::new(FILE_ATTRIBUTE), AttributeShape::Path),
+                (AttributeName::new(ARTIST_ATTRIBUTE), AttributeShape::Text),
+                (AttributeName::new(ALBUM_ATTRIBUTE), AttributeShape::Text),
+                (AttributeName::new(YEAR_ATTRIBUTE), AttributeShape::Text),
+                (
+                    AttributeName::new(DURATION_ATTRIBUTE),
+                    AttributeShape::Integer,
+                ),
                 (
                     AttributeName::new(CONTAINER_ATTRIBUTE),
                     AttributeShape::Text,
@@ -144,6 +155,36 @@ impl Provider for MusicProvider {
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f001}", "Music")),
             ..Registrations::default()
         }
+    }
+
+    fn details(&self, item: &Item) -> Vec<Detail> {
+        if item.provenance != PROVENANCE || item.kind != "Track" {
+            return Vec::new();
+        }
+        let text = |name: &str| match item.attributes.get(&AttributeName::new(name)) {
+            Some(Attribute::Text(value)) => Some(value.clone()),
+            _ => None,
+        };
+        let duration = match item.attributes.get(&AttributeName::new(DURATION_ATTRIBUTE)) {
+            Some(Attribute::Integer { value, .. }) => {
+                u64::try_from(*value).ok().map(format_duration)
+            }
+            _ => None,
+        };
+        [
+            ("Artist", text(ARTIST_ATTRIBUTE)),
+            ("Album", text(ALBUM_ATTRIBUTE)),
+            ("Year", text(YEAR_ATTRIBUTE)),
+            ("Length", duration),
+        ]
+        .into_iter()
+        .filter_map(|(label, value)| {
+            value.map(|value| Detail {
+                label: label.to_string(),
+                value,
+            })
+        })
+        .collect()
     }
 
     fn sections(&self) -> Vec<Section> {
@@ -797,6 +838,25 @@ fn decode_part(value: &str) -> Option<(String, &str)> {
 
 fn item_for_track(track: MusicTrack, source: &str) -> Item {
     let primary = track.title.clone();
+    let mut attributes = BTreeMap::new();
+    for (name, value) in [
+        (ARTIST_ATTRIBUTE, &track.artist),
+        (ALBUM_ATTRIBUTE, &track.album),
+        (YEAR_ATTRIBUTE, &track.year),
+    ] {
+        if let Some(value) = value {
+            attributes.insert(AttributeName::new(name), Attribute::Text(value.clone()));
+        }
+    }
+    if let Some(seconds) = track.duration_seconds {
+        attributes.insert(
+            AttributeName::new(DURATION_ATTRIBUTE),
+            Attribute::Integer {
+                value: seconds as i64,
+                unit: Unit::new("seconds"),
+            },
+        );
+    }
     let supporting = joined([track.artist, track.album]);
     let trailing = track
         .duration_seconds
@@ -805,7 +865,6 @@ fn item_for_track(track: MusicTrack, source: &str) -> Item {
         .collect();
     let library_track = source != "queue";
     let mut facets = BTreeSet::from([Facet(QUEUE_ENTRY_FACET.to_string())]);
-    let mut attributes = BTreeMap::new();
     if let Some(file) = track.file {
         attributes.insert(AttributeName::new(FILE_ATTRIBUTE), Attribute::Path(file));
     }
@@ -1346,5 +1405,35 @@ mod tests {
         let album = &album_items(tracks)[0].presentation_hints;
         assert_eq!(album.supporting, ["Aurora · 2019"]);
         assert_eq!(album.trailing[0], "2 tracks");
+    }
+
+    #[test]
+    fn a_track_states_its_artist_album_year_and_length() {
+        let item = item_for_track(
+            MusicTrack {
+                id: "t".into(),
+                title: "Song".into(),
+                artist: Some("Artist".into()),
+                album: Some("Album".into()),
+                year: Some("2019".into()),
+                duration_seconds: Some(245),
+                file: None,
+            },
+            "library",
+        );
+        let said: Vec<_> = MusicProvider::new()
+            .details(&item)
+            .into_iter()
+            .map(|detail| (detail.label, detail.value))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("Artist".to_string(), "Artist".to_string()),
+                ("Album".to_string(), "Album".to_string()),
+                ("Year".to_string(), "2019".to_string()),
+                ("Length".to_string(), "4:05".to_string()),
+            ]
+        );
     }
 }

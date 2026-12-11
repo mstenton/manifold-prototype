@@ -669,9 +669,15 @@ impl Layer {
         cards.sort_unstable_by(|left, right| {
             let left_primary = left.label().to_lowercase();
             let right_primary = right.label().to_lowercase();
-            right_primary
-                .starts_with(&query)
-                .cmp(&left_primary.starts_with(&query))
+            // Actions are shown above what is related (§13.3), whatever the
+            // query, so the order the cursor walks is the order drawn.
+            matches!(left, ActionCard::Item(_))
+                .cmp(&matches!(right, ActionCard::Item(_)))
+                .then_with(|| {
+                    right_primary
+                        .starts_with(&query)
+                        .cmp(&left_primary.starts_with(&query))
+                })
                 .then_with(|| left_primary.len().cmp(&right_primary.len()))
                 .then_with(|| left_primary.cmp(&right_primary))
                 .then_with(|| left.label().cmp(right.label()))

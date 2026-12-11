@@ -256,6 +256,15 @@ pub struct PanelField {
     pub progress: Option<PanelValue>,
 }
 
+/// One labelled fact a Provider states about an Item it emitted, for the Layer
+/// that opens on it (§9.4, §13.1). The Provider formats it: Core does not know
+/// that `245` seconds is `4:05`, and a unit is the Provider's to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detail {
+    pub label: String,
+    pub value: String,
+}
+
 /// A context panel declaration (§9.4). Its heading is the complete required
 /// floor; visual and fields are optional enrichment.
 #[derive(Debug, Clone, PartialEq, Eq)]
