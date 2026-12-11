@@ -43,6 +43,9 @@ impl RawFrontend {
 /// The committed tokens as text, ahead of the tail. What the session began
 /// with is the mode it is in, not something typed, so it is set apart in
 /// round brackets: `(glyph label)` against `[glyph label]`.
+/// How many characters of a chip's label the raw frontend shows.
+const MAX_CHIP_LABEL: usize = 24;
+
 fn token_prefix(tokens: &[manifold_vocab::CommittedToken], pinned: usize) -> String {
     let mut prefix = String::new();
     for (index, token) in tokens.iter().enumerate() {
@@ -54,7 +57,15 @@ fn token_prefix(tokens: &[manifold_vocab::CommittedToken], pinned: usize) -> Str
         prefix.push(open);
         prefix.push_str(&token.glyph);
         prefix.push(' ');
-        prefix.push_str(&token.label);
+        // A chip is a few words, not a title: cut a long label so it cannot
+        // crowd out what is being typed.
+        match token.label.char_indices().nth(MAX_CHIP_LABEL) {
+            Some((cut, _)) => {
+                prefix.push_str(token.label[..cut].trim_end());
+                prefix.push('\u{2026}');
+            }
+            None => prefix.push_str(&token.label),
+        }
         prefix.push(close);
         prefix.push(' ');
     }
@@ -583,5 +594,18 @@ mod tests {
         assert_eq!(token_prefix(&tokens, 2), "(# Music) (# running) [# lua] ");
         assert_eq!(token_prefix(&tokens, 0), "[# Music] [# running] [# lua] ");
         assert_eq!(token_prefix(&[], 0), "");
+    }
+
+    #[test]
+    fn a_long_chip_label_is_cut_with_an_ellipsis() {
+        use manifold_vocab::{CardKey, CommittedToken, CommittedTokenKind, ItemId};
+        let token = CommittedToken {
+            key: CardKey::Item(ItemId::from_str("page")),
+            label: "A very long page title that would crowd out the entry".to_string(),
+            glyph: "g".to_string(),
+            kind: CommittedTokenKind::Item,
+        };
+        let shown = token_prefix(&[token], 0);
+        assert_eq!(shown, "[g A very long page title t\u{2026}] ");
     }
 }

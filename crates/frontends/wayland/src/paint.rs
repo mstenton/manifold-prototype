@@ -209,7 +209,11 @@ impl Painter<'_> {
             .enumerate()
             .map(|(index, token)| {
                 let (glyph, rest) = chip_parts(&token.glyph, &token.label);
-                let rest = if index == newest { rest } else { String::new() };
+                let rest = if index == newest {
+                    self.fit(&rest, CHIP_MAX_LABEL)
+                } else {
+                    String::new()
+                };
                 let width =
                     self.width(&glyph, Style::new(TEXT)) + self.width(&rest, Style::new(TEXT));
                 let look = if index < frame.pinned {
@@ -839,6 +843,24 @@ impl Painter<'_> {
 
     fn width(&mut self, text: &str, style: Style) -> i32 {
         advance(&shape(self.fonts, text, style))
+    }
+
+    /// `text` cut short with an ellipsis until it fits in `room` pixels.
+    /// Cut by characters, never bytes, so a multi-byte character is not split.
+    fn fit(&mut self, text: &str, room: i32) -> String {
+        if self.width(text, Style::new(TEXT)) <= room {
+            return text.to_string();
+        }
+        let mut kept: Vec<char> = text.chars().collect();
+        while !kept.is_empty() {
+            kept.pop();
+            let candidate: String =
+                kept.iter().collect::<String>().trim_end().to_string() + "\u{2026}";
+            if self.width(&candidate, Style::new(TEXT)) <= room {
+                return candidate;
+            }
+        }
+        "\u{2026}".to_string()
     }
 
     /// A line of text with the runs in `matches` picked out: set in a

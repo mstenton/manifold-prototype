@@ -390,6 +390,9 @@ pub(crate) const PINNED: Chip = Chip {
 pub(crate) const CHIP_HEIGHT: u32 = 26;
 pub(crate) const CHIP_PADDING: i32 = 10;
 pub(crate) const CHIP_GAP: i32 = 6;
+/// The most room a chip's label may take, so a long title (a page, a track) is
+/// cut with an ellipsis and cannot push the text being typed off the line.
+pub(crate) const CHIP_MAX_LABEL: i32 = 260;
 /// How much lighter a chip is at the top and darker at the foot, per channel.
 pub(crate) const CHIP_LIGHT: i16 = 12;
 pub(crate) const CHIP_SHADE: i16 = 8;
