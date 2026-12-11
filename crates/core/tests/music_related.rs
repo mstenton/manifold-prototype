@@ -208,3 +208,63 @@ fn tab_on_a_related_item_commits_it_like_any_other() {
         "only the newest chip goes"
     );
 }
+
+/// §6.2, §10.5: leaving the player panel for a song's Layer releases its
+/// lease, and coming back must not show the declared fallback ("Nothing
+/// playing") while the Integrator catches up. The last value stays until a
+/// fresher one arrives.
+#[test]
+fn returning_to_the_player_panel_shows_its_last_values_not_its_fallback() {
+    use manifold_core::VisibilityReport;
+    use manifold_vocab::{BindValue, Lease, LeaseElement};
+
+    let mut core = Core::new(
+        vec![Box::new(MusicProvider::new())],
+        Vec::new(),
+        vec![Box::new(OneSong {
+            track: song(Some("Aria"), Some("Opera")),
+            picture: None,
+        })],
+    )
+    .unwrap();
+    let in_view = || VisibilityReport {
+        cards: Default::default(),
+        context_panel: true,
+    };
+    core.set_buffer("zebra");
+    core.report_visibility(in_view());
+    core.render();
+    let lease = Lease {
+        element: LeaseElement::ContextPanel,
+        subscription: SubscriptionName("music.mpd.player".to_string()),
+    };
+    assert!(core.bind_value(BindValue {
+        lease,
+        field: "title".to_string(),
+        value: Ok("Playing Now".to_string()),
+    }));
+    assert_eq!(
+        core.render()
+            .panel
+            .expect("the player panel")
+            .spec
+            .heading
+            .value,
+        "Playing Now"
+    );
+
+    core.handle_intent(Intent::Complete);
+    core.report_visibility(in_view());
+    core.render();
+    core.handle_intent(Intent::DeleteBackward);
+    core.report_visibility(in_view());
+    let back = core
+        .render()
+        .panel
+        .expect("the player panel")
+        .spec
+        .heading
+        .value
+        .clone();
+    assert_eq!(back, "Playing Now");
+}

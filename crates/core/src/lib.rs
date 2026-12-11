@@ -648,8 +648,15 @@ impl Core {
             }
         }
         self.leases = wanted;
-        self.bound_values
-            .retain(|(lease, _), _| desired.contains(lease));
+        // The context panel's last values outlive its lease. Leaving a Layer
+        // releases them, and coming back would otherwise show the declared
+        // fallback ("Nothing playing") until the Integrator answers again; the
+        // old value is closer to the truth than that, and is replaced the
+        // moment a fresh one arrives (§6.2, §10.5). Cards' values are not kept:
+        // there are as many as there are cards ever shown.
+        self.bound_values.retain(|(lease, _), _| {
+            desired.contains(lease) || lease.element == LeaseElement::ContextPanel
+        });
     }
 
     pub fn take_event_receiver(&mut self) -> Option<Receiver<IntegratorEvent>> {
