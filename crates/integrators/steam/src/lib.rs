@@ -450,7 +450,8 @@ fn read_catalog(root: &Path, groups: &(Vec<GameCollection>, BTreeSet<String>)) -
 }
 
 /// The people each local account's client has cached, other than itself.
-/// Nothing on disk says whether they are online.
+/// Nothing on disk says whether they are online, and games and groups that are
+/// followed are cached beside them and are not people.
 fn read_contacts(root: &Path) -> Vec<Contact> {
     let mut contacts = BTreeMap::new();
     let mut own = BTreeSet::new();
@@ -467,11 +468,16 @@ fn read_contacts(root: &Path) -> Vec<Contact> {
             .block("UserLocalConfigStore")
             .and_then(|store| store.block("friends"));
         for (number, person) in friends.into_iter().flat_map(vdf::Block::blocks) {
-            let (Ok(number_value), Some(name)) = (number.parse::<u64>(), person.text("name"))
+            // A person is keyed by their 32-bit account number. The cache also
+            // holds the community pages of games and groups that are followed,
+            // keyed by their full 64-bit ids, which are not people and have no
+            // account number to add to `ID_BASE`: `u32` is what tells them
+            // apart, and a key that does not fit is left out.
+            let (Ok(number_value), Some(name)) = (number.parse::<u32>(), person.text("name"))
             else {
                 continue;
             };
-            let id = (ID_BASE + number_value).to_string();
+            let id = (ID_BASE + u64::from(number_value)).to_string();
             let picture = root.join(format!("config/avatarcache/{id}.png"));
             contacts.insert(
                 number.to_string(),
@@ -828,6 +834,26 @@ mod tests {
         assert_eq!(contacts.len(), 1);
         assert_eq!(contacts[0].name, "Other");
         assert_eq!(contacts[0].id, (ID_BASE + 8).to_string());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_followed_game_or_group_is_cached_beside_friends_and_is_not_one() {
+        let root = env::temp_dir().join(format!("manifold-follows-{}", std::process::id()));
+        // 103582791471086789 is a community page's id: type 7 in the 64-bit form.
+        write(
+            root.join("userdata/7/config/localconfig.vdf"),
+            "\"UserLocalConfigStore\" { \"friends\" { \"7\" { \"name\" \"Me\" } \
+             \"8\" { \"name\" \"Pal\" } \
+             \"103582791471086789\" { \"name\" \"Some Game\" } } }",
+        );
+
+        let names: Vec<_> = read_contacts(&root)
+            .into_iter()
+            .map(|contact| contact.name)
+            .collect();
+
+        assert_eq!(names, ["Pal"]);
         fs::remove_dir_all(&root).unwrap();
     }
 
