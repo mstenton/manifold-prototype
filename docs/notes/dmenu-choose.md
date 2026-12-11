@@ -62,41 +62,30 @@ Integrator cannot reach Core (§4.2). `wiring` builds both ends, so it hands the
 Integrator an `Arc<AtomicBool>` and reads it after `run` returns. This is the
 one new piece of mutable shared state and it lives only in wiring.
 
-## Things to check before building
+## Status
 
-- **Raw Frontend paints to stdout.** `frontends/raw` writes its UI with
-  `io::stdout()` and reads keys via crossterm. With stdout captured by `$(…)`
-  the UI would land in the caller's variable. It needs `/dev/tty` for both. The
-  Wayland Frontend is unaffected, so build for Wayland first and state raw as
-  not yet supported rather than shipping a variable full of escape codes.
-- **Item identity is the line's text** (`ItemId::from_str(&line)`), so duplicate
-  lines collide under §3.2 anchoring and selection. Probably wants the line
-  number mixed in; a separate change.
-- **Flush before exit.** `main` uses `process::exit` without dropping, so the
-  Integrator must flush explicitly.
-- **`Line` is also used as a kind in tests** (`core/src/interaction.rs`,
-  `adapters/repository`). `default_for_kinds` conflicts are load-time errors
-  (§3.2), so confirm those tests do not load the new Adapter.
+Built: the Adapter, the Integrator, the exit status, selection in listing
+order, and the three follow-ups below.
 
-## Explicitly not in this change
+- **Raw Frontend.** It drew on stdout, which under `$(…)` is the answer. It now
+  draws on `/dev/tty` when stdout is not a terminal; crossterm already read keys
+  and set raw mode there. Checked under a pseudo-terminal.
+- **Identity.** Two identical lines shared an identity, so Cursor and Selection
+  (anchored by identity, §7.1) could not tell them apart. §3.2 requires
+  uniqueness within a provenance; the line's position is now part of it.
+- **Typed text.** Done in the Provider, not Core: `search` appends one `Line`
+  carrying the query, weighing less than any match. Enter still activates the
+  card under the Cursor, so no key changes meaning (§1.1). With no match it is
+  the only card, so the Cursor lands on it. §16 does not reject it. It is
+  skipped when the query is blank or already exactly a line.
+  `MANIFOLD_STRICT=1` turns it off, for a script that must be given one of its
+  own lines (rofi's `-no-custom`).
 
-- **Returning typed text when nothing matches** (dmenu's behaviour, used by
-  many scripts as "create new"). It makes the Entry a source of items, which
-  touches §12.3. Check §16 before proposing it; it may be better as an explicit
-  `:` Control than as an Enter fallback.
-- **`-p` prompt, `-l` lines, `-i`, `-m`.** Multi-select falls out of the Subject
-  set for free. The prompt is a presentation question (§10), not a flag.
+## Still not built
+
+- **`-p` prompt, `-l` lines, `-i`.** The prompt is a presentation question
+  (§10), not a flag.
 - **Streaming stdin.** §7.1 describes it; `StdinProvider` reads once on purpose.
-- **Other output formats** (index, TSV fields). Would be more requests, not a
-  mode on this one.
-
-## Tests this implies (§17)
-
-- Adapter: a `Line` subject offers `choose`; the default for kind `Line` is
-  `choose`; two lines yield one request carrying both, in order.
-- Integrator: writes `a\nb\n` to a supplied writer and sets the flag; a failed
-  write returns `Unavailable::Failed` and leaves the flag clear.
-- End to end through `Core` with the recording Frontend: Enter on a piped line
-  reaches the Integrator; Escape does not.
-- A scripted run of the real binary under a Wayland session is the only check
-  of the exit status, and is `#[ignore]`d like the Hyprland one.
+- **Other output formats** (index, TSV fields).
+- **The exit status of a real window.** Checked for the raw binary under a
+  pseudo-terminal; not for `manifold-wayland`, which needs a live session.
