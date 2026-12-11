@@ -2,6 +2,7 @@
 
 mod application;
 mod browser;
+mod choose;
 mod clipboard;
 mod content_search;
 mod copy_file;
@@ -34,6 +35,7 @@ pub use browser::{
     LaunchBrowserRequest, OpenPathRequest, OpenTarget, OpenUrlRequest, Page, PlayUrlRequest,
     PlayableUrlRequest, Tab, TabOperation, TabRequest,
 };
+pub use choose::ChooseRequest;
 pub use clipboard::{
     Clipping, ClippingContent, ClippingListRequest, DeleteClippingRequest, InsertClippingRequest,
     RestoreClippingRequest,

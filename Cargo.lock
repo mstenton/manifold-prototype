@@ -1542,6 +1542,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-adapter-choice"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-adapter-clipping"
 version = "0.1.0"
 dependencies = [

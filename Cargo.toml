@@ -13,6 +13,7 @@ members = [
     "crates/adapters/application",
     "crates/adapters/window",
     "crates/adapters/text",
+    "crates/adapters/choice",
     "crates/adapters/clipping",
     "crates/adapters/secret",
     "crates/adapters/web",
