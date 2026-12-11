@@ -611,14 +611,24 @@ impl Core {
                         .filter_map(|p| p.picture_subscription()),
                 );
         }
-        for (_, live) in &self.live_result_sets {
-            if self
-                .presented_card_sections
-                .iter()
-                .any(|section| section.as_ref() == Some(&live.section))
-            {
+        for (author, live) in &self.live_result_sets {
+            let element = match &live.section {
+                // A section holds its lease while it has cards on screen.
+                Some(section) => self
+                    .presented_card_sections
+                    .iter()
+                    .any(|shown| shown.as_ref() == Some(section))
+                    .then(|| LeaseElement::Section(section.clone())),
+                // A whole listing holds it on the Selection View for as long
+                // as the Provider contributes to what is listed. Nothing
+                // needs to be shown yet, so it can wake from empty (§7.1).
+                None => self
+                    .listing_includes(*author)
+                    .then_some(LeaseElement::SelectionView),
+            };
+            if let Some(element) = element {
                 wanted
-                    .entry(LeaseElement::Section(live.section.clone()))
+                    .entry(element)
                     .or_default()
                     .insert(live.subscription.clone());
             }
@@ -674,6 +684,24 @@ impl Core {
         self.bound_values.retain(|(lease, _), _| {
             desired.contains(lease) || lease.element == LeaseElement::ContextPanel
         });
+    }
+
+    /// Whether the Provider at `author` contributes to the listing the top
+    /// Layer shows: the same question `render_scope` answers when it fans a
+    /// query out, asked without searching.
+    fn listing_includes(&self, author: usize) -> bool {
+        let top = self.interaction.layers.top();
+        if !matches!(top.kind(), LayerKind::Scope { .. })
+            || top.container().is_some()
+            || top.pending_argument().is_some()
+        {
+            return false;
+        }
+        let buffer = top.tail().buffer().to_string();
+        let (_, mut modifiers) = self.modifier_request(&buffer);
+        modifiers.extend(self.interaction.layers.committed_modifiers());
+        let scope_authors = self.scope_authors(&modifiers);
+        Self::scope_allows(&self.addressed_only, author, &scope_authors)
     }
 
     pub fn take_event_receiver(&mut self) -> Option<Receiver<IntegratorEvent>> {
@@ -743,11 +771,13 @@ impl Core {
         if lease.element == LeaseElement::ContextPanel {
             return self.picture_arrived(&lease);
         }
-        if !matches!(lease.element, LeaseElement::Section(_))
-            || !self
-                .leases
-                .get(&lease.element)
-                .is_some_and(|subscriptions| subscriptions.contains(&lease.subscription))
+        if !matches!(
+            lease.element,
+            LeaseElement::Section(_) | LeaseElement::SelectionView
+        ) || !self
+            .leases
+            .get(&lease.element)
+            .is_some_and(|subscriptions| subscriptions.contains(&lease.subscription))
         {
             return false;
         }
@@ -779,12 +809,18 @@ impl Core {
         for lease in due {
             self.live_rerun_due.remove(&lease);
             self.live_rerun_last.insert(lease.clone(), now);
-            if let LeaseElement::Section(section) = &lease.element {
+            let held_on = match &lease.element {
+                LeaseElement::Section(section) => Some(Some(section)),
+                LeaseElement::SelectionView => Some(None),
+                _ => None,
+            };
+            if let Some(held_on) = held_on {
                 self.live_rerun_authors.extend(
                     self.live_result_sets
                         .iter()
                         .filter(|(_, live)| {
-                            live.section == *section && live.subscription == lease.subscription
+                            live.section.as_ref() == held_on
+                                && live.subscription == lease.subscription
                         })
                         .map(|(author, _)| *author),
                 );
@@ -5003,7 +5039,7 @@ mod tests {
 
         fn live_result_sets(&self) -> Vec<LiveResultSet> {
             vec![LiveResultSet {
-                section: SectionId("live".to_string()),
+                section: Some(SectionId("live".to_string())),
                 subscription: SubscriptionName("test.live".to_string()),
                 ordering: LiveOrdering::Stable,
             }]
@@ -5130,6 +5166,114 @@ mod tests {
         );
         assert!(!core.handle_event(IntegratorEvent::Invalidate(live_lease())));
         assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    /// A Provider whose whole listing is live: no section, no heading.
+    struct WholeListingProvider {
+        responses: Arc<Mutex<Vec<Vec<Item>>>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Provider for WholeListingProvider {
+        fn search(
+            &self,
+            _: &str,
+            _: &[manifold_vocab::ModifierId],
+            _: &dyn SourceAccess,
+        ) -> SearchResult {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let mut responses = self.responses.lock().unwrap();
+            let items = if responses.len() > 1 {
+                responses.remove(0)
+            } else {
+                responses.first().cloned().unwrap_or_default()
+            };
+            SearchResult {
+                items,
+                reason: None,
+            }
+        }
+
+        fn live_result_sets(&self) -> Vec<LiveResultSet> {
+            vec![LiveResultSet {
+                section: None,
+                subscription: SubscriptionName("test.live".to_string()),
+                ordering: LiveOrdering::Stable,
+            }]
+        }
+    }
+
+    fn whole_listing_core(responses: Vec<Vec<Item>>) -> (Core, Arc<AtomicUsize>, LeaseEvents) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let core = Core::new(
+            vec![Box::new(WholeListingProvider {
+                responses: Arc::new(Mutex::new(responses)),
+                calls: Arc::clone(&calls),
+            })],
+            Vec::new(),
+            vec![Box::new(LeaseRecorder(Arc::clone(&events)))],
+        )
+        .unwrap();
+        (core, calls, events)
+    }
+
+    fn whole_listing_lease() -> Lease {
+        Lease {
+            element: LeaseElement::SelectionView,
+            subscription: SubscriptionName("test.live".to_string()),
+        }
+    }
+
+    #[test]
+    fn a_whole_listing_is_leased_while_empty_and_wakes_when_something_arrives() {
+        // §7.1: nothing has arrived at the first frame, which is exactly when a
+        // section's lease would not exist for want of a card to hold it.
+        let (mut core, calls, events) =
+            whole_listing_core(vec![Vec::new(), vec![live_item("a"), live_item("b")]]);
+        let first = core.set_buffer("");
+        assert!(first.cards.is_empty());
+        core.report_visibility(VisibilityReport::default());
+        assert_eq!(
+            events.lock().unwrap().as_slice(),
+            [(true, whole_listing_lease())]
+        );
+
+        assert!(core.handle_event(IntegratorEvent::Invalidate(whole_listing_lease())));
+        std::thread::sleep(Duration::from_millis(110));
+        let shown = core.render();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            shown
+                .cards
+                .iter()
+                .map(|card| card.spec.primary.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        // No section was declared, so none is headed (§9.2).
+        assert!(shown.sections.is_empty());
+    }
+
+    #[test]
+    fn a_whole_listing_lease_is_released_when_the_listing_is_left() {
+        let (mut core, _, events) = whole_listing_core(vec![vec![live_item("a")]]);
+        let _ = core.set_buffer("");
+        core.report_visibility(VisibilityReport::default());
+        // Committing the item opens its Layer: the listing is no longer shown.
+        core.handle_intent(Intent::ShowActions);
+        let _ = core.render();
+        core.report_visibility(VisibilityReport::default());
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(granted, _)| *granted)
+                .collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert!(!core.handle_event(IntegratorEvent::Invalidate(whole_listing_lease())));
     }
 
     struct LivePanelProvider;

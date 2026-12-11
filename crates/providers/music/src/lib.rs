@@ -322,12 +322,12 @@ impl Provider for MusicProvider {
         // is the point of it.
         vec![
             LiveResultSet {
-                section: SectionId(QUEUE_SECTION.to_string()),
+                section: Some(SectionId(QUEUE_SECTION.to_string())),
                 subscription: SubscriptionName(PLAYLIST_SUBSCRIPTION.to_string()),
                 ordering: LiveOrdering::Volatile,
             },
             LiveResultSet {
-                section: SectionId(QUEUE_SECTION.to_string()),
+                section: Some(SectionId(QUEUE_SECTION.to_string())),
                 subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
                 ordering: LiveOrdering::Volatile,
             },

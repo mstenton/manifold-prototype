@@ -34,12 +34,16 @@ pub enum LiveOrdering {
     Volatile,
 }
 
-/// A Provider's declaration that one of its sections re-runs on a named
-/// Integrator subscription (§7.1). Core validates the opaque subscription
-/// name at construction and owns the resulting section lease.
+/// A Provider's declaration that its results re-run on a named Integrator
+/// subscription (§7.1). Core validates the opaque subscription name at
+/// construction and owns the resulting lease.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveResultSet {
-    pub section: SectionId,
+    /// The section that holds the lease, which lives while it is shown. `None`
+    /// declares the whole listing live: the Selection View holds the lease for
+    /// as long as this Provider contributes to the listing, so it can wake
+    /// from empty and needs no heading of its own (§7.1, §6.2).
+    pub section: Option<SectionId>,
     pub subscription: SubscriptionName,
     pub ordering: LiveOrdering,
 }
@@ -554,6 +558,9 @@ pub enum LeaseElement {
     Card(CardKey),
     ContextPanel,
     Section(SectionId),
+    /// The Selection View (§9.3), for a Provider whose whole listing is live
+    /// (§7.1). A region, like the context panel, not a Layer or a Scope.
+    SelectionView,
 }
 
 /// One surface-owned Integrator subscription lease (§6.2), never Layer- or

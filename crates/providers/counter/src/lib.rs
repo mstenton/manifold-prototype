@@ -44,7 +44,7 @@ impl Provider for CounterProvider {
 
     fn live_result_sets(&self) -> Vec<LiveResultSet> {
         vec![LiveResultSet {
-            section: SectionId("system-counter".to_string()),
+            section: Some(SectionId("system-counter".to_string())),
             subscription: SubscriptionName("system.counter".to_string()),
             ordering: LiveOrdering::Stable,
         }]

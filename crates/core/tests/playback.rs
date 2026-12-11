@@ -99,7 +99,7 @@ impl Provider for PlaybackProvider {
 
     fn live_result_sets(&self) -> Vec<LiveResultSet> {
         vec![LiveResultSet {
-            section: SectionId("playback".to_string()),
+            section: Some(SectionId("playback".to_string())),
             subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
             ordering: LiveOrdering::Stable,
         }]

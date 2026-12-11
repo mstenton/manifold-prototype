@@ -63,7 +63,9 @@ impl Integrator for CounterIntegrator {
                     break;
                 }
                 let event = match &lease.element {
-                    LeaseElement::Section(_) => IntegratorEvent::Invalidate(lease.clone()),
+                    LeaseElement::Section(_) | LeaseElement::SelectionView => {
+                        IntegratorEvent::Invalidate(lease.clone())
+                    }
                     LeaseElement::Card(_) | LeaseElement::ContextPanel => {
                         IntegratorEvent::BindValue(BindValue {
                             lease: lease.clone(),

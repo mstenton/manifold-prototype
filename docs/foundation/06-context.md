@@ -29,7 +29,7 @@ Both are Integrator-owned; they differ in lifetime.
 
 A **probe** is answered once, cached under a freshness policy, and dropped. A **subscription** holds a connection and pushes events until released.
 
-Integrators are woken on demand. Nothing runs that has not been asked for, so cold start is unaffected by the existence of live state. A subscription is granted as a **lease**, held by the surface element that declared the need — a panel, or a card with a bound value (§10.5). Not by the Layer or the Scope. Release on unmount or when the card leaves the viewport.
+Integrators are woken on demand. Nothing runs that has not been asked for, so cold start is unaffected by the existence of live state. A subscription is granted as a **lease**, held by the surface element that declared the need — a panel, a card with a bound value (§10.5), a section (§7.1), or the Selection View for a Provider whose whole listing is live (§7.1). Not by the Layer or the Scope. Release on unmount, when the card leaves the viewport, or when the listing is no longer the one shown.
 
 **Decision — the pipeline is request–response.** A search has one answer. There is no partial-emission protocol and no callbacks into Providers. This is a statement about semantics, not about threads: Core may execute a Provider on an isolated worker under a time budget, and a Provider that exceeds its budget returns a partial or empty answer **with a reason**, carried by the shared unavailability type (§11.5). Live external state is event-driven and lives behind subscriptions, owned exclusively by Integrators.
 

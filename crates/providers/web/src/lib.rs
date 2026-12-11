@@ -148,7 +148,7 @@ impl Provider for SearchProvider {
         // Volatile so that the first card can say what went wrong. The order
         // is the typed text and then the engine's, so no row moves.
         vec![LiveResultSet {
-            section: SectionId(SUGGESTIONS_SECTION.to_string()),
+            section: Some(SectionId(SUGGESTIONS_SECTION.to_string())),
             subscription: SubscriptionName(SUBSCRIPTION.to_string()),
             ordering: LiveOrdering::Volatile,
         }]
