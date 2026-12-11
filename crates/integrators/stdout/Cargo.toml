@@ -1,0 +1,9 @@
+[package]
+name = "manifold-integrator-stdout"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-integrator = { path = "../../integrator" }
+manifold-protocols = { path = "../../protocols" }
+manifold-vocab = { path = "../../vocab" }

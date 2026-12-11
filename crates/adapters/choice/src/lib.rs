@@ -3,7 +3,7 @@
 //! itself is performed by whoever serves `ChooseRequest` (§4.2).
 
 use manifold_adapter::Adapter;
-use manifold_protocols::ChooseRequest;
+use manifold_protocols::{CHOOSE_REQUEST, ChooseRequest};
 use manifold_vocab::{
     Action, ActionId, Disposition, Exposure, InvocationRequest, Item, Performer, RequestKind,
 };
@@ -11,7 +11,6 @@ use manifold_vocab::{
 /// The kind the stdin Provider states for each line (§4.3).
 const LINE_KIND: &str = "Line";
 const CHOOSE_ACTION: &str = "choose";
-pub const CHOOSE_REQUEST: &str = "choose-lines";
 
 pub struct ChoiceAdapter;
 

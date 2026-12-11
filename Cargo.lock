@@ -1889,6 +1889,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-stdout"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-integrator-steam"
 version = "0.1.0"
 dependencies = [

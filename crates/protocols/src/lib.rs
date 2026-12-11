@@ -35,7 +35,7 @@ pub use browser::{
     LaunchBrowserRequest, OpenPathRequest, OpenTarget, OpenUrlRequest, Page, PlayUrlRequest,
     PlayableUrlRequest, Tab, TabOperation, TabRequest,
 };
-pub use choose::ChooseRequest;
+pub use choose::{CHOOSE_REQUEST, ChooseRequest};
 pub use clipboard::{
     Clipping, ClippingContent, ClippingListRequest, DeleteClippingRequest, InsertClippingRequest,
     RestoreClippingRequest,
