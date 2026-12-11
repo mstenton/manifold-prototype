@@ -13,6 +13,29 @@ use manifold_vocab::{Item, ItemId, PresentationHints, Registrations, ScopeName};
 
 const PROVENANCE: &str = "stdin";
 const GLYPH: &str = "\u{f105}";
+const TYPED_GLYPH: &str = "\u{f040}";
+
+fn typed_id(text: &str) -> ItemId {
+    ItemId::from_str(&format!("typed\0{text}"))
+}
+
+/// The line that offers whatever was typed as the answer. Unique within the
+/// provenance (§3.2) because a piped line's identity starts with its number.
+fn typed(text: &str) -> Item {
+    Item {
+        identity: typed_id(text),
+        kind: "Line".to_string(),
+        facets: BTreeSet::new(),
+        attributes: BTreeMap::new(),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            glyph: TYPED_GLYPH.to_string(),
+            primary: text.to_string(),
+            supporting: vec!["as typed".to_string()],
+            ..Default::default()
+        },
+    }
+}
 
 /// Reads every line to end of input, once, at construction. §7.2: a pipe
 /// left open with lines still arriving would be a live result set with a
@@ -21,6 +44,10 @@ const GLYPH: &str = "\u{f105}";
 /// again.
 pub struct StdinProvider {
     items: Vec<Item>,
+    /// Whether what was typed is itself an acceptable answer. dmenu's
+    /// behaviour, so on by default; a script that must be given one of its
+    /// own lines turns it off.
+    free_text: bool,
 }
 
 impl StdinProvider {
@@ -49,7 +76,17 @@ impl StdinProvider {
                 },
             });
         }
-        Ok(Self { items })
+        Ok(Self {
+            items,
+            free_text: true,
+        })
+    }
+
+    /// Only the piped lines may be chosen; typing narrows them and never
+    /// becomes an answer of its own.
+    pub fn without_free_text(mut self) -> Self {
+        self.free_text = false;
+        self
     }
 
     pub fn from_stdin() -> io::Result<Self> {
@@ -72,6 +109,12 @@ impl Provider for StdinProvider {
     }
 
     fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
+        // Below every match, which weighs at least a step (§10.6): what was
+        // typed is the last resort, reached by moving past the matches, and
+        // the only card when nothing matched, so the Cursor lands on it.
+        if item.identity == typed_id(&item.presentation_hints.primary) {
+            return -1;
+        }
         Score::new(query)
             .used(used)
             .name(&item.presentation_hints.primary)
@@ -98,8 +141,9 @@ impl Provider for StdinProvider {
         if !modifiers.is_empty() {
             return SearchResult::default();
         }
+        let typed_text = query;
         let query = query.to_lowercase();
-        let items = self
+        let mut items: Vec<Item> = self
             .items
             .iter()
             .filter(|item| {
@@ -112,6 +156,17 @@ impl Provider for StdinProvider {
             })
             .cloned()
             .collect();
+        // Offered unless it is blank, or already exactly one of the lines
+        // (choosing that line is the same answer).
+        if self.free_text
+            && !typed_text.trim().is_empty()
+            && !self
+                .items
+                .iter()
+                .any(|item| item.presentation_hints.primary == typed_text)
+        {
+            items.push(typed(typed_text));
+        }
         SearchResult {
             items,
             reason: None,
@@ -158,7 +213,10 @@ mod tests {
     #[test]
     fn query_matches_expected_subset_case_insensitively() {
         let input = "Documentation.md\nreadme.txt\nDOCKERFILE\n";
-        let provider = StdinProvider::from_reader(input.as_bytes()).unwrap();
+        // Strict, because this is about which lines match, not the typed one.
+        let provider = StdinProvider::from_reader(input.as_bytes())
+            .unwrap()
+            .without_free_text();
         let result = provider.search("doc", &[]);
 
         let primaries: Vec<_> = result
@@ -175,5 +233,53 @@ mod tests {
         let provider = StdinProvider::from_reader(input.as_bytes()).unwrap();
         let result = provider.search("", &[]);
         assert_eq!(result.items.len(), 2);
+    }
+
+    fn primaries(result: &SearchResult) -> Vec<&str> {
+        result
+            .items
+            .iter()
+            .map(|item| item.presentation_hints.primary.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn what_was_typed_is_offered_after_the_matches() {
+        let provider = StdinProvider::from_reader(&b"alpha\nbeta\n"[..]).unwrap();
+        assert_eq!(primaries(&provider.search("al", &[])), ["alpha", "al"]);
+        assert_eq!(primaries(&provider.search("zzz", &[])), ["zzz"]);
+    }
+
+    #[test]
+    fn typed_text_weighs_less_than_any_match() {
+        let provider = StdinProvider::from_reader(&b"alpha\n"[..]).unwrap();
+        let result = provider.search("al", &[]);
+        let weights: Vec<i64> = result
+            .items
+            .iter()
+            .map(|item| provider.weight(item, "al", Used::default()))
+            .collect();
+        assert!(weights[0] > 0 && weights[1] < 0, "{weights:?}");
+    }
+
+    #[test]
+    fn typing_exactly_a_line_does_not_offer_it_twice() {
+        let provider = StdinProvider::from_reader(&b"alpha\nbeta\n"[..]).unwrap();
+        assert_eq!(primaries(&provider.search("alpha", &[])), ["alpha"]);
+    }
+
+    #[test]
+    fn nothing_is_offered_for_an_empty_or_blank_query() {
+        let provider = StdinProvider::from_reader(&b"alpha\n"[..]).unwrap();
+        assert_eq!(primaries(&provider.search("", &[])), ["alpha"]);
+        assert_eq!(primaries(&provider.search("  ", &[])), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_strict_provider_never_offers_what_was_typed() {
+        let provider = StdinProvider::from_reader(&b"alpha\n"[..])
+            .unwrap()
+            .without_free_text();
+        assert_eq!(primaries(&provider.search("zzz", &[])), Vec::<&str>::new());
     }
 }

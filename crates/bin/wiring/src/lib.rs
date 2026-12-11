@@ -174,12 +174,19 @@ pub fn core() -> Core {
                 }
             })
             .collect(),
-        None => vec![Box::new(StdinProvider::from_stdin().unwrap_or_else(
-            |err| {
+        None => {
+            let lines = StdinProvider::from_stdin().unwrap_or_else(|err| {
                 eprintln!("failed to read standard input: {err}");
                 std::process::exit(1);
-            },
-        ))],
+            });
+            // What was typed is an answer unless the script says it must be
+            // given one of its own lines (§7.2).
+            vec![Box::new(if std::env::var_os("MANIFOLD_STRICT").is_some() {
+                lines.without_free_text()
+            } else {
+                lines
+            })]
+        }
     };
 
     let adapters: Vec<Box<dyn Adapter>> = vec![
