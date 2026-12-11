@@ -5,11 +5,13 @@ edition = "2024"
 
 [dependencies]
 manifold-adapter-editor = { path = "../../adapters/editor" }
+manifold-integrator-stdout = { path = "../../integrators/stdout" }
 manifold-integrator-emacs = { path = "../../integrators/emacs" }
 manifold-provider-editor = { path = "../../providers/editor" }
 manifold-adapter = { path = "../../adapter" }
 manifold-adapter-application = { path = "../../adapters/application" }
 manifold-adapter-clipping = { path = "../../adapters/clipping" }
+manifold-adapter-choice = { path = "../../adapters/choice" }
 manifold-adapter-container = { path = "../../adapters/container" }
 manifold-adapter-file = { path = "../../adapters/file" }
 manifold-adapter-game = { path = "../../adapters/game" }

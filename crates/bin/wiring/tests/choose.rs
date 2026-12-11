@@ -1,0 +1,79 @@
+//! Choosing from piped lines end to end (§7.2, §17): Core joins the stdin
+//! Provider, the choice Adapter and the stdout Integrator, none of which knows
+//! another. The writer stands in for the descriptor a script reads.
+
+use std::{
+    io::{self, Write},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use manifold_adapter::Adapter;
+use manifold_adapter_choice::ChoiceAdapter;
+use manifold_core::{Core, Intent, IntentOutcome};
+use manifold_integrator::Integrator;
+use manifold_integrator_stdout::StdoutIntegrator;
+use manifold_provider::Provider;
+use manifold_provider_stdin::StdinProvider;
+
+#[derive(Clone, Default)]
+struct Shared(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Shared {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn session(lines: &str) -> (Core, Shared, Arc<AtomicBool>) {
+    let written = Shared::default();
+    let chosen = Arc::new(AtomicBool::new(false));
+    let providers: Vec<Box<dyn Provider>> = vec![Box::new(
+        StdinProvider::from_reader(lines.as_bytes()).unwrap(),
+    )];
+    let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(ChoiceAdapter)];
+    let integrators: Vec<Box<dyn Integrator>> = vec![Box::new(StdoutIntegrator::to_writer(
+        written.clone(),
+        chosen.clone(),
+    ))];
+    let mut core = Core::new(providers, adapters, integrators).unwrap();
+    core.set_buffer("");
+    (core, written, chosen)
+}
+
+#[test]
+fn enter_answers_with_the_line_under_the_cursor_and_ends_the_session() {
+    let (mut core, written, chosen) = session("alpha\nbeta\ngamma\n");
+    core.handle_intent(Intent::CursorDown);
+    assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
+    assert_eq!(*written.0.lock().unwrap(), b"beta\n");
+    assert!(chosen.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_selection_answers_with_every_member_in_listing_order() {
+    let (mut core, written, _) = session("alpha\nbeta\ngamma\n");
+    // Chosen last-first, to show that listing order wins over toggle order.
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::ToggleSelection);
+    core.handle_intent(Intent::CursorUp);
+    core.handle_intent(Intent::CursorUp);
+    core.handle_intent(Intent::ToggleSelection);
+    assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
+    assert_eq!(*written.0.lock().unwrap(), b"alpha\ngamma\n");
+}
+
+#[test]
+fn leaving_without_choosing_writes_nothing() {
+    let (mut core, written, chosen) = session("alpha\nbeta\n");
+    assert_eq!(core.handle_intent(Intent::Back), IntentOutcome::Exited);
+    assert!(written.0.lock().unwrap().is_empty());
+    assert!(!chosen.load(Ordering::SeqCst));
+}

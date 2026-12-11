@@ -6,6 +6,7 @@ use std::{os::unix::fs::FileTypeExt, path::PathBuf};
 
 use manifold_adapter::Adapter;
 use manifold_adapter_application::ApplicationAdapter;
+use manifold_adapter_choice::ChoiceAdapter;
 use manifold_adapter_clipping::ClippingAdapter;
 use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_editor::EditorAdapter;
@@ -31,6 +32,7 @@ use manifold_integrator_mpv::MpvIntegrator;
 use manifold_integrator_pass::PassIntegrator;
 use manifold_integrator_process::ProcessIntegrator;
 use manifold_integrator_qutebrowser::QutebrowserIntegrator;
+use manifold_integrator_stdout::StdoutIntegrator;
 use manifold_integrator_steam::SteamIntegrator;
 use manifold_integrator_system::SystemIntegrator;
 use manifold_provider::Provider;
@@ -61,6 +63,30 @@ fn stdin_is_content() -> bool {
         let kind = stdin.file_type();
         kind.is_fifo() || kind.is_file()
     })
+}
+
+/// Whether an answer was written to standard output. Wiring holds it because
+/// it alone sees both the Integrator that sets it and the binary that exits
+/// (§4.2: an Integrator cannot reach Core, and Core never learns that exit
+/// statuses exist).
+static CHOSEN: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
+    std::sync::OnceLock::new();
+
+fn chosen() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    CHOSEN.get_or_init(Default::default).clone()
+}
+
+/// The status to exit with once the session has ended (§7.2). Choosing from
+/// piped content answers with 0, and with 1 for leaving without an answer, as
+/// a script's `if choice=$(…)` expects. Any other session has no answer to
+/// give and exits 0.
+pub fn exit_status() -> i32 {
+    let answered = chosen().load(std::sync::atomic::Ordering::SeqCst);
+    if requested().is_none() && !answered {
+        1
+    } else {
+        0
+    }
 }
 
 /// Which launcher this invocation asks for, so that asking twice can be told
@@ -173,6 +199,7 @@ pub fn core() -> Core {
         Box::new(ContactAdapter),
         Box::new(GamePlaceAdapter),
         Box::new(EditorAdapter),
+        Box::new(ChoiceAdapter),
     ];
     let integrators: Vec<Box<dyn Integrator>> = vec![
         Box::new(GitIntegrator),
@@ -189,6 +216,7 @@ pub fn core() -> Core {
         Box::new(SteamIntegrator::from_environment()),
         Box::new(EmacsIntegrator::default()),
         Box::new(DuckDuckGoIntegrator::default()),
+        Box::new(StdoutIntegrator::new(chosen())),
     ];
     let mut core = Core::new(providers, adapters, integrators).unwrap_or_else(|conflict| {
         eprintln!("registration conflict at startup: {conflict:?}");

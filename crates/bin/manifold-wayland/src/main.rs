@@ -43,5 +43,5 @@ fn main() {
     // Exit without dropping Core: freeing a home directory's worth of names
     // takes milliseconds with the surface still up, and the kernel reclaims it
     // all anyway (§1.2).
-    std::process::exit(0);
+    std::process::exit(manifold_wiring::exit_status());
 }

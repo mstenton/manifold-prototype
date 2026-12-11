@@ -20,7 +20,7 @@ Adapter." Only the Provider exists.
 
 1. Enter writes the chosen line and a newline to stdout, then exits 0.
 2. Escape (or any dismissal without a choice) writes nothing and exits 1.
-3. Several selected lines are written one per line, in selection order.
+3. Several selected lines are written one per line, in listing order (Core hands an Adapter a selection that way; dmenu's `-m` does the same).
 
 Nothing else is needed to be a dmenu replacement for most scripts. Exit status
 is what `if choice=$(…)` tests, so (2) is not optional.

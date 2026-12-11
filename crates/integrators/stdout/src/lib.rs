@@ -108,7 +108,10 @@ mod tests {
         let written = Shared::default();
         let chosen = Arc::new(AtomicBool::new(false));
         let integrator = StdoutIntegrator::to_writer(written.clone(), chosen.clone());
-        assert_eq!(integrator.invoke(&choose(&["a", "b"])), Ok(Outcome::Succeeded));
+        assert_eq!(
+            integrator.invoke(&choose(&["a", "b"])),
+            Ok(Outcome::Succeeded)
+        );
         assert_eq!(*written.0.lock().unwrap(), b"a\nb\n");
         assert!(chosen.load(Ordering::SeqCst));
     }

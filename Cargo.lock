@@ -2078,6 +2078,7 @@ version = "0.1.0"
 dependencies = [
  "manifold-adapter",
  "manifold-adapter-application",
+ "manifold-adapter-choice",
  "manifold-adapter-clipping",
  "manifold-adapter-container",
  "manifold-adapter-editor",
@@ -2104,6 +2105,7 @@ dependencies = [
  "manifold-integrator-pass",
  "manifold-integrator-process",
  "manifold-integrator-qutebrowser",
+ "manifold-integrator-stdout",
  "manifold-integrator-steam",
  "manifold-integrator-system",
  "manifold-protocols",
