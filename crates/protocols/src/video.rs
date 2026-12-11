@@ -30,6 +30,10 @@ pub struct Video {
     pub url: String,
     /// Where its picture is, which only the Integrator that serves it goes to.
     pub thumbnail: Option<String>,
+    /// The picture as a file, if it was fetched before the answer was given.
+    /// A card's shape is fixed when it is first shown (§10.5), so a picture
+    /// that is not here by then is not on the card.
+    pub picture: Option<PathBuf>,
 }
 
 /// Asks for a video's picture as a file. Answered at once from what is on

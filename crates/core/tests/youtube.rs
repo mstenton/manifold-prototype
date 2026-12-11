@@ -27,6 +27,7 @@ fn video(id: &str, title: &str) -> Video {
         views: Some(1_234_567),
         url: format!("https://www.youtube.com/watch?v={id}"),
         thumbnail: None,
+        picture: None,
     }
 }
 

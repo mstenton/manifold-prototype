@@ -13,6 +13,7 @@ fn video(id: &str, title: &str) -> Video {
         views: None,
         url: format!("https://www.youtube.com/watch?v={id}"),
         thumbnail: None,
+        picture: None,
     }
 }
 
@@ -238,5 +239,40 @@ fn a_picture_that_could_not_be_fetched_leaves_nothing_behind_and_announces_nothi
     assert!(events.recv_timeout(Duration::from_millis(500)).is_err());
     assert!(!directory.join("abc.jpg").exists());
     assert!(!directory.join("abc.part").exists());
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn pictures_are_in_hand_before_the_answer_is_announced() {
+    let directory = std::env::temp_dir().join(format!("manifold-yt-fill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    let integrator = YoutubeIntegrator::with(
+        Arc::new(|_: &str| {
+            let with = |id: &str| Video {
+                thumbnail: Some(format!("https://i.ytimg.com/vi/{id}/hq.jpg")),
+                ..video(id, id)
+            };
+            Ok(vec![with("good"), with("bad")])
+        }),
+        // One picture can be fetched and one cannot.
+        Arc::new(|url: &str, to: &Path| {
+            url.contains("/good/") && std::fs::write(to, b"jpeg").is_ok()
+        }),
+        directory.clone(),
+    );
+    let (sender, events) = mpsc::channel();
+    integrator.set_event_sender(sender);
+    integrator.grant_lease(&lease(SEARCH_SUBSCRIPTION));
+    assert_eq!(integrator.known("rust"), Ok(VideoSearch::Searching));
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let Ok(VideoSearch::Found(found)) = integrator.known("rust") else {
+        panic!("answered")
+    };
+    // At the moment of the announcement the file is already there.
+    assert_eq!(found[0].picture, Some(directory.join("good.jpg")));
+    assert!(directory.join("good.jpg").is_file());
+    // A picture that could not be fetched leaves the card without one.
+    assert_eq!(found[1].picture, None);
     let _ = std::fs::remove_dir_all(&directory);
 }

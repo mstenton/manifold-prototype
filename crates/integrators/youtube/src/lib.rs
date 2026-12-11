@@ -12,7 +12,11 @@ use std::{
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Condvar, Mutex, mpsc::Sender},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc::Sender,
+    },
     time::{Duration, Instant},
 };
 
@@ -31,12 +35,12 @@ pub const THUMBNAIL_SUBSCRIPTION: &str = "video-thumbnail";
 /// How long the text must stand still before it is sent anywhere. Longer than a
 /// suggestion's: a search costs seconds and is sent to a site, so it is for text
 /// that has stopped changing and not for each letter on the way.
-const PAUSE: Duration = Duration::from_millis(450);
+const PAUSE: Duration = Duration::from_millis(250);
 /// How many results to ask for. More cost more time.
 const RESULTS: usize = 8;
 /// How long `yt-dlp` has before it is stopped.
 const SEARCH_LIMIT: Duration = Duration::from_secs(12);
-const PICTURE_LIMIT_SECONDS: &str = "6";
+const PICTURE_LIMIT_SECONDS: &str = "4";
 /// Searches kept. A session of typing makes many, and each holds its results.
 const KEPT: usize = 32;
 /// How long a failed search is believed: the same text asked again after this
@@ -47,6 +51,8 @@ pub type Answer = Result<Vec<Video>, Unavailable>;
 pub type Search = dyn Fn(&str) -> Answer + Send + Sync;
 /// Fetches an address to a file; whether it did.
 pub type Download = dyn Fn(&str, &Path) -> bool + Send + Sync;
+/// Gives results the pictures that could be fetched in time.
+type Fill = dyn Fn(Vec<Video>) -> Vec<Video> + Send + Sync;
 
 #[derive(Default)]
 struct State {
@@ -70,6 +76,7 @@ pub struct YoutubeIntegrator {
     shared: Arc<Shared>,
     search: Arc<Search>,
     download: Arc<Download>,
+    fill: Arc<Fill>,
     pictures: PathBuf,
 }
 
@@ -184,6 +191,7 @@ fn parse(body: &[u8]) -> Answer {
                 url: format!("https://www.youtube.com/watch?v={id}"),
                 // The last is the largest, which a panel can use and a list
                 // can scale down.
+                picture: None,
                 thumbnail: entry
                     .get("thumbnails")
                     .and_then(serde_json::Value::as_array)
@@ -205,6 +213,27 @@ fn picture_address(url: &str) -> bool {
     (host == "ytimg.com" || host.ends_with(".ytimg.com"))
         && !host.contains(['@', ':', '\\'])
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// The picture as a file in `directory`: already there, or fetched now.
+fn fetch(download: &Download, directory: &Path, id: &str, url: &str) -> Option<PathBuf> {
+    static PARTS: AtomicU64 = AtomicU64::new(0);
+    let path = directory.join(format!("{id}.jpg"));
+    if path.is_file() {
+        return Some(path);
+    }
+    std::fs::create_dir_all(directory).ok()?;
+    // Written aside and then renamed, so a half-written file is never taken for
+    // a picture, and two fetches of one picture never write the same file.
+    let part = directory.join(format!(
+        "{id}.{}.part",
+        PARTS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let done = download(url, &part) && std::fs::rename(&part, &path).is_ok();
+    if !done {
+        let _ = std::fs::remove_file(&part);
+    }
+    done.then_some(path)
 }
 
 fn download(url: &str, to: &Path) -> bool {
@@ -241,7 +270,7 @@ fn announce(state: &State, subscription: &str) {
     }
 }
 
-fn work(shared: &Shared, search: &Search) {
+fn work(shared: &Shared, search: &Search, fill: &Fill) {
     let Ok(mut state) = shared.state.lock() else {
         return;
     };
@@ -262,7 +291,9 @@ fn work(shared: &Shared, search: &Search) {
             continue;
         }
         drop(state);
-        let answer = search(&text);
+        // Pictures are in hand before the answer is said, so that a card is
+        // never given one after it is on screen (§10.5).
+        let answer = search(&text).map(fill);
         let Ok(next) = shared.state.lock() else {
             return;
         };
@@ -282,10 +313,30 @@ impl YoutubeIntegrator {
     /// An Integrator that searches and fetches with what it is given, so that
     /// the rest can be tested without a network.
     pub fn with(search: Arc<Search>, download: Arc<Download>, pictures: PathBuf) -> Self {
+        let fill: Arc<Fill> = {
+            let (download, pictures) = (Arc::clone(&download), pictures.clone());
+            Arc::new(move |mut videos| {
+                // All at once: the wait is for the slowest and not their sum.
+                std::thread::scope(|scope| {
+                    for video in &mut videos {
+                        let (download, pictures) = (&download, &pictures);
+                        scope.spawn(move || {
+                            if let Some(url) =
+                                video.thumbnail.as_deref().filter(|u| picture_address(u))
+                            {
+                                video.picture = fetch(download.as_ref(), pictures, &video.id, url);
+                            }
+                        });
+                    }
+                });
+                videos
+            })
+        };
         Self {
             shared: Arc::default(),
             search,
             download,
+            fill,
             pictures,
         }
     }
@@ -310,7 +361,8 @@ impl YoutubeIntegrator {
             state.working = true;
             let shared = Arc::clone(&self.shared);
             let search = Arc::clone(&self.search);
-            std::thread::spawn(move || work(&shared, search.as_ref()));
+            let fill = Arc::clone(&self.fill);
+            std::thread::spawn(move || work(&shared, search.as_ref(), fill.as_ref()));
         }
         self.shared.asked.notify_all();
         Ok(VideoSearch::Searching)
@@ -334,17 +386,7 @@ impl YoutubeIntegrator {
             let (id, url) = (request.id.clone(), request.url.clone());
             let directory = self.pictures.clone();
             std::thread::spawn(move || {
-                let landed = std::fs::create_dir_all(&directory).is_ok() && {
-                    // Written aside and then renamed, so a half-written file is
-                    // never taken for a picture.
-                    let part = directory.join(format!("{id}.part"));
-                    let done = download(&url, &part)
-                        && std::fs::rename(&part, directory.join(format!("{id}.jpg"))).is_ok();
-                    if !done {
-                        let _ = std::fs::remove_file(&part);
-                    }
-                    done
-                };
+                let landed = fetch(download.as_ref(), &directory, &id, &url).is_some();
                 if let Ok(mut state) = shared.state.lock() {
                     state.fetching.remove(&id);
                     if landed {

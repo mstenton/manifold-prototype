@@ -8,9 +8,9 @@ use manifold_protocols::{
 };
 use manifold_provider::{Presents, Provider, SearchResult, SourceAccess, score::Used};
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, Detail, Facet, FacetContract, Item, ItemId,
-    LiveOrdering, LiveResultSet, ModifierId, PresentationHints, Registrations, RequestKind,
-    ScopeName, Section, SectionId, SourceRequest, SubscriptionName, Unavailable,
+    Attribute, AttributeName, AttributeShape, CardVisual, Detail, Facet, FacetContract, Item,
+    ItemId, LiveOrdering, LiveResultSet, ModifierId, PresentationHints, Registrations, RequestKind,
+    ScopeName, Section, SectionId, SourceRequest, SubscriptionName, Unavailable, VisualProminence,
 };
 
 const URL: &str = "url";
@@ -138,7 +138,10 @@ impl SearchProvider {
                 },
                 bound_slots: Vec::new(),
                 trailing: said_length.into_iter().collect(),
-                visual: None,
+                visual: video.picture.clone().map(|image| CardVisual {
+                    image,
+                    prominence: VisualProminence::Prominent,
+                }),
             },
         }
     }
@@ -509,6 +512,7 @@ mod tests {
             views: Some(1_234_567),
             url: format!("https://www.youtube.com/watch?v={id}"),
             thumbnail: Some(format!("https://i.ytimg.com/vi/{id}/hq.jpg")),
+            picture: Some(format!("/pictures/{id}.jpg").into()),
         }
     }
 
@@ -581,6 +585,18 @@ mod tests {
         );
         assert_eq!(card.presentation_hints.supporting, ["Chan · 1.2M views"]);
         assert_eq!(card.presentation_hints.trailing, ["12:34"]);
+        // The picture was fetched before the answer, so the card is declared
+        // with it; one that had none is declared without (§10.5).
+        assert_eq!(
+            card.presentation_hints
+                .visual
+                .as_ref()
+                .map(|v| v.image.clone()),
+            Some("/pictures/abc.jpg".into())
+        );
+        let mut bare = video("def", "Two");
+        bare.picture = None;
+        assert!(provider.video(&bare).presentation_hints.visual.is_none());
 
         let presents = provider.presents().expect("a Provider with a panel");
         let rows: Vec<_> = presents
