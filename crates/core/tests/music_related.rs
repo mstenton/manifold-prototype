@@ -161,3 +161,50 @@ fn a_song_shows_its_picture_where_the_library_has_one() {
     let (_, _, image) = open_song(song(Some("Aria"), Some("Opera")), None);
     assert_eq!(image.as_deref(), Some(""), "no picture, so only the glyph");
 }
+
+/// §12.4: Tab commits an Item wherever it is shown. A related card is no
+/// exception, so the chip stacks on the song's and Backspace removes only it.
+#[test]
+fn tab_on_a_related_item_commits_it_like_any_other() {
+    let mut core = Core::new(
+        vec![Box::new(MusicProvider::new())],
+        Vec::new(),
+        vec![Box::new(OneSong {
+            track: song(Some("Aria"), Some("Opera")),
+            picture: None,
+        })],
+    )
+    .unwrap();
+    core.set_buffer("zebra");
+    core.handle_intent(Intent::Complete);
+    let shown = core.render();
+    let related = shown.cards[0].spec.primary.clone();
+    assert_eq!(core.committed_tokens().len(), 1);
+
+    core.handle_intent(Intent::Complete);
+    let heading = core
+        .render()
+        .panel
+        .expect("a panel")
+        .spec
+        .heading
+        .value
+        .clone();
+    let tokens = core.committed_tokens();
+    assert_eq!(
+        tokens.len(),
+        2,
+        "the related item's chip follows the song's"
+    );
+    assert_eq!(tokens[1].label, related);
+    // Its own Layer, with its own panel naming it.
+    assert_eq!(heading, related);
+
+    core.handle_intent(Intent::DeleteBackward);
+    core.render();
+    assert_eq!(
+        core.committed_tokens().len(),
+        1,
+        "only the newest chip goes"
+    );
+}

@@ -325,6 +325,17 @@ impl Layer {
         }
     }
 
+    /// The Items this Layer shows as cards a person can commit: a Scope layer's
+    /// results, an item Layer's related Items. The same rule on either, so
+    /// committing one is not a feature of one Layer kind (§12.4).
+    pub fn shown_items(&self) -> &[Item] {
+        match &self.kind {
+            LayerKind::Scope { items, .. } => items,
+            LayerKind::Item { related, .. } => related,
+            _ => &[],
+        }
+    }
+
     /// Whether a fresh search is warranted for `buffer` (§7's "the query
     /// changed"): the first search ever, or the buffer no longer matches
     /// what `items` was searched for. `false` for every kind but Scope,

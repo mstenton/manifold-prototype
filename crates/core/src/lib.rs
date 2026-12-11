@@ -990,6 +990,13 @@ impl Core {
             return self.pick_argument(&pending);
         }
 
+        self.activate_item_card()
+    }
+
+    /// Enter on an Item card, wherever it is shown: its default action if its
+    /// kind has one, else its own Layer (§4.4). One rule for a listing's card
+    /// and for a card among another Item's related ones, so neither is special.
+    fn activate_item_card(&mut self) -> IntentOutcome {
         let Some((subject_ids, subject_items)) = self.item_subject_on_top() else {
             return IntentOutcome::Continue;
         };
@@ -1158,12 +1165,13 @@ impl Core {
     }
 
     /// Whether Tab on the Cursor's card commits an Item as the subject (§12.4)
-    /// rather than doing what Enter does. Only a browsing Scope layer with the
-    /// Cursor on an Item: choosing an argument (§11.3) is still Enter's act, and
-    /// a Control or Modifier card has no item identity to commit.
+    /// rather than doing what Enter does. Any Layer showing Items, wherever they
+    /// came from — a listing or another Item's related cards alike. Choosing an
+    /// argument (§11.3) is still Enter's act, and a Control or Modifier card has
+    /// no item identity to commit.
     fn tab_commits_item_subject(&self) -> bool {
         let top = self.interaction.layers.top();
-        matches!(top.kind(), LayerKind::Scope { .. })
+        matches!(top.kind(), LayerKind::Scope { .. } | LayerKind::Item { .. })
             && top.pending_argument().is_none()
             && matches!(top.cursor().current(), Some(CardKey::Item(_)))
     }
@@ -1271,7 +1279,7 @@ impl Core {
     fn show_actions(&mut self) -> IntentOutcome {
         if !matches!(
             self.interaction.layers.top().kind(),
-            LayerKind::Scope { .. }
+            LayerKind::Scope { .. } | LayerKind::Item { .. }
         ) {
             return IntentOutcome::Continue;
         }
@@ -1500,7 +1508,7 @@ impl Core {
             .interaction
             .layers
             .top()
-            .items()
+            .shown_items()
             .iter()
             .filter(|item| subject_ids.contains(&item.identity))
             .cloned()
@@ -1528,11 +1536,15 @@ impl Core {
             action_authors.insert(card.id.clone(), self.borrowed[&card.id].adapter);
             actions.push(card);
         }
+        // Which Provider listed an Item only keys the relation cache. An Item
+        // reached from another item Layer was listed by none, and every
+        // Provider is asked about it either way (`relation_items`), so it
+        // takes the first key and nothing else about it changes.
         let authors: Vec<_> = subject_items
             .iter()
-            .filter_map(|item| {
-                self.author_for_visible_item(item)
-                    .map(|(author, item)| (author, item.clone()))
+            .map(|item| {
+                let author = self.author_for_visible_item(item).map_or(0, |(a, _)| a);
+                (author, item.clone())
             })
             .collect();
         let related = authors
@@ -1623,6 +1635,9 @@ impl Core {
             );
         };
 
+        if matches!(cursor.current(), Some(CardKey::Item(_))) {
+            return self.activate_item_card();
+        }
         let Some(CardKey::Action(action_id)) = cursor.current() else {
             return IntentOutcome::Continue;
         };
