@@ -24,10 +24,70 @@ pub struct Facet(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RequestKind(pub String);
 
-/// An Integrator-owned live-value name (§6.2, §10.5). Core validates this
-/// opaque name against the registry but never interprets it.
+/// An Integrator-owned live-value name (§6.2, §10.5). Core never interprets
+/// what it names.
+///
+/// A name is a **family** and, for a family with one live value for each thing
+/// the machine has, **members** that say which: `system.temp/hwmon3/temp1` is
+/// the family `system.temp` and the members `hwmon3` and `temp1`. A fixed name
+/// (`system.memory`) is a family with none. Core validates a fixed name against
+/// what Integrators declared when it loaded, and a member name by asking the
+/// Integrator that owns the family, since which members exist is not known at
+/// load and changes while it runs (a device is plugged in).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SubscriptionName(pub String);
+
+impl SubscriptionName {
+    /// The name of one member of a family: `of("system.net", ["eth0"])`. A
+    /// member that cannot be told apart from its neighbours in the name (it is
+    /// empty, or holds `/`) is refused, so a name built here always parses
+    /// back to what built it.
+    pub fn of<'a>(
+        family: &str,
+        members: impl IntoIterator<Item = &'a str>,
+    ) -> Option<SubscriptionName> {
+        let mut name = family.to_string();
+        for member in members {
+            if !Self::plain(member) {
+                return None;
+            }
+            name.push('/');
+            name.push_str(member);
+        }
+        Self::plain_family(family).then_some(SubscriptionName(name))
+    }
+
+    /// What is before the first `/`.
+    pub fn family(&self) -> &str {
+        self.0.split('/').next().unwrap_or_default()
+    }
+
+    /// What is after it, one for each `/`.
+    pub fn members(&self) -> impl Iterator<Item = &str> {
+        self.0.split('/').skip(1)
+    }
+
+    /// Whether this is made only of a family and members that each are a plain
+    /// name. A name that is not is never served: members arrive from outside
+    /// and are joined to a directory, so `..` and an empty member must not get
+    /// as far as the Integrator.
+    pub fn is_well_formed(&self) -> bool {
+        Self::plain_family(self.family()) && self.members().all(Self::plain)
+    }
+
+    /// One path component and nothing cleverer.
+    fn plain(member: &str) -> bool {
+        !member.is_empty()
+            && member != "."
+            && member != ".."
+            && !member.contains(['/', '\0'])
+            && !member.chars().any(char::is_control)
+    }
+
+    fn plain_family(family: &str) -> bool {
+        Self::plain(family) && !family.contains(char::is_whitespace)
+    }
+}
 
 /// How a Provider permits an event-driven result set to be placed (§7.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1734,5 +1794,46 @@ mod gauge_tests {
         };
         let kept = gauges.within(1);
         assert!(kept.meter.is_none() && kept.status.is_some());
+    }
+}
+
+#[cfg(test)]
+mod subscription_name_tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_a_family_and_the_members_that_say_which() {
+        let name = SubscriptionName::of("system.temp", ["hwmon3", "temp1"]).unwrap();
+        assert_eq!(name.0, "system.temp/hwmon3/temp1");
+        assert_eq!(name.family(), "system.temp");
+        assert_eq!(name.members().collect::<Vec<_>>(), ["hwmon3", "temp1"]);
+        assert!(name.is_well_formed());
+        // A fixed name is a family with no members.
+        let fixed = SubscriptionName("system.memory".into());
+        assert_eq!(fixed.family(), "system.memory");
+        assert_eq!(fixed.members().count(), 0);
+        assert!(fixed.is_well_formed());
+    }
+
+    #[test]
+    fn a_member_that_could_walk_out_or_be_confused_is_refused() {
+        for bad in ["", ".", "..", "a/b", "a\0b", "a\nb"] {
+            assert!(
+                SubscriptionName::of("system.io", [bad]).is_none(),
+                "{bad:?}"
+            );
+        }
+        assert!(SubscriptionName::of("", ["x"]).is_none());
+        assert!(SubscriptionName::of("two words", ["x"]).is_none());
+        // Names that arrive from outside are held to the same.
+        for bad in [
+            "system.temp/../hwmon1/temp1",
+            "system.temp//temp1",
+            "system.temp/",
+            "/hwmon1",
+            "",
+        ] {
+            assert!(!SubscriptionName(bad.into()).is_well_formed(), "{bad:?}");
+        }
     }
 }

@@ -249,3 +249,47 @@ fn the_roles_agree_on_every_name_on_a_machine_with_one_of_everything() {
     agree(&root);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A device plugged in after the program started. The Provider looks at the
+/// machine again after a while and lists a card for it; the Integrator listed
+/// its names once, at the start, and so has never heard of it. It must still be
+/// served, because Core asks the Integrator as the lease is granted and not
+/// what it listed at load (§6.2).
+#[test]
+fn a_device_plugged_in_while_running_is_served_though_it_was_never_listed() {
+    let root = std::env::temp_dir().join(format!("manifold-hotplug-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let file = |path: &str, text: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    file("sys/class/hwmon/hwmon0/temp1_input", "40000");
+    let integrator = SystemIntegrator::at(&root);
+    let hotplugged = manifold_vocab::SubscriptionName("system.temp/hwmon9/temp1".into());
+    assert!(
+        !integrator.serves_subscription(&hotplugged),
+        "not there yet"
+    );
+
+    file("sys/class/hwmon/hwmon9/temp1_input", "55000");
+
+    assert!(
+        !integrator.subscriptions().contains(&hotplugged),
+        "listed at the start, which is the thing that cannot be relied on"
+    );
+    assert!(integrator.serves_subscription(&hotplugged));
+    // What was there from the start is unchanged, and a name that walks out of
+    // the machine's tree is not served however it is spelt.
+    assert!(
+        integrator.serves_subscription(&manifold_vocab::SubscriptionName(
+            "system.temp/hwmon0/temp1".into()
+        ))
+    );
+    assert!(
+        !integrator.serves_subscription(&manifold_vocab::SubscriptionName(
+            "system.temp/../hwmon9/temp1".into()
+        ))
+    );
+    let _ = fs::remove_dir_all(&root);
+}

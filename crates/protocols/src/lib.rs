@@ -24,6 +24,7 @@ mod repository_state;
 mod secret;
 mod stdin;
 mod suggest;
+mod system;
 mod text;
 mod worktree;
 
@@ -75,5 +76,6 @@ pub use secret::{
 };
 pub use stdin::{STDIN_LINES_REQUEST, STDIN_LINES_SUBSCRIPTION, StdinLines, StdinLinesRequest};
 pub use suggest::SuggestRequest;
+pub use system::SystemFamily;
 pub use text::{CopyTextRequest, InsertTextRequest, RecordUseRequest};
 pub use worktree::WorktreeRequest;

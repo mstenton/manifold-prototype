@@ -5,4 +5,5 @@ edition = "2024"
 
 [dependencies]
 manifold-integrator = { path = "../../integrator" }
+manifold-protocols = { path = "../../protocols" }
 manifold-vocab = { path = "../../vocab" }

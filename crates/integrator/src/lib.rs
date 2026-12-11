@@ -95,6 +95,15 @@ pub trait Integrator: Send + Sync {
         Vec::new()
     }
 
+    /// Whether this serves `name` *now*. Core asks as a lease is granted, so a
+    /// family whose members come and go (a device is plugged in while the
+    /// program runs) is answered for what exists at that moment and not for
+    /// what `subscriptions` listed when Core loaded. The default is that list,
+    /// so an Integrator with fixed names need say nothing (§6.2).
+    fn serves_subscription(&self, name: &SubscriptionName) -> bool {
+        self.subscriptions().contains(name)
+    }
+
     /// Installs Core's one event channel (§6.2). The sender is the only
     /// thread-safe object an Integrator needs to retain.
     fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {

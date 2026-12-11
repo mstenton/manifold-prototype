@@ -1923,6 +1923,7 @@ name = "manifold-integrator-system"
 version = "0.1.0"
 dependencies = [
  "manifold-integrator",
+ "manifold-protocols",
  "manifold-vocab",
 ]
 
@@ -2050,6 +2051,7 @@ dependencies = [
 name = "manifold-provider-system"
 version = "0.1.0"
 dependencies = [
+ "manifold-protocols",
  "manifold-provider",
  "manifold-vocab",
 ]

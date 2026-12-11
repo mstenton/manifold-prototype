@@ -670,14 +670,17 @@ impl Core {
             })
             .collect();
 
+        // Who serves a name is asked of each Integrator as the lease changes,
+        // not read from what they listed when Core loaded: a family's members
+        // come and go (§6.2), and a card for a device that was plugged in since
+        // is bound to a name nothing listed. A name no one serves is a card
+        // with nothing to bind, which shows its declared fallback; it is not a
+        // reason to stop.
         for lease in desired.difference(&held) {
-            self.registry
-                .lookup_subscription_name(&lease.subscription)
-                .expect("bound slot subscription must be registered");
             for integrator in self
                 .integrators
                 .iter()
-                .filter(|integrator| integrator.subscriptions().contains(&lease.subscription))
+                .filter(|integrator| integrator.serves_subscription(&lease.subscription))
             {
                 integrator.grant_lease(lease);
             }
@@ -686,7 +689,7 @@ impl Core {
             for integrator in self
                 .integrators
                 .iter()
-                .filter(|integrator| integrator.subscriptions().contains(&lease.subscription))
+                .filter(|integrator| integrator.serves_subscription(&lease.subscription))
             {
                 integrator.release_lease(lease);
             }

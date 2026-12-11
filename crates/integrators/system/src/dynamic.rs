@@ -6,7 +6,8 @@
 //! A subscription is `system.<kind>/<what>`, where `<what>` is the path below
 //! `/sys` that says which one (`system.temp/hwmon3/temp1`, `system.net/wlp9s0`).
 //! The Provider that lists these cards writes the same names (§6.2); neither
-//! crate knows the other, and a test that sees both keeps them in step.
+//! crate knows the other, and both take the families from `SystemFamily`. A test
+//! that sees both still checks they list the same things.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -15,7 +16,8 @@ use std::{
     time::Instant,
 };
 
-use manifold_vocab::{StatusLevel, Unavailable};
+use manifold_protocols::SystemFamily;
+use manifold_vocab::{StatusLevel, SubscriptionName, Unavailable};
 
 use crate::{
     format,
@@ -34,17 +36,6 @@ const FAN_FLOOR: f64 = 2500.0;
 const NOT_STORAGE: [&str; 3] = ["loop", "ram", "zram"];
 
 pub const FREQUENCY: &str = "system.frequency";
-
-/// A name that is one path component and nothing cleverer: these arrive in
-/// subscription names, and a name must never walk out of the directory it is
-/// joined to.
-fn plain(component: &str) -> bool {
-    !component.is_empty()
-        && component != "."
-        && component != ".."
-        && !component.contains('/')
-        && !component.contains('\0')
-}
 
 fn names(dir: &Path) -> Vec<String> {
     let mut found: Vec<String> = fs::read_dir(dir)
@@ -69,6 +60,29 @@ pub fn is_physical(interface: &Path) -> bool {
     interface.join("device").exists()
 }
 
+/// The name of one thing the machine has, as the Provider that lists it writes
+/// it: both take the families and their member counts from `SystemFamily`, and
+/// the form of a name from `SubscriptionName`, so the two cannot drift. A
+/// directory entry that cannot be a member is not served.
+fn member(family: SystemFamily, members: &[&str]) -> Option<String> {
+    if !family.fits(members) {
+        return None;
+    }
+    SubscriptionName::of(family.family(), members.iter().copied()).map(|name| name.0)
+}
+
+/// A name read as one of this domain's: its family and the members that say
+/// which. `None` for one that is not well formed, is not of a family here, or
+/// has the wrong number of members.
+fn parse(name: &SubscriptionName) -> Option<(SystemFamily, Vec<&str>)> {
+    if !name.is_well_formed() {
+        return None;
+    }
+    let family = SystemFamily::of(name.family())?;
+    let members: Vec<&str> = name.members().collect();
+    family.fits(&members).then_some((family, members))
+}
+
 /// Every per-thing subscription this machine can serve, from `sys` (`/sys`).
 pub fn discover(sys: &Path) -> Vec<String> {
     let mut found = Vec::new();
@@ -81,13 +95,16 @@ pub fn discover(sys: &Path) -> Vec<String> {
             let kind = ["temp", "fan"].into_iter().find(|kind| {
                 sensor.starts_with(kind) && sensor[kind.len()..].parse::<u32>().is_ok()
             });
-            if let Some(kind) = kind {
-                found.push(format!("system.{kind}/{chip}/{sensor}"));
-            }
+            let family = match kind {
+                Some("temp") => Some(SystemFamily::Temp),
+                Some("fan") => Some(SystemFamily::Fan),
+                _ => None,
+            };
+            found.extend(family.and_then(|family| member(family, &[&chip, sensor])));
         }
         for sensor in (1..=8).map(|n| format!("power{n}")) {
             if power_files(&dir, &sensor).is_some() {
-                found.push(format!("system.power/{chip}/{sensor}"));
+                found.extend(member(SystemFamily::Power, &[&chip, &sensor]));
             }
         }
     }
@@ -98,20 +115,20 @@ pub fn discover(sys: &Path) -> Vec<String> {
         }
         let device = sys.join("class/drm").join(&card).join("device");
         if device.join("gpu_busy_percent").is_file() {
-            found.push(format!("system.gpu/{card}"));
+            found.extend(member(SystemFamily::Gpu, &[&card]));
         }
         if device.join("mem_info_vram_total").is_file() {
-            found.push(format!("system.vram/{card}"));
+            found.extend(member(SystemFamily::Vram, &[&card]));
         }
     }
     for block in names(&sys.join("block")) {
         if is_storage(&block) && sys.join("block").join(&block).join("stat").is_file() {
-            found.push(format!("system.io/{block}"));
+            found.extend(member(SystemFamily::Io, &[&block]));
         }
     }
     for interface in names(&sys.join("class/net")) {
         if is_physical(&sys.join("class/net").join(&interface)) {
-            found.push(format!("system.net/{interface}"));
+            found.extend(member(SystemFamily::Net, &[&interface]));
         }
     }
     for supply in names(&sys.join("class/power_supply")) {
@@ -119,13 +136,61 @@ pub fn discover(sys: &Path) -> Vec<String> {
         let battery =
             fs::read_to_string(dir.join("type")).is_ok_and(|kind| kind.trim() == "Battery");
         if battery && dir.join("capacity").is_file() {
-            found.push(format!("system.battery/{supply}"));
+            found.extend(member(SystemFamily::Battery, &[&supply]));
         }
     }
     if cpu_frequencies(sys).is_some() {
         found.push(FREQUENCY.to_string());
     }
     found
+}
+
+/// Whether `name` is something this machine has *now*, asked of the one name
+/// and not by walking everything: Core asks as a lease is granted, and a device
+/// that appeared since the program started is exactly what it is asking about.
+/// It agrees with `discover` on what a thing is, and a test holds them to it.
+pub fn serves(sys: &Path, name: &SubscriptionName) -> bool {
+    if name.0 == FREQUENCY {
+        return cpu_frequencies(sys).is_some();
+    }
+    let Some((family, members)) = parse(name) else {
+        return false;
+    };
+    let hwmon = |chip: &str| sys.join("class/hwmon").join(chip);
+    let card = |card: &str| {
+        // `card0` and not `card0-DP-1`, which is a connector.
+        (card.starts_with("card") && !card.contains('-'))
+            .then(|| sys.join("class/drm").join(card).join("device"))
+    };
+    match (family, members.as_slice()) {
+        (SystemFamily::Temp | SystemFamily::Fan, [chip, sensor]) => {
+            let kind = if family == SystemFamily::Temp {
+                "temp"
+            } else {
+                "fan"
+            };
+            sensor.starts_with(kind)
+                && sensor[kind.len()..].parse::<u32>().is_ok()
+                && hwmon(chip).join(format!("{sensor}_input")).is_file()
+        }
+        (SystemFamily::Power, [chip, sensor]) => power_files(&hwmon(chip), sensor).is_some(),
+        (SystemFamily::Gpu, [name]) => {
+            card(name).is_some_and(|device| device.join("gpu_busy_percent").is_file())
+        }
+        (SystemFamily::Vram, [name]) => {
+            card(name).is_some_and(|device| device.join("mem_info_vram_total").is_file())
+        }
+        (SystemFamily::Io, [block]) => {
+            is_storage(block) && sys.join("block").join(block).join("stat").is_file()
+        }
+        (SystemFamily::Net, [interface]) => is_physical(&sys.join("class/net").join(interface)),
+        (SystemFamily::Battery, [supply]) => {
+            let dir = sys.join("class/power_supply").join(supply);
+            fs::read_to_string(dir.join("type")).is_ok_and(|kind| kind.trim() == "Battery")
+                && dir.join("capacity").is_file()
+        }
+        _ => false,
+    }
 }
 
 /// A power reading is only worth a bar where there is a limit to be a
@@ -230,25 +295,21 @@ impl Dynamic {
         if subscription == FREQUENCY {
             return self.frequency();
         }
-        let Some((kind, what)) = subscription
-            .strip_prefix("system.")
-            .and_then(|rest| rest.split_once('/'))
-        else {
+        // The same type the Provider names these with, so a name it wrote is
+        // one this reads, and one that is not well formed is not read at all.
+        let name = SubscriptionName(subscription.to_string());
+        let Some((family, parts)) = parse(&name) else {
             return Vec::new();
         };
-        let parts: Vec<&str> = what.split('/').collect();
-        if !parts.iter().all(|part| plain(part)) {
-            return Vec::new();
-        }
-        match (kind, parts.as_slice()) {
-            ("temp", [chip, sensor]) => self.temperature(chip, sensor),
-            ("fan", [chip, sensor]) => self.fan(subscription, chip, sensor),
-            ("power", [chip, sensor]) => self.power(chip, sensor),
-            ("gpu", [card]) => self.gpu(subscription, card),
-            ("vram", [card]) => self.vram(card),
-            ("io", [block]) => self.io(subscription, block, now),
-            ("net", [interface]) => self.net(subscription, interface, now),
-            ("battery", [supply]) => self.battery(supply),
+        match (family, parts.as_slice()) {
+            (SystemFamily::Temp, [chip, sensor]) => self.temperature(chip, sensor),
+            (SystemFamily::Fan, [chip, sensor]) => self.fan(subscription, chip, sensor),
+            (SystemFamily::Power, [chip, sensor]) => self.power(chip, sensor),
+            (SystemFamily::Gpu, [card]) => self.gpu(subscription, card),
+            (SystemFamily::Vram, [card]) => self.vram(card),
+            (SystemFamily::Io, [block]) => self.io(subscription, block, now),
+            (SystemFamily::Net, [interface]) => self.net(subscription, interface, now),
+            (SystemFamily::Battery, [supply]) => self.battery(supply),
             _ => Vec::new(),
         }
     }
@@ -540,6 +601,26 @@ mod tests {
         let mut expected: Vec<String> = expected.map(String::from).into();
         expected.sort();
         assert_eq!(found_sorted, expected);
+
+        // Asking after one name agrees with having walked everything: each
+        // thing found is served, and what was left out is not.
+        for name in &found {
+            assert!(serves(&tree.0, &SubscriptionName(name.clone())), "{name}");
+        }
+        for name in [
+            "system.gpu/card1-DP-1",
+            "system.io/loop0",
+            "system.net/br0",
+            "system.battery/AC",
+            "system.power/hwmon3/power1",
+            // Not there at all, and not a thing of this domain.
+            "system.temp/hwmon2/temp9",
+            "system.net/nothing",
+            "music.player",
+            "system.temp/../hwmon2/temp1",
+        ] {
+            assert!(!serves(&tree.0, &SubscriptionName(name.into())), "{name}");
+        }
     }
 
     #[test]

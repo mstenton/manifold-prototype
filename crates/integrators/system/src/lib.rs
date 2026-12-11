@@ -109,6 +109,13 @@ impl Integrator for SystemIntegrator {
         self.names.clone()
     }
 
+    /// A thing that was plugged in after this started is served as soon as it
+    /// is there: the names above are what was found at the start, and are only
+    /// what Core is told when it loads.
+    fn serves_subscription(&self, name: &SubscriptionName) -> bool {
+        self.names.contains(name) || dynamic::serves(&self.root.join("sys"), name)
+    }
+
     fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
         *self.sender.lock().unwrap() = Some(sender);
     }

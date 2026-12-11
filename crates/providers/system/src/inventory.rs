@@ -13,7 +13,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use manifold_protocols::SystemFamily;
+use manifold_vocab::SubscriptionName;
+
 use crate::pci;
+
+/// The live value of one thing, named as the Integrator that serves it names it:
+/// from the same families (`SystemFamily`) and the same form of name
+/// (`SubscriptionName`). `None` for a member that cannot be named, which is left
+/// out and not shown bound to nothing.
+fn live(family: SystemFamily, members: &[&str]) -> Option<SubscriptionName> {
+    if !family.fits(members) {
+        return None;
+    }
+    SubscriptionName::of(family.family(), members.iter().copied())
+}
 
 /// What kind of part a device is, which is also what a reading is *of*.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -405,18 +419,22 @@ impl Inventory {
                     shape,
                     source: format!("/sys/class/drm/{card}/device/{file}"),
                 };
-            if device.join("gpu_busy_percent").is_file() {
+            let busy = live(SystemFamily::Gpu, &[card.as_str()]);
+            let memory = live(SystemFamily::Vram, &[card.as_str()]);
+            if let Some(subscription) = busy.filter(|_| device.join("gpu_busy_percent").is_file()) {
                 self.readings.push(gpu_reading(
-                    format!("system.gpu/{card}"),
+                    subscription.0,
                     Quantity::Usage,
                     "usage",
                     Shape::Graph { detail: false },
                     "gpu_busy_percent",
                 ));
             }
-            if device.join("mem_info_vram_total").is_file() {
+            if let Some(subscription) =
+                memory.filter(|_| device.join("mem_info_vram_total").is_file())
+            {
                 self.readings.push(gpu_reading(
-                    format!("system.vram/{card}"),
+                    subscription.0,
                     Quantity::Usage,
                     "memory",
                     Shape::Bar { detail: true },
@@ -506,8 +524,11 @@ impl Inventory {
                     ("Type".to_string(), kind.to_string()),
                 ],
             });
+            let Some(subscription) = live(SystemFamily::Io, &[block.as_str()]) else {
+                continue;
+            };
             self.readings.push(Reading {
-                subscription: format!("system.io/{block}"),
+                subscription: subscription.0,
                 device: Some(key),
                 class: Class::Storage,
                 quantity: Quantity::Traffic,
@@ -570,8 +591,11 @@ impl Inventory {
                 line: format!("{kind} · {state}"),
                 facts,
             });
+            let Some(subscription) = live(SystemFamily::Net, &[interface.as_str()]) else {
+                continue;
+            };
             self.readings.push(Reading {
-                subscription: format!("system.net/{interface}"),
+                subscription: subscription.0,
                 device: Some(key),
                 class: Class::Network,
                 quantity: Quantity::Traffic,
@@ -619,8 +643,11 @@ impl Inventory {
                 line: text(&dir.join("status")).unwrap_or_default(),
                 facts,
             });
+            let Some(subscription) = live(SystemFamily::Battery, &[supply.as_str()]) else {
+                continue;
+            };
             self.readings.push(Reading {
-                subscription: format!("system.battery/{supply}"),
+                subscription: subscription.0,
                 device: Some(key),
                 class: Class::Battery,
                 quantity: Quantity::Usage,
@@ -701,8 +728,16 @@ impl Inventory {
                         Class::Other,
                     ),
                 };
+                let family = match kind {
+                    "temp" => SystemFamily::Temp,
+                    "fan" => SystemFamily::Fan,
+                    _ => SystemFamily::Power,
+                };
+                let Some(subscription) = live(family, &[chip.as_str(), sensor.as_str()]) else {
+                    continue;
+                };
                 self.readings.push(Reading {
-                    subscription: format!("system.{kind}/{chip}/{sensor}"),
+                    subscription: subscription.0,
                     device,
                     class,
                     quantity,
