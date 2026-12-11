@@ -2683,6 +2683,9 @@ impl Core {
                         });
                     }
                 }
+                Meaning::Is { attribute, word } => {
+                    predicates.push(Predicate::Is { attribute, word });
+                }
                 Meaning::Order { by, descending } => order = Some(Order { by, descending }),
             }
         }
@@ -3663,7 +3666,7 @@ impl Core {
                         .unwrap_or(LiveOrdering::Stable);
                     (
                         author,
-                        Self::within_conditions(
+                        self.within_conditions(
                             self.providers[author]
                                 .search_under(
                                     &query,
@@ -4106,7 +4109,7 @@ impl Core {
             .flat_map(|(author, provider, own)| {
                 let mut result =
                     provider.search_under(query, &own, &conditions, &source, RESULT_BUDGET);
-                result.items = Self::within_conditions(result.items, &conditions);
+                result.items = self.within_conditions(result.items, &conditions);
                 if let Some(reason) = result.reason {
                     searched_unavailable.push((
                         provider
@@ -4149,13 +4152,14 @@ impl Core {
     /// Provider returned (§4.2). A Provider that pruned while it searched has
     /// nothing removed here; one that ignored them is still held to them. What
     /// cannot be read without forcing a lazy attribute is kept.
-    fn within_conditions(items: Vec<Item>, conditions: &Conditions) -> Vec<Item> {
+    fn within_conditions(&self, items: Vec<Item>, conditions: &Conditions) -> Vec<Item> {
         if conditions.is_empty() {
             return items;
         }
+        let lazy: BTreeSet<&AttributeName> = self.registry.lazy_attribute_names().collect();
         items
             .into_iter()
-            .filter(|item| !conditions.refutes(item))
+            .filter(|item| !conditions.refutes(item, |attribute| lazy.contains(attribute)))
             .collect()
     }
 
@@ -4544,7 +4548,7 @@ impl Core {
                     .or_else(|| {
                         provider.children_under(container, query, &own, &conditions, RESULT_BUDGET)
                     })
-                    .map(|result| (author, Self::within_conditions(result.items, &conditions)))
+                    .map(|result| (author, self.within_conditions(result.items, &conditions)))
             });
         let Some((author, items)) = found else {
             return Vec::new();

@@ -232,6 +232,15 @@ pub enum Predicate {
         attribute: AttributeName,
         among: Words,
     },
+    /// A text attribute *is* this word. Unlike every other predicate, two of
+    /// these on one attribute **join** instead of intersecting: a thing has one
+    /// category, so `#gpu #cpu` can only mean either, and intersecting them
+    /// would be empty by construction. It is what a family of names over one
+    /// attribute (a class, a folder, a source) declares.
+    Is {
+        attribute: AttributeName,
+        word: String,
+    },
 }
 
 /// What a predicate is *about*: two predicates on one subject compose, and two
@@ -246,9 +255,9 @@ impl Predicate {
     pub fn subject(&self) -> Subject {
         match self {
             Self::Facet { facet, .. } => Subject::Facet(facet.clone()),
-            Self::Integer { attribute, .. } | Self::Text { attribute, .. } => {
-                Subject::Attribute(attribute.clone())
-            }
+            Self::Integer { attribute, .. }
+            | Self::Text { attribute, .. }
+            | Self::Is { attribute, .. } => Subject::Attribute(attribute.clone()),
         }
     }
 
@@ -272,6 +281,10 @@ impl Predicate {
             Self::Text { attribute, among } => Self::Text {
                 attribute: attribute.clone(),
                 among: among.complement(),
+            },
+            Self::Is { attribute, word } => Self::Text {
+                attribute: attribute.clone(),
+                among: Words::except([word.clone()]),
             },
         }
     }
@@ -326,6 +339,8 @@ pub struct Conditions {
     facets: BTreeMap<Facet, bool>,
     integers: BTreeMap<AttributeName, (Unit, Integers)>,
     words: BTreeMap<AttributeName, Words>,
+    /// What each attribute may be, from the names asked of it (`Predicate::Is`).
+    either: BTreeMap<AttributeName, BTreeSet<String>>,
     order: Option<Order>,
 }
 
@@ -387,6 +402,11 @@ impl Conditions {
                     true
                 }
             },
+            Predicate::Is { attribute, word } => {
+                // Joining cannot contradict: each name only widens the set.
+                self.either.entry(attribute).or_default().insert(word);
+                true
+            }
             Predicate::Text { attribute, among } => match self.words.get(&attribute) {
                 Some(held) => {
                     let narrowed = held.intersect(&among);
@@ -407,6 +427,7 @@ impl Conditions {
         self.facets.is_empty()
             && self.integers.is_empty()
             && self.words.is_empty()
+            && self.either.is_empty()
             && self.order.is_none()
     }
 
@@ -434,17 +455,25 @@ impl Conditions {
         self.words.get(attribute)
     }
 
+    /// The names an attribute may be, if any were asked for it.
+    pub fn either(&self, attribute: &AttributeName) -> Option<&BTreeSet<String>> {
+        self.either.get(attribute)
+    }
+
     pub fn order(&self) -> Option<&Order> {
         self.order.as_ref()
     }
 
-    /// Whether `item` is *shown not to* satisfy these. A value that is not
-    /// there to read is not a failure: a lazy attribute has not been resolved,
-    /// and Core does not force it (that would be the stat per name this exists
-    /// to avoid). The Provider that can read it is the one that prunes; this
-    /// is the backstop for what it returns, so it only ever removes what is
-    /// plainly out.
-    pub fn refutes(&self, item: &Item) -> bool {
+    /// Whether `item` is *shown not to* satisfy these.
+    ///
+    /// An attribute registered lazy that is not there is not a failure: it has
+    /// not been resolved, and Core does not force it (that would be the stat per
+    /// name this exists to avoid). The Provider that can read it is the one that
+    /// prunes; this is the backstop for what it returns, so for those it only
+    /// ever removes what is plainly out. An eager attribute that is not there
+    /// is simply not true of the item.
+    pub fn refutes(&self, item: &Item, is_lazy: impl Fn(&AttributeName) -> bool) -> bool {
+        let unread = |attribute: &AttributeName| is_lazy(attribute);
         let facet_fails = self
             .facets
             .iter()
@@ -456,7 +485,7 @@ impl Conditions {
                 }
                 // Another shape than the one declared is not comparable.
                 Some(Attribute::Text(_) | Attribute::Path(_)) => true,
-                None => false,
+                None => !unread(attribute),
             }
         });
         let word_fails =
@@ -465,9 +494,17 @@ impl Conditions {
                 .any(|(attribute, among)| match item.attributes.get(attribute) {
                     Some(Attribute::Text(text)) => !among.contains(text),
                     Some(Attribute::Integer { .. } | Attribute::Path(_)) => true,
-                    None => false,
+                    None => !unread(attribute),
                 });
-        facet_fails || integer_fails || word_fails
+        let either_fails =
+            self.either
+                .iter()
+                .any(|(attribute, words)| match item.attributes.get(attribute) {
+                    Some(Attribute::Text(text)) => !words.contains(text),
+                    Some(Attribute::Integer { .. } | Attribute::Path(_)) => true,
+                    None => !unread(attribute),
+                });
+        facet_fails || integer_fails || word_fails || either_fails
     }
 }
 
@@ -644,35 +681,94 @@ mod tests {
         }
     }
 
+    fn lazy(attribute: &AttributeName) -> bool {
+        attribute.as_str() == "size"
+    }
+
+    fn eager(_: &AttributeName) -> bool {
+        false
+    }
+
     #[test]
-    fn what_is_not_there_to_read_is_never_refuted() {
+    fn a_lazy_attribute_that_is_not_there_is_never_refuted() {
         let (conditions, _) = Conditions::compose([size(Integers::above(100))], None);
-        assert!(conditions.refutes(&item(&[], &[("size", bytes(5))])));
-        assert!(!conditions.refutes(&item(&[], &[("size", bytes(500))])));
+        assert!(conditions.refutes(&item(&[], &[("size", bytes(5))]), lazy));
+        assert!(!conditions.refutes(&item(&[], &[("size", bytes(500))]), lazy));
         assert!(
-            !conditions.refutes(&item(&[], &[])),
+            !conditions.refutes(&item(&[], &[]), lazy),
             "an unresolved lazy attribute is the Provider's to prune, not Core's to force"
         );
         assert!(
-            conditions.refutes(&item(
-                &[],
-                &[(
-                    "size",
-                    Attribute::Integer {
-                        value: 500,
-                        unit: Unit::new("pixels")
-                    }
-                )]
-            )),
+            conditions.refutes(&item(&[], &[]), eager),
+            "an eager attribute that is absent is not true of the item"
+        );
+        assert!(
+            conditions.refutes(
+                &item(
+                    &[],
+                    &[(
+                        "size",
+                        Attribute::Integer {
+                            value: 500,
+                            unit: Unit::new("pixels")
+                        }
+                    )]
+                ),
+                lazy
+            ),
             "another unit is not comparable"
         );
+    }
+
+    fn is(attribute: &str, word: &str) -> Predicate {
+        Predicate::Is {
+            attribute: AttributeName::new(attribute),
+            word: word.to_string(),
+        }
+    }
+
+    fn text(attribute: &str, word: &str) -> (String, Attribute) {
+        (attribute.to_string(), Attribute::Text(word.to_string()))
+    }
+
+    #[test]
+    fn names_over_one_attribute_join_instead_of_contradicting() {
+        let (conditions, superseded) =
+            Conditions::compose([is("class", "gpu"), is("class", "cpu")], None);
+        assert!(
+            superseded.is_empty(),
+            "a thing has one class: this means either"
+        );
+        let held = |class: &str| {
+            let (name, value) = text("class", class);
+            !conditions.refutes(&item(&[], &[(name.as_str(), value)]), eager)
+        };
+        assert!(held("gpu") && held("cpu") && !held("disk"));
+        assert!(
+            conditions.refutes(&item(&[], &[]), eager),
+            "a thing with no class is neither"
+        );
+    }
+
+    #[test]
+    fn a_name_negated_is_everything_else() {
+        let not_gpu = is("class", "gpu").negated();
+        let (conditions, _) = Conditions::compose([not_gpu], None);
+        assert!(conditions.refutes(
+            &item(&[], &[("class", Attribute::Text("gpu".into()))]),
+            eager
+        ));
+        assert!(!conditions.refutes(
+            &item(&[], &[("class", Attribute::Text("cpu".into()))]),
+            eager
+        ));
     }
 
     #[test]
     fn facets_are_tested_by_presence() {
         let (conditions, _) = Conditions::compose([facet("container", false)], None);
-        assert!(conditions.refutes(&item(&["container"], &[])));
-        assert!(!conditions.refutes(&item(&[], &[])));
+        assert!(conditions.refutes(&item(&["container"], &[]), eager));
+        assert!(!conditions.refutes(&item(&[], &[]), eager));
     }
 
     #[test]

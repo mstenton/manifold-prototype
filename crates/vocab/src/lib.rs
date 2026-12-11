@@ -742,6 +742,12 @@ pub enum Meaning {
         attribute: AttributeName,
         unit: Unit,
     },
+    /// The text attribute is this word. Several of these over one attribute
+    /// mean *any of them*, because a thing has one value (`#gpu #cpu`).
+    Is {
+        attribute: AttributeName,
+        word: String,
+    },
     /// Results are ordered by the attribute.
     Order { by: AttributeName, descending: bool },
 }
