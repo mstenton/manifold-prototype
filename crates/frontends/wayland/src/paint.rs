@@ -1190,7 +1190,12 @@ fn chip_parts(glyph: &str, label: &str) -> (String, String) {
 }
 
 fn shape(fonts: &mut Fonts, text: &str, style: Style) -> Buffer {
-    fonts.shape(&one_line(text), style.size, style.line_height, style.tracking)
+    fonts.shape(
+        &one_line(text),
+        style.size,
+        style.line_height,
+        style.tracking,
+    )
 }
 
 fn advance(buffer: &Buffer) -> i32 {
