@@ -28,6 +28,9 @@ pub struct Game {
     /// Seconds since the epoch.
     pub last_played: Option<i64>,
     pub playtime_minutes: Option<u64>,
+    /// When the running session began, in seconds since the epoch. Only for a
+    /// game that is running, and only when the library can tell.
+    pub running_since: Option<i64>,
 }
 
 /// What a library knows beyond what is installed: games owned and not

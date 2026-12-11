@@ -588,8 +588,17 @@ fn panel(games: Vec<Game>, now: SystemTime) -> Option<PanelSpec> {
         ),
     };
     if let Some(game) = games.iter().find(|game| game.running).cloned() {
+        // "Running for 42 min" when the library can say how long, so that the
+        // panel tells of this session and the Played row of all of them.
+        let status = match game.running_since.and_then(|since| age(since, now)) {
+            Some(elapsed) if elapsed.ends_with(" ago") => {
+                format!("Running for {}", elapsed.trim_end_matches(" ago"))
+            }
+            Some(_) => "Just started".to_string(),
+            None => "Running".to_string(),
+        };
         let fields = [
-            ("Status", Some("Running".to_string())),
+            ("Status", Some(status)),
             ("Played", game.playtime_minutes.map(playtime)),
             ("Size", game.size_bytes.map(size)),
         ]
@@ -1162,6 +1171,7 @@ mod tests {
             size_bytes: Some(2_100_000_000),
             last_played,
             playtime_minutes: Some(150),
+            running_since: None,
         }
     }
 
@@ -1214,6 +1224,18 @@ mod tests {
         );
         let featured = panel(games.clone(), SystemTime::now()).unwrap();
         assert_eq!(featured.heading.value, "Open");
+        assert_eq!(featured.fields[0].value.value, "Running");
+
+        // When the library can say when the session began, the panel says how
+        // long ago, as live as the panel is read.
+        let mut timed = games.clone();
+        let now = SystemTime::now();
+        let seconds = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        timed.iter_mut().for_each(|game| {
+            game.running_since = game.running.then_some(seconds - 42 * 60);
+        });
+        let featured = panel(timed, now).unwrap();
+        assert_eq!(featured.fields[0].value.value, "Running for 42 minutes");
 
         // With nothing running, the panel is the library, and does not repeat
         // the game played last, which is the first row below it.
@@ -1259,6 +1281,7 @@ mod running_tests {
             size_bytes: None,
             last_played: None,
             playtime_minutes: None,
+            running_since: None,
         }
     }
 

@@ -92,9 +92,15 @@ impl SteamIntegrator {
         let root = self.root.as_deref().ok_or(Unavailable::NotInstalled)?;
         Ok(self.games.get_or_init(|| {
             let running = running(&self.processes);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs() as i64);
             let mut games = read_games(root);
             for game in &mut games {
-                game.running = running.contains(&game.id);
+                if let Some(elapsed) = running.get(&game.id) {
+                    game.running = true;
+                    game.running_since = elapsed.map(|seconds| now - seconds as i64);
+                }
             }
             games
         }))
@@ -257,21 +263,53 @@ impl Integrator for SteamIntegrator {
 }
 
 /// The games Steam's launcher processes say they are running: each names its
-/// game as `AppId=` after `SteamLaunch`.
-fn running(processes: &Path) -> BTreeSet<String> {
+/// game as `AppId=` after `SteamLaunch`. Each comes with how long its oldest
+/// launcher has been alive, which is how long the session has lasted, when the
+/// kernel says.
+fn running(processes: &Path) -> BTreeMap<String, Option<u64>> {
     let Ok(entries) = fs::read_dir(processes) else {
-        return BTreeSet::new();
+        return BTreeMap::new();
     };
-    entries
-        .flatten()
-        .filter_map(|entry| fs::read(entry.path().join("cmdline")).ok())
-        .filter_map(|command| {
-            let mut words = command.split(|byte| *byte == 0);
-            words.find(|word| *word == b"SteamLaunch")?;
-            let id = words.find_map(|word| word.strip_prefix(b"AppId="))?;
-            String::from_utf8(id.to_vec()).ok()
-        })
-        .collect()
+    let uptime = fs::read_to_string(processes.join("uptime"))
+        .ok()
+        .and_then(|text| text.split_whitespace().next()?.parse::<f64>().ok());
+    let mut games = BTreeMap::<String, Option<u64>>::new();
+    for entry in entries.flatten() {
+        let Ok(command) = fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let mut words = command.split(|byte| *byte == 0);
+        if words.find(|word| *word == b"SteamLaunch").is_none() {
+            continue;
+        }
+        let Some(id) = words
+            .find_map(|word| word.strip_prefix(b"AppId="))
+            .and_then(|id| String::from_utf8(id.to_vec()).ok())
+        else {
+            continue;
+        };
+        let elapsed = uptime.and_then(|uptime| alive_for(&entry.path(), uptime));
+        let held = games.entry(id).or_insert(elapsed);
+        *held = (*held).max(elapsed);
+    }
+    games
+}
+
+/// Seconds since a process began. `stat` counts its start in clock ticks since
+/// boot as the 22nd field, after a command name that may itself hold spaces and
+/// brackets, so the fields are counted from its last `)`. Ticks are
+/// `USER_HZ`, which Linux fixes at 100 for user space.
+fn alive_for(process: &Path, uptime: f64) -> Option<u64> {
+    const USER_HZ: f64 = 100.0;
+    let stat = fs::read_to_string(process.join("stat")).ok()?;
+    let started: f64 = stat
+        .rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()?;
+    Some((uptime - started / USER_HZ).max(0.0) as u64)
 }
 
 /// Whether Steam's own client is up: a process by that name. A game's
@@ -579,6 +617,7 @@ fn game(
         // Zero is Steam's "never".
         last_played: played.last_played.max(on_manifest).filter(|time| *time > 0),
         playtime_minutes: played.minutes.filter(|minutes| *minutes > 0),
+        running_since: None,
     })
 }
 
@@ -761,8 +800,17 @@ mod tests {
             "reaper\0SteamLaunch\0AppId=620\0--\0game\0",
         );
         write(processes.join("13/cmdline"), "editor\0AppId=999\0");
+        // Started 100 s after boot, with a command name that holds a bracket.
+        write(
+            processes.join("12/stat"),
+            "12 (rea) per) S 1 12 12 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 10000 0 0",
+        );
+        write(processes.join("uptime"), "400.50 1000.00");
 
-        assert_eq!(running(&processes), BTreeSet::from(["620".to_string()]));
+        assert_eq!(
+            running(&processes),
+            BTreeMap::from([("620".to_string(), Some(300))])
+        );
         fs::remove_dir_all(&processes).unwrap();
     }
 
