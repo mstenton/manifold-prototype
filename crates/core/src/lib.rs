@@ -2545,8 +2545,9 @@ impl Core {
                         &format!("#{name}({})", value.text),
                         &template.glyph,
                     );
-                    modifier.title = Some(format!("{}:{}", template.name(), value.text));
-                    modifier.detail = template.detail.clone();
+                    // The chip and the line beneath the typed form say what it
+                    // means, never the plumbing it is typed as.
+                    modifier.title = Some(format!("{} {}", template.name(), value.meaning));
                     found.push(modifier);
                 }
             }

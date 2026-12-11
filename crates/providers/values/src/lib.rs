@@ -20,13 +20,17 @@ impl Provider for ValuesProvider {
 
     fn value_candidates(&self, kind: ValueKind, partial: &str) -> Vec<ValueCandidate> {
         match kind {
-            ValueKind::Size => complete(partial, SIZE_UNITS, |amount, than| Value::Size {
-                bytes: amount,
-                than,
+            ValueKind::Size => complete(partial, SIZE_UNITS, SIZE_EXAMPLES, |amount, than| {
+                Value::Size {
+                    bytes: amount,
+                    than,
+                }
             }),
-            ValueKind::Age => complete(partial, AGE_UNITS, |amount, than| Value::Age {
-                seconds: amount,
-                than,
+            ValueKind::Age => complete(partial, AGE_UNITS, AGE_EXAMPLES, |amount, than| {
+                Value::Age {
+                    seconds: amount,
+                    than,
+                }
             }),
         }
     }
@@ -51,6 +55,64 @@ const AGE_UNITS: Units = &[
     (&["mo"], 2_592_000),
     (&["y"], 31_536_000),
 ];
+
+/// What is offered before anything is typed after the side: a few values worth
+/// reaching for, so that `#size(` is a menu to move through and not a blank.
+const SIZE_EXAMPLES: &[&str] = &["100kB", "10MB", "1GB"];
+const AGE_EXAMPLES: &[&str] = &["1h", "1d", "1w", "1mo"];
+
+/// The value in plain words. Only this crate knows how a Size or an Age is
+/// spoken, so the card and the chip that show it never format one themselves.
+fn meaning(value: &Value) -> String {
+    match *value {
+        Value::Size { bytes, than } => {
+            let side = match than {
+                Comparison::Above => "over",
+                Comparison::Below => "under",
+            };
+            format!("{side} {}", say_size(bytes))
+        }
+        Value::Age { seconds, than } => {
+            let side = match than {
+                Comparison::Above => "older than",
+                Comparison::Below => "newer than",
+            };
+            format!("{side} {}", say_age(seconds))
+        }
+    }
+}
+
+/// `1500` is `1.5 kB`, matching how the files card shows a size.
+fn say_size(bytes: u64) -> String {
+    let (name, per_unit) = [("GB", 1_000_000_000), ("MB", 1_000_000), ("kB", 1_000)]
+        .into_iter()
+        .find(|(_, per_unit)| bytes >= *per_unit)
+        .unwrap_or(("B", 1));
+    let (whole, thousandths) = (bytes / per_unit, (bytes % per_unit) * 1000 / per_unit);
+    if thousandths == 0 {
+        format!("{whole} {name}")
+    } else {
+        let fraction = format!("{thousandths:03}");
+        format!("{whole}.{} {name}", fraction.trim_end_matches('0'))
+    }
+}
+
+/// The largest unit that divides it evenly: two weeks, not fourteen days.
+fn say_age(seconds: u64) -> String {
+    let (name, per_unit) = [
+        ("year", 31_536_000),
+        ("month", 2_592_000),
+        ("week", 604_800),
+        ("day", 86_400),
+        ("hour", 3_600),
+        ("minute", 60),
+    ]
+    .into_iter()
+    .find(|(_, per_unit)| seconds != 0 && seconds.is_multiple_of(*per_unit))
+    .unwrap_or(("second", 1));
+    let count = seconds / per_unit;
+    format!("{count} {name}{}", if count == 1 { "" } else { "s" })
+}
 
 /// Splits `5.5MB` into thousandths and `MB`. Fixed-point, never a float
 /// (§3.2): `1.5` is 1500 thousandths, and anything past three places is not
@@ -80,13 +142,29 @@ fn amount(thousandths: u64, per_unit: u64) -> Option<u64> {
 fn complete(
     partial: &str,
     units: Units,
-    build: impl Fn(u64, Comparison) -> Value,
+    examples: &[&str],
+    build: impl Fn(u64, Comparison) -> Value + Copy,
 ) -> Vec<ValueCandidate> {
     let (than, rest) = match partial.chars().next() {
         Some('>') => (Some(Comparison::Above), &partial[1..]),
         Some('<') => (Some(Comparison::Below), &partial[1..]),
         _ => (None, partial),
     };
+    // Nothing yet after the side: offer what is worth reaching for.
+    if rest.is_empty() {
+        let sides = than.map_or(vec!['>', '<'], |side| {
+            vec![if side == Comparison::Above { '>' } else { '<' }]
+        });
+        return sides
+            .into_iter()
+            .flat_map(|sign| {
+                examples
+                    .iter()
+                    .map(move |example| format!("{sign}{example}"))
+            })
+            .flat_map(|text| complete(&text, units, &[], build))
+            .collect();
+    }
     let Some((thousandths, unit)) = number(rest) else {
         return Vec::new();
     };
@@ -130,6 +208,7 @@ fn complete(
                 // An unspecified unit is completed, never defaulted.
                 text: format!("{sign}{digits}{spelling}"),
                 value: build(total, side),
+                meaning: meaning(&build(total, side)),
             });
         }
     }
@@ -206,9 +285,33 @@ mod tests {
     }
 
     #[test]
+    fn a_value_is_spoken_in_plain_words() {
+        let said = |kind, partial| {
+            ValuesProvider.value_candidates(kind, partial)[0]
+                .meaning
+                .clone()
+        };
+        assert_eq!(said(ValueKind::Size, ">10MB"), "over 10 MB");
+        assert_eq!(said(ValueKind::Size, "<1.5k"), "under 1.5 kB");
+        assert_eq!(said(ValueKind::Size, ">500b"), "over 500 B");
+        assert_eq!(said(ValueKind::Age, "<2w"), "newer than 2 weeks");
+        assert_eq!(said(ValueKind::Age, ">1d"), "older than 1 day");
+        assert_eq!(said(ValueKind::Age, ">90min"), "older than 90 minutes");
+    }
+
+    #[test]
+    fn nothing_typed_after_the_side_offers_examples_to_move_through() {
+        let texts =
+            |partial: &str| -> Vec<String> { size(partial).into_iter().map(|c| c.0).collect() };
+        assert_eq!(texts(">"), [">100kB", ">10MB", ">1GB"]);
+        assert_eq!(texts("<"), ["<100kB", "<10MB", "<1GB"]);
+        assert_eq!(texts("").len(), 6);
+        let ages: Vec<_> = age(">").into_iter().map(|c| c.0).collect();
+        assert_eq!(ages, [">1h", ">1d", ">1w", ">1mo"]);
+    }
+
+    #[test]
     fn nonsense_offers_nothing() {
-        assert!(size("").is_empty());
-        assert!(size(">").is_empty());
         assert!(size("MB").is_empty());
         assert!(size(">10xyz").is_empty());
         assert!(size("1.2.3k").is_empty());

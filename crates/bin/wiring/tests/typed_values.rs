@@ -10,6 +10,7 @@ use std::{
 };
 
 use manifold_core::{Core, Intent};
+use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_provider_files::FilesProvider;
 use manifold_provider_values::ValuesProvider;
 
@@ -22,6 +23,7 @@ impl Directory {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(path.join("folder")).unwrap();
         fs::write(path.join("big.bin"), vec![0u8; 20_000]).unwrap();
+        fs::write(path.join("folder/deep.bin"), vec![0u8; 30_000]).unwrap();
         fs::write(path.join("small.txt"), b"0123456789").unwrap();
         fs::write(path.join("old.txt"), b"old").unwrap();
         File::options()
@@ -44,7 +46,7 @@ fn core(directory: &Directory) -> Core {
     let mut core = Core::new(
         vec![Box::new(FilesProvider::from_dir(&directory.0).unwrap())],
         Vec::new(),
-        Vec::new(),
+        vec![Box::new(FilesystemIntegrator::default())],
     )
     .unwrap();
     core.add_value_provider(Box::new(ValuesProvider));
@@ -72,6 +74,9 @@ fn tokens_and_tail(core: &mut Core) -> (Vec<String>, String) {
 }
 
 fn shown(core: &mut Core) -> Vec<String> {
+    // The tree walk answers from a background snapshot, so give it a moment.
+    std::thread::sleep(Duration::from_millis(300));
+    core.render();
     let mut names: Vec<_> = core
         .render()
         .cards
@@ -89,9 +94,9 @@ fn a_size_modifier_filters_a_listing_by_the_value_typed_into_it() {
     type_in(&mut core, "#size(>10kB) ");
     assert_eq!(
         tokens_and_tail(&mut core),
-        (vec!["size:>10kB".to_string()], String::new())
+        (vec!["Size over 10 kB".to_string()], String::new())
     );
-    assert_eq!(shown(&mut core), ["big.bin"]);
+    assert_eq!(shown(&mut core), ["big.bin", "deep.bin"]);
 }
 
 #[test]
@@ -111,7 +116,10 @@ fn an_age_modifier_filters_by_how_long_ago_a_file_changed() {
 
     let mut recent = self::core(&directory);
     type_in(&mut recent, "#modified(<2w) ");
-    assert_eq!(shown(&mut recent), ["big.bin", "folder", "small.txt"]);
+    assert_eq!(
+        shown(&mut recent),
+        ["big.bin", "deep.bin", "folder", "small.txt"]
+    );
 }
 
 #[test]
@@ -167,9 +175,17 @@ fn a_half_typed_value_is_offered_completions_that_commit_when_chosen() {
     core.handle_intent(Intent::Complete);
     assert_eq!(
         tokens_and_tail(&mut core),
-        (vec!["size:>10k".to_string()], String::new())
+        (vec!["Size over 10 kB".to_string()], String::new())
     );
-    assert_eq!(shown(&mut core), ["big.bin"]);
+    assert_eq!(shown(&mut core), ["big.bin", "deep.bin"]);
+}
+
+#[test]
+fn a_value_reaches_files_buried_in_folders_and_still_narrows_by_name() {
+    let directory = Directory::new("deep");
+    let mut core = core(&directory);
+    type_in(&mut core, "#size(>10kB) deep");
+    assert_eq!(shown(&mut core), ["deep.bin"]);
 }
 
 #[test]
@@ -185,5 +201,80 @@ fn without_a_provider_of_values_the_modifier_is_offered_but_cannot_be_given_one(
     assert_eq!(
         tokens_and_tail(&mut core),
         (Vec::new(), "#size(>10kB) ".to_string())
+    );
+}
+
+/// What each card shows: the typed form, then what it means.
+fn cards_with_meaning(core: &mut Core) -> Vec<(String, Vec<String>)> {
+    core.render()
+        .cards
+        .iter()
+        .map(|card| (card.spec.primary.clone(), card.spec.supporting.clone()))
+        .collect()
+}
+
+#[test]
+fn moving_through_a_value_reads_in_plain_words_at_every_step() {
+    let directory = Directory::new("words");
+    let mut core = core(&directory);
+
+    // Naming it: what it is for, not how it is stored.
+    type_in(&mut core, "#siz");
+    assert_eq!(
+        cards_with_meaning(&mut core),
+        [(
+            "#size".to_string(),
+            vec!["Size · Filter by file size".to_string()]
+        )]
+    );
+
+    // Choosing it: a menu to move through, each said as it will be understood.
+    core.handle_intent(Intent::Complete);
+    let menu = cards_with_meaning(&mut core);
+    assert_eq!(menu.len(), 6);
+    assert_eq!(
+        menu[0],
+        (
+            "#size(>100kB)".to_string(),
+            vec!["Size over 100 kB".to_string()]
+        )
+    );
+    assert_eq!(
+        menu[3],
+        (
+            "#size(<100kB)".to_string(),
+            vec!["Size under 100 kB".to_string()]
+        )
+    );
+
+    // Typing into it: the meaning follows what is typed.
+    type_in(&mut core, ">2.5m");
+    assert_eq!(
+        cards_with_meaning(&mut core)[0],
+        (
+            "#size(>2.5m)".to_string(),
+            vec!["Size over 2.5 MB".to_string()]
+        )
+    );
+
+    // Committed: the chip says the same, and no `size:>` plumbing survives.
+    core.handle_intent(Intent::Complete);
+    assert_eq!(
+        tokens_and_tail(&mut core),
+        (vec!["Size over 2.5 MB".to_string()], String::new())
+    );
+}
+
+#[test]
+fn an_age_reads_as_older_or_newer_than() {
+    let directory = Directory::new("words-age");
+    let mut core = core(&directory);
+    type_in(&mut core, "#modified(<2w");
+    assert_eq!(
+        cards_with_meaning(&mut core)[0],
+        (
+            "#modified(<2w)".to_string(),
+            vec!["Modified newer than 2 weeks".to_string()]
+        )
     );
 }

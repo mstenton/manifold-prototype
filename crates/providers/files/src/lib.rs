@@ -2,12 +2,13 @@
 //! for its root and containers (§8.2), plus recursive search from a
 //! background walk.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use manifold_protocols::{
     ContentMatch, ContentMatches, ContentSearchRequest, FilesystemEntry, FilesystemExclusion,
@@ -44,6 +45,13 @@ const DIR_MODIFIER: &str = "files:dir";
 const FILE_MODIFIER: &str = "files:file";
 const SIZE_MODIFIER: &str = "files:size";
 const MODIFIED_MODIFIER: &str = "files:modified";
+
+/// How long a search may spend reading metadata to apply a size or an age. The
+/// name walk keeps none, so each name that passes the cheaper tests costs a
+/// stat; a filter that matches almost nothing would otherwise stat the whole
+/// tree inside one keystroke (measured at 1.4 s on a real home, §1.2). Past
+/// this the answer is what was found so far, and says so.
+const MEASURE_BUDGET: Duration = Duration::from_millis(50);
 const TYPE_MODIFIER_PREFIX: &str = "files:type:";
 const MIME_DATABASE_DIR: &str = "/usr/share/mime";
 const TYPE_CANDIDATE_LIMIT: usize = 64;
@@ -1271,8 +1279,8 @@ fn is_measure(modifier: &ModifierId) -> bool {
 }
 
 /// Whether `path` satisfies every value. This reads the entry's metadata, one
-/// stat each, so it is only for a listing that is already bounded to a single
-/// directory; a walk of the whole tree has no such bound (§1.2).
+/// stat each, so a caller walking the whole tree bounds the time it spends
+/// here (`MEASURE_BUDGET`, §1.2).
 fn within_measures(values: &[Value], path: &Path, is_directory: bool, now: SystemTime) -> bool {
     if values.is_empty() {
         return true;
@@ -1305,7 +1313,7 @@ fn search_names<'a>(
     limit: usize,
     root: &Path,
     beneath: &[u8],
-    admit: impl Fn(&str, bool) -> bool,
+    admit: impl Fn(&str, bool, &Path) -> bool,
 ) -> Vec<Match<'a>> {
     // Each needle's matches are disjoint from the others': a query is one
     // needle, and a name has only one ending.
@@ -1346,7 +1354,7 @@ fn search_names<'a>(
             {
                 return;
             }
-            if admit(name, entry.is_directory) {
+            if admit(name, entry.is_directory, &entry.path) {
                 best.push(Match {
                     miss,
                     far,
@@ -1418,7 +1426,12 @@ impl FilesProvider {
         }
         // A type narrows the whole tree, not one listing: `#lua` alone asks
         // for Lua files wherever they are (§10.1).
-        if within.is_none() && query.is_empty() && type_filters.is_empty() && !inside_only {
+        if within.is_none()
+            && query.is_empty()
+            && type_filters.is_empty()
+            && values.is_empty()
+            && !inside_only
+        {
             return match list_dir(&self.dir) {
                 Ok(items) => SearchResult {
                     items: items
@@ -1446,17 +1459,6 @@ impl FilesProvider {
             };
         }
 
-        // The name walk keeps no metadata, so a size or an age across the whole
-        // tree would be a stat for every name it admits. Until that is
-        // measured (docs/notes/typed-values.md) say so rather than answer
-        // wrongly or with silence (§5.10).
-        if !values.is_empty() {
-            return SearchResult {
-                items: Vec::new(),
-                reason: Some(Unavailable::NotApplicable),
-            };
-        }
-
         let Ok(snapshot) = self.snapshot(source, WALK_WAIT) else {
             return SearchResult {
                 items: Vec::new(),
@@ -1465,11 +1467,18 @@ impl FilesProvider {
         };
         let lower_query = query.to_lowercase();
         let endings = type_filters.first().map(|filter| &filter.tails);
-        let admit = |name: &str, is_directory: bool| {
+        let started = Instant::now();
+        let cut_short = Cell::new(false);
+        let admit = |name: &str, is_directory: bool, path: &Path| {
             (hidden || !name.starts_with('.'))
                 && (!dirs || is_directory)
                 && (!files || !is_directory)
                 && type_filters.iter().all(|filter| filter.matches(name))
+                && (values.is_empty() || {
+                    let in_time = started.elapsed() < MEASURE_BUDGET;
+                    cut_short.set(cut_short.get() || !in_time);
+                    in_time && within_measures(&values, path, is_directory, now)
+                })
         };
         let root = within.unwrap_or(&self.dir);
         let beneath = within.map_or(Vec::new(), |within| {
@@ -1504,7 +1513,7 @@ impl FilesProvider {
             })
             .collect();
 
-        let mut complete = snapshot.complete;
+        let mut complete = snapshot.complete && !cut_short.get();
         if inside_only {
             items.clear();
         }
@@ -1545,7 +1554,7 @@ impl FilesProvider {
         found: &mut Vec<(PathBuf, bool)>,
         query: &str,
         limit: usize,
-        admit: impl Fn(&str, bool) -> bool,
+        admit: impl Fn(&str, bool, &Path) -> bool,
     ) {
         let Some(chosen) = self.chosen.get().filter(|_| !query.is_empty()) else {
             return;
@@ -1561,7 +1570,7 @@ impl FilesProvider {
                 }
                 // Gone since it was chosen, it is not offered again.
                 let is_directory = std::fs::symlink_metadata(path).ok()?.is_dir();
-                admit(&name, is_directory).then(|| (path.clone(), is_directory))
+                admit(&name, is_directory, path).then(|| (path.clone(), is_directory))
             })
             .take(limit)
             .collect();
@@ -1703,24 +1712,26 @@ impl Provider for FilesProvider {
                 (
                     SIZE_MODIFIER,
                     "#size",
+                    "Size",
                     "\u{f1c0}",
                     ValueKind::Size,
-                    "Files larger or smaller than a size",
+                    "Filter by file size",
                 ),
                 (
                     MODIFIED_MODIFIER,
                     "#modified",
+                    "Modified",
                     "\u{f017}",
                     ValueKind::Age,
-                    "Files changed more or less recently than an age",
+                    "Filter by when a file changed",
                 ),
             ]
             .into_iter()
             .filter(|(_, label, ..)| label[1..].starts_with(partial))
-            .map(|(id, label, glyph, kind, detail)| {
+            .map(|(id, label, title, glyph, kind, detail)| {
                 manifold_provider::SigilCandidate::Modifier(
                     Modifier::new(ModifierId::from_str(id), label, glyph)
-                        .titled(&label[1..])
+                        .titled(title)
                         .about(detail)
                         .taking(kind),
                 )
@@ -2780,9 +2791,15 @@ mod tests {
             .collect();
         let snapshot = FilesystemSnapshot::completed(entries);
         let ranked = |limit| {
-            search_names(&snapshot, "ab", None, limit, Path::new("/"), b"", |_, _| {
-                true
-            })
+            search_names(
+                &snapshot,
+                "ab",
+                None,
+                limit,
+                Path::new("/"),
+                b"",
+                |_, _, _| true,
+            )
             .into_iter()
             .map(|found| found.path.to_path_buf())
             .collect::<Vec<_>>()
@@ -2820,7 +2837,7 @@ mod tests {
                 50,
                 Path::new("/"),
                 b"",
-                |name, _| name.ends_with(".lua"),
+                |name, _, _| name.ends_with(".lua"),
             )
             .into_iter()
             .map(|found| found.path.to_path_buf())
@@ -2857,7 +2874,7 @@ mod tests {
                         50,
                         root,
                         b"",
-                        |_, _| true,
+                        |_, _, _| true,
                     ));
                     started.elapsed()
                 })
@@ -3374,7 +3391,7 @@ mod tests {
             (dir.path.join("plan-b"), false),
         ];
 
-        provider.keep_chosen(&mut found, "plan", 2, |_, _| true);
+        provider.keep_chosen(&mut found, "plan", 2, |_, _, _| true);
 
         let names: Vec<_> = found.iter().map(|(path, _)| lower_basename(path)).collect();
         assert_eq!(names, ["plan", "plan-chosen-long-ago"]);

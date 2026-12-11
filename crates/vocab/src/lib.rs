@@ -616,6 +616,11 @@ impl Value {
 pub struct ValueCandidate {
     pub text: String,
     pub value: Value,
+    /// What the value means in plain words (`over 10 kB`, `older than 2
+    /// weeks`), for the card and the chip to show in place of the typed form.
+    /// The Provider of the kind owns this, since only it knows how a Size or an
+    /// Age is spoken (§10.4).
+    pub meaning: String,
 }
 
 impl std::fmt::Debug for ModifierId {
