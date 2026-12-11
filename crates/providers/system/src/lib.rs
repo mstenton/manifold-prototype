@@ -1,96 +1,145 @@
-//! The machine itself (§4): how busy it is, how full, how warm. Every card
-//! is live (§10.5) — a bar, a graph or a state over a marker that says the
-//! same in words — and none of it is read here. This Provider declares what
-//! each card is and which subscription fills it; the Integrator that serves
-//! those subscriptions owns the readings (§6.2).
+//! The machine itself (§4): what it has, and how each part of it is doing.
 //!
-//! A card with a bound value only holds its lease while it is on screen, so a
-//! search that lists these cards starts nothing by itself.
+//! **Devices** are listed by default: the processor, each GPU, memory, each
+//! disk, each network interface, each battery. **Readings** are what can be
+//! watched of them (a temperature, a fan, how busy, how full) and join the
+//! list when something is typed or a Modifier asks for them: `temp` lists every
+//! temperature the machine has, `#gpu` a GPU and everything about it. A device
+//! offers its readings as related items (§13.3), and a reading offers its
+//! device, so each is one selection from the other.
+//!
+//! Every reading is a live card (§10.5): a bar, a graph or a state over a
+//! marker that says the same in words. None of it is read here. This Provider
+//! declares what each card is and which subscription fills it; the Integrator
+//! that serves those subscriptions owns the readings (§6.2). A card with a
+//! bound value only holds its lease while it is on screen, so a search that
+//! lists these cards starts nothing by itself.
+
+mod inventory;
+mod pci;
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use manifold_provider::{
-    Provider, SearchResult, SourceAccess,
-    score::{Score, Used, matched},
+    Provider, SearchResult, SigilCandidate, SourceAccess,
+    score::{Score, Used},
 };
 use manifold_vocab::{
-    BoundSlot, CardSlot, Gauges, Item, ItemId, LiveResultSet, Meter, ModifierId, PresentationHints,
-    Registrations, ScopeCard, ScopeName, Section, SectionId, Series, Status, StatusLevel,
-    SubscriptionName, VisualProminence,
+    Attribute, AttributeName, AttributeShape, BoundSlot, CardSlot, Detail, Gauges, Item, ItemId,
+    Meter, Modifier, ModifierId, PresentationHints, Registrations, RelationName, RelationOffer,
+    ScopeCard, ScopeName, Section, SectionId, Series, Status, StatusLevel, SubscriptionName,
+    VisualProminence,
 };
 
+pub use inventory::{Class, Device, Inventory, Quantity, Reading, Shape};
+
 const PROVENANCE: &str = "system";
-const SECTION: &str = "system";
+const DEVICES: &str = "devices";
+const READINGS: &str = "readings";
+const KEY: &str = "system-key";
+const MONITORING: &str = "system-monitoring";
+const DEVICE: &str = "system-device";
+
+const CLASS_MODIFIER: &str = "system:class:";
+const QUANTITY_MODIFIER: &str = "system:quantity:";
+const KIND_MODIFIER: &str = "system:kind:";
+/// `#device` and `#reading`, which say which of the two is wanted.
+const KINDS: [(&str, &str); 2] = [
+    (
+        "device",
+        "The parts: processor, graphics, memory, disks, networks",
+    ),
+    (
+        "reading",
+        "What can be watched of them: temperatures, fans, load",
+    ),
+];
 
 /// What a card shows while nothing has been read: a dash, which says there is
 /// no value, rather than a zero, which says there is (§10.5).
 const NONE_YET: &str = "–";
 
-/// One card: a name, other names it answers to, and how it is built.
-struct Metric {
-    id: &'static str,
-    glyph: &'static str,
-    name: &'static str,
-    aliases: &'static [&'static str],
-    subscription: &'static str,
-    shape: Shape,
+/// How long what was found stays believed. Hardware appears and goes (a
+/// battery, a dock's network card), but not often enough to look on every
+/// keystroke.
+const STALE_AFTER: Duration = Duration::from_secs(60);
+
+/// What the active Modifiers ask for.
+#[derive(Default)]
+struct Narrowing {
+    devices: bool,
+    readings: bool,
+    classes: Vec<Class>,
+    quantities: Vec<Quantity>,
 }
 
-/// What a card shows besides its name and its one marker, which always says
-/// the value in words.
-enum Shape {
-    /// A graph and a state; the second line says more.
-    Graph { detail: Option<&'static str> },
-    /// A bar and a state; the second line says more.
-    Bar { detail: Option<&'static str> },
+impl Narrowing {
+    /// Whether anything was asked for. A listing with no request shows the
+    /// devices alone; any request shows what it names, readings included.
+    fn is_empty(&self) -> bool {
+        !self.devices && !self.readings && self.classes.is_empty() && self.quantities.is_empty()
+    }
 }
 
-const METRICS: [Metric; 5] = [
-    Metric {
-        id: "cpu",
-        glyph: "\u{f2db}",
-        name: "CPU",
-        aliases: &["processor", "cores", "usage"],
-        subscription: "system.cpu",
-        shape: Shape::Graph { detail: None },
-    },
-    Metric {
-        id: "memory",
-        glyph: "\u{f1c0}",
-        name: "Memory",
-        aliases: &["ram"],
-        subscription: "system.memory",
-        shape: Shape::Bar {
-            detail: Some("detail"),
-        },
-    },
-    Metric {
-        id: "load",
-        glyph: "\u{f0e4}",
-        name: "Load",
-        aliases: &["load average", "pressure"],
-        subscription: "system.load",
-        shape: Shape::Graph {
-            detail: Some("detail"),
-        },
-    },
-    Metric {
-        id: "network",
-        glyph: "\u{f0ec}",
-        name: "Network",
-        aliases: &["bandwidth", "internet", "traffic", "download", "upload"],
-        subscription: "system.network",
-        shape: Shape::Graph {
-            detail: Some("detail"),
-        },
-    },
-    Metric {
-        id: "temperature",
-        glyph: "\u{f2c9}",
-        name: "Temperature",
-        aliases: &["temp", "thermal", "heat"],
-        subscription: "system.temperature",
-        shape: Shape::Bar { detail: None },
-    },
-];
+/// What was asked for, or `None` if a Modifier is not this Provider's to
+/// honour (§10.1).
+fn narrowing(modifiers: &[ModifierId]) -> Option<Narrowing> {
+    let mut asked = Narrowing::default();
+    let is = |modifier: &ModifierId, prefix: &str, name: &str| {
+        *modifier == ModifierId::from_str(&format!("{prefix}{name}"))
+    };
+    for modifier in modifiers {
+        if let Some(class) = Class::ALL
+            .into_iter()
+            .find(|class| is(modifier, CLASS_MODIFIER, class.name()))
+        {
+            asked.classes.push(class);
+        } else if let Some(quantity) = Quantity::ALL
+            .into_iter()
+            .find(|quantity| is(modifier, QUANTITY_MODIFIER, quantity.name()))
+        {
+            asked.quantities.push(quantity);
+        } else if is(modifier, KIND_MODIFIER, "device") {
+            asked.devices = true;
+        } else if is(modifier, KIND_MODIFIER, "reading") {
+            asked.readings = true;
+        } else {
+            return None;
+        }
+    }
+    Some(asked)
+}
+
+/// The words a query is matched against: every word of a name, and the other
+/// words people use for the same thing.
+fn words(name: &str, subtitle: Option<&str>, others: &[&[&str]]) -> BTreeSet<String> {
+    name.split(|c: char| !c.is_alphanumeric())
+        .chain(
+            subtitle
+                .unwrap_or_default()
+                .split(|c: char| !c.is_alphanumeric()),
+        )
+        .map(str::to_lowercase)
+        .chain(
+            others
+                .iter()
+                .flat_map(|words| words.iter().map(|w| w.to_string())),
+        )
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Every word typed begins some word the thing is called.
+fn answers(words: &BTreeSet<String>, query: &str) -> bool {
+    query
+        .split_whitespace()
+        .all(|typed| words.iter().any(|word| word.starts_with(typed)))
+}
 
 fn bound(slot: CardSlot, subscription: &str, field: &str) -> BoundSlot {
     BoundSlot {
@@ -100,9 +149,15 @@ fn bound(slot: CardSlot, subscription: &str, field: &str) -> BoundSlot {
     }
 }
 
-fn hints(metric: &Metric, subtitle: Option<String>) -> PresentationHints {
-    let mut bound_slots = vec![bound(CardSlot::Marker(0), metric.subscription, "text")];
-    let mut supporting = Vec::new();
+/// A reading's card: its name, a marker that says the value in words, and the
+/// gauge its shape names, every slot declared up front so the card is the same
+/// shape whatever it is showing (§10.5).
+fn reading_hints(reading: &Reading) -> PresentationHints {
+    let subscription = reading.subscription.as_str();
+    let mut bound_slots = vec![
+        bound(CardSlot::Marker(0), subscription, "text"),
+        bound(CardSlot::Status, subscription, "level"),
+    ];
     let mut gauges = Gauges {
         status: Some(Status {
             level: StatusLevel::Inactive,
@@ -110,15 +165,14 @@ fn hints(metric: &Metric, subtitle: Option<String>) -> PresentationHints {
         }),
         ..Gauges::default()
     };
-    bound_slots.push(bound(CardSlot::Status, metric.subscription, "level"));
-    let detail = match metric.shape {
+    let detail = match reading.shape {
         Shape::Graph { detail } => {
             gauges.series = Some(Series {
                 samples: Vec::new(),
                 prominence: VisualProminence::Prominent,
                 text: 0,
             });
-            bound_slots.push(bound(CardSlot::Series, metric.subscription, "history"));
+            bound_slots.push(bound(CardSlot::Series, subscription, "history"));
             detail
         }
         Shape::Bar { detail } => {
@@ -126,22 +180,25 @@ fn hints(metric: &Metric, subtitle: Option<String>) -> PresentationHints {
                 permille: 0,
                 text: 0,
             });
-            bound_slots.push(bound(CardSlot::Meter, metric.subscription, "meter"));
+            bound_slots.push(bound(CardSlot::Meter, subscription, "meter"));
             detail
         }
     };
-    // The second line is declared up front, so the card's shape never
-    // depends on a value (§10.5).
-    if let Some(field) = detail {
+    // What the reading is of comes first and does not change; what it says
+    // beneath that is live.
+    let mut supporting: Vec<String> = reading.subtitle.clone().into_iter().collect();
+    if detail {
+        bound_slots.push(bound(
+            CardSlot::Supporting(supporting.len()),
+            subscription,
+            "detail",
+        ));
         supporting.push(NONE_YET.to_string());
-        bound_slots.push(bound(CardSlot::Supporting(0), metric.subscription, field));
-    } else if let Some(subtitle) = subtitle {
-        supporting.push(subtitle);
     }
     PresentationHints {
         found_in: None,
-        glyph: metric.glyph.to_string(),
-        primary: metric.name.to_string(),
+        glyph: reading.quantity.glyph().to_string(),
+        primary: reading.name.clone(),
         trailing: vec![NONE_YET.to_string()],
         supporting,
         visual: None,
@@ -150,34 +207,109 @@ fn hints(metric: &Metric, subtitle: Option<String>) -> PresentationHints {
     }
 }
 
-fn item(metric: &Metric, subtitle: Option<String>) -> Item {
+fn key_attributes(key: String) -> std::collections::BTreeMap<AttributeName, Attribute> {
+    [(AttributeName::new(KEY), Attribute::Text(key))].into()
+}
+
+fn device_item(device: &Device) -> Item {
     Item {
-        identity: ItemId::from_str(&format!("system:{}", metric.id)),
-        kind: "Metric".to_string(),
+        identity: ItemId::from_str(&format!("system:{}", device.key)),
+        kind: "Device".to_string(),
         facets: Default::default(),
-        attributes: Default::default(),
+        attributes: key_attributes(format!("device:{}", device.key)),
         provenance: PROVENANCE.to_string(),
-        presentation_hints: hints(metric, subtitle),
+        presentation_hints: PresentationHints {
+            found_in: None,
+            glyph: device.class.glyph().to_string(),
+            primary: device.name.clone(),
+            trailing: Vec::new(),
+            supporting: (!device.line.is_empty())
+                .then(|| device.line.clone())
+                .into_iter()
+                .collect(),
+            visual: None,
+            gauges: Default::default(),
+            bound_slots: Vec::new(),
+        },
     }
 }
 
-/// The processor's model, from the kernel's own description of it. A fact
-/// about the machine, read once, so it belongs here and not to a subscription.
-fn processor_model() -> Option<String> {
-    let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").ok()?;
-    let line = cpuinfo
-        .lines()
-        .find(|line| line.starts_with("model name"))?;
-    let (_, model) = line.split_once(':')?;
-    Some(model.trim().to_string())
+fn reading_item(reading: &Reading) -> Item {
+    Item {
+        identity: ItemId::from_str(&format!("system:{}", reading.subscription)),
+        kind: "Reading".to_string(),
+        facets: Default::default(),
+        attributes: key_attributes(format!("reading:{}", reading.subscription)),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: reading_hints(reading),
+    }
 }
 
-#[derive(Default)]
-pub struct SystemProvider;
+/// What a card of this Provider's is, found again in what was discovered.
+enum Subject<'a> {
+    Device(&'a Device),
+    Reading(&'a Reading),
+}
+
+pub struct SystemProvider {
+    root: PathBuf,
+    found: Mutex<Option<(Instant, Arc<Inventory>)>>,
+}
+
+impl Default for SystemProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SystemProvider {
+    pub fn new() -> Self {
+        Self::at(&inventory::real_root())
+    }
+
+    /// A Provider for the machine whose `proc/` and `sys/` are under `root`:
+    /// `/`, except under test.
+    pub fn at(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            found: Mutex::new(None),
+        }
+    }
+
+    /// What the machine has, looked at again if it was last looked at a
+    /// while ago. Looking costs some reads, so it is not done per keystroke.
+    pub fn inventory(&self) -> Arc<Inventory> {
+        let mut found = self.found.lock().unwrap();
+        match &*found {
+            Some((when, inventory)) if when.elapsed() < STALE_AFTER => Arc::clone(inventory),
+            _ => {
+                let inventory = Arc::new(Inventory::discover(&self.root));
+                *found = Some((Instant::now(), Arc::clone(&inventory)));
+                inventory
+            }
+        }
+    }
+
+    fn subject<'a>(&self, inventory: &'a Inventory, item: &Item) -> Option<Subject<'a>> {
+        if item.provenance != PROVENANCE {
+            return None;
+        }
+        let Some(Attribute::Text(key)) = item.attributes.get(&AttributeName::new(KEY)) else {
+            return None;
+        };
+        match key.split_once(':')? {
+            ("device", key) => inventory.device(key).map(Subject::Device),
+            ("reading", subscription) => inventory.reading(subscription).map(Subject::Reading),
+            _ => None,
+        }
+    }
+}
 
 impl Provider for SystemProvider {
     fn registrations(&self) -> Registrations {
         Registrations {
+            attribute_names: vec![(AttributeName::new(KEY), AttributeShape::Text)],
+            relation_names: vec![RelationName::new(MONITORING), RelationName::new(DEVICE)],
             scope: Some(ScopeName("system".to_string())),
             scope_card: Some(ScopeCard::new("\u{f2db}", "System")),
             ..Default::default()
@@ -185,167 +317,228 @@ impl Provider for SystemProvider {
     }
 
     fn sections(&self) -> Vec<Section> {
-        vec![Section {
-            id: SectionId(SECTION.to_string()),
-            heading: "System".to_string(),
-            holds_in_search: false,
-        }]
+        vec![
+            Section {
+                id: SectionId(DEVICES.to_string()),
+                heading: "Devices".to_string(),
+                holds_in_search: false,
+            },
+            Section {
+                id: SectionId(READINGS.to_string()),
+                heading: "Readings".to_string(),
+                holds_in_search: false,
+            },
+        ]
     }
 
-    // Cards update themselves through their own bound values; the set of
-    // cards never changes, so nothing invalidates a search.
-    fn live_result_sets(&self) -> Vec<LiveResultSet> {
-        Vec::new()
+    fn section_for(&self, item: &Item) -> Option<SectionId> {
+        let section = match item.kind.as_str() {
+            "Device" => DEVICES,
+            _ => READINGS,
+        };
+        Some(SectionId(section.to_string()))
     }
 
-    fn section_for(&self, _: &Item) -> Option<SectionId> {
-        Some(SectionId(SECTION.to_string()))
-    }
-
-    /// Declares no Modifiers, so under one it contributes nothing (§10.1):
-    /// `#content` is about files, and these cards are not.
-    fn search(&self, query: &str, modifiers: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
-        if !modifiers.is_empty() {
-            return SearchResult::default();
-        }
-        let query = query.to_lowercase();
-        let model = processor_model();
-        let items = METRICS
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        let kinds = KINDS
             .iter()
-            .filter(|metric| {
-                query.is_empty()
-                    || matched(metric.name, &query) > 0
-                    || metric
-                        .aliases
-                        .iter()
-                        .any(|alias| matched(alias, &query) > 0)
-            })
-            .map(|metric| {
-                item(
-                    metric,
-                    (metric.id == "cpu").then(|| model.clone()).flatten(),
+            .map(|(name, detail)| (KIND_MODIFIER, "\u{f0c9}", *name, detail.to_string()));
+        let classes = Class::ALL.into_iter().map(|class| {
+            (
+                CLASS_MODIFIER,
+                class.glyph(),
+                class.name(),
+                format!("The {} and what can be watched of it", class.name()),
+            )
+        });
+        let quantities = Quantity::ALL.into_iter().map(|quantity| {
+            (
+                QUANTITY_MODIFIER,
+                quantity.glyph(),
+                quantity.name(),
+                format!("Every {} reading on the machine", quantity.name()),
+            )
+        });
+        kinds
+            .chain(classes)
+            .chain(quantities)
+            .filter(|(_, _, name, _)| name.starts_with(partial))
+            .map(|(prefix, glyph, name, detail)| {
+                let kind = match prefix {
+                    KIND_MODIFIER => "show",
+                    CLASS_MODIFIER => "part",
+                    _ => "measures",
+                };
+                SigilCandidate::Modifier(
+                    Modifier::new(
+                        ModifierId::from_str(&format!("{prefix}{name}")),
+                        &format!("#{name}"),
+                        glyph,
+                    )
+                    .titled(&format!("{kind}:{name}"))
+                    .about(&detail),
                 )
             })
-            .collect();
+            .collect()
+    }
+
+    fn search(&self, query: &str, modifiers: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+        let Some(asked) = narrowing(modifiers) else {
+            return SearchResult::default();
+        };
+        let query = query.to_lowercase();
+        let inventory = self.inventory();
+        let of_class = |class: Class| asked.classes.is_empty() || asked.classes.contains(&class);
+        // Neither kind asked for is both. A reading is not a device, so a
+        // request for a quantity leaves the devices out.
+        let devices_wanted = (asked.devices || !asked.readings) && asked.quantities.is_empty();
+        let readings_wanted = (asked.readings || !asked.devices)
+            // With nothing typed and nothing asked, the devices alone: a
+            // list of fifty readings is not where anyone starts.
+            && !(query.is_empty() && asked.is_empty());
+
+        let devices = inventory
+            .devices
+            .iter()
+            .filter(|_| devices_wanted)
+            .filter(|device| of_class(device.class))
+            .filter(|device| {
+                query.is_empty()
+                    || answers(
+                        &words(&device.name, Some(&device.short), &[device.class.words()]),
+                        &query,
+                    )
+            })
+            .map(device_item);
+        let readings = inventory
+            .readings
+            .iter()
+            .filter(|_| readings_wanted)
+            .filter(|reading| of_class(reading.class))
+            .filter(|reading| {
+                asked.quantities.is_empty() || asked.quantities.contains(&reading.quantity)
+            })
+            .filter(|reading| {
+                query.is_empty()
+                    || answers(
+                        &words(
+                            &reading.name,
+                            reading.subtitle.as_deref(),
+                            &[reading.class.words(), reading.quantity.words()],
+                        ),
+                        &query,
+                    )
+            })
+            .map(reading_item);
         SearchResult {
-            items,
+            items: devices.chain(readings).collect(),
             reason: None,
         }
     }
 
     fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
-        let name = &item.presentation_hints.primary;
-        let mut score = Score::new(query).used(used).name(name).kind(10);
-        if let Some(metric) = METRICS.iter().find(|metric| metric.name == name) {
-            for alias in metric.aliases {
-                score = score.also(alias);
+        let inventory = self.inventory();
+        let mut score = Score::new(query)
+            .used(used)
+            .name(&item.presentation_hints.primary);
+        match self.subject(&inventory, item) {
+            Some(Subject::Device(device)) => {
+                score = score.kind(12);
+                for word in device.class.words() {
+                    score = score.also(word);
+                }
             }
+            Some(Subject::Reading(reading)) => {
+                score = score.kind(10);
+                for word in reading.class.words().iter().chain(reading.quantity.words()) {
+                    score = score.also(word);
+                }
+            }
+            None => {}
         }
         score.total()
+    }
+
+    fn details(&self, item: &Item, _: &dyn SourceAccess) -> Vec<Detail> {
+        let inventory = self.inventory();
+        let said = |label: &str, value: &str| Detail {
+            label: label.to_string(),
+            value: value.to_string(),
+        };
+        match self.subject(&inventory, item) {
+            Some(Subject::Device(device)) => device
+                .facts
+                .iter()
+                .map(|(label, value)| said(label, value))
+                .chain(std::iter::once(said(
+                    "Monitored",
+                    &format!("{} readings", inventory.monitoring(&device.key).count()),
+                )))
+                .collect(),
+            Some(Subject::Reading(reading)) => {
+                let mut details = Vec::new();
+                if let Some(device) = reading
+                    .device
+                    .as_deref()
+                    .and_then(|key| inventory.device(key))
+                {
+                    details.push(said("Of", &device.name));
+                }
+                if let Some(subtitle) = &reading.subtitle {
+                    details.push(said("Sensor", subtitle));
+                }
+                details.push(said("Measures", reading.quantity.name()));
+                details.push(said("Read from", &reading.source));
+                details
+            }
+            None => Vec::new(),
+        }
+    }
+
+    fn relations(&self, item: &Item) -> Vec<RelationOffer> {
+        let inventory = self.inventory();
+        match self.subject(&inventory, item) {
+            Some(Subject::Device(device)) if inventory.monitoring(&device.key).next().is_some() => {
+                vec![RelationOffer {
+                    name: RelationName::new(MONITORING),
+                    label: "Monitoring".to_string(),
+                }]
+            }
+            Some(Subject::Reading(reading)) if reading.device.is_some() => vec![RelationOffer {
+                name: RelationName::new(DEVICE),
+                label: "Device".to_string(),
+            }],
+            _ => Vec::new(),
+        }
+    }
+
+    fn resolve_relation(
+        &self,
+        item: &Item,
+        relation: &RelationName,
+        _: &dyn SourceAccess,
+    ) -> Option<Vec<Item>> {
+        let inventory = self.inventory();
+        match self.subject(&inventory, item)? {
+            Subject::Device(device) if *relation == RelationName::new(MONITORING) => Some(
+                inventory
+                    .monitoring(&device.key)
+                    .map(reading_item)
+                    .collect(),
+            ),
+            Subject::Reading(reading) if *relation == RelationName::new(DEVICE) => Some(
+                reading
+                    .device
+                    .as_deref()
+                    .and_then(|key| inventory.device(key))
+                    .map(device_item)
+                    .into_iter()
+                    .collect(),
+            ),
+            _ => None,
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct NoSource;
-    impl SourceAccess for NoSource {
-        fn source(
-            &self,
-            _: &manifold_vocab::SourceRequest,
-        ) -> Result<manifold_vocab::SourceResponse, manifold_vocab::Unavailable> {
-            Err(manifold_vocab::Unavailable::NotApplicable)
-        }
-    }
-
-    fn names(query: &str) -> Vec<String> {
-        SystemProvider
-            .search(query, &[], &NoSource)
-            .items
-            .into_iter()
-            .map(|item| item.presentation_hints.primary)
-            .collect()
-    }
-
-    #[test]
-    fn everything_is_listed_for_nothing_typed_and_narrowed_by_name_or_alias() {
-        assert_eq!(names("").len(), METRICS.len());
-        assert_eq!(names("mem"), ["Memory"]);
-        assert_eq!(names("ram"), ["Memory"]);
-        assert_eq!(names("temp"), ["Temperature"]);
-        assert_eq!(names("bandwidth"), ["Network"]);
-        assert!(names("nothing like it").is_empty());
-    }
-
-    #[test]
-    fn under_a_modifier_it_contributes_nothing() {
-        let modifiers = [ModifierId::from_str("files:content")];
-        let result = SystemProvider.search("", &modifiers, &NoSource);
-        assert!(result.items.is_empty());
-        assert!(!SystemProvider.search("", &[], &NoSource).items.is_empty());
-    }
-
-    #[test]
-    fn every_gauge_names_a_marker_the_card_has_and_every_binding_a_slot_it_has() {
-        for metric in &METRICS {
-            let hints = hints(metric, None);
-            let kept = hints.gauges.clone().within(hints.trailing.len());
-            assert_eq!(kept, hints.gauges, "{} loses a gauge", metric.name);
-            for binding in &hints.bound_slots {
-                let present = match binding.slot {
-                    CardSlot::Marker(index) => index < hints.trailing.len(),
-                    CardSlot::Supporting(index) => index < hints.supporting.len(),
-                    CardSlot::Meter => hints.gauges.meter.is_some(),
-                    CardSlot::Series => hints.gauges.series.is_some(),
-                    CardSlot::Status => hints.gauges.status.is_some(),
-                    CardSlot::Glyph | CardSlot::Primary => true,
-                };
-                assert!(present, "{} binds {:?}", metric.name, binding.slot);
-                assert_eq!(binding.subscription.0, metric.subscription);
-            }
-        }
-    }
-
-    #[test]
-    fn a_card_is_the_same_shape_whatever_it_is_showing() {
-        // Lines and gauges are declared, not found: the fallback and a live
-        // value occupy the same slots (§10.5).
-        for metric in &METRICS {
-            let hints = hints(metric, None);
-            assert_eq!(hints.trailing, [NONE_YET]);
-            let lines = hints
-                .bound_slots
-                .iter()
-                .filter(|binding| matches!(binding.slot, CardSlot::Supporting(_)))
-                .count();
-            assert_eq!(lines, hints.supporting.len());
-        }
-    }
-
-    #[test]
-    fn each_card_has_a_graph_or_a_bar_and_not_both() {
-        for metric in &METRICS {
-            let gauges = hints(metric, None).gauges;
-            assert!(
-                gauges.series.is_some() != gauges.meter.is_some(),
-                "{}",
-                metric.name
-            );
-        }
-    }
-
-    #[test]
-    fn a_better_name_weighs_more_than_an_alias() {
-        let items = SystemProvider.search("", &[], &NoSource).items;
-        let weight = |name: &str, query: &str| {
-            let item = items
-                .iter()
-                .find(|item| item.presentation_hints.primary == name)
-                .unwrap();
-            SystemProvider.weight(item, query, Used::default())
-        };
-        assert!(weight("CPU", "cpu") > weight("CPU", "processor"));
-        assert!(weight("CPU", "processor") > 0);
-    }
-}
+mod tests;

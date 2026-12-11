@@ -197,7 +197,7 @@ pub fn core() -> Core {
                 })) as Box<dyn Provider>,
                 "repository" => Box::new(RepositoryProvider::from_environment()),
                 "counter" => Box::new(CounterProvider::new()),
-                "system" => Box::new(SystemProvider),
+                "system" => Box::new(SystemProvider::new()),
                 "games" => Box::new(GamesProvider::default()),
                 "editor" => Box::new(EditorProvider::default()),
                 "music" => Box::new(MusicProvider::new()),

@@ -5,15 +5,13 @@ use std::{collections::VecDeque, fs, path::PathBuf, time::Instant};
 
 use manifold_vocab::{StatusLevel, Unavailable};
 
-use crate::{CPU, LOAD, MEMORY, NETWORK, TEMPERATURE, format};
+use crate::{CPU, LOAD, MEMORY, NETWORK, SWAP, dynamic::Dynamic, format};
 
 /// How many samples of history a graph is given.
 const HISTORY: usize = 120;
 /// The smallest scale a network graph is drawn against, so a trickle does
 /// not fill it.
 const NETWORK_FLOOR: f64 = 100.0 * 1024.0;
-/// Sensors whose first temperature is the processor's.
-const PROCESSOR_SENSORS: [&str; 3] = ["k10temp", "coretemp", "zenpower"];
 
 /// Aggregate processor time: all of it, and the part not idle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +61,19 @@ pub fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
     Some((find("MemTotal")?, find("MemAvailable")?))
 }
 
+/// Total and free swap, in KiB. A machine with none has a total of zero.
+pub fn parse_swap(text: &str) -> Option<(u64, u64)> {
+    let find = |name: &str| -> Option<u64> {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    };
+    Some((find("SwapTotal")?, find("SwapFree")?))
+}
+
 /// The one, five and fifteen minute load averages.
 pub fn parse_loadavg(text: &str) -> Option<[f32; 3]> {
     let mut parts = text.split_whitespace();
@@ -103,14 +114,11 @@ pub struct Sampler {
     /// Bytes a second, received and sent.
     network: Option<(f64, f64)>,
     network_history: VecDeque<f64>,
-    temperature: Temperature,
-}
-
-/// Where the processor's temperature is read, found once.
-enum Temperature {
-    Unsearched,
-    Absent,
-    At(PathBuf),
+    swap: Option<(u64, u64)>,
+    /// What there is one of per thing the machine has.
+    dynamic: Dynamic,
+    /// Where `proc/` and `sys/` are: `/`, except under test.
+    root: PathBuf,
 }
 
 /// Text read from the machine, so a reading can be made from anything.
@@ -124,6 +132,11 @@ pub struct Inputs<'a> {
 
 impl Sampler {
     pub fn new() -> Self {
+        Self::at(PathBuf::from("/"))
+    }
+
+    /// A sampler reading `root/proc` and `root/sys`.
+    pub fn at(root: PathBuf) -> Self {
         Self {
             cpu_before: None,
             net_before: None,
@@ -135,18 +148,20 @@ impl Sampler {
             threads: std::thread::available_parallelism().map_or(1, usize::from),
             network: None,
             network_history: VecDeque::new(),
-            temperature: Temperature::Unsearched,
+            swap: None,
+            dynamic: Dynamic::new(root.join("sys")),
+            root,
         }
     }
 
     /// One reading of the real machine.
     pub fn read(&mut self) {
-        let read = |path: &str| fs::read_to_string(path).unwrap_or_default();
+        let read = |path: &str| fs::read_to_string(self.root.join(path)).unwrap_or_default();
         let (stat, meminfo, loadavg, net_dev) = (
-            read("/proc/stat"),
-            read("/proc/meminfo"),
-            read("/proc/loadavg"),
-            read("/proc/net/dev"),
+            read("proc/stat"),
+            read("proc/meminfo"),
+            read("proc/loadavg"),
+            read("proc/net/dev"),
         );
         self.feed(&Inputs {
             stat: &stat,
@@ -169,6 +184,7 @@ impl Sampler {
             }
         }
         self.memory = parse_meminfo(inputs.meminfo).or(self.memory);
+        self.swap = parse_swap(inputs.meminfo).or(self.swap);
         if let Some(load) = parse_loadavg(inputs.loadavg) {
             self.load = Some(load);
             let per_thread = load[0] / self.threads as f32;
@@ -192,18 +208,6 @@ impl Sampler {
             self.net_before = Some((received, sent, inputs.now));
         }
     }
-
-    /// The processor's temperature in thousandths of a degree, read now.
-    /// `None` where this machine has no sensor this knows of.
-    fn temperature_milli(&mut self) -> Option<i64> {
-        if matches!(self.temperature, Temperature::Unsearched) {
-            self.temperature = find_sensor().map_or(Temperature::Absent, Temperature::At);
-        }
-        match &self.temperature {
-            Temperature::At(path) => fs::read_to_string(path).ok()?.trim().parse().ok(),
-            Temperature::Unsearched | Temperature::Absent => None,
-        }
-    }
 }
 
 impl Default for Sampler {
@@ -219,21 +223,7 @@ fn push<T>(history: &mut VecDeque<T>, value: T) {
     history.push_back(value);
 }
 
-/// The first temperature of the first sensor named as a processor's.
-fn find_sensor() -> Option<PathBuf> {
-    for entry in fs::read_dir("/sys/class/hwmon").ok()?.flatten() {
-        let name = fs::read_to_string(entry.path().join("name")).unwrap_or_default();
-        if PROCESSOR_SENSORS.contains(&name.trim()) {
-            let input = entry.path().join("temp1_input");
-            if input.is_file() {
-                return Some(input);
-            }
-        }
-    }
-    None
-}
-
-type Field = (&'static str, Result<String, Unavailable>);
+pub(crate) type Field = (&'static str, Result<String, Unavailable>);
 
 fn join(samples: &VecDeque<u16>) -> String {
     samples
@@ -243,12 +233,12 @@ fn join(samples: &VecDeque<u16>) -> String {
         .join(",")
 }
 
-fn level(level: StatusLevel) -> Field {
+pub(crate) fn level(level: StatusLevel) -> Field {
     ("level", Ok(level.name().to_string()))
 }
 
 /// Good below `warn`, warning below `critical`, critical from there.
-fn graded(value: f64, warn: f64, critical: f64) -> StatusLevel {
+pub(crate) fn graded(value: f64, warn: f64, critical: f64) -> StatusLevel {
     if value < warn {
         StatusLevel::Good
     } else if value < critical {
@@ -260,7 +250,8 @@ fn graded(value: f64, warn: f64, critical: f64) -> StatusLevel {
 
 /// What to say for `subscription` now. A field is left out until there is a
 /// reading for it, so the card keeps its fallback rather than show a guess.
-/// The temperature reads its sensor here, as the one thing not already read.
+/// Readings of a particular sensor, disk or interface read their file here, as
+/// the one thing not already read.
 pub fn fields(subscription: &str, sampler: &mut Sampler) -> Vec<Field> {
     match subscription {
         CPU => {
@@ -338,25 +329,28 @@ pub fn fields(subscription: &str, sampler: &mut Sampler) -> Vec<Field> {
                 }),
             ]
         }
-        TEMPERATURE => {
-            let Some(milli) = sampler.temperature_milli() else {
-                // No sensor, which is a fact about the machine, said once for
-                // every field the card binds.
-                return ["text", "meter", "level"]
-                    .map(|field| (field, Err(Unavailable::NotApplicable)))
-                    .into();
+        SWAP => {
+            let Some((total, free)) = sampler.swap.filter(|(total, _)| *total > 0) else {
+                return Vec::new();
             };
-            let degrees = milli as f64 / 1000.0;
+            let used = total.saturating_sub(free);
+            let permille = (used * 1000 / total).min(1000) as u16;
             vec![
-                ("text", Ok(format!("{degrees:.0}°C"))),
+                ("text", Ok(format::percent(permille))),
+                ("meter", Ok(permille.to_string())),
                 (
-                    "meter",
-                    Ok(((degrees * 10.0).clamp(0.0, 1000.0) as u16).to_string()),
+                    "detail",
+                    Ok(format!(
+                        "{} of {}",
+                        format::bytes(used * 1024),
+                        format::bytes(total * 1024)
+                    )),
                 ),
-                level(graded(degrees, 70.0, 85.0)),
+                level(graded(f64::from(permille), 250.0, 600.0)),
             ]
         }
-        _ => Vec::new(),
+        // Everything else is one of something the machine has.
+        other => sampler.dynamic.fields(other, Instant::now()),
     }
 }
 
@@ -495,19 +489,6 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_without_a_sensor_says_so_for_every_temperature_field() {
-        let mut sampler = Sampler::new();
-        sampler.temperature = Temperature::Absent;
-        let fields = fields(TEMPERATURE, &mut sampler);
-        assert_eq!(fields.len(), 3);
-        assert!(
-            fields
-                .iter()
-                .all(|(_, value)| *value == Err(Unavailable::NotApplicable))
-        );
-    }
-
-    #[test]
     fn history_keeps_only_the_newest_samples() {
         let mut history = VecDeque::new();
         for sample in 0..(HISTORY as u16 + 10) {
@@ -515,6 +496,21 @@ mod tests {
         }
         assert_eq!(history.len(), HISTORY);
         assert_eq!(history.front(), Some(&10));
+    }
+
+    #[test]
+    fn swap_is_used_over_total_and_a_machine_without_any_says_nothing() {
+        assert_eq!(
+            parse_swap("SwapTotal: 8000 kB\nSwapFree: 2000 kB\n"),
+            Some((8000, 2000))
+        );
+        let mut sampler = fed();
+        // `fed` has no swap lines: nothing to show, so the card keeps its dash.
+        assert!(fields(SWAP, &mut sampler).is_empty());
+        sampler.swap = Some((8_000_000, 2_000_000));
+        let fields = fields(SWAP, &mut sampler);
+        assert_eq!(value(&fields, "text"), "75%");
+        assert_eq!(value(&fields, "level"), "critical");
     }
 
     #[test]

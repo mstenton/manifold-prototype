@@ -1,20 +1,25 @@
-//! The machine's own cards, end to end (§10.5): the Provider declares them,
-//! a card on screen holds a lease, the Integrator reads the machine, and the
-//! values arrive in the card's slots in the forms a Frontend can draw.
+//! The machine's own cards, end to end (§10.5): the Provider lists devices and
+//! the readings of them, a card on screen holds a lease, the Integrator reads
+//! the machine, and the values arrive in the card's slots in the forms a
+//! Frontend can draw.
 
 use std::{
     collections::BTreeSet,
+    fs,
+    os::unix::fs::symlink,
+    path::Path,
     time::{Duration, Instant},
 };
 
-use manifold_core::{Core, VisibilityReport};
+use manifold_core::{Core, Intent, VisibilityReport};
+use manifold_integrator::Integrator;
 use manifold_integrator_system::SystemIntegrator;
 use manifold_provider_system::SystemProvider;
 use manifold_vocab::{CardKey, CardSpec, StatusLevel};
 
 fn core() -> Core {
     Core::new(
-        vec![Box::new(SystemProvider)],
+        vec![Box::new(SystemProvider::new())],
         Vec::new(),
         vec![Box::new(SystemIntegrator::new())],
     )
@@ -33,16 +38,50 @@ fn spec<'a>(cards: &'a [(CardKey, CardSpec)], name: &str) -> &'a CardSpec {
     &cards
         .iter()
         .find(|(_, spec)| spec.primary == name)
-        .unwrap_or_else(|| panic!("no {name} card"))
+        .unwrap_or_else(|| {
+            panic!(
+                "no {name} card in {:?}",
+                cards.iter().map(|c| &c.1.primary).collect::<Vec<_>>()
+            )
+        })
         .1
 }
 
+/// Shows every card there is, then lets the Integrator talk for `window`: a
+/// rate needs two readings, so this is a few seconds.
+fn watch(core: &mut Core, window: Duration) {
+    let events = core.take_event_receiver().expect("one receiver");
+    let shown: BTreeSet<CardKey> = cards(core).into_iter().map(|(key, _)| key).collect();
+    core.report_visibility(VisibilityReport {
+        cards: shown,
+        context_panel: false,
+    });
+    let until = Instant::now() + window;
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        if let Ok(event) = events.recv_timeout(left) {
+            core.handle_event(event);
+        }
+    }
+}
+
 #[test]
-fn a_card_with_nothing_read_shows_its_fallback_in_every_slot() {
+fn nothing_typed_lists_the_machines_parts_and_none_of_its_readings() {
     let mut core = core();
     let cards = cards(&mut core);
-    assert_eq!(cards.len(), 5);
-    let cpu = spec(&cards, "CPU");
+    assert!(cards.len() >= 3, "a processor, memory and more");
+    assert!(cards.iter().any(|(_, spec)| spec.primary == "Memory"));
+    // A device is a name and a line, with nothing live on it.
+    for (_, spec) in &cards {
+        assert!(spec.gauges.series.is_none() && spec.gauges.meter.is_none());
+    }
+}
+
+#[test]
+fn a_reading_with_nothing_read_shows_its_fallback_in_every_slot() {
+    let mut core = core();
+    core.set_buffer("cpu usage");
+    let cards = cards(&mut core);
+    let cpu = spec(&cards, "CPU usage");
     assert_eq!(cpu.markers, ["–"]);
     assert!(cpu.gauges.series.as_ref().unwrap().samples.is_empty());
     assert_eq!(
@@ -50,31 +89,21 @@ fn a_card_with_nothing_read_shows_its_fallback_in_every_slot() {
         StatusLevel::Inactive
     );
     // The bar's card has a bar at nothing, not a graph.
-    let memory = spec(&cards, "Memory");
+    core.set_buffer("memory usage");
+    let cards = self::cards(&mut core);
+    let memory = spec(&cards, "Memory usage");
     assert_eq!(memory.gauges.meter.as_ref().unwrap().permille, 0);
     assert!(memory.gauges.series.is_none());
 }
 
 #[test]
-fn what_the_machine_reports_reaches_the_cards_on_screen() {
+fn what_the_machine_reports_reaches_the_readings_on_screen() {
     let mut core = core();
-    let events = core.take_event_receiver().expect("one receiver");
-    let shown: BTreeSet<CardKey> = cards(&mut core).into_iter().map(|(key, _)| key).collect();
-    core.report_visibility(VisibilityReport {
-        cards: shown,
-        context_panel: false,
-    });
-
-    // A rate needs two readings, so give it a few seconds of them.
-    let until = Instant::now() + Duration::from_millis(2500);
-    while let Some(left) = until.checked_duration_since(Instant::now()) {
-        if let Ok(event) = events.recv_timeout(left) {
-            core.handle_event(event);
-        }
-    }
+    core.set_buffer("usage");
+    watch(&mut core, Duration::from_millis(2500));
     let cards = cards(&mut core);
 
-    let cpu = spec(&cards, "CPU");
+    let cpu = spec(&cards, "CPU usage");
     assert!(cpu.markers[0].ends_with('%'), "{:?}", cpu.markers);
     assert!(cpu.gauges.series.as_ref().unwrap().samples.len() >= 2);
     assert_ne!(
@@ -82,7 +111,7 @@ fn what_the_machine_reports_reaches_the_cards_on_screen() {
         StatusLevel::Inactive
     );
 
-    let memory = spec(&cards, "Memory");
+    let memory = spec(&cards, "Memory usage");
     assert!(memory.markers[0].ends_with('%'));
     assert!(memory.gauges.meter.as_ref().unwrap().permille > 0);
     assert!(
@@ -90,24 +119,133 @@ fn what_the_machine_reports_reaches_the_cards_on_screen() {
         "{:?}",
         memory.supporting
     );
+}
 
-    let network = spec(&cards, "Network");
-    assert!(network.markers[0].starts_with('↓'));
-    assert!(network.supporting[0].starts_with('↑'));
+#[test]
+fn every_temperature_the_machine_has_is_a_reading_that_says_something_true() {
+    let mut core = core();
+    core.set_buffer("temperature");
+    watch(&mut core, Duration::from_millis(1500));
+    for (_, spec) in cards(&mut core) {
+        let read = spec.markers[0].ends_with("°C");
+        let absent = !spec.bound_unavailable.is_empty();
+        assert!(read || absent, "{spec:?}");
+    }
+}
 
-    // Whatever the machine has, the card says something true about it: a
-    // temperature, or that there is none to read.
-    let temperature = spec(&cards, "Temperature");
-    let read = temperature.markers[0].ends_with("°C");
-    let absent = !temperature.bound_unavailable.is_empty();
-    assert!(read || absent, "{temperature:?}");
+#[test]
+fn a_device_layer_shows_its_readings_live() {
+    let mut core = core();
+    let listed = cards(&mut core);
+    // The processor leads the list.
+    assert_eq!(listed[0].1.glyph, "\u{f2db}");
+    core.handle_intent(Intent::Complete);
+    let frame = core.render();
+    let related: Vec<_> = frame
+        .sections
+        .iter()
+        .find(|section| section.heading.as_deref() == Some("Related"))
+        .expect("a Related section")
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.clone())
+        .collect();
+    assert!(related.contains(&"CPU usage".to_string()), "{related:?}");
+    assert!(related.contains(&"CPU load".to_string()), "{related:?}");
+
+    watch(&mut core, Duration::from_millis(2500));
+    let cards = cards(&mut core);
+    assert!(spec(&cards, "CPU usage").markers[0].ends_with('%'));
 }
 
 #[test]
 fn nothing_is_read_for_cards_that_are_not_on_screen() {
     let mut core = core();
     let events = core.take_event_receiver().expect("one receiver");
+    core.set_buffer("usage");
     let _ = cards(&mut core);
     // No visibility was reported, so no lease was granted.
     assert!(events.recv_timeout(Duration::from_millis(1200)).is_err());
+}
+
+/// Every reading the Provider puts on a card is one the Integrator serves, and
+/// everything the Integrator serves per thing has a card. The two roles agree
+/// on the names and on nothing else (§5.2, §6.2), so this is where a drift in
+/// either shows.
+fn agree(root: &Path) {
+    let provider = SystemProvider::at(root);
+    let integrator = SystemIntegrator::at(root);
+    let served: BTreeSet<String> = integrator
+        .subscriptions()
+        .into_iter()
+        .map(|name| name.0)
+        .collect();
+    let carded: BTreeSet<String> = provider
+        .inventory()
+        .readings
+        .iter()
+        .map(|reading| reading.subscription.clone())
+        .collect();
+    assert_eq!(
+        carded.difference(&served).collect::<Vec<_>>(),
+        Vec::<&String>::new(),
+        "cards bound to what nothing serves"
+    );
+    // Swap is the one thing served that a machine without any does not card.
+    let uncarded: Vec<_> = served.difference(&carded).collect();
+    assert!(
+        uncarded.iter().all(|name| **name == "system.swap"),
+        "served but never shown: {uncarded:?}"
+    );
+}
+
+#[test]
+fn the_roles_agree_on_every_name_on_this_machine() {
+    agree(Path::new("/"));
+}
+
+#[test]
+fn the_roles_agree_on_every_name_on_a_machine_with_one_of_everything() {
+    let root = std::env::temp_dir().join(format!("manifold-agree-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let file = |path: &str, text: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    file("proc/cpuinfo", "processor : 0\nmodel name : X\n");
+    file(
+        "proc/meminfo",
+        "MemTotal: 1000 kB\nSwapTotal: 10 kB\nSwapFree: 10 kB\n",
+    );
+    file(
+        "sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq",
+        "1000000",
+    );
+    file(
+        "sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq",
+        "2000000",
+    );
+    file("sys/devices/pci/gpu/vendor", "0x1002");
+    file("sys/devices/pci/gpu/device", "0x1");
+    file("sys/devices/pci/gpu/gpu_busy_percent", "1");
+    file("sys/devices/pci/gpu/mem_info_vram_total", "1024");
+    fs::create_dir_all(root.join("sys/class/drm/card0")).unwrap();
+    symlink(
+        root.join("sys/devices/pci/gpu"),
+        root.join("sys/class/drm/card0/device"),
+    )
+    .unwrap();
+    file("sys/class/hwmon/hwmon0/name", "amdgpu");
+    file("sys/class/hwmon/hwmon0/temp1_input", "1000");
+    file("sys/class/hwmon/hwmon0/fan1_input", "1000");
+    file("sys/class/hwmon/hwmon0/power1_average", "1000000");
+    file("sys/class/hwmon/hwmon0/power1_cap", "2000000");
+    file("sys/block/sda/stat", "0 0 0 0 0 0 0");
+    file("sys/block/sda/size", "1000");
+    file("sys/class/net/eth0/device/vendor", "x");
+    file("sys/class/power_supply/BAT0/type", "Battery");
+    file("sys/class/power_supply/BAT0/capacity", "50");
+    agree(&root);
+    let _ = fs::remove_dir_all(&root);
 }

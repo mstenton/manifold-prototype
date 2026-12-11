@@ -8,11 +8,13 @@
 //! (§6.2). Each sample is turned into display-ready strings (§10.5), so no
 //! other role learns what a reading means.
 
+mod dynamic;
 mod format;
 mod sample;
 
 use std::{
     collections::BTreeSet,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -31,11 +33,15 @@ use manifold_vocab::{
 use sample::{Sampler, fields};
 
 /// The subscriptions this serves, which Providers name in their bound slots.
+/// These are the same on every machine; what there is one of per thing the
+/// machine has (each sensor, fan, GPU, disk, interface and battery) is named
+/// `system.<kind>/<which>` and found by `SystemIntegrator::at`.
 pub const CPU: &str = "system.cpu";
 pub const MEMORY: &str = "system.memory";
+pub const SWAP: &str = "system.swap";
 pub const LOAD: &str = "system.load";
 pub const NETWORK: &str = "system.network";
-pub const TEMPERATURE: &str = "system.temperature";
+pub use dynamic::FREQUENCY;
 
 /// Between samples. A launcher is open for seconds, so this is short enough
 /// to move a graph while it is looked at.
@@ -51,15 +57,42 @@ struct Shared {
     sampling: AtomicBool,
 }
 
-#[derive(Default)]
 pub struct SystemIntegrator {
     shared: Arc<Shared>,
     sender: Mutex<Option<Sender<IntegratorEvent>>>,
+    /// Where `proc/` and `sys/` are.
+    root: PathBuf,
+    /// Everything this serves, found once: Core asks on every lease change,
+    /// and a sysfs walk is not something to repeat for that.
+    names: Vec<SubscriptionName>,
 }
 
 impl SystemIntegrator {
     pub fn new() -> Self {
-        Self::default()
+        Self::at(Path::new("/"))
+    }
+
+    /// An Integrator for the machine whose `proc/` and `sys/` are under
+    /// `root`: `/`, except under test. What it has is looked at here, once.
+    pub fn at(root: &Path) -> Self {
+        let fixed = [CPU, MEMORY, SWAP, LOAD, NETWORK].map(String::from);
+        let names = fixed
+            .into_iter()
+            .chain(dynamic::discover(&root.join("sys")))
+            .map(SubscriptionName)
+            .collect();
+        Self {
+            shared: Arc::default(),
+            sender: Mutex::default(),
+            root: root.to_path_buf(),
+            names,
+        }
+    }
+}
+
+impl Default for SystemIntegrator {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -73,9 +106,7 @@ impl Integrator for SystemIntegrator {
     }
 
     fn subscriptions(&self) -> Vec<SubscriptionName> {
-        [CPU, MEMORY, LOAD, NETWORK, TEMPERATURE]
-            .map(|name| SubscriptionName(name.to_string()))
-            .into()
+        self.names.clone()
     }
 
     fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
@@ -95,7 +126,8 @@ impl Integrator for SystemIntegrator {
             return;
         }
         let shared = Arc::clone(&self.shared);
-        thread::spawn(move || sampling(&shared, &sender));
+        let root = self.root.clone();
+        thread::spawn(move || sampling(&shared, &sender, root));
     }
 
     fn release_lease(&self, lease: &Lease) {
@@ -104,8 +136,8 @@ impl Integrator for SystemIntegrator {
 }
 
 /// Reads and reports until no lease is held.
-fn sampling(shared: &Shared, sender: &Sender<IntegratorEvent>) {
-    let mut sampler = Sampler::new();
+fn sampling(shared: &Shared, sender: &Sender<IntegratorEvent>, root: PathBuf) {
+    let mut sampler = Sampler::at(root);
     // A baseline for the rates, before the first real reading.
     sampler.read();
     thread::sleep(FIRST);
@@ -122,12 +154,27 @@ fn sampling(shared: &Shared, sender: &Sender<IntegratorEvent>) {
             continue;
         }
         sampler.read();
-        for lease in leases {
-            for (field, value) in fields(&lease.subscription.0, &mut sampler) {
+        // Each subscription is read once however many leases hold it: a graph
+        // keeps its history as it is read, and two cards on one reading
+        // would otherwise draw it twice as fast.
+        let subscriptions: BTreeSet<&SubscriptionName> =
+            leases.iter().map(|lease| &lease.subscription).collect();
+        let readings: Vec<_> = subscriptions
+            .into_iter()
+            .map(|name| (name, fields(&name.0, &mut sampler)))
+            .collect();
+        for lease in &leases {
+            let Some((_, said)) = readings
+                .iter()
+                .find(|(name, _)| **name == lease.subscription)
+            else {
+                continue;
+            };
+            for (field, value) in said {
                 let event = IntegratorEvent::BindValue(BindValue {
                     lease: lease.clone(),
                     field: field.to_string(),
-                    value,
+                    value: value.clone(),
                 });
                 if sender.send(event).is_err() {
                     shared.sampling.store(false, Ordering::SeqCst);

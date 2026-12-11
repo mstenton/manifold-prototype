@@ -18,3 +18,9 @@ these in the real launcher, then decide.
 - **`TimedOut` reaching the screen.** A capped `#size(>2gb)` returns partial
   results with a reason. Nothing confirms a person ever sees that reason; the
   empty screen a person got before suggests reasons are easy to lose (§5.10).
+- **System devices and readings.** Device cards, the Related section of live
+  readings under a device, and two-line reading cards (`GPU 2 temperature` over
+  `edge`). See [system-devices-and-readings.md](system-devices-and-readings.md).
+- **The emoji panel.** A dominant glyph at 72 px in the item Layer's 110 px
+  well: check the size against the well, and the heading beside it. The related
+  tones and neighbours are plain cards.
