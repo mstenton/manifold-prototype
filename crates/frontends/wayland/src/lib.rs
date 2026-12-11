@@ -200,7 +200,24 @@ pub struct WaylandFrontend {
 /// of neutral key resolution, intent dispatch, render, and present (§9.1).
 /// Core is borrowed, leaving the caller to decide whether the session's state
 /// is worth destroying before the surface goes.
+/// How an invocation asks the window to be composed (§9.3): a named default
+/// with its own parameters, never a different Provider selection or theme.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Composition {
+    /// Show at most this many cards (`dmenu -l`). It can only shorten the
+    /// list: the window's height is fixed, so asking for more than it holds
+    /// changes nothing.
+    pub lines: Option<usize>,
+}
+
 pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
+    run_composed(core, Composition::default())
+}
+
+pub fn run_composed(core: &mut Core, composition: Composition) -> Result<(), Box<dyn Error>> {
+    if let Some(lines) = composition.lines {
+        layout::limit_lines(lines);
+    }
     let conn = Connection::connect_to_env()?;
     let (globals, event_queue) = registry_queue_init(&conn)?;
     let qh = event_queue.handle();

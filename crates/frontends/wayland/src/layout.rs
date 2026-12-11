@@ -303,12 +303,35 @@ fn costs(frame: &Frame) -> Vec<u32> {
         .collect()
 }
 
+/// How many cards the list shows at most, when the invocation asked for fewer
+/// than the window holds (`Composition::lines`). Set once before the first
+/// frame and only read after, so the pure functions that size the list need
+/// not each carry it.
+static LINES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+pub(crate) fn limit_lines(lines: usize) {
+    let _ = LINES.set(clamped(lines));
+}
+
+/// At least one card, and never more than the window holds.
+fn clamped(lines: usize) -> usize {
+    lines.clamp(1, MAX_VISIBLE_CARDS)
+}
+
+fn visible_cards() -> usize {
+    LINES.get().copied().unwrap_or(MAX_VISIBLE_CARDS)
+}
+
 /// How many cards from the start of `costs` the list holds.
 fn fitting(costs: &[u32]) -> usize {
+    fitting_within(costs, visible_cards())
+}
+
+fn fitting_within(costs: &[u32], most: usize) -> usize {
     let mut used = 0;
     costs
         .iter()
-        .take(MAX_VISIBLE_CARDS)
+        .take(most)
         .take_while(|cost| {
             used += **cost;
             used <= LIST_HEIGHT + ROW_GAP
@@ -399,6 +422,14 @@ mod tests {
         let layout = layout(&frame(12), 0, true, DEFAULT_WIDTH);
         assert_eq!(layout.cards.len(), MAX_VISIBLE_CARDS);
         assert!(layout.scrollbar.is_some());
+    }
+
+    #[test]
+    fn asking_for_fewer_lines_shows_fewer_and_never_more_than_the_window_holds() {
+        let costs = [20; 12];
+        assert_eq!(fitting_within(&costs, clamped(3)), 3);
+        assert_eq!(fitting_within(&costs, clamped(0)), 1);
+        assert_eq!(fitting_within(&costs, clamped(500)), MAX_VISIBLE_CARDS);
     }
 
     #[test]

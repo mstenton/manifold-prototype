@@ -20,6 +20,15 @@ fn only_instance() -> Option<File> {
     }
 }
 
+/// `MANIFOLD_LINES`: the most cards to show, as `dmenu -l` (§9.3).
+fn composition() -> manifold_frontend_wayland::Composition {
+    manifold_frontend_wayland::Composition {
+        lines: std::env::var("MANIFOLD_LINES")
+            .ok()
+            .and_then(|lines| lines.trim().parse().ok()),
+    }
+}
+
 fn main() {
     // Before Core, so closing costs nothing. Held until the process exits.
     let _lock = only_instance();
@@ -36,7 +45,7 @@ fn main() {
         let _ = core.set_buffer(&query.to_string_lossy());
     }
 
-    if let Err(err) = manifold_frontend_wayland::run(&mut core) {
+    if let Err(err) = manifold_frontend_wayland::run_composed(&mut core, composition()) {
         eprintln!("Wayland frontend exited with an error: {err}");
         std::process::exit(1);
     }
