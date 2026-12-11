@@ -142,3 +142,36 @@ fn a_strict_session_cannot_answer_with_what_was_typed() {
     assert!(written.0.lock().unwrap().is_empty());
     assert!(!chosen.load(Ordering::SeqCst));
 }
+
+#[test]
+fn a_prompt_names_the_session_with_a_chip_that_stays() {
+    let (mut core, written, _) = session_with(
+        StdinProvider::from_reader(&b"alpha\n"[..])
+            .unwrap()
+            .with_prompt("Run:"),
+    );
+    core.begin("@stdin");
+    let tokens = core.committed_tokens();
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0].label, "Run:");
+    // Pinned: the prompt is the mode, so Backspace cannot take it off and
+    // Escape leaves without an answer.
+    core.handle_intent(Intent::DeleteBackward);
+    assert_eq!(core.committed_tokens().len(), 1);
+    assert_eq!(core.handle_intent(Intent::Back), IntentOutcome::Exited);
+    assert!(written.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_prompted_session_still_answers_with_the_line_alone() {
+    let (mut core, written, _) = session_with(
+        StdinProvider::from_reader(&b"alpha\nbeta\n"[..])
+            .unwrap()
+            .with_prompt("Run:"),
+    );
+    core.begin("@stdin");
+    core.render();
+    core.handle_intent(Intent::CursorDown);
+    assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
+    assert_eq!(*written.0.lock().unwrap(), b"beta\n");
+}

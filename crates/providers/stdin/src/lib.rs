@@ -13,6 +13,7 @@ use manifold_vocab::{Item, ItemId, PresentationHints, Registrations, ScopeName};
 
 const PROVENANCE: &str = "stdin";
 const GLYPH: &str = "\u{f105}";
+const DEFAULT_PROMPT: &str = "Input";
 const TYPED_GLYPH: &str = "\u{f040}";
 
 fn typed_id(text: &str) -> ItemId {
@@ -48,6 +49,10 @@ pub struct StdinProvider {
     /// behaviour, so on by default; a script that must be given one of its
     /// own lines turns it off.
     free_text: bool,
+    /// What the chip that names this session says. A prompt (`dmenu -p`) is
+    /// not a new mechanism: it is the scope's card, whose name is what a
+    /// committed scope shows (§8.3, §10.1).
+    prompt: String,
 }
 
 impl StdinProvider {
@@ -79,7 +84,14 @@ impl StdinProvider {
         Ok(Self {
             items,
             free_text: true,
+            prompt: DEFAULT_PROMPT.to_string(),
         })
+    }
+
+    /// Names the session, as the chip beside the Entry says.
+    pub fn with_prompt(mut self, prompt: &str) -> Self {
+        self.prompt = prompt.to_string();
+        self
     }
 
     /// Only the piped lines may be chosen; typing narrows them and never
@@ -103,7 +115,7 @@ impl Provider for StdinProvider {
     fn registrations(&self) -> Registrations {
         Registrations {
             scope: Some(ScopeName("stdin".to_string())),
-            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f120}", "Input")),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f120}", &self.prompt)),
             ..Default::default()
         }
     }
@@ -281,5 +293,13 @@ mod tests {
             .unwrap()
             .without_free_text();
         assert_eq!(primaries(&provider.search("zzz", &[])), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_prompt_is_what_the_scope_card_says() {
+        let provider = StdinProvider::from_reader(&b""[..]).unwrap();
+        assert_eq!(provider.registrations().scope_card.unwrap().name, "Input");
+        let named = provider.with_prompt("Run:");
+        assert_eq!(named.registrations().scope_card.unwrap().name, "Run:");
     }
 }

@@ -4,6 +4,9 @@
 
 fn main() {
     let mut core = manifold_wiring::core();
+    // A start expression, and the prompt that names piped content, are
+    // committed before the first frame, as in the Wayland binary.
+    manifold_wiring::begin(&mut core);
     // Benchmark-only prefill: process startup remains in the measured interval,
     // while the first presented raw frame exercises an actual query.
     if let Some(query) = std::env::var_os("MANIFOLD_INITIAL_QUERY") {

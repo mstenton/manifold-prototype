@@ -106,6 +106,16 @@ fn requested() -> Option<String> {
         .or_else(|| (!stdin_is_content()).then(|| GLOBAL.to_string()))
 }
 
+/// What piped content is called, if the invocation says (`dmenu -p`). Asking
+/// for a name makes the session a mode of that content, so it is pinned like
+/// any other (`begin`).
+fn prompt() -> Option<String> {
+    std::env::var("MANIFOLD_PROMPT")
+        .ok()
+        .filter(|prompt| !prompt.trim().is_empty())
+        .filter(|_| requested().is_none())
+}
+
 /// What the session begins with already committed (`#running`), if the
 /// invocation says.
 fn start_expression() -> Option<String> {
@@ -120,8 +130,9 @@ fn start_expression() -> Option<String> {
 pub fn begin(core: &mut Core) {
     // A session opened on one Provider is that Provider's mode, so its scope
     // leads the expression: pinned, like whatever follows it. Piped content
-    // and the global session are not modes of anything.
-    let alone = requested().is_some_and(|names| !names.contains(','));
+    // and the global session are not modes of anything, unless a prompt names
+    // the piped content.
+    let alone = requested().is_some_and(|names| !names.contains(',')) || prompt().is_some();
     let scope = alone.then(|| core.sole_scope()).flatten();
     let start = start_expression().unwrap_or_default();
     let expression = match scope {
@@ -181,6 +192,10 @@ pub fn core() -> Core {
             });
             // What was typed is an answer unless the script says it must be
             // given one of its own lines (§7.2).
+            let lines = match prompt() {
+                Some(prompt) => lines.with_prompt(&prompt),
+                None => lines,
+            };
             vec![Box::new(if std::env::var_os("MANIFOLD_STRICT").is_some() {
                 lines.without_free_text()
             } else {
