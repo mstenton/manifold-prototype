@@ -1,7 +1,9 @@
 //! Thumbnails for cards that declare a Visual (§10.2). Decoding a photograph
 //! takes many frames' worth of time, so it happens on its own thread and the
 //! card shows an empty well until the picture arrives. The well's size comes
-//! from the declaration, so arrival moves nothing (§10.5).
+//! from the declaration, so arrival moves nothing (§10.5). A picture may be
+//! declared before its file exists, as one still being fetched is: the well is
+//! kept and the file is looked for again each time the card is painted.
 
 use std::{
     collections::HashMap,
@@ -120,10 +122,14 @@ impl Previews {
         }
     }
 
-    /// Asks for a thumbnail once; only what is about to be painted asks.
+    /// Asks for a thumbnail once; only what is about to be painted asks. A
+    /// file that is not there yet is not asked for and not remembered: it is
+    /// still to come, and a card painted again finds it when it has landed. One
+    /// that is there and cannot be read is remembered, so it is read once.
     pub(crate) fn request(&mut self, path: &Path, size: Size) {
         if let Some(requests) = &self.requests
             && !self.known.contains_key(path)
+            && path.exists()
         {
             self.known.insert(path.to_path_buf(), None);
             let _ = requests.send((path.to_path_buf(), size));
@@ -200,6 +206,41 @@ fn decode_svg(data: &[u8], (width, height): Size) -> Option<Thumbnail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_that_is_not_there_yet_is_asked_for_when_it_is() {
+        let dir =
+            std::env::temp_dir().join(format!("manifold-preview-late-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (decoded, _arrivals) = calloop::channel::channel();
+        let mut previews = Previews::new(decoded);
+        let late = dir.join("late.png");
+
+        // Painted before the file exists, over and over: nothing is
+        // remembered, so nothing is lost.
+        for _ in 0..3 {
+            previews.request(&late, (64, 64));
+        }
+        assert!(!previews.known.contains_key(&late));
+
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+            .save(&late)
+            .unwrap();
+        previews.request(&late, (64, 64));
+        assert!(
+            previews.known.contains_key(&late),
+            "asked for once it landed"
+        );
+
+        // A file that is there and cannot be read is remembered, so that it is
+        // read once and not at every paint.
+        let broken = dir.join("broken.png");
+        fs::write(&broken, b"not a picture").unwrap();
+        previews.request(&broken, (64, 64));
+        assert!(previews.known.contains_key(&broken));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_picture_is_shrunk_into_the_well_and_anything_else_is_declined() {

@@ -195,3 +195,87 @@ fn a_video_offers_what_an_address_offers_and_plays_by_default() {
     assert!(rows.contains(&("Length", "12:34")), "{rows:?}");
     assert!(rows.contains(&("Views", "1.2M views")), "{rows:?}");
 }
+
+#[test]
+fn cards_are_shown_before_their_pictures_and_keep_their_shape_when_they_land() {
+    let directory = std::env::temp_dir().join(format!("manifold-core-yt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    // Holds downloads until the test lets them go.
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let held = Arc::clone(&gate);
+    let integrator = YoutubeIntegrator::with(
+        Arc::new(|_: &str| {
+            Ok(["a1", "b2"]
+                .map(|id| Video {
+                    thumbnail: Some(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")),
+                    ..video(id, id)
+                })
+                .to_vec())
+        }),
+        Arc::new(move |_: &str, to: &std::path::Path| {
+            let (open, changed) = &*held;
+            drop(changed.wait_while(open.lock().unwrap(), |open| !*open));
+            std::fs::write(to, b"jpeg").is_ok()
+        }),
+        directory.clone(),
+    );
+    let mut core = Core::new(
+        vec![Box::new(SearchProvider::youtube())],
+        vec![Box::new(UrlAdapter)],
+        vec![Box::new(integrator)],
+    )
+    .unwrap();
+    let events = core.take_event_receiver().expect("one receiver");
+    core.set_buffer("rust");
+    core.render();
+    until_arrived(&mut core, &events);
+
+    // The videos are up and no picture is: each card already has the place its
+    // picture will fill, so that it does not change shape when it lands.
+    let shapes = |core: &mut Core| -> Vec<_> {
+        core.render()
+            .cards
+            .iter()
+            .map(|card| {
+                (
+                    card.spec.primary.clone(),
+                    card.spec.supporting.clone(),
+                    card.spec.visual.clone(),
+                )
+            })
+            .collect()
+    };
+    let before = shapes(&mut core);
+    let wells: Vec<_> = before
+        .iter()
+        .skip(1)
+        .map(|(_, _, visual)| visual.as_ref().map(|visual| visual.image.clone()))
+        .collect();
+    assert_eq!(
+        wells,
+        [
+            Some(directory.join("a1.jpg")),
+            Some(directory.join("b2.jpg"))
+        ]
+    );
+    assert!(!directory.join("a1.jpg").exists());
+
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    let until = Instant::now() + Duration::from_secs(10);
+    let mut redrawn = false;
+    while !redrawn && Instant::now() < until {
+        if let Ok(event) = events.recv_timeout(Duration::from_millis(100)) {
+            redrawn |= core.handle_event(event);
+        }
+        redrawn |= core.run_due_live_reruns();
+    }
+    assert!(redrawn, "Core asked for a frame when a picture landed");
+    std::thread::sleep(Duration::from_millis(250));
+    core.run_due_live_reruns();
+
+    assert!(directory.join("a1.jpg").is_file() && directory.join("b2.jpg").is_file());
+    // The same cards: what a Frontend lays out from is untouched.
+    assert_eq!(shapes(&mut core), before);
+    let _ = std::fs::remove_dir_all(&directory);
+}

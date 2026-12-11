@@ -51,8 +51,6 @@ pub type Answer = Result<Vec<Video>, Unavailable>;
 pub type Search = dyn Fn(&str) -> Answer + Send + Sync;
 /// Fetches an address to a file; whether it did.
 pub type Download = dyn Fn(&str, &Path) -> bool + Send + Sync;
-/// Gives results the pictures that could be fetched in time.
-type Fill = dyn Fn(Vec<Video>) -> Vec<Video> + Send + Sync;
 
 #[derive(Default)]
 struct State {
@@ -75,9 +73,52 @@ struct Shared {
 pub struct YoutubeIntegrator {
     shared: Arc<Shared>,
     search: Arc<Search>,
+    fetcher: Arc<Fetcher>,
+}
+
+/// Fetches pictures into a directory, each once at a time, and says when one
+/// lands. The search worker and the open panel both ask it.
+struct Fetcher {
+    shared: Arc<Shared>,
     download: Arc<Download>,
-    fill: Arc<Fill>,
-    pictures: PathBuf,
+    directory: PathBuf,
+}
+
+impl Fetcher {
+    /// Where a video's picture is, or will be.
+    fn path(&self, id: &str) -> PathBuf {
+        self.directory.join(format!("{id}.jpg"))
+    }
+
+    /// Starts fetching a picture unless it is there or already coming. It
+    /// returns at once; the landing is announced to the cards that declared it
+    /// and to a panel that is waiting for it (§6.2).
+    fn start(&self, id: &str, url: &str) {
+        if self.path(id).is_file() {
+            return;
+        }
+        let Ok(mut state) = self.shared.state.lock() else {
+            return;
+        };
+        if !state.fetching.insert(id.to_string()) {
+            return;
+        }
+        drop(state);
+        let shared = Arc::clone(&self.shared);
+        let download = Arc::clone(&self.download);
+        let directory = self.directory.clone();
+        let (id, url) = (id.to_string(), url.to_string());
+        std::thread::spawn(move || {
+            let landed = fetch(download.as_ref(), &directory, &id, &url).is_some();
+            if let Ok(mut state) = shared.state.lock() {
+                state.fetching.remove(&id);
+                if landed {
+                    announce(&state, SEARCH_SUBSCRIPTION);
+                    announce(&state, THUMBNAIL_SUBSCRIPTION);
+                }
+            }
+        });
+    }
 }
 
 impl Default for YoutubeIntegrator {
@@ -400,7 +441,8 @@ fn announce(state: &State, subscription: &str) {
     }
 }
 
-fn work(shared: &Shared, search: &Search, fill: &Fill) {
+fn work(fetcher: &Fetcher, search: &Search) {
+    let shared = &fetcher.shared;
     let Ok(mut state) = shared.state.lock() else {
         return;
     };
@@ -421,9 +463,24 @@ fn work(shared: &Shared, search: &Search, fill: &Fill) {
             continue;
         }
         drop(state);
-        // Pictures are in hand before the answer is said, so that a card is
-        // never given one after it is on screen (§10.5).
-        let answer = search(&text).map(fill);
+        // Each card is told where its picture will be, so it is the shape it
+        // will stay (§10.5), and the answer is said without waiting for them.
+        let answer = search(&text).map(|mut videos| {
+            for video in &mut videos {
+                video.picture = video
+                    .thumbnail
+                    .as_deref()
+                    .filter(|url| picture_address(url))
+                    .map(|_| fetcher.path(&video.id));
+            }
+            videos
+        });
+        let coming: Vec<(String, String)> = answer
+            .iter()
+            .flatten()
+            .filter(|video| video.picture.is_some())
+            .filter_map(|video| Some((video.id.clone(), video.thumbnail.clone()?)))
+            .collect();
         let Ok(next) = shared.state.lock() else {
             return;
         };
@@ -436,6 +493,15 @@ fn work(shared: &Shared, search: &Search, fill: &Fill) {
             state.wanted = None;
         }
         announce(&state, SEARCH_SUBSCRIPTION);
+        drop(state);
+        // All at once, after the cards are up. Each one that lands says so.
+        for (id, url) in &coming {
+            fetcher.start(id, url);
+        }
+        let Ok(next) = shared.state.lock() else {
+            return;
+        };
+        state = next;
     }
 }
 
@@ -443,31 +509,15 @@ impl YoutubeIntegrator {
     /// An Integrator that searches and fetches with what it is given, so that
     /// the rest can be tested without a network.
     pub fn with(search: Arc<Search>, download: Arc<Download>, pictures: PathBuf) -> Self {
-        let fill: Arc<Fill> = {
-            let (download, pictures) = (Arc::clone(&download), pictures.clone());
-            Arc::new(move |mut videos| {
-                // All at once: the wait is for the slowest and not their sum.
-                std::thread::scope(|scope| {
-                    for video in &mut videos {
-                        let (download, pictures) = (&download, &pictures);
-                        scope.spawn(move || {
-                            if let Some(url) =
-                                video.thumbnail.as_deref().filter(|u| picture_address(u))
-                            {
-                                video.picture = fetch(download.as_ref(), pictures, &video.id, url);
-                            }
-                        });
-                    }
-                });
-                videos
-            })
-        };
+        let shared = Arc::<Shared>::default();
         Self {
-            shared: Arc::default(),
+            shared: Arc::clone(&shared),
             search,
-            download,
-            fill,
-            pictures,
+            fetcher: Arc::new(Fetcher {
+                shared,
+                download,
+                directory: pictures,
+            }),
         }
     }
 
@@ -489,10 +539,9 @@ impl YoutubeIntegrator {
         // nothing (§6.2).
         if !state.working {
             state.working = true;
-            let shared = Arc::clone(&self.shared);
+            let fetcher = Arc::clone(&self.fetcher);
             let search = Arc::clone(&self.search);
-            let fill = Arc::clone(&self.fill);
-            std::thread::spawn(move || work(&shared, search.as_ref(), fill.as_ref()));
+            std::thread::spawn(move || work(&fetcher, search.as_ref()));
         }
         self.shared.asked.notify_all();
         Ok(VideoSearch::Searching)
@@ -505,26 +554,11 @@ impl YoutubeIntegrator {
         if !plain_id(&request.id) || !picture_address(&request.url) {
             return Err(Unavailable::NotApplicable);
         }
-        let path = self.pictures.join(format!("{}.jpg", request.id));
+        let path = self.fetcher.path(&request.id);
         if path.is_file() {
             return Ok(VideoThumbnail { path });
         }
-        let mut state = self.shared.state.lock().map_err(|_| Unavailable::Failed)?;
-        if state.fetching.insert(request.id.clone()) {
-            let shared = Arc::clone(&self.shared);
-            let download = Arc::clone(&self.download);
-            let (id, url) = (request.id.clone(), request.url.clone());
-            let directory = self.pictures.clone();
-            std::thread::spawn(move || {
-                let landed = fetch(download.as_ref(), &directory, &id, &url).is_some();
-                if let Ok(mut state) = shared.state.lock() {
-                    state.fetching.remove(&id);
-                    if landed {
-                        announce(&state, THUMBNAIL_SUBSCRIPTION);
-                    }
-                }
-            });
-        }
+        self.fetcher.start(&request.id, &request.url);
         Err(Unavailable::TimedOut)
     }
 }

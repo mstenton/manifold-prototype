@@ -1,4 +1,4 @@
-use std::sync::mpsc;
+use std::sync::{Condvar, mpsc};
 
 use manifold_vocab::{LeaseElement, SectionId};
 
@@ -192,10 +192,17 @@ fn a_picture_is_fetched_once_announced_on_arrival_and_then_found() {
 
     // Not there: it is being fetched, and the answer says it ran out of time.
     assert_eq!(integrator.picture(&request), Err(Unavailable::TimedOut));
-    let told = events.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(
-        matches!(told, IntegratorEvent::Invalidate(l) if l.subscription.0 == THUMBNAIL_SUBSCRIPTION)
-    );
+    // The cards that declared it and a panel that waits for it are both told.
+    let mut told: Vec<_> = (0..2)
+        .map(
+            |_| match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                IntegratorEvent::Invalidate(lease) => lease.subscription.0,
+                other => panic!("{other:?}"),
+            },
+        )
+        .collect();
+    told.sort();
+    assert_eq!(told, [SEARCH_SUBSCRIPTION, THUMBNAIL_SUBSCRIPTION]);
     assert_eq!(
         integrator.picture(&request),
         Ok(VideoThumbnail {
@@ -244,19 +251,25 @@ fn a_picture_that_could_not_be_fetched_leaves_nothing_behind_and_announces_nothi
 }
 
 #[test]
-fn pictures_are_in_hand_before_the_answer_is_announced() {
+fn the_answer_is_said_before_its_pictures_with_their_places_declared_and_each_landing_is_told() {
     let directory = std::env::temp_dir().join(format!("manifold-yt-fill-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
+    // Holds every download until the test lets it go, so what is true before
+    // any picture exists can be looked at.
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let held = Arc::clone(&gate);
     let integrator = YoutubeIntegrator::with(
         Arc::new(|_: &str| {
             let with = |id: &str| Video {
-                thumbnail: Some(format!("https://i.ytimg.com/vi/{id}/hq.jpg")),
+                thumbnail: Some(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")),
                 ..video(id, id)
             };
-            Ok(vec![with("good"), with("bad")])
+            Ok(vec![with("good"), with("bad"), video("bare", "No picture")])
         }),
-        // One picture can be fetched and one cannot.
-        Arc::new(|url: &str, to: &Path| {
+        Arc::new(move |url: &str, to: &Path| {
+            let (open, changed) = &*held;
+            drop(changed.wait_while(open.lock().unwrap(), |open| !*open));
+            // One picture can be fetched and one cannot.
             url.contains("/good/") && std::fs::write(to, b"jpeg").is_ok()
         }),
         directory.clone(),
@@ -267,14 +280,43 @@ fn pictures_are_in_hand_before_the_answer_is_announced() {
     assert_eq!(integrator.known("rust"), Ok(VideoSearch::Searching));
     events.recv_timeout(Duration::from_secs(5)).unwrap();
 
+    // The answer is out, and no picture is: the cards can be shown now, each
+    // with the place its picture will be, so that none changes shape later.
     let Ok(VideoSearch::Found(found)) = integrator.known("rust") else {
         panic!("answered")
     };
-    // At the moment of the announcement the file is already there.
     assert_eq!(found[0].picture, Some(directory.join("good.jpg")));
-    assert!(directory.join("good.jpg").is_file());
-    // A picture that could not be fetched leaves the card without one.
-    assert_eq!(found[1].picture, None);
+    assert_eq!(found[1].picture, Some(directory.join("bad.jpg")));
+    assert_eq!(found[2].picture, None, "a video with no picture to come");
+    assert!(!directory.join("good.jpg").exists());
+    assert!(events.recv_timeout(Duration::from_millis(100)).is_err());
+
+    // Let the fetches go: the one that lands is announced, the one that does
+    // not is not, and nothing half-written is left.
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    let told = events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        matches!(told, IntegratorEvent::Invalidate(l) if l.subscription.0 == SEARCH_SUBSCRIPTION)
+    );
+    assert!(
+        directory.join("good.jpg").is_file(),
+        "announced once it is there"
+    );
+    assert!(events.recv_timeout(Duration::from_millis(300)).is_err());
+    assert!(!directory.join("bad.jpg").exists());
+    let parts = std::fs::read_dir(&directory)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|e| e == "part")
+        })
+        .count();
+    assert_eq!(parts, 0);
     let _ = std::fs::remove_dir_all(&directory);
 }
 

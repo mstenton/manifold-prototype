@@ -366,6 +366,11 @@ pub enum IntegratorEvent {
 /// A card's Visual slot (§10.2): enrichment shown beside its glyph, which
 /// remains its text form (§10.4). The prominence is declared and the Frontend
 /// decides what that means in its medium (§10.3).
+///
+/// The image is where the file is *or will be*: a card whose picture is still
+/// being fetched declares it anyway, is shown at once in its final shape, and
+/// the Frontend fills the well when the file lands (§10.5). The Provider's
+/// Integrator says when, through a lease the listing holds (§6.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardVisual {
     pub image: std::path::PathBuf,
