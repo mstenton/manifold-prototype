@@ -112,6 +112,24 @@ fn requested() -> Option<String> {
         .or_else(|| (!stdin_is_content()).then(|| GLOBAL.to_string()))
 }
 
+/// Which tab-separated fields of each piped line to show, from
+/// `MANIFOLD_COLUMNS=2,3` (counted from one). Exits with a message where it
+/// is not a list of such numbers.
+fn columns() -> Option<Vec<usize>> {
+    let spec = std::env::var("MANIFOLD_COLUMNS").ok()?;
+    if spec.trim().is_empty() {
+        return None;
+    }
+    let parsed: Result<Vec<usize>, _> = spec.split(',').map(|n| n.trim().parse()).collect();
+    match parsed {
+        Ok(columns) if columns.iter().all(|column| *column >= 1) => Some(columns),
+        _ => {
+            eprintln!("unrecognised columns: {spec} (field numbers from 1, comma separated)");
+            std::process::exit(1);
+        }
+    }
+}
+
 /// What piped content is called, if the invocation says (`dmenu -p`). Asking
 /// for a name makes the session a mode of that content, so it is pinned like
 /// any other (`begin`).
@@ -205,6 +223,10 @@ pub fn core() -> Core {
                     eprintln!("unrecognised format: {other} (line, index)");
                     std::process::exit(1);
                 }
+            };
+            let lines = match columns() {
+                Some(columns) => lines.with_columns(columns),
+                None => lines,
             };
             let lines = match prompt() {
                 Some(prompt) => lines.with_prompt(&prompt),

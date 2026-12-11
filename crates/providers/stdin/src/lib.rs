@@ -82,12 +82,24 @@ pub struct StdinProvider {
     /// committed scope shows (§8.3, §10.1).
     prompt: String,
     format: Format,
+    /// Which tab-separated fields a line shows (`MANIFOLD_COLUMNS`), counted
+    /// from one. `None` shows the line whole.
+    columns: Option<Vec<usize>>,
+    /// The lines of a listing read up front, kept so that choosing a format or
+    /// columns afterwards can state each Item again. Empty when streamed: those
+    /// builders run before any line has arrived.
+    raw: Vec<String>,
 }
 
 /// One piped line as an Item. Its identity is unique within the provenance
 /// (§3.2): two identical lines are two items, and Cursor and Selection anchor
 /// by identity (§7.1), so the text alone would make the second the first.
-fn line_item(position: usize, line: String, format: Format) -> Item {
+///
+/// With columns, the line is what the listing shows of it and not what it is:
+/// the first shown field is its primary text and the others its supporting
+/// text, and the line itself is what choosing it answers, unless the format
+/// says otherwise (§13.1: a Provider states what an Item is).
+fn line_item(position: usize, line: String, format: Format, columns: Option<&[usize]>) -> Item {
     let mut attributes = BTreeMap::new();
     if format == Format::Index {
         attributes.insert(
@@ -95,18 +107,52 @@ fn line_item(position: usize, line: String, format: Format) -> Item {
             Attribute::Text(position.to_string()),
         );
     }
+    let identity = ItemId::from_str(&format!("{position}\0{line}"));
+    let mut shown = columns.map(|columns| {
+        let fields: Vec<&str> = line.split('\t').collect();
+        columns
+            .iter()
+            .filter_map(|column| fields.get(column - 1))
+            .map(|field| field.to_string())
+            .collect::<Vec<_>>()
+    });
+    // A line with none of the asked-for fields is still a line: show it whole.
+    if shown.as_ref().is_some_and(Vec::is_empty) {
+        shown = None;
+    }
+    let (primary, supporting) = match shown {
+        Some(mut fields) => {
+            let primary = fields.remove(0);
+            fields.retain(|field| !field.is_empty());
+            attributes
+                .entry(AttributeName::new(ANSWER))
+                .or_insert_with(|| Attribute::Text(line.clone()));
+            (primary, fields)
+        }
+        None => (line, Vec::new()),
+    };
     Item {
-        identity: ItemId::from_str(&format!("{position}\0{line}")),
+        identity,
         kind: "Line".to_string(),
         facets: BTreeSet::new(),
         attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             glyph: GLYPH.to_string(),
-            primary: line,
+            primary,
+            supporting,
             ..Default::default()
         },
     }
+}
+
+/// Whether `query` (already lowercased) is in anything the line shows.
+fn shows(item: &Item, query: &str) -> bool {
+    let hints = &item.presentation_hints;
+    query.is_empty()
+        || std::iter::once(&hints.primary)
+            .chain(&hints.supporting)
+            .any(|text| text.to_lowercase().contains(query))
 }
 
 impl StdinProvider {
@@ -118,11 +164,8 @@ impl StdinProvider {
         }
         let mut provider = Self::streaming();
         provider.streaming = false;
-        *provider.items.get_mut().unwrap() = lines
-            .into_iter()
-            .enumerate()
-            .map(|(position, line)| line_item(position, line, Format::Line))
-            .collect();
+        provider.raw = lines;
+        provider.restate();
         Ok(provider)
     }
 
@@ -135,23 +178,40 @@ impl StdinProvider {
             free_text: true,
             prompt: DEFAULT_PROMPT.to_string(),
             format: Format::Line,
+            columns: None,
+            raw: Vec::new(),
         }
     }
 
     /// What choosing a line answers with (`rofi -format i`).
     pub fn with_format(mut self, format: Format) -> Self {
-        if format == Format::Index {
-            // Stated once, here: the Adapter prints whatever a line says its
-            // answer is, and knows nothing of formats.
-            for (position, item) in self.items.get_mut().unwrap().iter_mut().enumerate() {
-                item.attributes.insert(
-                    AttributeName::new(ANSWER),
-                    Attribute::Text(position.to_string()),
-                );
-            }
-        }
+        // Stated on each line: the Adapter prints whatever a line says its
+        // answer is, and knows nothing of formats.
         self.format = format;
+        self.restate();
         self
+    }
+
+    /// Shows only these tab-separated fields of each line, counted from one:
+    /// the first as its text and the rest beneath it. Typing matches any of
+    /// them. What choosing answers is unchanged unless the format says so.
+    pub fn with_columns(mut self, mut columns: Vec<usize>) -> Self {
+        // Counted from one, so there is no column zero.
+        columns.retain(|column| *column > 0);
+        self.columns = Some(columns).filter(|columns| !columns.is_empty());
+        self.restate();
+        self
+    }
+
+    /// States every line read up front again, after a setting changed.
+    fn restate(&mut self) {
+        let (format, columns) = (self.format, self.columns.as_deref());
+        *self.items.get_mut().unwrap() = self
+            .raw
+            .iter()
+            .enumerate()
+            .map(|(position, line)| line_item(position, line.clone(), format, columns))
+            .collect();
     }
 
     /// Names the session, as the chip beside the Entry says.
@@ -194,9 +254,15 @@ impl Provider for StdinProvider {
         if item.identity == typed_id(&item.presentation_hints.primary) {
             return -1;
         }
-        Score::new(query)
-            .used(used)
-            .name(&item.presentation_hints.primary)
+        item.presentation_hints
+            .supporting
+            .iter()
+            .fold(
+                Score::new(query)
+                    .used(used)
+                    .name(&item.presentation_hints.primary),
+                |score, field| score.also(field),
+            )
             .total()
     }
 
@@ -228,14 +294,7 @@ impl Provider for StdinProvider {
         let query = query.to_lowercase();
         let mut items: Vec<Item> = all
             .iter()
-            .filter(|item| {
-                query.is_empty()
-                    || item
-                        .presentation_hints
-                        .primary
-                        .to_lowercase()
-                        .contains(&query)
-            })
+            .filter(|item| shows(item, &query))
             .cloned()
             .collect();
         // Offered unless it is blank, or already exactly one of the lines
@@ -284,13 +343,9 @@ impl StdinProvider {
             return;
         };
         let first = all.len();
-        all.extend(
-            arrived
-                .lines
-                .into_iter()
-                .enumerate()
-                .map(|(offset, line)| line_item(first + offset, line, self.format)),
-        );
+        all.extend(arrived.lines.into_iter().enumerate().map(|(offset, line)| {
+            line_item(first + offset, line, self.format, self.columns.as_deref())
+        }));
     }
 }
 
@@ -514,5 +569,95 @@ mod tests {
     fn a_missing_integrator_leaves_the_listing_as_it_was() {
         let provider = StdinProvider::streaming();
         assert!(provider.search("", &[]).items.is_empty());
+    }
+
+    fn supporting(item: &Item) -> Vec<&str> {
+        item.presentation_hints
+            .supporting
+            .iter()
+            .map(String::as_str)
+            .collect()
+    }
+
+    const TABLE: &[u8] = b"1\talpha\tfirst one\n2\tbeta\tsecond one\n3\tgamma\t\n";
+
+    #[test]
+    fn columns_show_the_first_field_and_put_the_others_beneath_it() {
+        let provider = StdinProvider::from_reader(TABLE)
+            .unwrap()
+            .with_columns(vec![2, 3]);
+        let items = provider.search("", &[]).items;
+        assert_eq!(
+            primaries(&provider.search("", &[])),
+            ["alpha", "beta", "gamma"]
+        );
+        assert_eq!(supporting(&items[0]), ["first one"]);
+        // An empty field is nothing to show.
+        assert!(supporting(&items[2]).is_empty());
+    }
+
+    #[test]
+    fn choosing_a_line_with_columns_answers_the_whole_line() {
+        let provider = StdinProvider::from_reader(TABLE)
+            .unwrap()
+            .with_columns(vec![2]);
+        let items = provider.search("", &[]).items;
+        assert_eq!(answer(&items[1]), Some("2\tbeta\tsecond one"));
+    }
+
+    #[test]
+    fn the_index_format_wins_over_the_whole_line() {
+        let provider = StdinProvider::from_reader(TABLE)
+            .unwrap()
+            .with_columns(vec![2])
+            .with_format(Format::Index);
+        assert_eq!(answer(&provider.search("", &[]).items[1]), Some("1"));
+        // Either order of asking for them says the same thing.
+        let other = StdinProvider::from_reader(TABLE)
+            .unwrap()
+            .with_format(Format::Index)
+            .with_columns(vec![2]);
+        assert_eq!(answer(&other.search("", &[]).items[1]), Some("1"));
+    }
+
+    #[test]
+    fn typing_matches_a_shown_field_and_not_one_that_is_hidden() {
+        let provider = StdinProvider::from_reader(TABLE)
+            .unwrap()
+            .with_columns(vec![2, 3])
+            .without_free_text();
+        // `second` is a shown field beneath `beta`.
+        assert_eq!(primaries(&provider.search("second", &[])), ["beta"]);
+        // `2` is only the hidden first field.
+        assert!(provider.search("2", &[]).items.is_empty());
+    }
+
+    #[test]
+    fn a_line_without_the_asked_for_fields_is_shown_whole() {
+        let provider = StdinProvider::from_reader(&b"no tabs here\n"[..])
+            .unwrap()
+            .with_columns(vec![2]);
+        let items = provider.search("", &[]).items;
+        assert_eq!(items[0].presentation_hints.primary, "no tabs here");
+        assert_eq!(answer(&items[0]), None);
+    }
+
+    #[test]
+    fn a_match_in_the_name_outweighs_the_same_match_beneath_it() {
+        let provider = StdinProvider::from_reader(&b"x\tone\tbeta\ny\tbeta\tone\n"[..])
+            .unwrap()
+            .with_columns(vec![2, 3])
+            .without_free_text();
+        let items = provider.search("beta", &[]).items;
+        let weigh = |item: &Item| provider.weight(item, "beta", Used::default());
+        assert!(weigh(&items[1]) > weigh(&items[0]));
+    }
+
+    #[test]
+    fn column_zero_is_ignored_and_streamed_lines_follow_the_columns() {
+        let provider = StdinProvider::streaming().with_columns(vec![0, 2]);
+        let source = Arrivals(Mutex::new(vec!["1\tone".to_string()]));
+        let items = <StdinProvider as Provider>::search(&provider, "", &[], &source).items;
+        assert_eq!(items[0].presentation_hints.primary, "one");
     }
 }

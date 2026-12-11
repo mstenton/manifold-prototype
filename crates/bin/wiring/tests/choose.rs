@@ -266,3 +266,16 @@ fn a_session_that_starts_empty_shows_lines_as_the_producer_writes_them() {
     assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
     assert_eq!(*written.0.lock().unwrap(), b"second\n");
 }
+
+#[test]
+fn columns_choose_by_what_is_shown_and_answer_the_whole_line() {
+    let (mut core, written, _) = session_with(
+        StdinProvider::from_reader(&b"101\talpha\tfirst\n102\tbeta\tsecond\n"[..])
+            .unwrap()
+            .with_columns(vec![2, 3]),
+    );
+    // Typed against what is shown: the hidden id matches nothing.
+    type_text(&mut core, "beta");
+    assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
+    assert_eq!(*written.0.lock().unwrap(), b"102\tbeta\tsecond\n");
+}
