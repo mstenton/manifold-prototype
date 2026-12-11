@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     layout::Layout,
-    theme::{BLINK, CARET_FADE, GLIDE},
+    theme::{BLINK, BREATH, BREATH_FLOOR, BREATH_STEP, CARET_FADE, GLIDE},
 };
 
 /// Where the animated parts of a frame stand.
@@ -77,6 +77,29 @@ pub(crate) fn blink_phase(since: Instant, now: Instant) -> u128 {
 
 pub(crate) fn next_blink(since: Instant, now: Instant) -> Instant {
     since + BLINK * (blink_phase(since, now) as u32 + 1)
+}
+
+/// Which step of its breathing the pending note is in. It changes only every
+/// `BREATH_STEP`, which is the only time it needs drawing again.
+pub(crate) fn breath_step(since: Instant, now: Instant) -> u128 {
+    now.duration_since(since).as_millis() / BREATH_STEP.as_millis()
+}
+
+pub(crate) fn next_breath(since: Instant, now: Instant) -> Instant {
+    since + BREATH_STEP * (breath_step(since, now) as u32 + 1)
+}
+
+/// How strongly the pending note shows: whole when it appears, dimming to
+/// `BREATH_FLOOR` and back, smoothly. It never goes out, so the words stay
+/// readable at every step (§10.4); the dimming only says that it is alive.
+pub(crate) fn breath(since: Instant, now: Instant) -> u8 {
+    let step = breath_step(since, now) * BREATH_STEP.as_millis();
+    let phase = (step % BREATH.as_millis()) as f32 / BREATH.as_millis() as f32;
+    // 1 at the start, 0 at the middle, 1 again at the end.
+    let distance = (2.0 * phase - 1.0).abs();
+    let smooth = distance * distance * (3.0 - 2.0 * distance);
+    let floor = f32::from(BREATH_FLOOR);
+    (floor + (255.0 - floor) * smooth).round() as u8
 }
 
 /// The text cursor's strength, and whether it is still changing. It is solid
@@ -152,5 +175,31 @@ mod tests {
         let (middle, moving) = glide.at(to, start + GLIDE / 2);
         assert!(moving && middle.height > 200 && middle.height < 300);
         assert_eq!(glide.at(to, start + GLIDE), (to, false));
+    }
+
+    #[test]
+    fn the_pending_note_starts_whole_dims_to_its_floor_and_comes_back() {
+        let start = Instant::now();
+        let at = |ms| breath(start, start + MS(ms));
+        assert_eq!(at(0), 255, "readable the moment it appears");
+        assert_eq!(at(800), BREATH_FLOOR, "darkest halfway through");
+        assert_eq!(at(1600), 255, "and whole again after one breath");
+        assert_eq!(at(1600 + 800), BREATH_FLOOR, "and it goes on");
+        // Never out: the words stay readable at every step (§10.4).
+        assert!((0..4000).step_by(100).all(|ms| at(ms) >= BREATH_FLOOR));
+        // Smooth: no step is a jump.
+        let steps: Vec<_> = (0..=1600).step_by(100).map(at).collect();
+        assert!(
+            steps.windows(2).all(|pair| pair[0].abs_diff(pair[1]) < 80),
+            "{steps:?}"
+        );
+    }
+
+    #[test]
+    fn the_pending_note_is_drawn_again_only_when_it_has_moved_a_step() {
+        let start = Instant::now();
+        assert_eq!(breath_step(start, start + MS(99)), 0);
+        assert_eq!(breath_step(start, start + MS(100)), 1);
+        assert_eq!(next_breath(start, start + MS(150)), start + MS(200));
     }
 }

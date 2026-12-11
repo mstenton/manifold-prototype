@@ -212,6 +212,15 @@ pub(crate) const MAX_VISIBLE_CARDS: usize = 10;
 /// How long the text cursor spends shown, then hidden.
 pub(crate) const BLINK: Duration = Duration::from_millis(530);
 
+/// How long the note of what a search is waiting for takes to dim and come
+/// back, how often it is redrawn while it does, and how dim it gets. Stepped
+/// like the blink and not drawn on every frame: a search can take seconds, and
+/// a whole window repainted at the display's rate for that long is a cost
+/// out of proportion to a note (§1.2).
+pub(crate) const BREATH: Duration = Duration::from_millis(1600);
+pub(crate) const BREATH_STEP: Duration = Duration::from_millis(100);
+pub(crate) const BREATH_FLOOR: u8 = 60;
+
 /// How long the text cursor takes to fade between shown and hidden.
 pub(crate) const CARET_FADE: Duration = Duration::from_millis(140);
 

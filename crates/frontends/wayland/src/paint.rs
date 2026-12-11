@@ -308,7 +308,13 @@ impl Painter<'_> {
             let width = self.width(busy, Style::new(MUTED));
             let at = right - width;
             if x + CHIP_GAP * 3 < at {
-                self.text(at, text_y, busy, clipped(MUTED), None);
+                self.text(
+                    at,
+                    text_y,
+                    busy,
+                    clipped(MUTED.faded(frame.busy_strength)),
+                    None,
+                );
             }
         }
         let caret = Rect {
@@ -2019,6 +2025,44 @@ mod tests {
         (0..DEFAULT_WIDTH as usize)
             .map(|x| canvas[(y * DEFAULT_WIDTH as usize + x) * 4 + 3])
             .collect()
+    }
+
+    /// The most alpha any pixel of the pending note reaches, painted in a
+    /// bar whose typed text is short enough to leave room for it.
+    fn note_peak(strength: u8) -> u8 {
+        let mut fonts = Fonts::named().unwrap();
+        let mut swash = SwashCache::new();
+        let previews = Previews::default();
+        let mut canvas = vec![0_u8; (DEFAULT_WIDTH * 60 * 4) as usize];
+        let rect = Rect {
+            x: 0,
+            y: 4,
+            width: DEFAULT_WIDTH,
+            height: ENTRY_HEIGHT,
+        };
+        let frame = Frame {
+            busy: Some("searching YouTube…".to_string()),
+            busy_strength: strength,
+            ..Frame::default()
+        };
+        painter_on(&mut canvas, &mut fonts, &mut swash, &previews).entry(rect, &frame);
+        // Only the right-hand end of the bar, where the note is and nothing
+        // else is.
+        let from = (DEFAULT_WIDTH as usize) * 2 / 3;
+        (4..4 + ENTRY_HEIGHT as usize)
+            .flat_map(|y| (from..DEFAULT_WIDTH as usize).map(move |x| (y, x)))
+            .map(|(y, x)| canvas[(y * DEFAULT_WIDTH as usize + x) * 4 + 3])
+            .max()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_pending_note_is_drawn_dimmer_when_it_breathes_out() {
+        let whole = note_peak(255);
+        let dim = note_peak(60);
+        assert!(whole > 100, "the note is there: {whole}");
+        assert!(dim > 0, "and dimmed is still drawn: {dim}");
+        assert!(dim < whole / 2, "dimmed: {dim} against {whole}");
     }
 
     /// Lengths of the unbroken runs of chip body along a row.

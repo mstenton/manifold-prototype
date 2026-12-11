@@ -95,6 +95,8 @@ struct Frame {
     placeholder: Option<String>,
     /// What the search is still waiting for, trailing the query.
     busy: Option<String>,
+    /// How strongly that note is drawn in this frame; it breathes.
+    busy_strength: u8,
     panel: Option<PresentedPanel>,
     cards: Vec<PresentedCard>,
     /// A heading gets its own non-selectable row before the following card.
@@ -165,6 +167,11 @@ pub struct WaylandFrontend {
     caret: u8,
     /// The blink phase that frame was drawn in, so a new one is noticed.
     caret_phase: u128,
+    /// When the note of what a search waits for appeared, so it breathes from
+    /// whole; none while there is no note. And the step the frame on screen
+    /// was drawn in.
+    busy_since: Option<Instant>,
+    breath_step: u128,
     /// When the first frame was drawn; the window fades in from then.
     opened: Option<Instant>,
     /// How many chips the last presentation had, and when one was added.
@@ -306,7 +313,13 @@ pub fn run_composed(core: &mut Core, composition: Composition) -> Result<(), Box
         // Sleeps until whichever is due first: a live re-run or the blink.
         let now = Instant::now();
         let blink = motion::next_blink(frontend.blink_since, now);
-        let deadline = core.next_live_rerun().map_or(blink, |live| live.min(blink));
+        let breath = frontend
+            .busy_since
+            .map_or(blink, |since| motion::next_breath(since, now));
+        let deadline = core
+            .next_live_rerun()
+            .map_or(blink, |live| live.min(blink))
+            .min(breath);
         event_loop.dispatch(deadline.saturating_duration_since(now), &mut frontend)?;
         if !frontend.keys.is_empty() {
             frontend.blink_since = Instant::now();
@@ -346,6 +359,14 @@ pub fn run_composed(core: &mut Core, composition: Composition) -> Result<(), Box
         }
         if std::mem::take(&mut frontend.report_due) {
             report(core, &mut frontend);
+        }
+        // The pending note moves one step, which is a frame of its own.
+        if !frontend.closed
+            && frontend.busy_since.is_some_and(|since| {
+                frontend.breath_step != motion::breath_step(since, Instant::now())
+            })
+        {
+            frontend.draw();
         }
         // A new phase starts a fade, which the frame callbacks then carry.
         if !frontend.closed
@@ -405,6 +426,8 @@ impl WaylandFrontend {
             blink_since: Instant::now(),
             caret: 255,
             caret_phase: 0,
+            busy_since: None,
+            breath_step: 0,
             opened: None,
             chips_seen: 0,
             chip_since: None,
@@ -599,6 +622,15 @@ impl WaylandFrontend {
                 (key.clone(), pulse)
             })
             .collect();
+        self.busy_since = self
+            .frame
+            .busy
+            .as_ref()
+            .map(|_| self.busy_since.unwrap_or(now));
+        if let Some(since) = self.busy_since {
+            self.frame.busy_strength = motion::breath(since, now);
+            self.breath_step = motion::breath_step(since, now);
+        }
         let (caret, caret_moving) = motion::caret(self.blink_since, now);
         self.caret = caret;
         self.caret_phase = motion::blink_phase(self.blink_since, now);
