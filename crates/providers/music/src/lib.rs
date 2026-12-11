@@ -12,14 +12,18 @@ use manifold_provider::{
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Detail,
-    Facet, FacetContract, IdentityKey, Item, ItemId, LiveOrdering, LiveResultSet, Modifier,
-    ModifierId, PanelBinding, PanelField, PanelSpec, PanelValue, PanelVisual, PresentationHints,
-    Registrations, RelationName, RelationOffer, ScopeName, Section, SectionId, Sighting,
-    SourceRequest, SubscriptionName, Unavailable, Unit, VisualProminence,
+    Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind,
+    Conditions, Detail, Facet, FacetContract, IdentityKey, Item, ItemId, LiveOrdering,
+    LiveResultSet, Meaning, Modifier, ModifierId, PanelBinding, PanelField, PanelSpec, PanelValue,
+    PanelVisual, PresentationHints, Registrations, RelationName, RelationOffer, ScopeName, Section,
+    SectionId, Sighting, SourceRequest, SubscriptionName, Unavailable, Unit, VisualProminence,
 };
 
 const PROVENANCE: &str = "music";
+/// What an item is in the library (an artist, an album, a playlist, a track),
+/// which `#artist`, `#album`... are declared over. Stacked, they mean either
+/// (§10.1).
+const KIND_ATTRIBUTE: &str = "music-kind";
 /// Marks a card that opens onto more.
 const FILE_ATTRIBUTE: &str = "music-file";
 const ARTIST_ATTRIBUTE: &str = "music-artist";
@@ -137,6 +141,7 @@ impl Provider for MusicProvider {
                 ),
             ],
             attribute_names: vec![
+                (AttributeName::new(KIND_ATTRIBUTE), AttributeShape::Text),
                 (AttributeName::new(FILE_ATTRIBUTE), AttributeShape::Path),
                 (AttributeName::new(ARTIST_ATTRIBUTE), AttributeShape::Text),
                 (AttributeName::new(ALBUM_ATTRIBUTE), AttributeShape::Text),
@@ -311,7 +316,11 @@ impl Provider for MusicProvider {
             manifold_provider::SigilCandidate::Modifier(
                 Modifier::new(ModifierId::from_str(id), label, glyph)
                     .titled(title)
-                    .about(detail),
+                    .about(detail)
+                    .meaning(Meaning::Is {
+                        attribute: AttributeName::new(KIND_ATTRIBUTE),
+                        word: label[1..].to_string(),
+                    }),
             )
         })
         .collect()
@@ -409,24 +418,29 @@ impl Provider for MusicProvider {
         modifiers: &[ModifierId],
         source: &dyn SourceAccess,
     ) -> SearchResult {
+        self.search_under(query, modifiers, &Conditions::default(), source, usize::MAX)
+    }
+
+    fn search_under(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        conditions: &Conditions,
+        source: &dyn SourceAccess,
+        _limit: usize,
+    ) -> SearchResult {
         // §10.1: a committed Modifier narrows every card this Provider
         // contributes, not only cards produced while the query is
         // non-empty — so an active Modifier routes here even on an empty
         // query, trading the idle summary below (player, queue, Library
-        // roots) for the actual matching items `matches_modifiers` keeps.
-        // Under another domain's Modifier there is nothing to ask the
+        // roots) for the actual matching items the conditions keep.
+        // Every Modifier this Provider offers is declared, so anything still
+        // forwarded is another domain's and there is nothing to ask the
         // library, and so nothing to report as failing (§10.1).
-        let ours = [
-            ARTIST_MODIFIER,
-            ALBUM_MODIFIER,
-            TRACK_MODIFIER,
-            PLAYLIST_MODIFIER,
-        ]
-        .map(ModifierId::from_str);
-        if modifiers.iter().any(|modifier| !ours.contains(modifier)) {
+        if !modifiers.is_empty() {
             return SearchResult::default();
         }
-        if !query.is_empty() || !modifiers.is_empty() {
+        if !query.is_empty() || !conditions.is_empty() {
             return match self.library_search(query) {
                 Ok(MusicLibraryResult::Search {
                     artists,
@@ -479,7 +493,7 @@ impl Provider for MusicProvider {
                             .chain(
                                 descendants.filter(|item| identities.insert(item.identity.clone())),
                             )
-                            .filter(|item| matches_modifiers(item, modifiers))
+                            .filter(|item| !conditions.refutes(item, |_| false))
                             .collect(),
                         reason: None,
                     }
@@ -770,31 +784,6 @@ fn matches_query(item: &Item, query: &str) -> bool {
             .any(|value| value.to_lowercase().contains(&query))
 }
 
-fn matches_modifiers(item: &Item, modifiers: &[ModifierId]) -> bool {
-    modifiers.iter().all(|modifier| match modifier {
-        modifier if modifier == &ModifierId::from_str(ARTIST_MODIFIER) => {
-            matches!(
-                container_binding(item),
-                Some(LibraryContainer::Artist { .. })
-            )
-        }
-        modifier if modifier == &ModifierId::from_str(ALBUM_MODIFIER) => {
-            matches!(
-                container_binding(item),
-                Some(LibraryContainer::Album { .. })
-            )
-        }
-        modifier if modifier == &ModifierId::from_str(TRACK_MODIFIER) => item.kind == "Track",
-        modifier if modifier == &ModifierId::from_str(PLAYLIST_MODIFIER) => {
-            matches!(
-                container_binding(item),
-                Some(LibraryContainer::Playlist { .. })
-            )
-        }
-        _ => false,
-    })
-}
-
 fn container_item(binding: LibraryContainer) -> Item {
     let encoded = encode_binding(&binding);
     let (glyph, primary, supporting) = match &binding {
@@ -825,6 +814,18 @@ fn container_item(binding: LibraryContainer) -> Item {
         AttributeName::new(CONTAINER_ATTRIBUTE),
         Attribute::Text(encoded.clone()),
     )]);
+    let kind = match &binding {
+        LibraryContainer::Artist { .. } => Some("artist"),
+        LibraryContainer::Album { .. } => Some("album"),
+        LibraryContainer::Playlist { .. } => Some("playlist"),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        attributes.insert(
+            AttributeName::new(KIND_ATTRIBUTE),
+            Attribute::Text(kind.to_string()),
+        );
+    }
     if let Some(target) = playback_target {
         facets.insert(Facet(LIBRARY_PLAYABLE_FACET.to_string()));
         attributes.insert(
@@ -949,7 +950,10 @@ fn recorded_track(item: &Item) -> Option<RecordedTrack> {
 
 fn item_for_track(track: MusicTrack, source: &str) -> Item {
     let primary = track.title.clone();
-    let mut attributes = BTreeMap::new();
+    let mut attributes = BTreeMap::from([(
+        AttributeName::new(KIND_ATTRIBUTE),
+        Attribute::Text("track".to_string()),
+    )]);
     for (name, value) in [
         (ARTIST_ATTRIBUTE, &track.artist),
         (ALBUM_ATTRIBUTE, &track.album),
@@ -1372,29 +1376,32 @@ mod tests {
     #[test]
     fn kind_modifiers_filter_the_mixed_root_search_and_compose() {
         let provider = provider();
-        let names = |modifiers: &[ModifierId]| {
-            provider
-                .search("aurora", modifiers, &LibrarySource)
+        // As Core hands them over: every kind is declared, so what is asked
+        // arrives composed as conditions.
+        let names = |kinds: &[&str]| {
+            let (conditions, _) = Conditions::compose(
+                kinds.iter().map(|kind| manifold_vocab::Predicate::Is {
+                    attribute: AttributeName::new(KIND_ATTRIBUTE),
+                    word: (*kind).to_string(),
+                }),
+                None,
+            );
+            let mut names = provider
+                .search_under("aurora", &[], &conditions, &LibrarySource, usize::MAX)
                 .items
                 .into_iter()
                 .map(|item| item.presentation_hints.primary)
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            names.sort();
+            names
         };
 
-        assert_eq!(names(&[ModifierId::from_str(ARTIST_MODIFIER)]), ["Aurora"]);
-        assert_eq!(names(&[ModifierId::from_str(ALBUM_MODIFIER)]), ["Dawn"]);
-        assert_eq!(names(&[ModifierId::from_str(TRACK_MODIFIER)]), ["Sunset"]);
-        assert_eq!(
-            names(&[ModifierId::from_str(PLAYLIST_MODIFIER)]),
-            ["Favourites"]
-        );
-        assert!(
-            names(&[
-                ModifierId::from_str(ALBUM_MODIFIER),
-                ModifierId::from_str(TRACK_MODIFIER),
-            ])
-            .is_empty()
-        );
+        assert_eq!(names(&["artist"]), ["Aurora"]);
+        assert_eq!(names(&["album"]), ["Dawn"]);
+        assert_eq!(names(&["track"]), ["Sunset"]);
+        assert_eq!(names(&["playlist"]), ["Favourites"]);
+        // A thing is one kind, so two named kinds can only mean either.
+        assert_eq!(names(&["album", "track"]), ["Dawn", "Sunset"]);
     }
 
     #[test]
@@ -1402,10 +1409,19 @@ mod tests {
         let provider = MusicProvider::new();
         provider.initialize(Arc::new(TransitiveSearchSource));
 
-        let result = provider.search(
+        let (conditions, _) = Conditions::compose(
+            [manifold_vocab::Predicate::Is {
+                attribute: AttributeName::new(KIND_ATTRIBUTE),
+                word: "album".to_string(),
+            }],
+            None,
+        );
+        let result = provider.search_under(
             "maphra",
-            &[ModifierId::from_str(ALBUM_MODIFIER)],
+            &[],
+            &conditions,
             &TransitiveSearchSource,
+            usize::MAX,
         );
 
         assert_eq!(

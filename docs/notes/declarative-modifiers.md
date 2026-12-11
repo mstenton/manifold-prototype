@@ -36,8 +36,9 @@ algebra written again each time.
   identities are *not* forwarded; a stand-in Provider in the conformance test
   asserts it is never handed one.
 - **Core holds results to the conditions** (`within_conditions`), removing only
-  what is shown to fail. An attribute that is not there is not a failure, because
-  reading it would force the stat per name this exists to avoid.
+  what is shown to fail. An attribute registered lazy that is not there is not a
+  failure, because reading it would force the stat per name this exists to avoid;
+  an eager one that is absent is simply not true of the item.
 - **The clock is read once**, in Core, to turn an Age (seconds back from now)
   into a moment (`Integers::reflected`). That answers the question
   `typed-values.md` left open for Date: Core owns now, and no Provider or parser
@@ -66,17 +67,47 @@ does here. Memory: 24 bytes more per entry.
 The numbers vary by a factor of two between runs on this machine; read them as
 orders of magnitude, not as figures.
 
-## What did not move, and why
+## What migrated, and what did not
 
-- **System `#gpu #temperature` and emoji groups are not migrated.** Stacked names
-  of one family there mean *any of* (`#gpu #cpu` shows both), and the rule here is
-  intersection, which would reverse a behaviour people rely on. They also need
-  readings to carry their device's class, and the kind (device or reading) as a
-  facet. Both want a value that can carry a set of words (`#class(gpu,cpu)`), which
-  needs a text value kind. Emoji `#toned` migrated, because it is one facet.
+`Meaning::Is` was added after the first cut, because the first survey of the
+remaining Providers showed one pattern repeating: a family of names over one
+attribute (`#gpu #cpu`, `#tabs #history`, `#smileys #food`), where stacking has
+always meant *either*. Intersection would be empty by construction (a thing has
+one class), so `Is` joins instead.
+
+Migrated, each with its category as an attribute on its items and the Provider
+pruning by `Conditions`: files `#dir #file` and the size, age and order
+Modifiers; emoji `#toned` (a facet) and the groups; system `#gpu`-style classes,
+`#temperature`-style quantities and `#device`/`#reading` (a facet, each other's
+opposite); clipboard `#text #image`; browser `#tabs #history`...; pass folders;
+editor filters (facets, which intersect as they always did); music `#artist
+#album #track #playlist`.
+
+Behaviour that changed, deliberately:
+
+- Music `#album #track` was empty ("compose"); it is now either. A thing is one
+  kind, so the old answer could only ever be empty.
+- System `#device #reading` showed both; it is now the later one (`#reading`),
+  like `#dir #file`, because the two are each other's opposite.
+
+Left opaque, because they are not a test on an item:
+
+- applications `#running` and games `#running`, `#recent`, `#friends`: ordered
+  by a live window list or a source other than the Items.
+- games `#installed`, `#uninstalled`, genres: each reads a different catalogue,
+  and `#uninstalled` lists owned games that are not items of the installed list.
+- files `#hidden` (widens the default, does not narrow), `#content` (a mode),
+  and the MIME-derived types (`#lua`, `#image`; they ask a database about
+  filenames).
+- emoji tones (`#dark`: a projection of which glyph is shown) and `#recent`.
+
+## Still open
+
 - **A superseded Modifier still shows its chip.** The later one wins, but nothing
   on screen says the earlier one stopped applying (§5.10). Core returns which
-  subjects were superseded (`conditions_for`) and nothing yet presents it.
+  subjects were superseded (`conditions_for`) and nothing yet presents it. This is
+  part of a larger question about what a committed chip should be, in
+  [modifier-presentation.md](modifier-presentation.md).
 - **`#order(size)` with an argument** needs the same text kind. Four valueless
   orders stand in for it.
 - **Order over a capped search** is exact only where a Provider orders while it

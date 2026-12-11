@@ -25,6 +25,9 @@ const RECENT_LIST: &str = "recent-list";
 const GROUP_MODIFIER: &str = "emoji:group:";
 const TONE_MODIFIER: &str = "emoji:tone:";
 const ONLY_MODIFIER: &str = "emoji:only:";
+/// Which group an emoji is in, which each `#smileys`, `#food`... is declared
+/// over: stacked, they mean either (§10.1).
+const GROUP_ATTRIBUTE: &str = "emoji-group";
 /// Whether an emoji comes in skin tones, which `#toned` asks for.
 const TONED_FACET: &str = "toned";
 /// The same emoji in each skin tone, and emoji that mean nearly the same.
@@ -226,6 +229,10 @@ impl EmojiProvider {
                     AttributeName::new(RECENT_LIST),
                     Attribute::Path(self.recent_list.clone()),
                 ),
+                (
+                    AttributeName::new(GROUP_ATTRIBUTE),
+                    Attribute::Text(group_name(emoji.group).to_string()),
+                ),
             ]
             .into(),
             provenance: PROVENANCE.to_string(),
@@ -252,11 +259,10 @@ fn text_of(item: &Item) -> Option<&str> {
 }
 
 /// What the Modifiers this Provider reads for itself ask for. Whether an emoji
-/// comes in skin tones is not among them: `#toned` is declared as a facet, so
-/// Core composes it and hands it over as `Conditions` (§4.2).
+/// comes in skin tones, and which group it is in, are not among them: both are
+/// declared, so Core composes them and hands them over as `Conditions` (§4.2).
 #[derive(Default)]
 struct Narrowing {
-    groups: Vec<u8>,
     tone: Option<usize>,
     recent: bool,
 }
@@ -269,12 +275,7 @@ fn narrowing(modifiers: &[ModifierId]) -> Option<Narrowing> {
         *modifier == ModifierId::from_str(&format!("{prefix}{name}"))
     };
     for modifier in modifiers {
-        if let Some((_, number)) = GROUPS
-            .iter()
-            .find(|(name, _)| is(modifier, GROUP_MODIFIER, name))
-        {
-            asked.groups.push(*number);
-        } else if let Some((name, _)) = ONLY
+        if let Some((name, _)) = ONLY
             .iter()
             .find(|(name, _)| is(modifier, ONLY_MODIFIER, name))
         {
@@ -308,6 +309,7 @@ impl Provider for EmojiProvider {
             ],
             attribute_names: vec![
                 (AttributeName::new(TEXT), AttributeShape::Text),
+                (AttributeName::new(GROUP_ATTRIBUTE), AttributeShape::Text),
                 (AttributeName::new(RECENT_LIST), AttributeShape::Path),
             ],
             relation_names: vec![
@@ -349,13 +351,16 @@ impl Provider for EmojiProvider {
                 )
                 .titled(&format!("{kind}:{name}"))
                 .about(&detail);
-                SigilCandidate::Modifier(if name == "toned" {
-                    modifier.meaning(Meaning::Facet {
+                SigilCandidate::Modifier(match (prefix, name) {
+                    (ONLY_MODIFIER, "toned") => modifier.meaning(Meaning::Facet {
                         facet: Facet(TONED_FACET.to_string()),
                         present: true,
-                    })
-                } else {
-                    modifier
+                    }),
+                    (GROUP_MODIFIER, group) => modifier.meaning(Meaning::Is {
+                        attribute: AttributeName::new(GROUP_ATTRIBUTE),
+                        word: group.to_string(),
+                    }),
+                    _ => modifier,
                 })
             })
             .collect()
@@ -512,7 +517,6 @@ impl EmojiProvider {
         limit: usize,
     ) -> SearchResult {
         let Some(Narrowing {
-            groups,
             tone,
             recent: recent_only,
         }) = narrowing(modifiers)
@@ -530,8 +534,9 @@ impl EmojiProvider {
         // stops at its limit would otherwise come back with only the emoji
         // that happened to rank first and then failed the facet.
         let toned = conditions.facet(&Facet(TONED_FACET.to_string()));
+        let groups = conditions.either(&AttributeName::new(GROUP_ATTRIBUTE));
         let eligible = |emoji: &&Emoji| {
-            (groups.is_empty() || groups.contains(&emoji.group))
+            groups.is_none_or(|groups| groups.contains(group_name(emoji.group)))
                 && toned.is_none_or(|wanted| emoji.toned.is_some() == wanted)
         };
         let used = std::fs::read_to_string(&self.recent_list).unwrap_or_default();
@@ -607,11 +612,23 @@ mod tests {
     }
 
     fn search(provider: &EmojiProvider, query: &str, modifiers: &[&str]) -> SearchResult {
-        let modifiers: Vec<_> = modifiers
+        // As Core hands them over: a group is declared, so it becomes a
+        // condition; a tone or `recent` is this Provider's own identity.
+        let declared: Vec<Predicate> = modifiers
             .iter()
+            .filter_map(|id| id.strip_prefix(GROUP_MODIFIER))
+            .map(|group| Predicate::Is {
+                attribute: AttributeName::new(GROUP_ATTRIBUTE),
+                word: group.to_string(),
+            })
+            .collect();
+        let own: Vec<_> = modifiers
+            .iter()
+            .filter(|id| !id.starts_with(GROUP_MODIFIER))
             .map(|id| ModifierId::from_str(id))
             .collect();
-        provider.matches(query, &modifiers, &Conditions::default(), 10)
+        let (conditions, _) = Conditions::compose(declared, None);
+        provider.matches(query, &own, &conditions, 10)
     }
 
     /// Searched as Core searches: declarative Modifiers composed once and handed

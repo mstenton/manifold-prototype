@@ -19,8 +19,8 @@ use manifold_provider::{
 };
 use manifold_vocab::{
     Attachment, Attribute, AttributeName, AttributeShape, CommittedToken, CommittedTokenKind,
-    Detail, Facet, FacetContract, Item, ItemId, Modifier, ModifierId, PresentationHints,
-    Registrations, RequestKind, ScopeName, SourceRequest, Unavailable, Unit,
+    Conditions, Detail, Facet, FacetContract, Item, ItemId, Meaning, Modifier, ModifierId,
+    PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest, Unavailable, Unit,
 };
 
 const PROVENANCE: &str = "browser";
@@ -44,6 +44,10 @@ enum Source {
     Bookmarks,
     History,
 }
+
+/// Where a page was found, as the attribute `#tabs`, `#bookmarks` and the rest
+/// are declared over (§10.1).
+const SOURCE_ATTRIBUTE: &str = "source";
 
 const SOURCES: [(&str, Source); 4] = [
     ("tabs", Source::Tabs),
@@ -292,6 +296,19 @@ impl BrowserProvider {
     }
 }
 
+/// `item`, saying which source it came from.
+fn sourced(mut item: Item, source: Source) -> Item {
+    let name = SOURCES
+        .iter()
+        .find(|(_, held)| *held == source)
+        .map_or("", |(name, _)| name);
+    item.attributes.insert(
+        AttributeName::new(SOURCE_ATTRIBUTE),
+        Attribute::Text(name.to_string()),
+    );
+    item
+}
+
 fn modifier_id(name: &str) -> ModifierId {
     ModifierId::from_str(&format!("{PROVENANCE}:{name}"))
 }
@@ -340,6 +357,7 @@ impl Provider for BrowserProvider {
                 (AttributeName::new(PATH), AttributeShape::Path),
                 (AttributeName::new(VISITED), AttributeShape::Integer),
                 (AttributeName::new(FOUND_IN), AttributeShape::Integer),
+                (AttributeName::new(SOURCE_ATTRIBUTE), AttributeShape::Text),
             ],
             scope: Some(ScopeName(PROVENANCE.to_string())),
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f0ac}", "Browser")),
@@ -355,7 +373,11 @@ impl Provider for BrowserProvider {
                 SigilCandidate::Modifier(
                     Modifier::new(modifier_id(name), &format!("#{name}"), "\u{f02b}")
                         .titled(&format!("from:{name}"))
-                        .about(&format!("Your {name}")),
+                        .about(&format!("Your {name}"))
+                        .meaning(Meaning::Is {
+                            attribute: AttributeName::new(SOURCE_ATTRIBUTE),
+                            word: (*name).to_string(),
+                        }),
                 )
             })
             .collect()
@@ -378,16 +400,30 @@ impl Provider for BrowserProvider {
         source: &dyn SourceAccess,
         limit: usize,
     ) -> SearchResult {
-        let mut wanted = Vec::new();
-        for modifier in modifiers {
-            let Some((_, from)) = SOURCES
-                .iter()
-                .find(|(name, _)| modifier_id(name) == *modifier)
-            else {
-                return SearchResult::default();
-            };
-            wanted.push(*from);
+        self.search_under(query, modifiers, &Conditions::default(), source, limit)
+    }
+
+    /// The sources named are declared, so Core composes `#tabs #history` as
+    /// either and this reads only those sources, which is also what keeps a page
+    /// that is open and saved from being listed under the one not asked for.
+    fn search_under(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        conditions: &Conditions,
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        // Anything still forwarded is another Provider's, and cannot be honoured.
+        if !modifiers.is_empty() {
+            return SearchResult::default();
         }
+        let named = conditions.either(&AttributeName::new(SOURCE_ATTRIBUTE));
+        let wanted: Vec<Source> = SOURCES
+            .iter()
+            .filter(|(name, _)| named.is_some_and(|named| named.contains(*name)))
+            .map(|(_, from)| *from)
+            .collect();
         let wants = |from| wanted.is_empty() || wanted.contains(&from);
         let (pages, reason) =
             match ask::<Arc<BrowserPages>>(source, "browser-pages", BrowserPagesRequest) {
@@ -420,7 +456,8 @@ impl Provider for BrowserProvider {
                 if matches(&haystack(&tab.page), &words) {
                     seen.insert(&tab.page.url);
                     let window = compositor_window(tab, &pages.tabs, &ours, browser_windows);
-                    let mut item = tab_item(tab, window, browser_windows == 1);
+                    let mut item =
+                        sourced(tab_item(tab, window, browser_windows == 1), Source::Tabs);
                     // The page in front of the person leads (§8.3).
                     let here = tab.current
                         && window.is_some_and(|window| self.attached.get() == Some(&window.id));
@@ -442,12 +479,16 @@ impl Provider for BrowserProvider {
             ),
             (Source::Bookmarks, &pages.bookmarks, "bookmark", "\u{f02e}"),
         ] {
-            if !wants(from) {
+            let from_source = from;
+            if !wants(from_source) {
                 continue;
             }
             for page in marks {
                 if matches(&haystack(page), &words) && seen.insert(&page.url) {
-                    items.push(page_item(&format!("{name}:{}", page.url), glyph, page));
+                    items.push(sourced(
+                        page_item(&format!("{name}:{}", page.url), glyph, page),
+                        from_source,
+                    ));
                 }
             }
         }
@@ -474,12 +515,12 @@ impl Provider for BrowserProvider {
                     Reverse(page_score(&query, page, page.visited).total() + habit)
                 });
             }
-            items.extend(
-                found
-                    .into_iter()
-                    .take(room)
-                    .map(|page| page_item(&format!("history:{}", page.url), "\u{f1da}", page)),
-            );
+            items.extend(found.into_iter().take(room).map(|page| {
+                sourced(
+                    page_item(&format!("history:{}", page.url), "\u{f1da}", page),
+                    Source::History,
+                )
+            }));
         }
         items.truncate(limit);
         // A page open, saved and visited is one card, and says it is three
@@ -741,6 +782,21 @@ mod tests {
             .items
     }
 
+    /// Searched as Core searches when sources are named: declared, composed
+    /// once, and handed over as conditions.
+    fn search_from(query: &str, sources: &[&str], running: bool) -> Vec<Item> {
+        let (conditions, _) = Conditions::compose(
+            sources.iter().map(|name| manifold_vocab::Predicate::Is {
+                attribute: AttributeName::new(SOURCE_ATTRIBUTE),
+                word: (*name).to_string(),
+            }),
+            None,
+        );
+        BrowserProvider::new("/nonexistent".into())
+            .search_under(query, &[], &conditions, &Browser { running }, 50)
+            .items
+    }
+
     fn primaries(items: &[Item]) -> Vec<&str> {
         items
             .iter()
@@ -799,7 +855,7 @@ mod tests {
 
     #[test]
     fn a_tab_knows_its_window_by_what_the_window_is_showing() {
-        let items = search("", &[modifier_id("tabs")], true);
+        let items = search_from("", &["tabs"], true);
         assert!(!items[0].facets.contains(&Facet(SOLE_WINDOW.to_string())));
         let window = AttributeName::new(WINDOW_ID);
         assert_eq!(items[0].attributes.get(&window), None);

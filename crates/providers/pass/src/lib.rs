@@ -9,15 +9,18 @@ use manifold_provider::{
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, Detail, Facet, FacetContract, Item, ItemId, Modifier,
-    ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
-    Unavailable,
+    Attribute, AttributeName, AttributeShape, Conditions, Detail, Facet, FacetContract, Item,
+    ItemId, Meaning, Modifier, ModifierId, PresentationHints, Registrations, RequestKind,
+    ScopeName, SourceRequest, Unavailable,
 };
 
 const PROVENANCE: &str = "pass";
 const SECRET_FACET: &str = "secret";
 const STORE_FACET: &str = "secret-store";
 const NAME_ATTRIBUTE: &str = "secret-name";
+/// The store's top-level folder, which each `#folder` Modifier is declared over
+/// (§10.1).
+const FOLDER_ATTRIBUTE: &str = "secret-folder";
 const ADD_LABEL: &str = "New password";
 
 #[derive(Default)]
@@ -55,6 +58,12 @@ fn title(name: &str) -> &str {
 fn secret(name: &str, written: Option<i64>, now: std::time::SystemTime) -> Item {
     let name_title = title(name);
     let mut found = item(name, "Secret", SECRET_FACET, "\u{f084}", name_title);
+    if let Some((folder, _)) = name.split_once('/') {
+        found.attributes.insert(
+            AttributeName::new(FOLDER_ATTRIBUTE),
+            Attribute::Text(folder.to_string()),
+        );
+    }
     let mut line = Vec::new();
     let mut rest: Vec<&str> = name.split('/').collect();
     if rest.len() > 1 {
@@ -158,7 +167,10 @@ impl Provider for PassProvider {
                 (Facet(SECRET_FACET.to_string()), FacetContract::None),
                 (Facet(STORE_FACET.to_string()), FacetContract::None),
             ],
-            attribute_names: vec![(AttributeName::new(NAME_ATTRIBUTE), AttributeShape::Text)],
+            attribute_names: vec![
+                (AttributeName::new(NAME_ATTRIBUTE), AttributeShape::Text),
+                (AttributeName::new(FOLDER_ATTRIBUTE), AttributeShape::Text),
+            ],
             scope: Some(ScopeName(PROVENANCE.to_string())),
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f084}", "Passwords")),
             // Account names are private too (§8.5).
@@ -178,7 +190,11 @@ impl Provider for PassProvider {
                 SigilCandidate::Modifier(
                     Modifier::new(folder_modifier(folder), &format!("#{folder}"), "\u{f07b}")
                         .titled(&format!("folder:{folder}"))
-                        .about(&format!("In {folder}")),
+                        .about(&format!("In {folder}"))
+                        .meaning(Meaning::Is {
+                            attribute: AttributeName::new(FOLDER_ATTRIBUTE),
+                            word: folder.to_string(),
+                        }),
                 )
             })
             .collect()
@@ -213,6 +229,23 @@ impl Provider for PassProvider {
         source: &dyn SourceAccess,
         limit: usize,
     ) -> SearchResult {
+        self.search_under(query, modifiers, &Conditions::default(), source, limit)
+    }
+
+    /// A folder is declared, so Core composes `#web #work` as either and this
+    /// prunes by it before the limit is applied.
+    fn search_under(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        conditions: &Conditions,
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        // Anything still forwarded is another Provider's, and cannot be honoured.
+        if !modifiers.is_empty() {
+            return SearchResult::default();
+        }
         let store = match store(source) {
             Ok(store) => store,
             Err(reason) => {
@@ -222,26 +255,18 @@ impl Provider for PassProvider {
                 };
             }
         };
-        let mut wanted = Vec::new();
-        for modifier in modifiers {
-            let Some(folder) = folders(&store)
-                .into_iter()
-                .find(|folder| folder_modifier(folder) == *modifier)
-            else {
-                return SearchResult::default();
-            };
-            wanted.push(folder);
-        }
+        let wanted = conditions.either(&AttributeName::new(FOLDER_ATTRIBUTE));
         let query = query.to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
         let mut found: Vec<(u8, &String)> = store
             .entries
             .iter()
             .filter(|entry| {
-                wanted.is_empty()
-                    || entry
+                wanted.is_none_or(|wanted| {
+                    entry
                         .split_once('/')
-                        .is_some_and(|(folder, _)| wanted.contains(&folder))
+                        .is_some_and(|(folder, _)| wanted.contains(folder))
+                })
             })
             .filter_map(|entry| {
                 let lowered = entry.to_lowercase();
@@ -255,7 +280,7 @@ impl Provider for PassProvider {
 
         let now = std::time::SystemTime::now();
         let adding = ADD_LABEL.to_lowercase();
-        let add = (modifiers.is_empty() && words.iter().all(|word| adding.contains(word)))
+        let add = (conditions.is_empty() && words.iter().all(|word| adding.contains(word)))
             .then(|| item("", "SecretStore", STORE_FACET, "\u{f067}", ADD_LABEL));
         SearchResult {
             items: found
@@ -290,6 +315,22 @@ mod tests {
         }
     }
 
+    fn primaries_in(query: &str, folders: &[&str], limit: usize) -> Vec<String> {
+        let (conditions, _) = Conditions::compose(
+            folders.iter().map(|folder| manifold_vocab::Predicate::Is {
+                attribute: AttributeName::new(FOLDER_ATTRIBUTE),
+                word: (*folder).to_string(),
+            }),
+            None,
+        );
+        PassProvider::default()
+            .search_under(query, &[], &conditions, &Store, limit)
+            .items
+            .into_iter()
+            .map(|item| item.presentation_hints.primary)
+            .collect()
+    }
+
     fn primaries(query: &str, modifiers: &[ModifierId], limit: usize) -> Vec<String> {
         PassProvider::default()
             .search_limited(query, modifiers, &Store, limit)
@@ -320,7 +361,12 @@ mod tests {
     #[test]
     fn words_and_folders_narrow_and_adding_stays_last() {
         assert_eq!(primaries("ex ann", &[], 10), ["example.org"]);
-        assert_eq!(primaries("", &[folder_modifier("work")], 10), ["vpn"]);
+        assert_eq!(primaries_in("", &["work"], 10), ["vpn"]);
+        assert_eq!(
+            primaries_in("", &["web", "work"], 10).len(),
+            3,
+            "two folders named is either, and adding is not offered under a request"
+        );
         assert_eq!(primaries("", &[], 2), ["example.org", ADD_LABEL]);
         assert!(primaries("", &[ModifierId::from_str("files:lua")], 10).is_empty());
     }

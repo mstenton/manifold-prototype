@@ -8,9 +8,9 @@ use manifold_provider::{
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, CardVisual, Detail, Facet, FacetContract, Item,
-    ItemId, Modifier, ModifierId, PresentationHints, Registrations, RequestKind, ScopeName,
-    SourceRequest, Unavailable, VisualProminence,
+    Attribute, AttributeName, AttributeShape, CardVisual, Conditions, Detail, Facet, FacetContract,
+    Item, ItemId, Meaning, Modifier, ModifierId, PresentationHints, Registrations, RequestKind,
+    ScopeName, SourceRequest, Unavailable, VisualProminence,
 };
 
 const PROVENANCE: &str = "clipboard";
@@ -18,10 +18,20 @@ const CLIPPING_FACET: &str = "clipping";
 const TYPABLE_FACET: &str = "typable";
 const ID_ATTRIBUTE: &str = "clipping-id";
 const URL: &str = "url";
+/// What kind of thing was copied, said as the attribute `#text` and `#image`
+/// are declared over (§10.1).
+const KIND_ATTRIBUTE: &str = "content-kind";
 const KINDS: [(&str, ClippingContent); 2] = [
     ("text", ClippingContent::Text),
     ("image", ClippingContent::Binary),
 ];
+
+fn kind_name(content: ClippingContent) -> &'static str {
+    KINDS
+        .iter()
+        .find(|(_, held)| *held == content)
+        .map_or("", |(name, _)| name)
+}
 
 pub struct ClipboardProvider;
 
@@ -50,10 +60,16 @@ fn address(preview: &str) -> Option<&str> {
 
 fn item(clipping: Clipping) -> Item {
     let mut facets = BTreeSet::from([Facet(CLIPPING_FACET.to_string())]);
-    let mut attributes = std::collections::BTreeMap::from([(
-        AttributeName::new(ID_ATTRIBUTE),
-        Attribute::Text(clipping.id.clone()),
-    )]);
+    let mut attributes = std::collections::BTreeMap::from([
+        (
+            AttributeName::new(ID_ATTRIBUTE),
+            Attribute::Text(clipping.id.clone()),
+        ),
+        (
+            AttributeName::new(KIND_ATTRIBUTE),
+            Attribute::Text(kind_name(clipping.content).to_string()),
+        ),
+    ]);
     if clipping.content == ClippingContent::Text
         && let Some(url) = address(&clipping.preview)
     {
@@ -140,6 +156,7 @@ impl Provider for ClipboardProvider {
             attribute_names: vec![
                 (AttributeName::new(ID_ATTRIBUTE), AttributeShape::Text),
                 (AttributeName::new(URL), AttributeShape::Text),
+                (AttributeName::new(KIND_ATTRIBUTE), AttributeShape::Text),
             ],
             scope: Some(ScopeName(PROVENANCE.to_string())),
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f0ea}", "Clipboard")),
@@ -158,7 +175,11 @@ impl Provider for ClipboardProvider {
                 SigilCandidate::Modifier(
                     Modifier::new(modifier_id(name), &format!("#{name}"), "\u{f02b}")
                         .titled(&format!("kind:{name}"))
-                        .about(&format!("Copied {name}")),
+                        .about(&format!("Copied {name}"))
+                        .meaning(Meaning::Is {
+                            attribute: AttributeName::new(KIND_ATTRIBUTE),
+                            word: (*name).to_string(),
+                        }),
                 )
             })
             .collect()
@@ -189,16 +210,24 @@ impl Provider for ClipboardProvider {
         source: &dyn SourceAccess,
         limit: usize,
     ) -> SearchResult {
-        let mut wanted = Vec::new();
-        for modifier in modifiers {
-            let Some((_, content)) = KINDS
-                .iter()
-                .find(|(name, _)| modifier_id(name) == *modifier)
-            else {
-                return SearchResult::default();
-            };
-            wanted.push(*content);
+        self.search_under(query, modifiers, &Conditions::default(), source, limit)
+    }
+
+    /// A kind is declared, so Core composes `#text #image` as either and hands
+    /// it over as conditions; this prunes by it before the limit is applied.
+    fn search_under(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        conditions: &Conditions,
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        // Anything still forwarded is another Provider's, and cannot be honoured.
+        if !modifiers.is_empty() {
+            return SearchResult::default();
         }
+        let kinds = conditions.either(&AttributeName::new(KIND_ATTRIBUTE));
         let entries = match history(source) {
             Ok(entries) => entries,
             Err(reason) => {
@@ -213,7 +242,7 @@ impl Provider for ClipboardProvider {
         SearchResult {
             items: entries
                 .into_iter()
-                .filter(|entry| wanted.is_empty() || wanted.contains(&entry.content))
+                .filter(|entry| kinds.is_none_or(|kinds| kinds.contains(kind_name(entry.content))))
                 .filter(|entry| {
                     let preview = entry.preview.to_lowercase();
                     words.iter().all(|word| preview.contains(word))
@@ -251,6 +280,22 @@ mod tests {
         }
     }
 
+    fn primaries_of(query: &str, kinds: &[&str]) -> Vec<String> {
+        let (conditions, _) = Conditions::compose(
+            kinds.iter().map(|kind| manifold_vocab::Predicate::Is {
+                attribute: AttributeName::new(KIND_ATTRIBUTE),
+                word: (*kind).to_string(),
+            }),
+            None,
+        );
+        ClipboardProvider
+            .search_under(query, &[], &conditions, &History, usize::MAX)
+            .items
+            .into_iter()
+            .map(|item| item.presentation_hints.primary)
+            .collect()
+    }
+
     fn primaries(query: &str, modifiers: &[ModifierId]) -> Vec<String> {
         ClipboardProvider
             .search(query, modifiers, &History)
@@ -263,9 +308,11 @@ mod tests {
     #[test]
     fn matches_stay_newest_first_and_a_kind_narrows_them() {
         assert_eq!(primaries("note", &[]), ["Newest note", "older note"]);
+        assert_eq!(primaries_of("", &["image"]), ["Binary · 3 KiB png 4x4"]);
         assert_eq!(
-            primaries("", &[modifier_id("image")]),
-            ["Binary · 3 KiB png 4x4"]
+            primaries_of("", &["image", "text"]).len(),
+            3,
+            "two kinds named is either"
         );
         assert!(primaries("", &[ModifierId::from_str("files:lua")]).is_empty());
     }

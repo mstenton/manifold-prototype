@@ -30,10 +30,10 @@ use manifold_provider::{
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, BoundSlot, CardSlot, Detail, Gauges, Item, ItemId,
-    Meter, Modifier, ModifierId, PresentationHints, Registrations, RelationName, RelationOffer,
-    ScopeCard, ScopeName, Section, SectionId, Series, Status, StatusLevel, SubscriptionName,
-    VisualProminence,
+    Attribute, AttributeName, AttributeShape, BoundSlot, CardSlot, Conditions, Detail, Facet,
+    FacetContract, Gauges, Item, ItemId, Meaning, Meter, Modifier, ModifierId, PresentationHints,
+    Registrations, RelationName, RelationOffer, ScopeCard, ScopeName, Section, SectionId, Series,
+    Status, StatusLevel, SubscriptionName, VisualProminence,
 };
 
 pub use inventory::{Class, Device, Inventory, Quantity, Reading, Shape};
@@ -42,6 +42,12 @@ const PROVENANCE: &str = "system";
 const DEVICES: &str = "devices";
 const READINGS: &str = "readings";
 const KEY: &str = "system-key";
+/// What part a thing is, or is of, and what a reading measures: the attributes
+/// `#gpu` and `#temperature` are declared over (§10.1).
+const CLASS_ATTRIBUTE: &str = "system-class";
+const QUANTITY_ATTRIBUTE: &str = "system-quantity";
+/// A reading, as opposed to the part it is a reading of.
+const READING_FACET: &str = "system-reading";
 const MONITORING: &str = "system-monitoring";
 const DEVICE: &str = "system-device";
 
@@ -68,52 +74,6 @@ const NONE_YET: &str = "–";
 /// battery, a dock's network card), but not often enough to look on every
 /// keystroke.
 const STALE_AFTER: Duration = Duration::from_secs(60);
-
-/// What the active Modifiers ask for.
-#[derive(Default)]
-struct Narrowing {
-    devices: bool,
-    readings: bool,
-    classes: Vec<Class>,
-    quantities: Vec<Quantity>,
-}
-
-impl Narrowing {
-    /// Whether anything was asked for. A listing with no request shows the
-    /// devices alone; any request shows what it names, readings included.
-    fn is_empty(&self) -> bool {
-        !self.devices && !self.readings && self.classes.is_empty() && self.quantities.is_empty()
-    }
-}
-
-/// What was asked for, or `None` if a Modifier is not this Provider's to
-/// honour (§10.1).
-fn narrowing(modifiers: &[ModifierId]) -> Option<Narrowing> {
-    let mut asked = Narrowing::default();
-    let is = |modifier: &ModifierId, prefix: &str, name: &str| {
-        *modifier == ModifierId::from_str(&format!("{prefix}{name}"))
-    };
-    for modifier in modifiers {
-        if let Some(class) = Class::ALL
-            .into_iter()
-            .find(|class| is(modifier, CLASS_MODIFIER, class.name()))
-        {
-            asked.classes.push(class);
-        } else if let Some(quantity) = Quantity::ALL
-            .into_iter()
-            .find(|quantity| is(modifier, QUANTITY_MODIFIER, quantity.name()))
-        {
-            asked.quantities.push(quantity);
-        } else if is(modifier, KIND_MODIFIER, "device") {
-            asked.devices = true;
-        } else if is(modifier, KIND_MODIFIER, "reading") {
-            asked.readings = true;
-        } else {
-            return None;
-        }
-    }
-    Some(asked)
-}
 
 /// The words a query is matched against: every word of a name, and the other
 /// words people use for the same thing.
@@ -212,11 +172,16 @@ fn key_attributes(key: String) -> std::collections::BTreeMap<AttributeName, Attr
 }
 
 fn device_item(device: &Device) -> Item {
+    let mut attributes = key_attributes(format!("device:{}", device.key));
+    attributes.insert(
+        AttributeName::new(CLASS_ATTRIBUTE),
+        Attribute::Text(device.class.name().to_string()),
+    );
     Item {
         identity: ItemId::from_str(&format!("system:{}", device.key)),
         kind: "Device".to_string(),
         facets: Default::default(),
-        attributes: key_attributes(format!("device:{}", device.key)),
+        attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             found_in: None,
@@ -235,11 +200,22 @@ fn device_item(device: &Device) -> Item {
 }
 
 fn reading_item(reading: &Reading) -> Item {
+    // A reading says which part it is of and what it measures, so that a
+    // request for either is a test on the item and not this Provider's logic.
+    let mut attributes = key_attributes(format!("reading:{}", reading.subscription));
+    attributes.insert(
+        AttributeName::new(CLASS_ATTRIBUTE),
+        Attribute::Text(reading.class.name().to_string()),
+    );
+    attributes.insert(
+        AttributeName::new(QUANTITY_ATTRIBUTE),
+        Attribute::Text(reading.quantity.name().to_string()),
+    );
     Item {
         identity: ItemId::from_str(&format!("system:{}", reading.subscription)),
         kind: "Reading".to_string(),
-        facets: Default::default(),
-        attributes: key_attributes(format!("reading:{}", reading.subscription)),
+        facets: [Facet(READING_FACET.to_string())].into(),
+        attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: reading_hints(reading),
     }
@@ -308,7 +284,12 @@ impl SystemProvider {
 impl Provider for SystemProvider {
     fn registrations(&self) -> Registrations {
         Registrations {
-            attribute_names: vec![(AttributeName::new(KEY), AttributeShape::Text)],
+            facets: vec![(Facet(READING_FACET.to_string()), FacetContract::None)],
+            attribute_names: vec![
+                (AttributeName::new(KEY), AttributeShape::Text),
+                (AttributeName::new(CLASS_ATTRIBUTE), AttributeShape::Text),
+                (AttributeName::new(QUANTITY_ATTRIBUTE), AttributeShape::Text),
+            ],
             relation_names: vec![RelationName::new(MONITORING), RelationName::new(DEVICE)],
             scope: Some(ScopeName("system".to_string())),
             scope_card: Some(ScopeCard::new("\u{f2db}", "System")),
@@ -376,32 +357,66 @@ impl Provider for SystemProvider {
                         glyph,
                     )
                     .titled(&format!("{kind}:{name}"))
-                    .about(&detail),
+                    .about(&detail)
+                    .meaning(match prefix {
+                        // Stacked names over one attribute are either: a thing
+                        // has one class, so `#gpu #memory` can only mean both
+                        // parts.
+                        CLASS_MODIFIER => Meaning::Is {
+                            attribute: AttributeName::new(CLASS_ATTRIBUTE),
+                            word: name.to_string(),
+                        },
+                        QUANTITY_MODIFIER => Meaning::Is {
+                            attribute: AttributeName::new(QUANTITY_ATTRIBUTE),
+                            word: name.to_string(),
+                        },
+                        // `#device` and `#reading` are each other's opposite.
+                        _ => Meaning::Facet {
+                            facet: Facet(READING_FACET.to_string()),
+                            present: name == "reading",
+                        },
+                    }),
                 )
             })
             .collect()
     }
 
-    fn search(&self, query: &str, modifiers: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
-        let Some(asked) = narrowing(modifiers) else {
+    fn search(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        source: &dyn SourceAccess,
+    ) -> SearchResult {
+        self.search_under(query, modifiers, &Conditions::default(), source, usize::MAX)
+    }
+
+    /// A class, a quantity and a kind are declared over what each item says it
+    /// is, so Core composes them and this applies the result. What is asked is
+    /// never this Provider's to parse: `#temperature` leaves the devices out
+    /// because a device has no quantity, not because this knows it should.
+    fn search_under(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        conditions: &Conditions,
+        _: &dyn SourceAccess,
+        _limit: usize,
+    ) -> SearchResult {
+        // Anything still forwarded is another Provider's, and cannot be honoured
+        // (§10.1).
+        if !modifiers.is_empty() {
             return SearchResult::default();
-        };
+        }
         let query = query.to_lowercase();
         let inventory = self.inventory();
-        let of_class = |class: Class| asked.classes.is_empty() || asked.classes.contains(&class);
-        // Neither kind asked for is both. A reading is not a device, so a
-        // request for a quantity leaves the devices out.
-        let devices_wanted = (asked.devices || !asked.readings) && asked.quantities.is_empty();
-        let readings_wanted = (asked.readings || !asked.devices)
-            // With nothing typed and nothing asked, the devices alone: a
-            // list of fifty readings is not where anyone starts.
-            && !(query.is_empty() && asked.is_empty());
+        // With nothing typed and nothing asked, the devices alone: a list of
+        // fifty readings is not where anyone starts. Any request shows what it
+        // names, readings included.
+        let readings_wanted = !(query.is_empty() && conditions.is_empty());
 
         let devices = inventory
             .devices
             .iter()
-            .filter(|_| devices_wanted)
-            .filter(|device| of_class(device.class))
             .filter(|device| {
                 query.is_empty()
                     || answers(
@@ -414,10 +429,6 @@ impl Provider for SystemProvider {
             .readings
             .iter()
             .filter(|_| readings_wanted)
-            .filter(|reading| of_class(reading.class))
-            .filter(|reading| {
-                asked.quantities.is_empty() || asked.quantities.contains(&reading.quantity)
-            })
             .filter(|reading| {
                 query.is_empty()
                     || answers(
@@ -431,7 +442,10 @@ impl Provider for SystemProvider {
             })
             .map(reading_item);
         SearchResult {
-            items: devices.chain(readings).collect(),
+            items: devices
+                .chain(readings)
+                .filter(|item| !conditions.refutes(item, |_| false))
+                .collect(),
             reason: None,
         }
     }

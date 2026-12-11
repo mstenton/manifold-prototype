@@ -1,6 +1,6 @@
 use std::{fs, os::unix::fs::symlink};
 
-use manifold_vocab::{CardSlot, Unavailable};
+use manifold_vocab::{CardSlot, Predicate, Unavailable};
 
 use super::*;
 
@@ -102,12 +102,36 @@ impl Drop for Machine {
     }
 }
 
+/// Searched as Core searches: what the Modifiers declare is composed once and
+/// handed over as conditions, and only what is not declared stays an identity.
 fn search(provider: &SystemProvider, query: &str, modifiers: &[&str]) -> Vec<Item> {
-    let modifiers: Vec<_> = modifiers
-        .iter()
-        .map(|id| ModifierId::from_str(id))
-        .collect();
-    provider.search(query, &modifiers, &NoSource).items
+    let is = |attribute: &str, word: &str| Predicate::Is {
+        attribute: AttributeName::new(attribute),
+        word: word.to_string(),
+    };
+    let reading = |present| Predicate::Facet {
+        facet: Facet(READING_FACET.to_string()),
+        present,
+    };
+    let mut declared = Vec::new();
+    let mut opaque = Vec::new();
+    for id in modifiers {
+        if let Some(class) = id.strip_prefix(CLASS_MODIFIER) {
+            declared.push(is(CLASS_ATTRIBUTE, class));
+        } else if let Some(quantity) = id.strip_prefix(QUANTITY_MODIFIER) {
+            declared.push(is(QUANTITY_ATTRIBUTE, quantity));
+        } else if *id == "system:kind:device" {
+            declared.push(reading(false));
+        } else if *id == "system:kind:reading" {
+            declared.push(reading(true));
+        } else {
+            opaque.push(ModifierId::from_str(id));
+        }
+    }
+    let (conditions, _) = Conditions::compose(declared, None);
+    provider
+        .search_under(query, &opaque, &conditions, &NoSource, usize::MAX)
+        .items
 }
 
 fn names(items: &[Item]) -> Vec<&str> {

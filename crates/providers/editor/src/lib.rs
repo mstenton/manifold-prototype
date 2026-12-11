@@ -18,10 +18,10 @@ use manifold_provider::{
     score::{Score, Used, matched},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Detail,
-    Facet, FacetContract, IdentityKey, Item, ItemId, Modifier, ModifierId, PanelField, PanelSpec,
-    PanelValue, PresentationHints, Registrations, RequestKind, ScopeName, Section, SectionId,
-    Sighting, SourceRequest, Unavailable,
+    Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind,
+    Conditions, Detail, Facet, FacetContract, IdentityKey, Item, ItemId, Meaning, Modifier,
+    ModifierId, PanelField, PanelSpec, PanelValue, PresentationHints, Registrations, RequestKind,
+    ScopeName, Section, SectionId, Sighting, SourceRequest, Unavailable,
 };
 
 const PROVENANCE: &str = "editor";
@@ -372,11 +372,15 @@ impl Provider for EditorProvider {
         FILTERS
             .iter()
             .filter(|(_, name, ..)| name.starts_with(partial))
-            .map(|(id, name, glyph, detail, _)| {
+            .map(|(id, name, glyph, detail, facet)| {
                 SigilCandidate::Modifier(
                     Modifier::new(ModifierId::from_str(id), &format!("#{name}"), glyph)
                         .titled(name)
-                        .about(detail),
+                        .about(detail)
+                        .meaning(Meaning::Facet {
+                            facet: Facet((*facet).to_string()),
+                            present: true,
+                        }),
                 )
             })
             .collect()
@@ -530,28 +534,35 @@ impl Provider for EditorProvider {
         })
     }
 
-    /// This Provider declares no Modifiers, so under one it contributes
-    /// nothing (§10.1).
     fn search(
         &self,
         query: &str,
         modifiers: &[ModifierId],
         source: &dyn SourceAccess,
     ) -> SearchResult {
-        // Filters name what an item is; one this does not know is another
-        // Provider's, and cannot be honoured (§10.1).
-        let facets: Option<Vec<&str>> = modifiers
-            .iter()
-            .map(|modifier| {
-                FILTERS
-                    .iter()
-                    .find(|(id, ..)| ModifierId::from_str(id) == *modifier)
-                    .map(|(.., facet)| *facet)
-            })
-            .collect();
-        let Some(facets) = facets else {
+        self.search_under(query, modifiers, &Conditions::default(), source, usize::MAX)
+    }
+
+    /// Each filter is a facet an item must carry, declared, so Core composes
+    /// them (they intersect) and this reads which were asked.
+    fn search_under(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        conditions: &Conditions,
+        source: &dyn SourceAccess,
+        _limit: usize,
+    ) -> SearchResult {
+        // Anything still forwarded is another Provider's, and cannot be honoured
+        // (§10.1).
+        if !modifiers.is_empty() {
             return SearchResult::default();
-        };
+        }
+        let facets: Vec<&str> = FILTERS
+            .iter()
+            .map(|(.., facet)| *facet)
+            .filter(|facet| conditions.facet(&Facet((*facet).to_string())) == Some(true))
+            .collect();
         let query = query.trim().to_lowercase();
         if !facets.is_empty() {
             return found(state(source).map(|state| {
@@ -714,12 +725,24 @@ mod tests {
             ],
             recent: vec!["/n/old.org".into()],
         };
-        let modifiers: Vec<ModifierId> = modifiers
+        // As Core hands them over: a declared filter becomes a condition, and
+        // anything else is still an identity this Provider cannot honour.
+        let declared: Vec<manifold_vocab::Predicate> = modifiers
             .iter()
+            .filter_map(|id| FILTERS.iter().find(|(held, ..)| held == id))
+            .map(|(.., facet)| manifold_vocab::Predicate::Facet {
+                facet: Facet((*facet).to_string()),
+                present: true,
+            })
+            .collect();
+        let foreign: Vec<ModifierId> = modifiers
+            .iter()
+            .filter(|id| !FILTERS.iter().any(|(held, ..)| held == *id))
             .map(|id| ModifierId::from_str(id))
             .collect();
+        let (conditions, _) = Conditions::compose(declared, None);
         EditorProvider::default()
-            .search(query, &modifiers, &Emacs(state))
+            .search_under(query, &foreign, &conditions, &Emacs(state), usize::MAX)
             .items
             .into_iter()
             .map(|item| item.presentation_hints.primary)
