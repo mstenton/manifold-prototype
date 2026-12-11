@@ -17,8 +17,8 @@ use manifold_provider::score::{DEPTH, Score, Used, nearness};
 use manifold_provider::{Provider, SearchResult, SourceAccess, age};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
-    CommittedTokenKind, Facet, FacetContract, IdentityKey, Item, ItemId, Modifier, ModifierId,
-    PresentationHints, Registrations, RelationName, RelationOffer, ScopeName, Sighting,
+    CommittedTokenKind, Detail, Facet, FacetContract, IdentityKey, Item, ItemId, Modifier,
+    ModifierId, PresentationHints, Registrations, RelationName, RelationOffer, ScopeName, Sighting,
     SourceRequest, Unavailable, Unit, VisualProminence,
 };
 
@@ -911,6 +911,136 @@ fn trailing_details(
     details
 }
 
+/// How many entries a directory is counted to before it is reported as "at
+/// least": a listing's own cost, not worth paying in full for `node_modules`.
+const CONTENTS_COUNT_LIMIT: usize = 10_000;
+/// The largest text file whose lines are counted when its Layer opens.
+const LINE_COUNT_LIMIT: u64 = 1 << 20;
+
+/// What the filesystem says of `path`, in the order a person asks: where it is,
+/// what it is, how big, how recent, who may touch it.
+fn file_details(path: &Path, mime: Option<&str>, is_text: bool, now: SystemTime) -> Vec<Detail> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let detail = |label: &str, value: String| Detail {
+        label: label.to_string(),
+        value,
+    };
+    let mut details = vec![detail("Path", shown_path(path))];
+    if let Ok(target) = fs::read_link(path) {
+        details.push(detail("Link to", shown_path(&target)));
+    }
+    let Ok(metadata) = fs::metadata(path) else {
+        // A link to nowhere, or a file gone since it was listed: say so
+        // rather than showing a half-empty card (§11.5).
+        details.push(detail("State", "Unreadable".to_string()));
+        return details;
+    };
+    if metadata.is_dir() {
+        details.push(detail("Type", "Folder".to_string()));
+        details.push(detail("Contains", contents_count(path)));
+    } else {
+        if let Some(mime) = mime {
+            details.push(detail("Type", mime.to_string()));
+        }
+        details.push(detail("Size", readable_size(metadata.len() as i64)));
+        if let Some((width, height)) = named_as_measurable_image(path)
+            .then(|| image_dimensions(path))
+            .flatten()
+        {
+            details.push(detail("Dimensions", format!("{width} × {height} px")));
+        }
+        if is_text
+            && metadata.len() <= LINE_COUNT_LIMIT
+            && let Ok(bytes) = fs::read(path)
+        {
+            let breaks = memchr::memchr_iter(b'\n', &bytes).count();
+            let unfinished = bytes.last().is_some_and(|last| *last != b'\n');
+            details.push(detail(
+                "Lines",
+                (breaks + usize::from(unfinished)).to_string(),
+            ));
+        }
+    }
+    let seconds = |time: io::Result<SystemTime>| {
+        time.ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|since| age(since.as_secs() as i64, now))
+    };
+    details.extend(seconds(metadata.modified()).map(|when| detail("Modified", when)));
+    details.extend(seconds(metadata.created()).map(|when| detail("Created", when)));
+    let mode = metadata.permissions().mode();
+    details.push(detail(
+        "Permissions",
+        format!("{} ({:03o})", permission_string(mode), mode & 0o777),
+    ));
+    details.push(detail(
+        "Owner",
+        format!(
+            "{}:{}",
+            name_for_id("/etc/passwd", metadata.uid()),
+            name_for_id("/etc/group", metadata.gid())
+        ),
+    ));
+    details
+}
+
+/// A path as a person writes it: the home directory as `~`.
+fn shown_path(path: &Path) -> String {
+    let full = path.to_string_lossy();
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() => match path.strip_prefix(&home) {
+            Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+            Ok(rest) => format!("~/{}", rest.to_string_lossy()),
+            Err(_) => full.into_owned(),
+        },
+        _ => full.into_owned(),
+    }
+}
+
+/// `rwxr-xr-x`, for the nine permission bits.
+fn permission_string(mode: u32) -> String {
+    "rwxrwxrwx"
+        .chars()
+        .enumerate()
+        .map(|(index, letter)| {
+            if mode & (0o400 >> index) != 0 {
+                letter
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// The name a user or group id has in `database` (`/etc/passwd` or
+/// `/etc/group`: `name:x:id:…`), or the number when it has none.
+fn name_for_id(database: &str, id: u32) -> String {
+    fs::read_to_string(database)
+        .ok()
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                let mut fields = line.split(':');
+                let name = fields.next()?;
+                (fields.nth(1)? == id.to_string()).then(|| name.to_string())
+            })
+        })
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// What is directly inside a directory, counted up to a limit.
+fn contents_count(path: &Path) -> String {
+    let Ok(entries) = fs::read_dir(path) else {
+        return "Unreadable".to_string();
+    };
+    let counted = entries.take(CONTENTS_COUNT_LIMIT + 1).count();
+    match counted {
+        1 => "1 item".to_string(),
+        count if count > CONTENTS_COUNT_LIMIT => format!("{CONTENTS_COUNT_LIMIT}+ items"),
+        count => format!("{count} items"),
+    }
+}
+
 fn readable_size(bytes: i64) -> String {
     let mut size = bytes as f64;
     for unit in ["B", "kB", "MB", "GB"] {
@@ -1731,6 +1861,28 @@ impl Provider for FilesProvider {
             }
         }
         attributes
+    }
+
+    /// Everything this Provider can say of a file or directory from the
+    /// filesystem itself (§13.1), read when its Layer opens. The OS is not an
+    /// external program (§5.1), so a stat here is the Provider's own business.
+    fn details(&self, item: &Item) -> Vec<Detail> {
+        if item.provenance != PROVENANCE {
+            return Vec::new();
+        }
+        let Some(Attribute::Path(path)) = item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE))
+        else {
+            return Vec::new();
+        };
+        let mime = match item
+            .attributes
+            .get(&AttributeName::new(MIME_TYPE_ATTRIBUTE))
+        {
+            Some(Attribute::Text(mime)) => Some(mime.as_str()),
+            _ => None,
+        };
+        let is_text = item.facets.contains(&Facet(TEXT_FACET.to_string()));
+        file_details(path, mime, is_text, SystemTime::now())
     }
 
     fn presentation_hints(
@@ -3403,5 +3555,74 @@ mod tests {
         };
 
         assert_eq!(provider.commit(&foreign), None);
+    }
+
+    #[test]
+    fn a_file_states_what_the_filesystem_knows_of_it() {
+        let directory =
+            std::env::temp_dir().join(format!("manifold-details-{}", std::process::id()));
+        std::fs::create_dir_all(directory.join("inside")).unwrap();
+        std::fs::write(directory.join("note.txt"), b"one\ntwo\nthree").unwrap();
+        std::fs::write(directory.join("inside/a"), b"").unwrap();
+
+        let labelled = |path: &Path, is_text: bool| -> Vec<(String, String)> {
+            file_details(path, Some("text/plain"), is_text, SystemTime::now())
+                .into_iter()
+                .map(|detail| (detail.label, detail.value))
+                .collect()
+        };
+        let file = labelled(&directory.join("note.txt"), true);
+        let labels: Vec<_> = file.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Path",
+                "Type",
+                "Size",
+                "Lines",
+                "Modified",
+                "Created",
+                "Permissions",
+                "Owner"
+            ]
+            .iter()
+            .filter(|label| **label != "Created" || labels.contains(&"Created"))
+            .copied()
+            .collect::<Vec<_>>()
+        );
+        let value = |label: &str| file.iter().find(|(l, _)| l == label).unwrap().1.clone();
+        assert_eq!(value("Type"), "text/plain");
+        assert_eq!(value("Lines"), "3", "an unfinished last line still counts");
+        assert!(value("Permissions").contains('('));
+
+        let folder = labelled(&directory.join("inside"), false);
+        assert!(folder.contains(&("Type".to_string(), "Folder".to_string())));
+        assert!(folder.contains(&("Contains".to_string(), "1 item".to_string())));
+        assert!(
+            !folder
+                .iter()
+                .any(|(label, _)| label == "Size" || label == "Lines")
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_path_that_is_gone_says_it_is_unreadable() {
+        let said = file_details(Path::new("/nonexistent/x"), None, false, SystemTime::now());
+        assert_eq!(said.last().map(|d| d.value.as_str()), Some("Unreadable"));
+    }
+
+    #[test]
+    fn permissions_read_as_rwx() {
+        assert_eq!(permission_string(0o644), "rw-r--r--");
+        assert_eq!(permission_string(0o755), "rwxr-xr-x");
+    }
+
+    #[test]
+    fn home_is_written_as_a_tilde() {
+        if let Ok(home) = std::env::var("HOME") {
+            assert_eq!(shown_path(&Path::new(&home).join("a/b")), "~/a/b");
+            assert_eq!(shown_path(Path::new(&home)), "~");
+        }
     }
 }
