@@ -159,7 +159,10 @@ fn panel_rows(panel: Option<&PresentedPanel>) -> Vec<String> {
                 .spec
                 .fields
                 .iter()
-                .map(|field| format!("{}: {}", field.label, field.value.value)),
+                .map(|field| match field.label.is_empty() {
+                    true => field.value.value.clone(),
+                    false => format!("{}: {}", field.label, field.value.value),
+                }),
         )
         .collect()
 }

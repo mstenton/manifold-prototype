@@ -16,11 +16,11 @@ use manifold_vocab::{
     AttributeName, BindValue, CardKey, CardSlot, CardSpec, CommittedToken, CommittedTokenKind,
     Control, ControlEmphasis, ControlId, CoreEffect, Disposition, EntryView, Exposure, IdentityKey,
     IntegratorEvent, InvocationRequest, Item, ItemId, Lease, LeaseElement, LiveOrdering,
-    LiveResultSet, Modifier, ModifierId, Outcome, PanelField, PanelSpec, PanelValue, Performer,
-    PremiseFailure, PremiseRequest, PresentationHints, PresentedCard, PresentedHint,
+    LiveResultSet, Modifier, ModifierId, Outcome, PanelField, PanelSpec, PanelValue, PanelVisual,
+    Performer, PremiseFailure, PremiseRequest, PresentationHints, PresentedCard, PresentedHint,
     PresentedPanel, PresentedSection, RaiseApplicationRequest, Registry, RegistryError,
     RelationName, RelationOffer, RequestKind, SecretPrompt, Section, SectionId, Sighting,
-    SourceRequest, SourceResponse, SubscriptionName, Unavailable,
+    SourceRequest, SourceResponse, SubscriptionName, Unavailable, VisualProminence,
 };
 
 /// Core's ordinary result budget (§1.2). A Provider receives this limit so it
@@ -4555,18 +4555,46 @@ fn item_token(subject: &[Item]) -> Option<CommittedToken> {
 }
 
 fn action_panel(subject: &[Item]) -> PanelSpec {
-    let subject = if subject.len() == 1 {
-        subject[0].presentation_hints.primary.clone()
-    } else {
-        format!("{} items", subject.len())
+    let [item] = subject else {
+        return PanelSpec {
+            heading: PanelValue {
+                value: format!("Actions for {} items", subject.len()),
+                binding: None,
+            },
+            visual: None,
+            fields: Vec::new(),
+        };
     };
+    // §9.4, §13.1: what the emitting Provider already said about the Item,
+    // and nothing Core worked out. The panel gathers no facts of its own, so
+    // it cannot contradict inspection, and opening the Layer costs no probe.
+    let hints = &item.presentation_hints;
+    let value = |value: &str| PanelValue {
+        value: value.to_string(),
+        binding: None,
+    };
+    let picture = hints.visual.as_ref();
+    let visual = PanelVisual {
+        glyph: hints.glyph.clone(),
+        // A well only where there is a picture to put in it (§10.5); the
+        // glyph alone is an accessory to the heading.
+        prominence: picture.map_or(VisualProminence::Accessory, |_| VisualProminence::Prominent),
+        image: value(&picture.map_or_else(String::new, |visual| {
+            visual.image.to_string_lossy().into_owned()
+        })),
+    };
+    let field = |label: &str, text: &str| PanelField {
+        label: label.to_string(),
+        value: value(text),
+        progress: None,
+    };
+    let fields = std::iter::once(field("Kind", &item.kind))
+        .chain(hints.supporting.iter().map(|line| field("", line)))
+        .collect();
     PanelSpec {
-        heading: PanelValue {
-            value: format!("Actions for {subject}"),
-            binding: None,
-        },
-        visual: None,
-        fields: Vec::new(),
+        heading: value(&format!("Actions for {}", hints.primary)),
+        visual: Some(visual),
+        fields,
     }
 }
 

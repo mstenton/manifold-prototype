@@ -5234,3 +5234,32 @@ fn text_after_an_item_chip_filters_its_actions() {
     let labels: Vec<&str> = last.iter().map(|card| card.spec.primary.as_str()).collect();
     assert_eq!(labels, ["Delete"]);
 }
+
+/// §9.4, §13.1: the item Layer's panel is the Provider's own description of
+/// the subject — its kind and supporting lines — and a glyph, since a file
+/// has no picture. Nothing in it is gathered by Core.
+#[test]
+fn the_item_layer_panel_describes_its_subject() {
+    let mut item = file_item("a");
+    item.presentation_hints.supporting = vec!["Artist · Album".to_string()];
+    let (mut core, mut frontend) = core_with_both_default_capabilities(vec![item]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    core.handle_intent(Intent::CursorDown);
+    core.render();
+    core.handle_intent(Intent::Complete);
+    let presentation = core.render();
+
+    let panel = presentation.panel.expect("the item Layer has a panel");
+    let fields: Vec<_> = panel
+        .spec
+        .fields
+        .iter()
+        .map(|field| (field.label.as_str(), field.value.value.as_str()))
+        .collect();
+    assert_eq!(fields, [("Kind", "File"), ("", "Artist · Album")]);
+    assert_eq!(
+        panel.spec.visual.as_ref().expect("a glyph").prominence,
+        manifold_vocab::VisualProminence::Accessory
+    );
+}
