@@ -48,7 +48,7 @@ pub use copy_file::CopyFileRequest;
 pub use delete_file::DeleteFileRequest;
 pub use filesystem_enumeration::{
     FilesystemBatch, FilesystemEntry, FilesystemExclusion, FilesystemSnapshot,
-    FilesystemSnapshotReadRequest,
+    FilesystemSnapshotReadRequest, Measure,
 };
 pub use game::{
     Contact, ContactListRequest, ContactOperation, ContactRequest, Game, GameCatalog,

@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 use manifold_integrator::Integrator;
 use manifold_protocols::{
     ContentSearchRequest, CopyFileRequest, DeleteFileRequest, FilesystemBatch, FilesystemEntry,
-    FilesystemExclusion, FilesystemSnapshot, FilesystemSnapshotReadRequest, PathsExistRequest,
-    RecordUseRequest,
+    FilesystemExclusion, FilesystemSnapshot, FilesystemSnapshotReadRequest, Measure,
+    PathsExistRequest, RecordUseRequest,
 };
 use manifold_vocab::{
     InvocationRequest, Outcome, PremiseRequest, RequestKind, SourceRequest, SourceResponse,
@@ -282,14 +282,31 @@ fn collect(root: PathBuf, exclusion: &dyn FilesystemExclusion, shared: Arc<Share
             if entry.depth() == 0 {
                 return ignore::WalkState::Continue;
             }
-            // The type comes from the directory read; asking for metadata
-            // would cost a further system call per entry.
             let Some(file_type) = entry.file_type() else {
                 return ignore::WalkState::Continue;
             };
+            // The type comes from the directory read, free. Size and time cost
+            // one stat each, paid here on the walk's own threads so that a
+            // request over either is a comparison in memory afterwards, never
+            // a stat per name on the keystroke path (§1.2).
+            let measure = entry.metadata().ok().and_then(|metadata| {
+                Some(Measure {
+                    size: metadata.len(),
+                    modified: i64::try_from(
+                        metadata
+                            .modified()
+                            .ok()?
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()?
+                            .as_secs(),
+                    )
+                    .ok()?,
+                })
+            });
             let entry = FilesystemEntry {
                 is_directory: file_type.is_dir(),
                 path: entry.into_path(),
+                measure,
             };
             if exclusion.excludes(&entry) {
                 return ignore::WalkState::Skip;

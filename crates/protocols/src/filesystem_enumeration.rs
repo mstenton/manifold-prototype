@@ -7,6 +7,21 @@ use std::time::Duration;
 pub struct FilesystemEntry {
     pub path: PathBuf,
     pub is_directory: bool,
+    /// What the walk read of the entry alongside its name, when it was asked
+    /// to. Kept in the snapshot so that a request over size or time is a
+    /// comparison against memory, not a stat per name on the keystroke path
+    /// (§1.2).
+    pub measure: Option<Measure>,
+}
+
+/// An entry's size and when it was last changed, as the walk saw them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Measure {
+    /// Bytes. A directory's own size is not a quantity anyone asks about, so it
+    /// is carried as the filesystem reports it and not interpreted.
+    pub size: u64,
+    /// Seconds since the epoch.
+    pub modified: i64,
 }
 
 /// A caller-owned visibility policy for a filesystem snapshot. The Integrator
@@ -163,6 +178,7 @@ mod tests {
                 .map(|path| FilesystemEntry {
                     path: path.into(),
                     is_directory: false,
+                    measure: None,
                 })
                 .into(),
         );

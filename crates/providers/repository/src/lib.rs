@@ -374,6 +374,7 @@ mod tests {
         FilesystemEntry {
             path: PathBuf::from(path),
             is_directory,
+            measure: None,
         }
     }
 

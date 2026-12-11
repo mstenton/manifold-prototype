@@ -2252,6 +2252,7 @@ mod tests {
             let entry = FilesystemEntry {
                 path: entry.path(),
                 is_directory: file_type.is_dir(),
+                measure: None,
             };
             if exclusion.excludes(&entry) {
                 continue;
@@ -2745,6 +2746,7 @@ mod tests {
             policy.excludes(&FilesystemEntry {
                 path,
                 is_directory: false,
+                measure: None,
             })
         };
 
@@ -2766,6 +2768,7 @@ mod tests {
                     ..FilesystemSnapshot::completed(vec![FilesystemEntry {
                         path: PathBuf::from("/reached/needle.txt"),
                         is_directory: false,
+                        measure: None,
                     }])
                 }),
             })
@@ -2786,6 +2789,7 @@ mod tests {
                 FilesystemEntry {
                     path: PathBuf::from(format!("/d{index}/{name}")),
                     is_directory: false,
+                    measure: None,
                 }
             })
             .collect();
@@ -2825,6 +2829,7 @@ mod tests {
         .map(|path| FilesystemEntry {
             path: path.into(),
             is_directory: false,
+            measure: None,
         })
         .into();
         let snapshot = FilesystemSnapshot::completed(entries);
@@ -2858,6 +2863,7 @@ mod tests {
                 .map(|index| FilesystemEntry {
                     path: PathBuf::from(format!("/tree/{}/entry-{index}.txt", index % 997)),
                     is_directory: false,
+                    measure: None,
                 })
                 .collect(),
         );
