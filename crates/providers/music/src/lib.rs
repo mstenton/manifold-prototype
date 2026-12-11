@@ -33,6 +33,8 @@ const QUEUE_SECTION: &str = "music-queue";
 const LIBRARY_SECTION: &str = "music-library";
 const PLAYLIST_SUBSCRIPTION: &str = "music.mpd.playlist";
 const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
+/// Says that artwork asked for earlier has landed (§6.2).
+const ARTWORK_SUBSCRIPTION: &str = "music.mpd.artwork";
 const MEDIA_FACET: &str = "media";
 const AUDIO_FACET: &str = "audio";
 const QUEUE_ENTRY_FACET: &str = "queue-entry";
@@ -161,6 +163,12 @@ impl Provider for MusicProvider {
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f001}", "Music")),
             ..Registrations::default()
         }
+    }
+
+    fn picture_subscription(&self) -> Option<manifold_vocab::SubscriptionName> {
+        Some(manifold_vocab::SubscriptionName(
+            ARTWORK_SUBSCRIPTION.to_string(),
+        ))
     }
 
     fn picture(

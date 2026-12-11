@@ -288,6 +288,20 @@ impl Layer {
         }
     }
 
+    /// Shows `path` as the panel's picture, where this is an item Layer whose
+    /// panel has a place for one. Whether anything changed.
+    pub(crate) fn set_panel_picture(&mut self, path: &std::path::Path) -> bool {
+        let LayerKind::Item { panel, .. } = &mut self.kind else {
+            return false;
+        };
+        let Some(visual) = &mut panel.visual else {
+            return false;
+        };
+        visual.prominence = manifold_vocab::VisualProminence::Prominent;
+        visual.image.value = path.to_string_lossy().into_owned();
+        true
+    }
+
     pub fn kind(&self) -> &LayerKind {
         &self.kind
     }

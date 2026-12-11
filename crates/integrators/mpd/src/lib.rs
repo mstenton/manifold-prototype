@@ -37,6 +37,8 @@ const PLAYBACK_TRANSPORT_REQUEST: &str = "playback-transport";
 const LIBRARY_PLAYBACK_REQUEST: &str = "music-library-playback";
 const PLAYLIST_SUBSCRIPTION: &str = "music.mpd.playlist";
 const PLAYER_SUBSCRIPTION: &str = "music.mpd.player";
+/// Artwork a Provider asked for and did not get in time has landed.
+const ARTWORK_SUBSCRIPTION: &str = "music.mpd.artwork";
 /// Anything larger is not worth showing as a thumbnail.
 const MAX_PICTURE_BYTES: usize = 20_000_000;
 const CONNECT_DEADLINE: Duration = Duration::from_millis(200);
@@ -104,7 +106,7 @@ pub struct MpdIntegrator {
     sources: SharedSourceCache,
     source_jobs: Sender<SourceJob>,
     leases: Arc<Mutex<BTreeSet<Lease>>>,
-    sender: Mutex<Option<Sender<IntegratorEvent>>>,
+    sender: Arc<Mutex<Option<Sender<IntegratorEvent>>>>,
     idle_started: Mutex<bool>,
     playback_status: Mutex<Option<(PlaybackStatus, Instant)>>,
 }
@@ -124,15 +126,23 @@ impl MpdIntegrator {
     fn at(address: String) -> Self {
         let sources = SharedSourceCache::default();
         let (source_jobs, source_receiver) = mpsc::channel();
-        start_source_worker(address.clone(), source_receiver, Arc::clone(&sources));
+        let leases = Arc::new(Mutex::new(BTreeSet::new()));
+        let sender = Arc::new(Mutex::new(None));
+        start_source_worker(
+            address.clone(),
+            source_receiver,
+            Arc::clone(&sources),
+            Arc::clone(&leases),
+            Arc::clone(&sender),
+        );
         Self {
             address,
             music_directory: None,
             command: Arc::new(Mutex::new(None)),
             sources,
             source_jobs,
-            leases: Arc::new(Mutex::new(BTreeSet::new())),
-            sender: Mutex::new(None),
+            leases,
+            sender,
             idle_started: Mutex::new(false),
             playback_status: Mutex::new(None),
         }
@@ -370,6 +380,7 @@ impl Integrator for MpdIntegrator {
         vec![
             SubscriptionName(PLAYLIST_SUBSCRIPTION.to_string()),
             SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
+            SubscriptionName(ARTWORK_SUBSCRIPTION.to_string()),
         ]
     }
 
@@ -418,9 +429,12 @@ fn start_source_worker(
     address: String,
     receiver: mpsc::Receiver<SourceJob>,
     sources: SharedSourceCache,
+    leases: Arc<Mutex<BTreeSet<Lease>>>,
+    sender: Arc<Mutex<Option<Sender<IntegratorEvent>>>>,
 ) {
     thread::spawn(move || {
         while let Ok(job) = receiver.recv() {
+            let landed_artwork = matches!(job, SourceJob::Artwork { .. });
             let key = match &job {
                 SourceJob::Artwork { key, .. }
                 | SourceJob::Queue { key }
@@ -464,8 +478,29 @@ fn start_source_worker(
                 }
             }
             landed.notify_all();
+            drop(cache);
+            if landed_artwork {
+                invalidate_artwork(&sender, &leases);
+            }
         }
     });
+}
+
+/// Tells each panel waiting on artwork that some has landed (§6.2). It names
+/// no song: the panel asks again and is answered from what was fetched.
+fn invalidate_artwork(
+    sender: &Mutex<Option<Sender<IntegratorEvent>>>,
+    leases: &Mutex<BTreeSet<Lease>>,
+) {
+    let Some(sender) = sender.lock().unwrap().clone() else {
+        return;
+    };
+    for lease in leases.lock().unwrap().iter().filter(|lease| {
+        lease.subscription == SubscriptionName(ARTWORK_SUBSCRIPTION.to_string())
+            && lease.element == LeaseElement::ContextPanel
+    }) {
+        let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
+    }
 }
 
 fn idle_loop(

@@ -265,6 +265,15 @@ pub trait Provider {
         Ok(None)
     }
 
+    /// The subscription on which an Integrator says that a picture this
+    /// Provider could not get in time (`picture` answered `Err`) has since
+    /// arrived (§6.2). Core holds it as a lease for the open panel only while
+    /// a picture is outstanding, and asks `picture` again when told. The
+    /// default has no late pictures.
+    fn picture_subscription(&self) -> Option<manifold_vocab::SubscriptionName> {
+        None
+    }
+
     /// Formats this Provider's presentation from eager and resolved lazy
     /// attributes. The default retains the Item's eagerly supplied hints.
     fn presentation_hints(

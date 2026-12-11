@@ -19,11 +19,12 @@ constrain its shape.
   open path*, so the panel needs to fill in afterwards. That is the same
   problem the picture note leaves open: a late value reaching an open Layer.
 
-## Decision wanted
+## Delivery is now built
 
-One mechanism should serve both late facts and late pictures: the panel's
-bound values (§6.2) already deliver Integrator-owned values to an open region
-under a lease. Extending it from the Layer-wide now-playing panel to a
-per-subject panel would cover both. That is a boundary change to §6.2 and
-should be made as one, with the evidence of a first fact (the git repository
-for a file is the obvious one), not as a second delivery path.
+The late-value mechanism exists (§6.2, "an open panel may wait on a late
+value"): a ContextPanel lease on a Provider-named subscription, woken by the
+existing `Invalidate`, which makes Core ask again. It carries pictures today.
+A late fact would reuse it: the Adapter names the fact, an Integrator probes
+it off the open path, and `Invalidate` makes Core ask for the details again.
+What is still unbuilt is the fact itself (Adapter side, Integrator answer
+shape), with the git repository for a file as the first candidate.

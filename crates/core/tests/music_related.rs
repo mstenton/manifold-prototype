@@ -2,7 +2,13 @@
 //! picture. A song relates to its album and its artist only where it names
 //! them; with neither, nothing is shown, and nothing says nothing is.
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use manifold_core::{Core, Intent};
 use manifold_integrator::Integrator;
@@ -19,6 +25,8 @@ use manifold_vocab::{
 struct OneSong {
     track: MusicTrack,
     picture: Option<PathBuf>,
+    /// While false, artwork cannot be had in time, as when the server is slow.
+    ready: Arc<AtomicBool>,
 }
 
 impl Integrator for OneSong {
@@ -36,9 +44,13 @@ impl Integrator for OneSong {
     fn subscriptions(&self) -> Vec<SubscriptionName> {
         // The player panel's, which the Provider registers whether or not
         // anything is playing.
-        ["music.mpd.player", "music.mpd.playlist"]
-            .map(|name| SubscriptionName(name.to_string()))
-            .to_vec()
+        [
+            "music.mpd.player",
+            "music.mpd.playlist",
+            "music.mpd.artwork",
+        ]
+        .map(|name| SubscriptionName(name.to_string()))
+        .to_vec()
     }
 
     fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
@@ -47,6 +59,9 @@ impl Integrator for OneSong {
             .downcast_ref::<MusicArtworkRequest>()
             .is_some()
         {
+            if !self.ready.load(Ordering::SeqCst) {
+                return Err(Unavailable::TimedOut);
+            }
             return Ok(SourceResponse {
                 payload: Box::new(MusicArtwork {
                     path: self.picture.clone(),
@@ -92,7 +107,11 @@ fn open_song(
     let mut core = Core::new(
         vec![Box::new(MusicProvider::new())],
         Vec::new(),
-        vec![Box::new(OneSong { track, picture })],
+        vec![Box::new(OneSong {
+            track,
+            picture,
+            ready: Arc::new(AtomicBool::new(true)),
+        })],
     )
     .unwrap();
     let found = core.set_buffer("zebra");
@@ -172,6 +191,7 @@ fn tab_on_a_related_item_commits_it_like_any_other() {
         vec![Box::new(OneSong {
             track: song(Some("Aria"), Some("Opera")),
             picture: None,
+            ready: Arc::new(AtomicBool::new(true)),
         })],
     )
     .unwrap();
@@ -224,6 +244,7 @@ fn returning_to_the_player_panel_shows_its_last_values_not_its_fallback() {
         vec![Box::new(OneSong {
             track: song(Some("Aria"), Some("Opera")),
             picture: None,
+            ready: Arc::new(AtomicBool::new(true)),
         })],
     )
     .unwrap();
@@ -267,4 +288,102 @@ fn returning_to_the_player_panel_shows_its_last_values_not_its_fallback() {
         .value
         .clone();
     assert_eq!(back, "Playing Now");
+}
+
+/// §6.2: a picture the source could not give in time arrives on the open
+/// panel, without the Layer being reopened. The panel holds a lease for it
+/// only while it is outstanding, and nothing is searched again.
+#[test]
+fn a_picture_that_arrives_late_is_shown_in_the_open_panel() {
+    use manifold_core::VisibilityReport;
+    use manifold_vocab::{IntegratorEvent, Lease, LeaseElement};
+
+    let path = PathBuf::from("/run/user/1000/manifold/artwork/late");
+    let ready = Arc::new(AtomicBool::new(false));
+    let mut core = Core::new(
+        vec![Box::new(MusicProvider::new())],
+        Vec::new(),
+        vec![Box::new(OneSong {
+            track: song(Some("Aria"), Some("Opera")),
+            picture: Some(path.clone()),
+            ready: Arc::clone(&ready),
+        })],
+    )
+    .unwrap();
+    let in_view = || VisibilityReport {
+        cards: Default::default(),
+        context_panel: true,
+    };
+    let image = |core: &mut Core| {
+        core.render().panel.and_then(|panel| {
+            panel
+                .spec
+                .visual
+                .as_ref()
+                .map(|visual| visual.image.value.clone())
+        })
+    };
+    let lease = Lease {
+        element: LeaseElement::ContextPanel,
+        subscription: SubscriptionName("music.mpd.artwork".to_string()),
+    };
+    core.set_buffer("zebra");
+    core.handle_intent(Intent::Complete);
+    core.report_visibility(in_view());
+    assert_eq!(image(&mut core).as_deref(), Some(""), "none yet");
+
+    // Before the lease is wanted nothing is listening, and a stray event
+    // after it is released changes nothing.
+    assert!(
+        !core.handle_event(IntegratorEvent::Invalidate(Lease {
+            subscription: SubscriptionName("music.mpd.player".to_string()),
+            ..lease.clone()
+        })),
+        "only the artwork's own subscription is heard"
+    );
+    // Told too soon, the source still cannot answer: nothing changes, and the
+    // wait goes on.
+    assert!(!core.handle_event(IntegratorEvent::Invalidate(lease.clone())));
+    assert_eq!(image(&mut core).as_deref(), Some(""));
+
+    ready.store(true, Ordering::SeqCst);
+    assert!(core.handle_event(IntegratorEvent::Invalidate(lease.clone())));
+    assert_eq!(image(&mut core).as_deref(), path.to_str());
+
+    // Arrived, so the wait is over and a repeat changes nothing.
+    assert!(!core.handle_event(IntegratorEvent::Invalidate(lease)));
+}
+
+/// Leaving the Layer ends the wait: a picture landing afterwards is not
+/// painted into whatever panel is showing now.
+#[test]
+fn a_late_picture_is_not_shown_once_the_layer_is_left() {
+    use manifold_core::VisibilityReport;
+    use manifold_vocab::{IntegratorEvent, Lease, LeaseElement};
+
+    let ready = Arc::new(AtomicBool::new(false));
+    let mut core = Core::new(
+        vec![Box::new(MusicProvider::new())],
+        Vec::new(),
+        vec![Box::new(OneSong {
+            track: song(Some("Aria"), Some("Opera")),
+            picture: Some(PathBuf::from("/x")),
+            ready: Arc::clone(&ready),
+        })],
+    )
+    .unwrap();
+    let in_view = || VisibilityReport {
+        cards: Default::default(),
+        context_panel: true,
+    };
+    core.set_buffer("zebra");
+    core.handle_intent(Intent::Complete);
+    core.report_visibility(in_view());
+    core.handle_intent(Intent::DeleteBackward);
+    core.report_visibility(in_view());
+    ready.store(true, Ordering::SeqCst);
+    assert!(!core.handle_event(IntegratorEvent::Invalidate(Lease {
+        element: LeaseElement::ContextPanel,
+        subscription: SubscriptionName("music.mpd.artwork".to_string()),
+    })));
 }

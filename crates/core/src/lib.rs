@@ -143,6 +143,10 @@ pub struct Core {
     live_rerun_authors: BTreeSet<usize>,
     /// What each Provider said of an Item's picture (see `picture_for`).
     picture_cache: BTreeMap<ItemId, Option<std::path::PathBuf>>,
+    /// The subject of the open item Layer whose picture a source could not
+    /// give in time, with the depth of that Layer. While it is the top Layer,
+    /// the panel holds a lease for the picture's arrival (§6.2).
+    pending_picture: Option<(usize, Item)>,
     query_changed: bool,
     sigils: Vec<sigil::Sigil>,
     /// Core-authored Provider-selection Modifiers (§4.2, §9.1, §10.1).
@@ -403,6 +407,7 @@ impl Core {
             live_rerun_last: BTreeMap::new(),
             live_rerun_authors: BTreeSet::new(),
             picture_cache: BTreeMap::new(),
+            pending_picture: None,
             query_changed: false,
             sigils: vec![
                 sigil::Sigil::new(
@@ -594,6 +599,18 @@ impl Core {
                 wanted.insert(LeaseElement::ContextPanel, subscriptions);
             }
         }
+        // A picture still outstanding for the open item Layer's panel: the
+        // panel waits on it, so the panel holds the lease (§6.2).
+        if self.visibility.context_panel && self.picture_is_awaited() {
+            wanted
+                .entry(LeaseElement::ContextPanel)
+                .or_default()
+                .extend(
+                    self.providers
+                        .iter()
+                        .filter_map(|p| p.picture_subscription()),
+                );
+        }
         for (_, live) in &self.live_result_sets {
             if self
                 .presented_card_sections
@@ -686,7 +703,46 @@ impl Core {
         }
     }
 
+    /// Whether the top Layer is the item Layer a picture is outstanding for.
+    fn picture_is_awaited(&self) -> bool {
+        self.pending_picture
+            .as_ref()
+            .is_some_and(|(depth, _)| *depth == self.interaction.layers.depth())
+    }
+
+    /// A late picture: ask again, which the Integrator now answers from what
+    /// it fetched, and put it in the open panel (§6.2, §9.4). The panel is
+    /// the only thing changed; nothing is searched again.
+    fn picture_arrived(&mut self, lease: &Lease) -> bool {
+        if !self.picture_is_awaited()
+            || !self
+                .leases
+                .get(&LeaseElement::ContextPanel)
+                .is_some_and(|held| held.contains(&lease.subscription))
+        {
+            return false;
+        }
+        let Some((_, item)) = self.pending_picture.clone() else {
+            return false;
+        };
+        let Some(path) = self.picture_for(&item) else {
+            // Settled as none, or still outstanding: nothing to show either
+            // way, but a settled answer ends the wait.
+            if self.picture_cache.contains_key(&item.identity) {
+                self.pending_picture = None;
+            } else if let Some((depth, _)) = &mut self.pending_picture {
+                *depth = self.interaction.layers.depth();
+            }
+            return false;
+        };
+        self.pending_picture = None;
+        self.interaction.layers.top_mut().set_panel_picture(&path)
+    }
+
     fn invalidate(&mut self, lease: Lease) -> bool {
+        if lease.element == LeaseElement::ContextPanel {
+            return self.picture_arrived(&lease);
+        }
         if !matches!(lease.element, LeaseElement::Section(_))
             || !self
                 .leases
@@ -1558,10 +1614,15 @@ impl Core {
             .iter()
             .flat_map(|(author, item)| self.related_items_for(*author, item))
             .collect();
+        self.pending_picture = None;
         let picture = match subject_items {
             [item] => self.picture_for(item),
             _ => None,
         };
+        if let Some((depth, _)) = &mut self.pending_picture {
+            // This Layer is about to be pushed on top of the current ones.
+            *depth = self.interaction.layers.depth() + 1;
+        }
         // One subject has facts to say; several have only a count (§13.1).
         let details = match subject_items {
             [item] => self.details_for(item, authors.first().map(|(author, _)| *author)),
@@ -1619,6 +1680,10 @@ impl Core {
         if found.is_some() || answered {
             self.picture_cache
                 .insert(item.identity.clone(), found.clone());
+        } else {
+            // Not remembered as "none": it may still arrive. The caller
+            // knows the Layer's depth, so it records what is outstanding.
+            self.pending_picture = Some((0, item.clone()));
         }
         found
     }
