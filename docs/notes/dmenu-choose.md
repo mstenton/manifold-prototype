@@ -81,11 +81,22 @@ order, and the three follow-ups below.
   `MANIFOLD_STRICT=1` turns it off, for a script that must be given one of its
   own lines (rofi's `-no-custom`).
 
+## Also built
+
+- **`MANIFOLD_PROMPT`** (`-p`): the stdin scope card's name, with the session
+  opened on that scope so the chip is pinned (§8.3, §10.1). No new mechanism.
+- **`MANIFOLD_LINES`** (`-l`): a Wayland composition parameter (§9.3). It can
+  only shorten the list: the window's height is fixed.
+- **`MANIFOLD_FORMAT=index`** (`rofi -format i`): the Provider states each
+  line's `answer`; typed text answers -1.
+- **`-i`** is already how matching behaves: always case-insensitive.
+
 ## Still not built
 
-- **`-p` prompt, `-l` lines, `-i`.** The prompt is a presentation question
-  (§10), not a flag.
-- **Streaming stdin.** §7.1 describes it; `StdinProvider` reads once on purpose.
-- **Other output formats** (index, TSV fields).
-- **The exit status of a real window.** Checked for the raw binary under a
-  pseudo-terminal; not for `manifold-wayland`, which needs a live session.
+- **Streaming stdin.** Blocked by the model, not by effort: see
+  `streaming-stdin.md`.
+- **TSV fields / display columns.** No demand yet; would be the Provider
+  stating a different primary from the answer, which the `answer` attribute
+  already allows.
+- **The Wayland window's `-l` and `-p` by eye.** Tested in layout and Core;
+  not looked at in a live session.
