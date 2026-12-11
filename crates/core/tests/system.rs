@@ -144,8 +144,8 @@ fn a_device_layer_shows_its_readings_live() {
     let related: Vec<_> = frame
         .sections
         .iter()
-        .find(|section| section.heading.as_deref() == Some("Related"))
-        .expect("a Related section")
+        .find(|section| section.heading.as_deref() == Some("Monitoring"))
+        .expect("a Monitoring section")
         .cards
         .iter()
         .map(|card| card.spec.primary.clone())

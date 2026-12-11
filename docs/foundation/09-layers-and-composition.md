@@ -31,7 +31,7 @@ One flag distinguishes them, and it composes with Composition — a dmenu invoca
 
 **A Back Control's presentation routes to whoever owns the Layer that would be returned to** — the destination, not the container that was entered. A directory reached from a file listing returns to a file listing, and the filesystem's idiom for a parent is `..`. The same directory reached from a browser's downloads list returns to a browser listing, where `..` is meaningless because it is a path and the destination is not a directory. Where a Layer has no single owner — several Providers contributing to one listing — Core's own default applies.
 
-**The item Layer is what committing an Item (§12.4) opens:** the subject as a chip, its actions, its related items (§13.3) and its context panel (§9.4). It was the action Layer, and the code kind is now `LayerKind::Item`; the actions are one section of it, headed *Actions*, above *Related*.
+**The item Layer is what committing an Item (§12.4) opens:** the subject as a chip, its actions, its related items (§13.3) and its context panel (§9.4). It was the action Layer, and the code kind is now `LayerKind::Item`; the actions are one section of it, headed *Actions*, above a section for each relation (§13.3).
 
 **Decision — Layer is a closed set.** Core matches on the four kinds rather than driving a trait. A trait would only be required if Layer kinds could arrive from outside the binary, and §13 places Layer kinds firmly outside what config may define. *Revisit if* that changes.
 

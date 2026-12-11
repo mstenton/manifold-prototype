@@ -48,7 +48,7 @@ Three rules:
 - **Resolve lazily.** Materialisation costs a Provider call and happens when the Layer opens, not during search.
 - **Failure is unavailability.** A reference that cannot resolve carries a reason (§11.5). It does not silently vanish.
 
-References appear as Item cards in their own section, so an action Layer may hold an Actions section and a Related section. **Related cards keep the order their Provider resolved them in** until something is typed in the Layer: that order is the Provider's to give (skin tones in sequence, nearest neighbours first) and Core has nothing better to put in its place. Typing narrows and ranks as it does everywhere. Selecting one pushes a new action Layer with that item as subject, and it carries every capability its facets earn.
+References appear as Item cards, **one section for each relation, headed by the relation's own label** (*Skin tones*, *Similar*, *Parent*), so an item Layer may hold an Actions section and a section for each relation its Providers offered. Core keeps the label a Provider gave and does not flatten relations under one heading: fifteen cards of two kinds read as a list, and two headings read as a structure. Sections are in the order the relations were offered. **Related cards keep the order their Provider resolved them in** until something is typed in the Layer: that order is the Provider's to give (skin tones in sequence, nearest neighbours first) and Core has nothing better to put in its place. Typing narrows and ranks as it does everywhere. Selecting one pushes a new action Layer with that item as subject, and it carries every capability its facets earn.
 
 #### Overlay
 

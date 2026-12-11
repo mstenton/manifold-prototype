@@ -37,19 +37,28 @@ fn the_layer_of_an_emoji_leads_with_it_and_relates_its_tones_and_neighbours() {
             .any(|field| field.label == "Code points" && field.value.value == "U+1F44B")
     );
 
-    let related: Vec<_> = frame
+    // Each relation is a section under its own name, not one list of both.
+    let glyphs = |heading: &str| -> Vec<String> {
+        frame
+            .sections
+            .iter()
+            .find(|section| section.heading.as_deref() == Some(heading))
+            .unwrap_or_else(|| panic!("a {heading} section"))
+            .cards
+            .iter()
+            .map(|card| card.spec.glyph.clone())
+            .collect()
+    };
+    let headings: Vec<_> = frame
         .sections
         .iter()
-        .find(|section| section.heading.as_deref() == Some("Related"))
-        .expect("a Related section")
-        .cards
-        .iter()
-        .map(|card| card.spec.glyph.clone())
+        .filter_map(|section| section.heading.as_deref())
         .collect();
-    // The five tones, then neighbours.
-    assert!(
-        related.starts_with(&["👋🏻", "👋🏼", "👋🏽", "👋🏾", "👋🏿"].map(String::from)),
-        "{related:?}"
+    assert_eq!(headings, ["Skin tones", "Similar"]);
+    // The five tones, in sequence, and then neighbours of their own.
+    assert_eq!(
+        glyphs("Skin tones"),
+        ["👋🏻", "👋🏼", "👋🏽", "👋🏾", "👋🏿"].map(String::from)
     );
-    assert!(related.len() > 5);
+    assert!(!glyphs("Similar").is_empty());
 }

@@ -147,7 +147,10 @@ fn open_song(
 #[test]
 fn a_song_with_an_album_and_an_artist_relates_to_both() {
     let (headings, labels, _) = open_song(song(Some("Aria"), Some("Opera")), None);
-    assert_eq!(headings, [Some("Related".to_string())]);
+    assert_eq!(
+        headings,
+        [Some("Album".to_string()), Some("Artist".to_string())]
+    );
     assert_eq!(labels.len(), 2);
     assert!(labels.contains(&"Opera".to_string()), "{labels:?}");
     assert!(labels.contains(&"Aria".to_string()), "{labels:?}");

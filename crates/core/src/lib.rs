@@ -3275,11 +3275,31 @@ impl Core {
             .iter()
             .cloned()
             .partition(|card| matches!(card.key, CardKey::Action(_)));
-        [("Actions", actions), ("Related", related)]
+        // Each relation is a section under its own label: "Skin tones" and
+        // "Similar" are different things to a person, and one heading over
+        // both reads as a list. The cards are already in the order the cursor
+        // walks, which groups them by relation, so each group is a run.
+        let relations = self.interaction.layers.top().relations();
+        let mut groups: Vec<(String, Vec<PresentedCard>)> = Vec::new();
+        for card in related {
+            let label = match (&card.key, relations) {
+                (CardKey::Item(id), Some(relations)) => relations
+                    .label(relations.of_item(id))
+                    .unwrap_or("Related")
+                    .to_string(),
+                _ => "Related".to_string(),
+            };
+            match groups.last_mut() {
+                Some((last, cards)) if *last == label => cards.push(card),
+                _ => groups.push((label, vec![card])),
+            }
+        }
+        [("Actions".to_string(), actions)]
             .into_iter()
+            .chain(groups)
             .filter(|(_, cards)| !cards.is_empty())
             .map(|(heading, cards)| PresentedSection {
-                heading: Some(heading.to_string()),
+                heading: Some(heading),
                 cards,
                 unavailable: None,
             })
@@ -4662,10 +4682,16 @@ impl Core {
             .collect()
     }
 
-    fn related_items_for(&mut self, author: usize, item: &Item) -> Vec<Item> {
+    /// What is related to `item`, each under the label of the relation that
+    /// reached it (§13.3), grouped as the relations were offered.
+    fn related_items_for(&mut self, author: usize, item: &Item) -> Vec<(String, Item)> {
         self.relation_items(author, item)
             .into_iter()
-            .flat_map(|(_, items)| items)
+            .flat_map(|(offer, items)| {
+                items
+                    .into_iter()
+                    .map(move |item| (offer.label.clone(), item))
+            })
             .collect()
     }
 

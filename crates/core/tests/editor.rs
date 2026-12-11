@@ -207,6 +207,6 @@ fn a_recent_file_in_the_editor_is_also_a_file() {
         .iter()
         .filter_map(|section| section.heading.as_deref())
         .collect();
-    assert_eq!(headings, ["Actions", "Related"]);
+    assert_eq!(headings, ["Actions", "Parent"]);
     fs::remove_dir_all(root).unwrap();
 }

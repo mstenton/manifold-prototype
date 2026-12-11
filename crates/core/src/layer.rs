@@ -64,6 +64,49 @@ pub struct PromotedAction {
     pub section: SectionId,
 }
 
+/// The relations an item Layer's related Items were reached through (§13.3),
+/// in the order they were offered. Core keeps each relation's label so that
+/// each is a section, and does not flatten what a Provider grouped.
+#[derive(Debug, Clone, Default)]
+pub struct Relations {
+    labels: Vec<String>,
+    under: BTreeMap<ItemId, usize>,
+}
+
+impl Relations {
+    /// Splits `(relation label, Item)` pairs, which arrive grouped, into the
+    /// Items in their order and the relations they are under.
+    fn of(related: Vec<(String, Item)>) -> (Vec<Item>, Self) {
+        let mut relations = Self::default();
+        let mut items = Vec::new();
+        for (label, item) in related {
+            let index = match relations.labels.iter().position(|held| *held == label) {
+                Some(index) => index,
+                None => {
+                    relations.labels.push(label);
+                    relations.labels.len() - 1
+                }
+            };
+            // An Item reached by two relations is listed once, under the first.
+            if relations.under.contains_key(&item.identity) {
+                continue;
+            }
+            relations.under.insert(item.identity.clone(), index);
+            items.push(item);
+        }
+        (items, relations)
+    }
+
+    /// Which relation an Item is under, in offer order.
+    pub(crate) fn of_item(&self, item: &ItemId) -> usize {
+        self.under.get(item).copied().unwrap_or(usize::MAX)
+    }
+
+    pub(crate) fn label(&self, index: usize) -> Option<&str> {
+        self.labels.get(index).map(String::as_str)
+    }
+}
+
 /// What a Layer is showing (§9.1), and what its own Cursor and Selection
 /// move over. An Action layer also carries the subject it was pushed for,
 /// and a confirmation Layer carries its pending invocation and prompt;
@@ -136,6 +179,10 @@ pub enum LayerKind {
         actions: Vec<Action>,
         action_authors: BTreeMap<ActionId, usize>,
         related: Vec<Item>,
+        /// The relations `related` came through, in the order they were
+        /// offered, and which of them each Item is under (§13.3). A relation
+        /// is a section of its own; an Item reached by two is under the first.
+        relations: Relations,
         panel: PanelSpec,
         /// The subject as a chip (§12.4): committing an Item is the same
         /// kind of act as committing a Modifier or entering a container, so
@@ -257,16 +304,18 @@ impl Layer {
         subject: Vec<ItemId>,
         actions: Vec<Action>,
         action_authors: BTreeMap<ActionId, usize>,
-        related: Vec<Item>,
+        related: Vec<(String, Item)>,
         panel: PanelSpec,
         committed_token: Option<CommittedToken>,
     ) -> Self {
+        let (related, relations) = Relations::of(related);
         Self {
             kind: LayerKind::Item {
                 subject,
                 actions,
                 action_authors,
                 related,
+                relations,
                 panel,
                 committed_token,
                 cursor: Cursor::new(),
@@ -336,6 +385,14 @@ impl Layer {
         match &self.kind {
             LayerKind::Scope { items, .. } => items,
             _ => &[],
+        }
+    }
+
+    /// The relations an item Layer's related Items are under (§13.3).
+    pub(crate) fn relations(&self) -> Option<&Relations> {
+        match &self.kind {
+            LayerKind::Item { relations, .. } => Some(relations),
+            _ => None,
         }
     }
 
@@ -678,6 +735,7 @@ impl Layer {
         let LayerKind::Item {
             actions,
             related,
+            relations,
             tail,
             ..
         } = &self.kind
@@ -696,9 +754,16 @@ impl Layer {
             let left_primary = left.label().to_lowercase();
             let right_primary = right.label().to_lowercase();
             // Actions are shown above what is related (§13.3), whatever the
-            // query, so the order the cursor walks is the order drawn.
-            let kinds =
-                matches!(left, ActionCard::Item(_)).cmp(&matches!(right, ActionCard::Item(_)));
+            // query, and each relation is a section of its own in the order
+            // it was offered, so the order the cursor walks is the order
+            // drawn.
+            let under = |card: &ActionCard| match card {
+                ActionCard::Item(item) => Some(relations.of_item(&item.identity)),
+                ActionCard::Action(_) => None,
+            };
+            let kinds = matches!(left, ActionCard::Item(_))
+                .cmp(&matches!(right, ActionCard::Item(_)))
+                .then_with(|| under(left).cmp(&under(right)));
             // Nothing typed: what is related stays in the order its Provider
             // resolved it, which is the order that means something (skin
             // tones in sequence, nearest neighbours first). Ranking is for
@@ -906,7 +971,7 @@ impl LayerStack {
         subject: Vec<ItemId>,
         actions: Vec<Action>,
         action_authors: BTreeMap<ActionId, usize>,
-        related: Vec<Item>,
+        related: Vec<(String, Item)>,
         panel: PanelSpec,
         committed_token: Option<CommittedToken>,
     ) {
