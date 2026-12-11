@@ -691,13 +691,25 @@ impl Layer {
             .chain(related.iter().map(ActionCard::Item))
             .filter(|card| card.label().to_lowercase().contains(&query))
             .collect();
-        cards.sort_unstable_by(|left, right| {
+        let listing = query.is_empty();
+        cards.sort_by(|left, right| {
             let left_primary = left.label().to_lowercase();
             let right_primary = right.label().to_lowercase();
             // Actions are shown above what is related (§13.3), whatever the
             // query, so the order the cursor walks is the order drawn.
-            matches!(left, ActionCard::Item(_))
-                .cmp(&matches!(right, ActionCard::Item(_)))
+            let kinds =
+                matches!(left, ActionCard::Item(_)).cmp(&matches!(right, ActionCard::Item(_)));
+            // Nothing typed: what is related stays in the order its Provider
+            // resolved it, which is the order that means something (skin
+            // tones in sequence, nearest neighbours first). Ranking is for
+            // narrowing, and `sort_by` is stable so ties keep that order.
+            if listing
+                && matches!(left, ActionCard::Item(_))
+                && matches!(right, ActionCard::Item(_))
+            {
+                return std::cmp::Ordering::Equal;
+            }
+            kinds
                 .then_with(|| {
                     right_primary
                         .starts_with(&query)
