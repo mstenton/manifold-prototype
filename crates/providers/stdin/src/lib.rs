@@ -4,14 +4,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read};
+use std::sync::Mutex;
 
+use manifold_protocols::{
+    STDIN_LINES_REQUEST, STDIN_LINES_SUBSCRIPTION, StdinLines, StdinLinesRequest,
+};
 use manifold_provider::{
     Provider, SearchResult,
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, Item, ItemId, PresentationHints, Registrations,
-    ScopeName,
+    Attribute, AttributeName, AttributeShape, Item, ItemId, LiveOrdering, LiveResultSet,
+    PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest, SubscriptionName,
 };
 
 const PROVENANCE: &str = "stdin";
@@ -49,11 +53,6 @@ fn typed(text: &str, format: Format) -> Item {
     }
 }
 
-/// Reads every line to end of input, once, at construction. §7.2: a pipe
-/// left open with lines still arriving would be a live result set with a
-/// different event source — deliberately not built here. This provider
-/// reads once and holds what it read; `search` never touches the source
-/// again.
 /// What choosing a line answers with.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Format {
@@ -64,8 +63,16 @@ pub enum Format {
     Index,
 }
 
+/// Lines handed in. Either all read up front (`from_reader`), or streamed:
+/// then `search` asks its Integrator for what has arrived since it last
+/// looked, and the listing re-runs when more does (§7.1, §7.2). A Provider
+/// holds no connection (§5.1), so the descriptor is never here.
 pub struct StdinProvider {
-    items: Vec<Item>,
+    /// Every line so far, as an Item. Behind a lock because `search` takes
+    /// `&self` and a streamed listing grows between searches.
+    items: Mutex<Vec<Item>>,
+    /// Whether more lines can still arrive from an Integrator.
+    streaming: bool,
     /// Whether what was typed is itself an acceptable answer. dmenu's
     /// behaviour, so on by default; a script that must be given one of its
     /// own lines turns it off.
@@ -77,38 +84,58 @@ pub struct StdinProvider {
     format: Format,
 }
 
+/// One piped line as an Item. Its identity is unique within the provenance
+/// (§3.2): two identical lines are two items, and Cursor and Selection anchor
+/// by identity (§7.1), so the text alone would make the second the first.
+fn line_item(position: usize, line: String, format: Format) -> Item {
+    let mut attributes = BTreeMap::new();
+    if format == Format::Index {
+        attributes.insert(
+            AttributeName::new(ANSWER),
+            Attribute::Text(position.to_string()),
+        );
+    }
+    Item {
+        identity: ItemId::from_str(&format!("{position}\0{line}")),
+        kind: "Line".to_string(),
+        facets: BTreeSet::new(),
+        attributes,
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            glyph: GLYPH.to_string(),
+            primary: line,
+            ..Default::default()
+        },
+    }
+}
+
 impl StdinProvider {
+    /// Every line of `reader`, read now to its end.
     pub fn from_reader<R: Read>(reader: R) -> io::Result<Self> {
-        let mut items = Vec::new();
-        for (position, line) in io::BufReader::new(reader).lines().enumerate() {
-            let line = line?;
-            items.push(Item {
-                // Unique within the provenance (§3.2): two identical lines are
-                // two items, and Cursor and Selection anchor by identity
-                // (§7.1), so the text alone would make the second the first.
-                identity: ItemId::from_str(&format!("{position}\0{line}")),
-                kind: "Line".to_string(),
-                facets: BTreeSet::new(),
-                attributes: BTreeMap::new(),
-                provenance: PROVENANCE.to_string(),
-                presentation_hints: PresentationHints {
-                    found_in: None,
-                    gauges: Default::default(),
-                    glyph: GLYPH.to_string(),
-                    primary: line,
-                    supporting: Vec::new(),
-                    bound_slots: Vec::new(),
-                    trailing: Vec::new(),
-                    visual: None,
-                },
-            });
+        let mut lines = Vec::new();
+        for line in io::BufReader::new(reader).lines() {
+            lines.push(line?);
         }
-        Ok(Self {
-            items,
+        let mut provider = Self::streaming();
+        provider.streaming = false;
+        *provider.items.get_mut().unwrap() = lines
+            .into_iter()
+            .enumerate()
+            .map(|(position, line)| line_item(position, line, Format::Line))
+            .collect();
+        Ok(provider)
+    }
+
+    /// Lines that arrive while the session is open, from an Integrator that
+    /// serves `stdin-lines` (§7.2). Nothing is listed until they do.
+    pub fn streaming() -> Self {
+        Self {
+            items: Mutex::new(Vec::new()),
+            streaming: true,
             free_text: true,
             prompt: DEFAULT_PROMPT.to_string(),
             format: Format::Line,
-        })
+        }
     }
 
     /// What choosing a line answers with (`rofi -format i`).
@@ -116,7 +143,7 @@ impl StdinProvider {
         if format == Format::Index {
             // Stated once, here: the Adapter prints whatever a line says its
             // answer is, and knows nothing of formats.
-            for (position, item) in self.items.iter_mut().enumerate() {
+            for (position, item) in self.items.get_mut().unwrap().iter_mut().enumerate() {
                 item.attributes.insert(
                     AttributeName::new(ANSWER),
                     Attribute::Text(position.to_string()),
@@ -182,21 +209,24 @@ impl Provider for StdinProvider {
     /// placement (§10.6) — this Provider does not sort its results, it
     /// only decides which of them qualify.
     ///
-    /// Registers nothing — no facets, no attribute names — which is
-    /// correct for this Provider, not an oversight.
+    /// A streamed listing first takes what has arrived since the last
+    /// search, so every search sees every line so far.
     fn search(
         &self,
         query: &str,
         modifiers: &[manifold_vocab::ModifierId],
-        _source: &dyn manifold_provider::SourceAccess,
+        source: &dyn manifold_provider::SourceAccess,
     ) -> SearchResult {
         if !modifiers.is_empty() {
             return SearchResult::default();
         }
+        let mut all = self.items.lock().unwrap();
+        if self.streaming {
+            self.take_arrivals(&mut all, source);
+        }
         let typed_text = query;
         let query = query.to_lowercase();
-        let mut items: Vec<Item> = self
-            .items
+        let mut items: Vec<Item> = all
             .iter()
             .filter(|item| {
                 query.is_empty()
@@ -212,8 +242,7 @@ impl Provider for StdinProvider {
         // (choosing that line is the same answer).
         if self.free_text
             && !typed_text.trim().is_empty()
-            && !self
-                .items
+            && !all
                 .iter()
                 .any(|item| item.presentation_hints.primary == typed_text)
         {
@@ -223,6 +252,45 @@ impl Provider for StdinProvider {
             items,
             reason: None,
         }
+    }
+
+    /// The whole listing re-runs when lines arrive (§7.1). It is not a
+    /// section: nothing may have arrived yet, and the lines carry no heading.
+    fn live_result_sets(&self) -> Vec<LiveResultSet> {
+        if !self.streaming {
+            return Vec::new();
+        }
+        vec![LiveResultSet {
+            section: None,
+            subscription: SubscriptionName(STDIN_LINES_SUBSCRIPTION.to_string()),
+            ordering: LiveOrdering::Stable,
+        }]
+    }
+}
+
+impl StdinProvider {
+    /// Appends what has arrived since the last look. An Integrator that is
+    /// absent or fails leaves the listing as it was: lines already shown are
+    /// still lines.
+    fn take_arrivals(&self, all: &mut Vec<Item>, source: &dyn manifold_provider::SourceAccess) {
+        let request = SourceRequest {
+            kind: RequestKind(STDIN_LINES_REQUEST.to_string()),
+            payload: Box::new(StdinLinesRequest { from: all.len() }),
+        };
+        let Ok(response) = source.source(&request) else {
+            return;
+        };
+        let Ok(arrived) = response.payload.downcast::<StdinLines>() else {
+            return;
+        };
+        let first = all.len();
+        all.extend(
+            arrived
+                .lines
+                .into_iter()
+                .enumerate()
+                .map(|(offset, line)| line_item(first + offset, line, self.format)),
+        );
     }
 }
 
@@ -365,5 +433,86 @@ mod tests {
         assert_eq!(answer(&found.items[0]), Some("2"));
         // What was typed is not any line.
         assert_eq!(answer(&found.items[1]), Some("-1"));
+    }
+
+    /// An Integrator stand-in that has `lines` so far and hands over what
+    /// is past the asker's `from`, as the real one does.
+    struct Arrivals(Mutex<Vec<String>>);
+
+    impl manifold_provider::SourceAccess for Arrivals {
+        fn source(
+            &self,
+            request: &manifold_vocab::SourceRequest,
+        ) -> Result<manifold_vocab::SourceResponse, manifold_vocab::Unavailable> {
+            let from = request
+                .payload
+                .downcast_ref::<StdinLinesRequest>()
+                .unwrap()
+                .from;
+            Ok(manifold_vocab::SourceResponse {
+                payload: Box::new(StdinLines {
+                    lines: self.0.lock().unwrap()[from..].to_vec(),
+                    ended: false,
+                }),
+            })
+        }
+    }
+
+    #[test]
+    fn a_streamed_listing_starts_empty_and_grows_as_lines_arrive() {
+        let provider = StdinProvider::streaming();
+        let source = Arrivals(Mutex::new(Vec::new()));
+        let search = |query| <StdinProvider as Provider>::search(&provider, query, &[], &source);
+        assert!(search("").items.is_empty());
+        source
+            .0
+            .lock()
+            .unwrap()
+            .extend(["alpha".to_string(), "beta".to_string()]);
+        assert_eq!(primaries(&search("")), ["alpha", "beta"]);
+        source.0.lock().unwrap().push("gamma".to_string());
+        assert_eq!(primaries(&search("")), ["alpha", "beta", "gamma"]);
+        assert_eq!(primaries(&search("gam")), ["gamma", "gam"]);
+    }
+
+    #[test]
+    fn lines_already_listed_keep_their_identity_when_more_arrive() {
+        let provider = StdinProvider::streaming();
+        let source = Arrivals(Mutex::new(vec!["x".to_string(), "x".to_string()]));
+        let before = <StdinProvider as Provider>::search(&provider, "", &[], &source).items;
+        source.0.lock().unwrap().push("y".to_string());
+        let after = <StdinProvider as Provider>::search(&provider, "", &[], &source).items;
+        assert_eq!(before[0].identity, after[0].identity);
+        assert_eq!(before[1].identity, after[1].identity);
+        assert_ne!(after[0].identity, after[1].identity);
+    }
+
+    #[test]
+    fn streamed_lines_follow_the_index_format_too() {
+        let provider = StdinProvider::streaming().with_format(Format::Index);
+        let source = Arrivals(Mutex::new(vec!["a".to_string()]));
+        let _ = <StdinProvider as Provider>::search(&provider, "", &[], &source);
+        source.0.lock().unwrap().push("b".to_string());
+        let items = <StdinProvider as Provider>::search(&provider, "", &[], &source).items;
+        assert_eq!(answer(&items[1]), Some("1"));
+    }
+
+    #[test]
+    fn only_a_streamed_listing_declares_itself_live_as_a_whole() {
+        let streamed = StdinProvider::streaming().live_result_sets();
+        assert_eq!(streamed.len(), 1);
+        assert_eq!(streamed[0].section, None);
+        assert!(
+            StdinProvider::from_reader(&b""[..])
+                .unwrap()
+                .live_result_sets()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_missing_integrator_leaves_the_listing_as_it_was() {
+        let provider = StdinProvider::streaming();
+        assert!(provider.search("", &[]).items.is_empty());
     }
 }

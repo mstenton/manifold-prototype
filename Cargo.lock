@@ -2039,6 +2039,7 @@ dependencies = [
 name = "manifold-provider-stdin"
 version = "0.1.0"
 dependencies = [
+ "manifold-protocols",
  "manifold-provider",
  "manifold-vocab",
 ]
