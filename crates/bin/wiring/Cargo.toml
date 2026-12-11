@@ -45,6 +45,7 @@ manifold-provider-counter = { path = "../../providers/counter" }
 manifold-provider-system = { path = "../../providers/system" }
 manifold-provider-emoji = { path = "../../providers/emoji" }
 manifold-provider-files = { path = "../../providers/files" }
+manifold-provider-values = { path = "../../providers/values" }
 manifold-provider-games = { path = "../../providers/games" }
 manifold-provider-music = { path = "../../providers/music" }
 manifold-provider-pass = { path = "../../providers/pass" }

@@ -50,6 +50,7 @@ use manifold_provider_pass::PassProvider;
 use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
 use manifold_provider_system::SystemProvider;
+use manifold_provider_values::ValuesProvider;
 use manifold_provider_web::SearchProvider;
 
 /// How long the first frame waits for piped input to finish. The first
@@ -292,6 +293,7 @@ pub fn core() -> Core {
         core.record_usage_in(record);
     }
     // A session without one of these scopes simply never offers it.
+    core.add_value_provider(Box::new(ValuesProvider));
     core.add_bang("web", "web");
     core.add_bang("yt", "yt");
     core.add_fallback("web", "Search the web", "\u{f0ac}");

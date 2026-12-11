@@ -159,6 +159,10 @@ pub struct Core {
     /// The user's `!` names and the scope each expands to (§12). Supplied by
     /// the session, so Core names no scope.
     bangs: Vec<(String, String)>,
+    /// Providers consulted only to complete a typed value (§11.3). Kept apart
+    /// from `providers` because they find no Items, and everything that counts
+    /// Providers (a sole scope, section headings) must not count them.
+    value_providers: Vec<Box<dyn Provider>>,
     /// Scopes a global search can be carried into, and what each card says.
     fallbacks: Vec<(String, String, String)>,
 }
@@ -426,6 +430,7 @@ impl Core {
             attachment: None,
             rooted: None,
             bangs: Vec::new(),
+            value_providers: Vec::new(),
             fallbacks: Vec::new(),
         })
     }
@@ -958,9 +963,10 @@ impl Core {
             )
             && let Some((modifier, rest)) = self.closed_modifier()
         {
+            let awaiting = Self::awaits_value(&modifier);
             let outcome = self.commit_modifier(modifier);
             // Search text typed before the expression is still wanted.
-            if !rest.is_empty() {
+            if !awaiting && !rest.is_empty() {
                 self.interaction
                     .layers
                     .top_mut()
@@ -1300,6 +1306,24 @@ impl Core {
     /// Modifier Layer push (§10.1, §12.3). Both Tab and activation reach
     /// here so the card's activation cannot diverge from completion.
     fn commit_modifier(&mut self, modifier: Modifier) -> IntentOutcome {
+        // Choosing `#size` is choosing to give it a value: open the parenthesis
+        // and keep typing, as an Entry would be typed. Nothing is committed
+        // until there is a value to commit (§12, §11.3).
+        if Self::awaits_value(&modifier) {
+            let tail = self.interaction.layers.top().tail().buffer().to_string();
+            let cursor = self.interaction.layers.top().tail().text_cursor();
+            if let Some((range, _)) = sigil::token_ranges(&tail)
+                .find(|(range, _)| range.contains(&cursor) || range.end == cursor)
+            {
+                let opened = format!("{}{}(", &tail[..range.start], modifier.label);
+                self.interaction
+                    .layers
+                    .top_mut()
+                    .tail_mut()
+                    .set_buffer(&format!("{opened}{}", &tail[range.end..]));
+            }
+            return IntentOutcome::Continue;
+        }
         // The chip stands for what was committed; the text is what was typed.
         // Completing the tail before the push would leave the completed word
         // behind it, so going back would show `#history` where `#h` was typed.
@@ -2451,6 +2475,14 @@ impl Core {
             return None;
         }
         let scope_authors = self.scope_authors(&self.interaction.layers.committed_modifiers());
+        // `#size(>10M`: a Modifier that takes a value, being given one (§12).
+        if let Some((name, argument)) = partial.split_once('(') {
+            return Some(self.valued_modifier_candidates(
+                name,
+                argument.strip_suffix(')').unwrap_or(argument),
+                &scope_authors,
+            ));
+        }
         Some(
             answerers
                 .iter()
@@ -2474,6 +2506,59 @@ impl Core {
                 })
                 .collect(),
         )
+    }
+
+    /// The Modifiers a `#name(argument` could complete to (§11.3). Whoever
+    /// declares `#name` says only what kind of value it takes; Core asks every
+    /// Provider for that kind and does not learn which one answers, so the
+    /// declaring Provider never names its source of values (§4.1, §5.2).
+    fn valued_modifier_candidates(
+        &self,
+        name: &str,
+        argument: &str,
+        scope_authors: &[usize],
+    ) -> Vec<Modifier> {
+        let templates: Vec<Modifier> = self
+            .providers
+            .iter()
+            .enumerate()
+            .filter(|(author, _)| Self::scope_allows(&self.addressed_only, *author, scope_authors))
+            .flat_map(|(_, provider)| provider.modifier_candidates(name))
+            .filter_map(|candidate| match candidate {
+                manifold_provider::SigilCandidate::Modifier(modifier)
+                    if modifier.argument.is_some() && modifier.label[1..] == *name =>
+                {
+                    Some(modifier)
+                }
+                _ => None,
+            })
+            .collect();
+        let mut found = Vec::new();
+        for template in templates {
+            let Some(kind) = template.argument else {
+                continue;
+            };
+            for provider in self.providers.iter().chain(&self.value_providers) {
+                for value in provider.value_candidates(kind, argument) {
+                    let mut modifier = Modifier::new(
+                        template.id.with_value(&value.value),
+                        &format!("#{name}({})", value.text),
+                        &template.glyph,
+                    );
+                    modifier.title = Some(format!("{}:{}", template.name(), value.text));
+                    modifier.detail = template.detail.clone();
+                    found.push(modifier);
+                }
+            }
+        }
+        found
+    }
+
+    /// A Modifier that takes a value but has not been given one. It can be
+    /// offered, never committed or forwarded: a Provider handed it would have
+    /// nothing to filter by.
+    fn awaits_value(modifier: &Modifier) -> bool {
+        modifier.argument.is_some() && modifier.id.split_value().is_none()
     }
 
     fn scope_sigil_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
@@ -2642,6 +2727,11 @@ impl Core {
     }
 
     /// Makes `!name` expand to `@scope` (§12).
+    /// Names a Provider that serves typed values and nothing else (§11.3).
+    pub fn add_value_provider(&mut self, provider: Box<dyn Provider>) {
+        self.value_providers.push(provider);
+    }
+
     pub fn add_bang(&mut self, name: &str, scope: &str) {
         self.bangs.push((name.to_string(), scope.to_string()));
     }
@@ -3961,6 +4051,7 @@ impl Core {
                 let resolved: Vec<_> = candidates
                     .into_iter()
                     .filter(|candidate| candidate.label == token)
+                    .filter(|candidate| !Self::awaits_value(candidate))
                     .map(|candidate| candidate.id)
                     .collect();
                 if !resolved.is_empty() {

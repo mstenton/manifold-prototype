@@ -520,6 +520,102 @@ impl ModifierId {
     pub fn from_str(value: &str) -> Self {
         Self(value.as_bytes().to_vec())
     }
+
+    /// This identity carrying a typed value: the Modifier a person completed
+    /// as `#size(>10MB)`. The value rides inside the identity, so Core still
+    /// forwards one opaque thing and no Provider signature changes (§4.2);
+    /// NUL separates the two because no Modifier name contains one.
+    pub fn with_value(&self, value: &Value) -> Self {
+        let mut bytes = self.0.clone();
+        bytes.push(0);
+        bytes.extend(value.encode().into_bytes());
+        Self(bytes)
+    }
+
+    /// The declared identity and the value it carries, if it carries one. The
+    /// declaring Provider calls this on the identities it is handed.
+    pub fn split_value(&self) -> Option<(ModifierId, Value)> {
+        let at = self.0.iter().position(|byte| *byte == 0)?;
+        let value = Value::decode(std::str::from_utf8(&self.0[at + 1..]).ok()?)?;
+        Some((Self(self.0[..at].to_vec()), value))
+    }
+}
+
+/// Which side of a quantity a value asks for. `>` is more than it, `<` less.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comparison {
+    Above,
+    Below,
+}
+
+/// The kinds of value a Modifier or Action may require (§11.3). Closed, as
+/// §3.2's attribute shapes are: a kind is a shared vocabulary that a
+/// requirer and a Provider of it must agree on, so it is not open to whatever
+/// a role feels like naming.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueKind {
+    /// A number of bytes.
+    Size,
+    /// How long ago: a number of seconds, measured back from now by whoever
+    /// consumes it. Keeping it relative keeps the clock out of parsing.
+    Age,
+}
+
+/// A typed value, structured so the role that receives it never parses text.
+/// Integers only, for the reasons in `docs/notes/attribute-value-kinds.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Value {
+    Size { bytes: u64, than: Comparison },
+    Age { seconds: u64, than: Comparison },
+}
+
+impl Value {
+    pub fn kind(&self) -> ValueKind {
+        match self {
+            Value::Size { .. } => ValueKind::Size,
+            Value::Age { .. } => ValueKind::Age,
+        }
+    }
+
+    fn encode(&self) -> String {
+        let (name, amount, than) = match self {
+            Value::Size { bytes, than } => ("size", *bytes, than),
+            Value::Age { seconds, than } => ("age", *seconds, than),
+        };
+        let than = match than {
+            Comparison::Above => '>',
+            Comparison::Below => '<',
+        };
+        format!("{name}{than}{amount}")
+    }
+
+    fn decode(text: &str) -> Option<Self> {
+        let (name, rest) = text.split_at(text.find(['>', '<'])?);
+        let than = match rest.chars().next()? {
+            '>' => Comparison::Above,
+            _ => Comparison::Below,
+        };
+        let amount = rest[1..].parse().ok()?;
+        match name {
+            "size" => Some(Value::Size {
+                bytes: amount,
+                than,
+            }),
+            "age" => Some(Value::Age {
+                seconds: amount,
+                than,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// One way to finish what was typed as a value's text: the text it replaces
+/// the argument with, and what that text means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValueCandidate {
+    pub text: String,
+    pub value: Value,
 }
 
 impl std::fmt::Debug for ModifierId {
@@ -587,6 +683,10 @@ pub struct Modifier {
     /// A line on what it does, shown beside the typed form when it is
     /// offered.
     pub detail: Option<String>,
+    /// The kind of value this Modifier needs in parentheses after its name
+    /// (§12, §11.3). It never names who supplies it: Core routes to whichever
+    /// Provider serves that kind, as it does for a selection requirement.
+    pub argument: Option<ValueKind>,
 }
 
 impl Modifier {
@@ -597,7 +697,13 @@ impl Modifier {
             glyph: glyph.to_string(),
             title: None,
             detail: None,
+            argument: None,
         }
+    }
+
+    pub fn taking(mut self, kind: ValueKind) -> Self {
+        self.argument = Some(kind);
+        self
     }
 
     pub fn titled(mut self, title: &str) -> Self {

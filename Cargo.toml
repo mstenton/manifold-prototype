@@ -45,6 +45,7 @@ members = [
     "crates/frontends/wayland",
     "crates/providers/stdin",
     "crates/providers/files",
+    "crates/providers/values",
     "crates/providers/repository",
     "crates/providers/counter",
     "crates/providers/system",

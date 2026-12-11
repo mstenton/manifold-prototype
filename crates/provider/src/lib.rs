@@ -167,6 +167,20 @@ pub trait Provider {
         Vec::new()
     }
 
+    /// Completes `partial`, the text typed inside the parentheses of a
+    /// Modifier that takes a value of `kind` (§11.3, §12). A Provider answers
+    /// for the kinds it serves and offers nothing for the rest; Core asks all
+    /// of them and never learns which. Called on every keystroke, so it reads
+    /// only its argument: no filesystem, no clock, no connection (§11.2).
+    fn value_candidates(
+        &self,
+        kind: manifold_vocab::ValueKind,
+        partial: &str,
+    ) -> Vec<manifold_vocab::ValueCandidate> {
+        let _ = (kind, partial);
+        Vec::new()
+    }
+
     /// The facets and attribute names this Provider needs registered
     /// (§3.2). A static declaration, never a query — no I/O, no
     /// connection, known before this role runs. Most Providers register

@@ -2053,6 +2053,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-provider-values"
+version = "0.1.0"
+dependencies = [
+ "manifold-provider",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-provider-web"
 version = "0.1.0"
 dependencies = [
@@ -2134,6 +2142,7 @@ dependencies = [
  "manifold-provider-repository",
  "manifold-provider-stdin",
  "manifold-provider-system",
+ "manifold-provider-values",
  "manifold-provider-web",
  "manifold-vocab",
 ]

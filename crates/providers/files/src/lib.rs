@@ -17,9 +17,9 @@ use manifold_provider::score::{DEPTH, Score, Used, nearness};
 use manifold_provider::{Provider, SearchResult, SourceAccess, age};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
-    CommittedTokenKind, Detail, Facet, FacetContract, IdentityKey, Item, ItemId, Modifier,
-    ModifierId, PresentationHints, Registrations, RelationName, RelationOffer, ScopeName, Sighting,
-    SourceRequest, Unavailable, Unit, VisualProminence,
+    CommittedTokenKind, Comparison, Detail, Facet, FacetContract, IdentityKey, Item, ItemId,
+    Modifier, ModifierId, PresentationHints, Registrations, RelationName, RelationOffer, ScopeName,
+    Sighting, SourceRequest, Unavailable, Unit, Value, ValueKind, VisualProminence,
 };
 
 const PARENT_GLYPH: &str = "\u{f060}";
@@ -42,6 +42,8 @@ const CONTAINER_FACET: &str = "container";
 const HIDDEN_MODIFIER: &str = "files:hidden";
 const DIR_MODIFIER: &str = "files:dir";
 const FILE_MODIFIER: &str = "files:file";
+const SIZE_MODIFIER: &str = "files:size";
+const MODIFIED_MODIFIER: &str = "files:modified";
 const TYPE_MODIFIER_PREFIX: &str = "files:type:";
 const MIME_DATABASE_DIR: &str = "/usr/share/mime";
 const TYPE_CANDIDATE_LIMIT: usize = 64;
@@ -1250,6 +1252,52 @@ fn missed(name: &str, query: &str) -> i64 {
     if starts_a_word { 1 } else { 2 }
 }
 
+/// The Modifiers that carry a typed value, split from the identity they ride
+/// in (§11.3). Files interprets them and nothing else does.
+fn measures(modifiers: &[ModifierId]) -> Vec<Value> {
+    modifiers
+        .iter()
+        .filter_map(ModifierId::split_value)
+        .filter(|(base, _)| {
+            base == &ModifierId::from_str(SIZE_MODIFIER)
+                || base == &ModifierId::from_str(MODIFIED_MODIFIER)
+        })
+        .map(|(_, value)| value)
+        .collect()
+}
+
+fn is_measure(modifier: &ModifierId) -> bool {
+    !measures(std::slice::from_ref(modifier)).is_empty()
+}
+
+/// Whether `path` satisfies every value. This reads the entry's metadata, one
+/// stat each, so it is only for a listing that is already bounded to a single
+/// directory; a walk of the whole tree has no such bound (§1.2).
+fn within_measures(values: &[Value], path: &Path, is_directory: bool, now: SystemTime) -> bool {
+    if values.is_empty() {
+        return true;
+    }
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    let age = metadata
+        .modified()
+        .ok()
+        .map(|modified| now.duration_since(modified).unwrap_or_default().as_secs());
+    values.iter().all(|value| match *value {
+        // A directory has no size of its own (see `trailing_details`).
+        Value::Size { .. } if is_directory => false,
+        Value::Size { bytes, than } => match than {
+            Comparison::Above => metadata.len() > bytes,
+            Comparison::Below => metadata.len() < bytes,
+        },
+        Value::Age { seconds, than } => age.is_some_and(|age| match than {
+            Comparison::Above => age > seconds,
+            Comparison::Below => age < seconds,
+        }),
+    })
+}
+
 fn search_names<'a>(
     snapshot: &'a FilesystemSnapshot,
     lower_query: &str,
@@ -1348,6 +1396,8 @@ impl FilesProvider {
             .filter_map(|modifier| self.mime.as_ref().and_then(|mime| mime.resolve(modifier)))
             .collect();
         let inside_only = modifiers.contains(&ModifierId::from_str(CONTENT_MODIFIER));
+        let values = measures(modifiers);
+        let now = SystemTime::now();
         if modifiers.iter().any(|modifier| {
             ![
                 HIDDEN_MODIFIER,
@@ -1357,6 +1407,7 @@ impl FilesProvider {
             ]
             .iter()
             .any(|id| modifier == &ModifierId::from_str(id))
+                && !is_measure(modifier)
                 && !self
                     .mime
                     .as_ref()
@@ -1379,6 +1430,7 @@ impl FilesProvider {
                                 && type_filters
                                     .iter()
                                     .all(|filter| filter.matches(&lower_basename(path)))
+                                && within_measures(&values, path, *is_directory, now)
                         })
                         .take(limit)
                         .map(|(path, is_directory)| {
@@ -1391,6 +1443,17 @@ impl FilesProvider {
                     items: Vec::new(),
                     reason: Some(Unavailable::Failed),
                 },
+            };
+        }
+
+        // The name walk keeps no metadata, so a size or an age across the whole
+        // tree would be a stat for every name it admits. Until that is
+        // measured (docs/notes/typed-values.md) say so rather than answer
+        // wrongly or with silence (§5.10).
+        if !values.is_empty() {
+            return SearchResult {
+                items: Vec::new(),
+                reason: Some(Unavailable::NotApplicable),
             };
         }
 
@@ -1633,6 +1696,36 @@ impl Provider for FilesProvider {
             )
         })
         .collect();
+        // Modifiers that take a value name what they need and nothing about who
+        // supplies it (§11.3). Typing `#size(` is answered by Core.
+        candidates.extend(
+            [
+                (
+                    SIZE_MODIFIER,
+                    "#size",
+                    "\u{f1c0}",
+                    ValueKind::Size,
+                    "Files larger or smaller than a size",
+                ),
+                (
+                    MODIFIED_MODIFIER,
+                    "#modified",
+                    "\u{f017}",
+                    ValueKind::Age,
+                    "Files changed more or less recently than an age",
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, label, ..)| label[1..].starts_with(partial))
+            .map(|(id, label, glyph, kind, detail)| {
+                manifold_provider::SigilCandidate::Modifier(
+                    Modifier::new(ModifierId::from_str(id), label, glyph)
+                        .titled(&label[1..])
+                        .about(detail)
+                        .taking(kind),
+                )
+            }),
+        );
         if let Some(mime) = &self.mime {
             // Structural names are filesystem facts and therefore literals;
             // unprompted families instead come from this installed database.
@@ -1978,6 +2071,8 @@ impl Provider for FilesProvider {
         let hidden = modifiers.contains(&ModifierId::from_str(HIDDEN_MODIFIER));
         let dirs = modifiers.contains(&ModifierId::from_str(DIR_MODIFIER));
         let files = modifiers.contains(&ModifierId::from_str(FILE_MODIFIER));
+        let values = measures(modifiers);
+        let now = SystemTime::now();
         let type_filters: Vec<_> = modifiers
             .iter()
             .filter_map(|modifier| self.mime.as_ref().and_then(|mime| mime.resolve(modifier)))
@@ -1986,6 +2081,7 @@ impl Provider for FilesProvider {
             ![HIDDEN_MODIFIER, DIR_MODIFIER, FILE_MODIFIER]
                 .iter()
                 .any(|id| modifier == &ModifierId::from_str(id))
+                && !is_measure(modifier)
                 && !self
                     .mime
                     .as_ref()
@@ -2007,6 +2103,7 @@ impl Provider for FilesProvider {
                                 && type_filters
                                     .iter()
                                     .all(|filter| filter.matches(&lower_basename(path)))
+                                && within_measures(&values, path, *is_directory, now)
                         })
                         .take(limit)
                         .map(|(path, is_directory)| {
@@ -2023,6 +2120,7 @@ impl Provider for FilesProvider {
                                 && (!dirs || is_directory)
                                 && (!files || !is_directory)
                                 && type_filters.iter().all(|filter| filter.matches(&name))
+                                && within_measures(&values, &path, is_directory, now)
                                 && matches_query(&name, &lower_query))
                             .then_some((path, is_directory, name))
                         })
@@ -3092,6 +3190,8 @@ mod tests {
                 "#hidden",
                 "#image",
                 "#media",
+                "#modified",
+                "#size",
                 "#text",
                 "#video",
             ]
