@@ -127,6 +127,16 @@ fn short(url: &str) -> &str {
         .trim_end_matches('/')
 }
 
+/// The host an address is on, without `www.` and without a port or login.
+fn site_of(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit('@').next()?;
+    let host = host.split(':').next()?;
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    (!host.is_empty()).then_some(host)
+}
+
 /// The title, with the address beneath it unless the title is the address.
 fn described(glyph: &str, page: &Page) -> PresentationHints {
     if page.title == page.url {
@@ -568,6 +578,14 @@ impl Provider for BrowserProvider {
         }
         let mut details = Vec::new();
         if let Some(Attribute::Text(url)) = item.attributes.get(&AttributeName::new(URL)) {
+            // The site beside the address, since the address alone is long
+            // and its host is what a person recognises it by.
+            if let Some(site) = site_of(url) {
+                details.push(Detail {
+                    label: "Site".to_string(),
+                    value: site.to_string(),
+                });
+            }
             details.push(Detail {
                 label: "Address".to_string(),
                 value: url.clone(),
@@ -828,6 +846,16 @@ mod tests {
             .into_iter()
             .map(|detail| detail.label)
             .collect();
-        assert_eq!(said, ["Address", "Visited"]);
+        assert_eq!(said, ["Site", "Address", "Visited"]);
+    }
+
+    #[test]
+    fn the_site_is_the_host_alone() {
+        assert_eq!(
+            site_of("https://www.example.org/a?b=1"),
+            Some("example.org")
+        );
+        assert_eq!(site_of("http://user@host.net:8080/x"), Some("host.net"));
+        assert_eq!(site_of("about:blank"), None);
     }
 }
