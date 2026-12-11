@@ -563,46 +563,68 @@ fn home(
     items
 }
 
-/// The panel features the running game, or else the one played last.
+/// The panel is about what is happening now: the running game, or, when
+/// nothing is, the library as a whole. It never features the game played last,
+/// which the first row of *Recently played* already is, one line below.
 fn panel(games: Vec<Game>, now: SystemTime) -> Option<PanelSpec> {
-    let game = ordered(games, "")
-        .into_iter()
-        .min_by_key(|game| !game.running)?;
     let fixed = |value: String| PanelValue {
         value,
         binding: None,
     };
-    let status = match game.last_played.and_then(|time| age(time, now)) {
-        _ if game.running => "Running".to_string(),
-        Some(when) => format!("Last played {when}"),
-        None => "Never played".to_string(),
-    };
-    let fields = [
-        ("Status", Some(status)),
-        ("Played", game.playtime_minutes.map(playtime)),
-        ("Size", game.size_bytes.map(size)),
-    ]
-    .into_iter()
-    .filter_map(|(label, value)| {
+    let field = |label: &str, value: Option<String>| {
         Some(PanelField {
             label: label.to_string(),
             value: fixed(value?),
             progress: None,
         })
-    })
+    };
+    let visual = |image: Option<std::path::PathBuf>| PanelVisual {
+        glyph: "\u{f11b}".to_string(),
+        prominence: VisualProminence::Prominent,
+        image: fixed(
+            image
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        ),
+    };
+    if let Some(game) = games.iter().find(|game| game.running).cloned() {
+        let fields = [
+            ("Status", Some("Running".to_string())),
+            ("Played", game.playtime_minutes.map(playtime)),
+            ("Size", game.size_bytes.map(size)),
+        ]
+        .into_iter()
+        .filter_map(|(label, value)| field(label, value))
+        .collect();
+        return Some(PanelSpec {
+            heading: fixed(game.name),
+            visual: Some(visual(game.cover.or(game.art))),
+            fields,
+        });
+    }
+    if games.is_empty() {
+        return None;
+    }
+    let total = |sum: u64| (sum > 0).then_some(sum);
+    let minutes = total(games.iter().filter_map(|game| game.playtime_minutes).sum());
+    let bytes = total(games.iter().filter_map(|game| game.size_bytes).sum());
+    let last = games
+        .iter()
+        .filter_map(|game| game.last_played)
+        .max()
+        .and_then(|time| age(time, now));
+    let fields = [
+        ("Installed", Some(games.len().to_string())),
+        ("Played", minutes.map(playtime)),
+        ("On disk", bytes.map(size)),
+        ("Last session", last),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| field(label, value))
     .collect();
-    let image = game.cover.or(game.art);
     Some(PanelSpec {
-        heading: fixed(game.name),
-        visual: Some(PanelVisual {
-            glyph: "\u{f11b}".to_string(),
-            prominence: VisualProminence::Prominent,
-            image: fixed(
-                image
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            ),
-        }),
+        heading: fixed("Library".to_string()),
+        visual: Some(visual(None)),
         fields,
     })
 }
@@ -1190,8 +1212,17 @@ mod tests {
                 .iter()
                 .all(|item| item.presentation_hints.primary != "Friends")
         );
-        let featured = panel(games, SystemTime::now()).unwrap();
+        let featured = panel(games.clone(), SystemTime::now()).unwrap();
         assert_eq!(featured.heading.value, "Open");
+
+        // With nothing running, the panel is the library, and does not repeat
+        // the game played last, which is the first row below it.
+        let idle: Vec<Game> = games.into_iter().filter(|game| !game.running).collect();
+        let summary = panel(idle, SystemTime::now()).unwrap();
+        assert_eq!(summary.heading.value, "Library");
+        assert_eq!(summary.fields[0].label, "Installed");
+        assert_eq!(summary.fields[0].value.value, "3");
+        assert!(panel(Vec::new(), SystemTime::now()).is_none());
     }
 }
 
