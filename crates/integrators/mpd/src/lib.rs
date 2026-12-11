@@ -18,9 +18,10 @@ use std::{
 
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    MusicLibraryRequest, MusicLibraryResult, MusicPlaybackOperation, MusicPlaybackRequest,
-    MusicPlaybackTarget, MusicQueue, MusicQueueRequest, MusicTrack, PlaybackAvailabilityRequest,
-    PlaybackStateRequest, PlaybackTransport, PlaybackTransportRequest,
+    MusicArtwork, MusicArtworkRequest, MusicLibraryRequest, MusicLibraryResult,
+    MusicPlaybackOperation, MusicPlaybackRequest, MusicPlaybackTarget, MusicQueue,
+    MusicQueueRequest, MusicTrack, PlaybackAvailabilityRequest, PlaybackStateRequest,
+    PlaybackTransport, PlaybackTransportRequest,
 };
 use manifold_vocab::{
     BindValue, IntegratorEvent, InvocationRequest, Lease, LeaseElement, Outcome, RequestKind,
@@ -29,6 +30,7 @@ use manifold_vocab::{
 
 const QUEUE_REQUEST: &str = "music-queue";
 const LIBRARY_REQUEST: &str = "music-library";
+const ARTWORK_REQUEST: &str = "music-artwork";
 const PLAYBACK_AVAILABILITY_REQUEST: &str = "playback-available";
 const PLAYBACK_STATE_REQUEST: &str = "playback-state";
 const PLAYBACK_TRANSPORT_REQUEST: &str = "playback-transport";
@@ -47,6 +49,7 @@ const SOURCE_WAIT: Duration = Duration::from_millis(20);
 
 #[derive(Clone)]
 enum SourceSnapshot {
+    Artwork(MusicArtwork),
     Queue(MusicQueue),
     Library(MusicLibraryResult),
 }
@@ -59,6 +62,7 @@ struct CachedSourceSnapshot {
 impl SourceSnapshot {
     fn response(&self) -> SourceResponse {
         let payload: Box<dyn std::any::Any + Send + Sync> = match self {
+            Self::Artwork(artwork) => Box::new(artwork.clone()),
             Self::Queue(queue) => Box::new(queue.clone()),
             Self::Library(library) => Box::new(library.clone()),
         };
@@ -79,6 +83,10 @@ struct SourceCache {
 type SharedSourceCache = Arc<(Mutex<SourceCache>, Condvar)>;
 
 enum SourceJob {
+    Artwork {
+        key: String,
+        song: String,
+    },
     Queue {
         key: String,
     },
@@ -262,6 +270,7 @@ impl Integrator for MpdIntegrator {
         vec![
             RequestKind(QUEUE_REQUEST.to_string()),
             RequestKind(LIBRARY_REQUEST.to_string()),
+            RequestKind(ARTWORK_REQUEST.to_string()),
             RequestKind(PLAYBACK_TRANSPORT_REQUEST.to_string()),
             RequestKind(LIBRARY_PLAYBACK_REQUEST.to_string()),
         ]
@@ -294,6 +303,16 @@ impl Integrator for MpdIntegrator {
             return self
                 .source_snapshot(SourceJob::Queue { key: key.clone() }, key)
                 .map(|response| self.locate(response));
+        }
+        if let Some(artwork) = request.payload.downcast_ref::<MusicArtworkRequest>() {
+            let key = format!("artwork:{}", artwork.song);
+            return self.source_snapshot(
+                SourceJob::Artwork {
+                    key: key.clone(),
+                    song: artwork.song.clone(),
+                },
+                key,
+            );
         }
         let Some(library) = request.payload.downcast_ref::<MusicLibraryRequest>() else {
             return Err(Unavailable::Failed);
@@ -403,7 +422,9 @@ fn start_source_worker(
     thread::spawn(move || {
         while let Ok(job) = receiver.recv() {
             let key = match &job {
-                SourceJob::Queue { key } | SourceJob::Library { key, .. } => key.clone(),
+                SourceJob::Artwork { key, .. }
+                | SourceJob::Queue { key }
+                | SourceJob::Library { key, .. } => key.clone(),
             };
             let result = connect(&address).and_then(|mut stream| match job {
                 SourceJob::Queue { .. } => {
@@ -418,6 +439,10 @@ fn start_source_worker(
                 SourceJob::Library { request, .. } => {
                     read_library(&mut stream, &request).map(SourceSnapshot::Library)
                 }
+                SourceJob::Artwork { song, .. } => Ok(SourceSnapshot::Artwork(MusicArtwork {
+                    path: artwork_directory()
+                        .and_then(|directory| save_picture(&address, &song, &directory)),
+                })),
             });
             let (cache, landed) = &*sources;
             let mut cache = cache.lock().unwrap();
@@ -926,14 +951,17 @@ impl Artwork {
     fn fetch(address: &str, song: Option<String>) -> Self {
         let path = song
             .as_deref()
-            .and_then(|song| {
-                let directory = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
-                save_picture(address, song, &directory.join("manifold/artwork"))
-            })
+            .and_then(|song| save_picture(address, song, &artwork_directory()?))
             .and_then(|path| path.into_os_string().into_string().ok())
             .unwrap_or_default();
         Self { song, path }
     }
+}
+
+/// Where pictures are kept for a Frontend to read.
+fn artwork_directory() -> Option<PathBuf> {
+    let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    Some(runtime.join("manifold/artwork"))
 }
 
 /// Writes the song's picture into `directory`, once. Its own connection keeps

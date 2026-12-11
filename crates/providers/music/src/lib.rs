@@ -4,8 +4,8 @@ use std::{
 };
 
 use manifold_protocols::{
-    MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicLibraryRequest, MusicLibraryResult, MusicPlaybackTarget,
-    MusicQueue, MusicQueueRequest, MusicTrack,
+    MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicArtwork, MusicArtworkRequest, MusicLibraryRequest,
+    MusicLibraryResult, MusicPlaybackTarget, MusicQueue, MusicQueueRequest, MusicTrack,
 };
 use manifold_provider::{
     Provider, SearchResult, SourceAccess,
@@ -15,8 +15,8 @@ use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Detail,
     Facet, FacetContract, IdentityKey, Item, ItemId, LiveOrdering, LiveResultSet, Modifier,
     ModifierId, PanelBinding, PanelField, PanelSpec, PanelValue, PanelVisual, PresentationHints,
-    Registrations, ScopeName, Section, SectionId, Sighting, SourceRequest, SubscriptionName,
-    Unavailable, Unit, VisualProminence,
+    Registrations, RelationName, RelationOffer, ScopeName, Section, SectionId, Sighting,
+    SourceRequest, SubscriptionName, Unavailable, Unit, VisualProminence,
 };
 
 const PROVENANCE: &str = "music";
@@ -42,6 +42,9 @@ const CONTAINER_CHILD_FACET: &str = "music-container-child";
 const SEARCH_DESCENDANT_FACET: &str = "music-search-descendant";
 const CONTAINER_ATTRIBUTE: &str = "music-container";
 const LIBRARY_REQUEST: &str = "music-library";
+const ARTWORK_REQUEST: &str = "music-artwork";
+const ALBUM_RELATION: &str = "music-album";
+const ARTIST_RELATION: &str = "music-artist";
 const LIBRARY_PLAYABLE_FACET: &str = "music-library-playable";
 const ARTIST_MODIFIER: &str = "music:artist";
 const ALBUM_MODIFIER: &str = "music:album";
@@ -150,11 +153,90 @@ impl Provider for MusicProvider {
                 ),
             ],
             lazy_attribute_names: Vec::new(),
-            relation_names: Vec::new(),
+            relation_names: vec![
+                RelationName::new(ALBUM_RELATION),
+                RelationName::new(ARTIST_RELATION),
+            ],
             scope: Some(ScopeName("music".to_string())),
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f001}", "Music")),
             ..Registrations::default()
         }
+    }
+
+    fn picture(
+        &self,
+        item: &Item,
+        source: &dyn SourceAccess,
+    ) -> Result<Option<std::path::PathBuf>, Unavailable> {
+        // Only a library song is named by its file; a queue entry is named by
+        // the player's own id, which the library cannot look a picture up by.
+        let Some(Attribute::Text(target)) = item
+            .attributes
+            .get(&AttributeName::new(MUSIC_LIBRARY_TARGET_ATTRIBUTE))
+        else {
+            return Ok(None);
+        };
+        let Some(MusicPlaybackTarget::Track { path: song }) = MusicPlaybackTarget::decode(target)
+        else {
+            return Ok(None);
+        };
+        if item.provenance != PROVENANCE {
+            return Ok(None);
+        }
+        let response = source.source(&SourceRequest {
+            kind: manifold_vocab::RequestKind(ARTWORK_REQUEST.to_string()),
+            payload: Box::new(MusicArtworkRequest { song }),
+        })?;
+        response
+            .payload
+            .downcast::<MusicArtwork>()
+            .map(|artwork| artwork.path)
+            .map_err(|_| Unavailable::Failed)
+    }
+
+    /// A song relates to its album and to its artist, each only where the song
+    /// says one. A song that names neither offers nothing at all, so nothing
+    /// is shown for it, and not a note that nothing is related (§13.3).
+    fn relations(&self, item: &Item) -> Vec<RelationOffer> {
+        let Some(track) = recorded_track(item) else {
+            return Vec::new();
+        };
+        let mut offers = Vec::new();
+        if track.album.is_some() {
+            offers.push(RelationOffer {
+                name: RelationName::new(ALBUM_RELATION),
+                label: "Album".to_string(),
+            });
+        }
+        if track.artist.is_some() {
+            offers.push(RelationOffer {
+                name: RelationName::new(ARTIST_RELATION),
+                label: "Artist".to_string(),
+            });
+        }
+        offers
+    }
+
+    fn resolve_relation(
+        &self,
+        item: &Item,
+        relation: &RelationName,
+        _source: &dyn SourceAccess,
+    ) -> Option<Vec<Item>> {
+        let track = recorded_track(item)?;
+        let binding = if *relation == RelationName::new(ALBUM_RELATION) {
+            LibraryContainer::Album {
+                artist: track.artist,
+                album: track.album?,
+            }
+        } else if *relation == RelationName::new(ARTIST_RELATION) {
+            LibraryContainer::Artist {
+                artist: track.artist?,
+            }
+        } else {
+            return None;
+        };
+        Some(vec![container_item(binding)])
     }
 
     fn details(&self, item: &Item) -> Vec<Detail> {
@@ -834,6 +916,27 @@ fn decode_part(value: &str) -> Option<(String, &str)> {
     let length = length.parse::<usize>().ok()?;
     let part = tail.get(..length)?;
     Some((part.to_string(), &tail[length..]))
+}
+
+/// What a song of this Provider's says of its artist and album, read back from
+/// the attributes it was emitted with. `None` for anything else.
+struct RecordedTrack {
+    artist: Option<String>,
+    album: Option<String>,
+}
+
+fn recorded_track(item: &Item) -> Option<RecordedTrack> {
+    if item.provenance != PROVENANCE || item.kind != "Track" {
+        return None;
+    }
+    let text = |name: &str| match item.attributes.get(&AttributeName::new(name)) {
+        Some(Attribute::Text(value)) => Some(value.clone()),
+        _ => None,
+    };
+    Some(RecordedTrack {
+        artist: text(ARTIST_ATTRIBUTE),
+        album: text(ALBUM_ATTRIBUTE),
+    })
 }
 
 fn item_for_track(track: MusicTrack, source: &str) -> Item {

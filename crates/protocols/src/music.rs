@@ -7,6 +7,20 @@ pub const MUSIC_LIBRARY_TARGET_ATTRIBUTE: &str = "music-library-target";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MusicQueueRequest;
 
+/// Asks for the picture belonging to one library song, as a file a Frontend
+/// can read. `song` is the library's own name for it (`MusicTrack::id`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicArtworkRequest {
+    pub song: String,
+}
+
+/// The answer to an artwork request: `None` is a song with no picture, which
+/// is an answer and not a failure (§11.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicArtwork {
+    pub path: Option<std::path::PathBuf>,
+}
+
 /// A library read requested by the music Provider. The Provider names domain
 /// data while the Integrator translates it to its concrete protocol (§4.2).
 #[derive(Debug, Clone, PartialEq, Eq)]

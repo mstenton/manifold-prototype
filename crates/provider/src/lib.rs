@@ -235,6 +235,21 @@ pub trait Provider {
         Vec::new()
     }
 
+    /// A picture of `item`, as an image file a Frontend can read, for the panel
+    /// of the Layer that opens on it (§9.4). Asked when that Layer opens, so
+    /// it may go through `source`. `Ok(None)` is an Item with no picture, which
+    /// is final; `Err` is a source that could not answer in time, which Core
+    /// does not remember, so the next open asks again (§11.5). The panel shows
+    /// the Item's glyph until there is a picture. The default has none.
+    fn picture(
+        &self,
+        item: &Item,
+        source: &dyn SourceAccess,
+    ) -> Result<Option<std::path::PathBuf>, Unavailable> {
+        let _ = (item, source);
+        Ok(None)
+    }
+
     /// Formats this Provider's presentation from eager and resolved lazy
     /// attributes. The default retains the Item's eagerly supplied hints.
     fn presentation_hints(

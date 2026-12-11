@@ -1,0 +1,163 @@
+//! The item Layer for a song (§9.4, §13.3): what is related to it, and its
+//! picture. A song relates to its album and its artist only where it names
+//! them; with neither, nothing is shown, and nothing says nothing is.
+
+use std::path::PathBuf;
+
+use manifold_core::{Core, Intent};
+use manifold_integrator::Integrator;
+use manifold_protocols::{
+    MusicArtwork, MusicArtworkRequest, MusicLibraryRequest, MusicLibraryResult, MusicTrack,
+};
+use manifold_provider_music::MusicProvider;
+use manifold_vocab::{
+    InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse, SubscriptionName,
+    Unavailable,
+};
+
+/// A server holding one song, with whatever it is asked to say about it.
+struct OneSong {
+    track: MusicTrack,
+    picture: Option<PathBuf>,
+}
+
+impl Integrator for OneSong {
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![
+            RequestKind("music-library".to_string()),
+            RequestKind("music-artwork".to_string()),
+        ]
+    }
+
+    fn invoke(&self, _: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        Err(Unavailable::NotApplicable)
+    }
+
+    fn subscriptions(&self) -> Vec<SubscriptionName> {
+        // The player panel's, which the Provider registers whether or not
+        // anything is playing.
+        ["music.mpd.player", "music.mpd.playlist"]
+            .map(|name| SubscriptionName(name.to_string()))
+            .to_vec()
+    }
+
+    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        if request
+            .payload
+            .downcast_ref::<MusicArtworkRequest>()
+            .is_some()
+        {
+            return Ok(SourceResponse {
+                payload: Box::new(MusicArtwork {
+                    path: self.picture.clone(),
+                }),
+            });
+        }
+        let Some(MusicLibraryRequest::Search { .. }) =
+            request.payload.downcast_ref::<MusicLibraryRequest>()
+        else {
+            return Err(Unavailable::Failed);
+        };
+        Ok(SourceResponse {
+            payload: Box::new(MusicLibraryResult::Search {
+                artists: Vec::new(),
+                albums: Vec::new(),
+                playlists: Vec::new(),
+                tracks: vec![self.track.clone()],
+                artist_descendants: Vec::new(),
+                album_descendants: Vec::new(),
+            }),
+        })
+    }
+}
+
+fn song(artist: Option<&str>, album: Option<&str>) -> MusicTrack {
+    MusicTrack {
+        id: "dir/song.flac".to_string(),
+        title: "Zebra Song".to_string(),
+        artist: artist.map(str::to_string),
+        album: album.map(str::to_string),
+        year: None,
+        duration_seconds: Some(245),
+        file: None,
+    }
+}
+
+/// Opens the song's Layer with Tab and returns `(section headings, card
+/// labels in the order shown, panel picture)`.
+fn open_song(
+    track: MusicTrack,
+    picture: Option<PathBuf>,
+) -> (Vec<Option<String>>, Vec<String>, Option<String>) {
+    let mut core = Core::new(
+        vec![Box::new(MusicProvider::new())],
+        Vec::new(),
+        vec![Box::new(OneSong { track, picture })],
+    )
+    .unwrap();
+    let found = core.set_buffer("zebra");
+    assert!(
+        found
+            .cards
+            .iter()
+            .any(|card| card.spec.primary == "Zebra Song"),
+        "the song must be found before its Layer is opened"
+    );
+    core.handle_intent(Intent::Complete);
+    let shown = core.render();
+    let headings = shown
+        .sections
+        .iter()
+        .map(|section| section.heading.clone())
+        .collect();
+    let labels = shown
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.clone())
+        .collect();
+    let image = shown.panel.and_then(|panel| {
+        panel
+            .spec
+            .visual
+            .as_ref()
+            .map(|visual| visual.image.value.clone())
+    });
+    (headings, labels, image)
+}
+
+#[test]
+fn a_song_with_an_album_and_an_artist_relates_to_both() {
+    let (headings, labels, _) = open_song(song(Some("Aria"), Some("Opera")), None);
+    assert_eq!(headings, [Some("Related".to_string())]);
+    assert_eq!(labels.len(), 2);
+    assert!(labels.contains(&"Opera".to_string()), "{labels:?}");
+    assert!(labels.contains(&"Aria".to_string()), "{labels:?}");
+}
+
+#[test]
+fn a_song_relates_only_to_what_it_names() {
+    let (_, labels, _) = open_song(song(None, Some("Opera")), None);
+    assert_eq!(labels, ["Opera"]);
+    let (_, labels, _) = open_song(song(Some("Aria"), None), None);
+    assert_eq!(labels, ["Aria"]);
+}
+
+#[test]
+fn a_song_that_names_neither_shows_nothing_related_and_says_nothing_about_it() {
+    let (headings, labels, _) = open_song(song(None, None), None);
+    assert!(labels.is_empty(), "no cards at all: {labels:?}");
+    assert!(
+        headings.is_empty(),
+        "no heading, and no note that nothing is related: {headings:?}"
+    );
+}
+
+#[test]
+fn a_song_shows_its_picture_where_the_library_has_one() {
+    let path = PathBuf::from("/run/user/1000/manifold/artwork/abc");
+    let (_, _, image) = open_song(song(Some("Aria"), Some("Opera")), Some(path.clone()));
+    assert_eq!(image.as_deref(), path.to_str());
+
+    let (_, _, image) = open_song(song(Some("Aria"), Some("Opera")), None);
+    assert_eq!(image.as_deref(), Some(""), "no picture, so only the glyph");
+}

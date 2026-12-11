@@ -54,9 +54,9 @@ pub use game::{
     OpenGamePlaceRequest, ShowGameRequest, UninstallGameRequest,
 };
 pub use music::{
-    MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicLibraryRequest, MusicLibraryResult,
-    MusicPlaybackOperation, MusicPlaybackRequest, MusicPlaybackTarget, MusicQueue,
-    MusicQueueRequest, MusicTrack,
+    MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicArtwork, MusicArtworkRequest, MusicLibraryRequest,
+    MusicLibraryResult, MusicPlaybackOperation, MusicPlaybackRequest, MusicPlaybackTarget,
+    MusicQueue, MusicQueueRequest, MusicTrack,
 };
 pub use paths_exist::PathsExistRequest;
 pub use playback::{

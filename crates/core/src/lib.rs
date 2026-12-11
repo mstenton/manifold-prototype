@@ -141,6 +141,8 @@ pub struct Core {
     live_rerun_due: BTreeMap<Lease, Instant>,
     live_rerun_last: BTreeMap<Lease, Instant>,
     live_rerun_authors: BTreeSet<usize>,
+    /// What each Provider said of an Item's picture (see `picture_for`).
+    picture_cache: BTreeMap<ItemId, Option<std::path::PathBuf>>,
     query_changed: bool,
     sigils: Vec<sigil::Sigil>,
     /// Core-authored Provider-selection Modifiers (§4.2, §9.1, §10.1).
@@ -400,6 +402,7 @@ impl Core {
             live_rerun_due: BTreeMap::new(),
             live_rerun_last: BTreeMap::new(),
             live_rerun_authors: BTreeSet::new(),
+            picture_cache: BTreeMap::new(),
             query_changed: false,
             sigils: vec![
                 sigil::Sigil::new(
@@ -1536,6 +1539,10 @@ impl Core {
             .iter()
             .flat_map(|(author, item)| self.related_items_for(*author, item))
             .collect();
+        let picture = match subject_items {
+            [item] => self.picture_for(item),
+            _ => None,
+        };
         // One subject has facts to say; several have only a count (§13.1).
         let details = match subject_items {
             [item] => self
@@ -1550,9 +1557,39 @@ impl Core {
             actions,
             action_authors,
             related,
-            action_panel(subject_items, details),
+            action_panel(subject_items, details, picture),
             item_token(subject_items),
         );
+    }
+
+    /// The subject's picture, asked of every Provider once per Item while Core
+    /// lives. A found picture is kept, and so is a definite "none", so a song
+    /// without art does not cost a request every time its Layer opens. A
+    /// source that could not answer is not remembered.
+    fn picture_for(&mut self, item: &Item) -> Option<std::path::PathBuf> {
+        if let Some(known) = self.picture_cache.get(&item.identity) {
+            return known.clone();
+        }
+        let source = SourceRouter {
+            integrators: Arc::clone(&self.integrators),
+        };
+        let mut answered = true;
+        let mut found = None;
+        for provider in &self.providers {
+            match provider.picture(item, &source) {
+                Ok(Some(path)) => {
+                    found = Some(path);
+                    break;
+                }
+                Ok(None) => {}
+                Err(_) => answered = false,
+            }
+        }
+        if found.is_some() || answered {
+            self.picture_cache
+                .insert(item.identity.clone(), found.clone());
+        }
+        found
     }
 
     fn author_for_visible_item(&self, item: &Item) -> Option<(usize, &Item)> {
@@ -4596,7 +4633,11 @@ fn item_token(subject: &[Item]) -> Option<CommittedToken> {
     })
 }
 
-fn action_panel(subject: &[Item], details: Vec<Detail>) -> PanelSpec {
+fn action_panel(
+    subject: &[Item],
+    details: Vec<Detail>,
+    picture: Option<std::path::PathBuf>,
+) -> PanelSpec {
     let [item] = subject else {
         return PanelSpec {
             heading: PanelValue {
@@ -4615,15 +4656,16 @@ fn action_panel(subject: &[Item], details: Vec<Detail>) -> PanelSpec {
         value: value.to_string(),
         binding: None,
     };
-    let picture = hints.visual.as_ref();
+    // The Provider's picture of the subject, else the one its card carries.
+    let picture = picture.or_else(|| hints.visual.as_ref().map(|visual| visual.image.clone()));
     let visual = PanelVisual {
         glyph: hints.glyph.clone(),
         // A well only where there is a picture to put in it (§10.5); the
         // glyph alone is an accessory to the heading.
-        prominence: picture.map_or(VisualProminence::Accessory, |_| VisualProminence::Prominent),
-        image: value(&picture.map_or_else(String::new, |visual| {
-            visual.image.to_string_lossy().into_owned()
-        })),
+        prominence: picture
+            .as_ref()
+            .map_or(VisualProminence::Accessory, |_| VisualProminence::Prominent),
+        image: value(&picture.map_or_else(String::new, |path| path.to_string_lossy().into_owned())),
     };
     let field = |label: &str, text: &str| PanelField {
         label: label.to_string(),
