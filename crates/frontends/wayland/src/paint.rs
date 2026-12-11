@@ -103,7 +103,7 @@ impl Painter<'_> {
         if let (Some(panel), Some(rect)) = (&frame.panel, layout.panel)
             && fits(rect)
         {
-            self.panel(rect, panel);
+            self.panel_appearing(rect, panel, frame.panel_fade.unwrap_or(255));
         }
         for (hint, rect) in frame.hints.iter().zip(&layout.hints) {
             if fits(*rect) {
@@ -701,7 +701,14 @@ impl Painter<'_> {
         }
     }
 
+    #[cfg(test)]
     fn panel(&mut self, rect: Rect, panel: &PresentedPanel) {
+        self.panel_appearing(rect, panel, 255);
+    }
+
+    /// The panel at `appear` of its strength, 0 to 255: a panel that has just
+    /// changed into another fades in rather than switching in one frame.
+    fn panel_appearing(&mut self, rect: Rect, panel: &PresentedPanel, appear: u8) {
         // Only a heading: said quietly, not boxed, so it cannot be taken for
         // a card (a subject's glyph, if it has one, leads the line).
         if is_heading_only(panel) {
@@ -709,10 +716,10 @@ impl Painter<'_> {
                 Some(visual) => format!("{} {}", visual.glyph, panel.spec.heading.value),
                 None => panel.spec.heading.value.clone(),
             };
-            self.line(rect, INSET, &heading, Style::new(MUTED));
+            self.line(rect, INSET, &heading, Style::new(MUTED.faded(appear)));
             return;
         }
-        self.rounded(rect, RADIUS, RAISED);
+        self.rounded(rect, RADIUS, RAISED.faded(appear));
         let mut line = Rect {
             y: rect.y + PANEL_PADDING as i32,
             height: LINE_HEIGHT as u32,
@@ -728,12 +735,12 @@ impl Painter<'_> {
                     height: PANEL_VISUAL,
                 };
                 match self.previews.get(std::path::Path::new(&visual.image.value)) {
-                    Some(thumbnail) => self.picture(well, thumbnail, PANEL_PICTURE_RADIUS, 255),
+                    Some(thumbnail) => self.picture(well, thumbnail, PANEL_PICTURE_RADIUS, appear),
                     None => {
-                        self.rounded(well, PANEL_PICTURE_RADIUS, RAISED);
+                        self.rounded(well, PANEL_PICTURE_RADIUS, RAISED.faded(appear));
                         let x = well.x + (PANEL_VISUAL as i32 - GLYPH_WIDTH) / 2;
                         let y = well.y + (PANEL_VISUAL as i32 - LINE_HEIGHT as i32) / 2;
-                        self.text(x, y, &visual.glyph, Style::new(MUTED), None);
+                        self.text(x, y, &visual.glyph, Style::new(MUTED.faded(appear)), None);
                     }
                 }
                 let taken = (PANEL_VISUAL + PANEL_PADDING) as i32;
@@ -743,19 +750,19 @@ impl Painter<'_> {
             Some(visual) => heading = format!("{} {heading}", visual.glyph),
             None => {}
         }
-        self.line(line, INSET, &heading, Style::new(TEXT));
+        self.line(line, INSET, &heading, Style::new(TEXT.faded(appear)));
         // Beside a picture the values speak for themselves, so the labels are
         // left to Frontends that have no picture to show (§10.3).
         if has_visual_well(panel) {
             for (index, field) in panel.spec.fields.iter().enumerate() {
                 line.y += LINE_HEIGHT as i32;
                 let style = match index {
-                    0 => Style::new(PANEL_TEXT),
-                    _ => Style::small(MUTED),
+                    0 => Style::new(PANEL_TEXT.faded(appear)),
+                    _ => Style::small(MUTED.faded(appear)),
                 };
                 match &field.progress {
                     Some(progress) => {
-                        self.progress(line, &progress.value, &field.value.value);
+                        self.progress(line, &progress.value, &field.value.value, appear);
                     }
                     None => self.line(line, INSET, &field.value.value, style),
                 }
@@ -768,12 +775,17 @@ impl Painter<'_> {
                 width: (PANEL_LABEL_WIDTH + INSET) as u32,
                 ..line
             };
-            self.line(label, INSET, &field.label, Style::small(MUTED));
+            self.line(
+                label,
+                INSET,
+                &field.label,
+                Style::small(MUTED.faded(appear)),
+            );
             self.line(
                 line,
                 INSET + PANEL_LABEL_WIDTH + INSET,
                 &field.value.value,
-                Style::new(PANEL_TEXT),
+                Style::new(PANEL_TEXT.faded(appear)),
             );
         }
     }
@@ -803,7 +815,7 @@ impl Painter<'_> {
     }
 
     /// A bar filled to `fraction`, with its text form after it (§10.4).
-    fn progress(&mut self, line: Rect, fraction: &str, text: &str) {
+    fn progress(&mut self, line: Rect, fraction: &str, text: &str, appear: u8) {
         // No fraction means nothing is under way: the line stays reserved and
         // empty (§10.5).
         let Ok(fraction) = fraction.parse::<f32>() else {
@@ -816,21 +828,21 @@ impl Painter<'_> {
             width: width.max(0) as u32,
             height: PROGRESS_HEIGHT,
         };
-        self.rounded(bar, 2.0, TRACK);
+        self.rounded(bar, 2.0, TRACK.faded(appear));
         let fraction = fraction.clamp(0.0, 1.0);
         let filled = Rect {
             width: (bar.width as f32 * fraction).round() as u32,
             ..bar
         };
         if filled.width > 0 {
-            self.rounded(filled, 2.0, TOKEN_TEXT);
+            self.rounded(filled, 2.0, TOKEN_TEXT.faded(appear));
         }
         let after = Rect {
             x: bar.x + bar.width as i32,
             width: (PROGRESS_TEXT + INSET) as u32,
             ..line
         };
-        self.line(after, INSET, text, Style::small(MUTED));
+        self.line(after, INSET, text, Style::small(MUTED.faded(appear)));
     }
 
     /// Text vertically centred in `rect`, starting `indent` in, ellipsized

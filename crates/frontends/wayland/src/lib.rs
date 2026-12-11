@@ -84,6 +84,9 @@ struct Frame {
     /// How much of the newest chip has faded in, while it is; None once it
     /// is whole.
     chip_fade: Option<u8>,
+    /// How much of the panel has faded in, while it is: it is a different
+    /// panel from the one before, not the same one with new values.
+    panel_fade: Option<u8>,
     /// How many of the leading tokens are pinned (see `EntryView`).
     pinned: usize,
     tail: String,
@@ -165,6 +168,9 @@ pub struct WaylandFrontend {
     /// How many chips the last presentation had, and when one was added.
     chips_seen: usize,
     chip_since: Option<Instant>,
+    /// When the panel last became a different panel, and what it was.
+    panel_since: Option<Instant>,
+    panel_shape: Option<Vec<String>>,
     /// Every card the last presentation had, so a new one can be told.
     known_cards: BTreeSet<manifold_vocab::CardKey>,
     /// Cards that were new, and when each arrived; they fade in.
@@ -383,6 +389,8 @@ impl WaylandFrontend {
             opened: None,
             chips_seen: 0,
             chip_since: None,
+            panel_since: None,
+            panel_shape: None,
             known_cards: BTreeSet::new(),
             arriving: BTreeMap::new(),
             bound_seen: BTreeMap::new(),
@@ -549,6 +557,12 @@ impl WaylandFrontend {
         self.chip_since = self
             .chip_since
             .filter(|since| now.duration_since(*since) < CHIP_FADE);
+        self.panel_since = self
+            .panel_since
+            .filter(|since| now.duration_since(*since) < ARRIVE_FADE);
+        self.frame.panel_fade = self
+            .panel_since
+            .map(|since| motion::rise(0, ARRIVE_FADE, now.duration_since(since)).0);
         self.frame.chip_fade = self
             .chip_since
             .map(|since| motion::rise(0, CHIP_FADE, now.duration_since(since)).0);
@@ -574,7 +588,8 @@ impl WaylandFrontend {
             || caret_moving
             || !arriving.is_empty()
             || !pulsing.is_empty()
-            || self.chip_since.is_some();
+            || self.chip_since.is_some()
+            || self.panel_since.is_some();
         // The pool hands out memory the compositor is not still reading, and
         // grows if every buffer is busy. Fixed alternating slots could not,
         // and repeating keys can outrun buffer release.
@@ -708,6 +723,18 @@ struct Press {
 /// removing that takes a press of its own (§12). A shortcut is a commitment
 /// too: holding it must not skip song after song. Asked as each key is handled,
 /// since the keys queued ahead of it decide whether text is left.
+/// What makes one panel the same panel as another: the labels of its fields,
+/// and its heading where that is fixed text. A bound heading or value is the
+/// panel's own live content, so it is not part of the shape.
+fn panel_shape(panel: &PresentedPanel) -> Vec<String> {
+    let mut shape: Vec<String> = panel.spec.fields.iter().map(|f| f.label.clone()).collect();
+    if panel.spec.heading.binding.is_none() {
+        shape.push(panel.spec.heading.value.clone());
+    }
+    shape.push(panel.spec.visual.is_some().to_string());
+    shape
+}
+
 fn stops_at_commitment(core: &Core, press: Press, intent: &Intent) -> bool {
     press.held
         && match intent {
@@ -817,6 +844,14 @@ impl Frontend for WaylandFrontend {
         self.frame.text_cursor = entry.text_cursor;
         self.frame.ghost = entry.ghost.map(str::to_string);
         self.frame.placeholder = entry.placeholder.map(str::to_string);
+        // A panel that became another kind of panel fades in. A value changing
+        // inside the same panel (a new track in the player) does not: that is
+        // the panel doing its job.
+        let shape = panel.map(panel_shape);
+        if self.pose.is_some() && shape.is_some() && shape != self.panel_shape {
+            self.panel_since = Some(Instant::now());
+        }
+        self.panel_shape = shape;
         self.frame.panel = panel.cloned();
         self.frame.notices = sections
             .iter()
@@ -1360,5 +1395,18 @@ mod tests {
         assert!(repeats(Keysym::Down) && repeats(Keysym::BackSpace) && repeats(Keysym::a));
         assert!(!repeats(Keysym::Return) && !repeats(Keysym::KP_Enter));
         assert!(!repeats(Keysym::Escape));
+    }
+
+    #[test]
+    fn a_panel_with_new_values_is_the_same_panel_but_a_different_panel_is_not() {
+        let mut bound = fixtures::panel(2);
+        let before = panel_shape(&bound);
+        bound.spec.fields[0].value.value = "changed".to_string();
+        assert_eq!(
+            panel_shape(&bound),
+            before,
+            "a value changing is not a new panel"
+        );
+        assert_ne!(panel_shape(&fixtures::panel(3)), before);
     }
 }
