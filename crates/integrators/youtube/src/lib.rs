@@ -51,8 +51,6 @@ pub type Answer = Result<Vec<Video>, Unavailable>;
 pub type Search = dyn Fn(&str) -> Answer + Send + Sync;
 /// Fetches an address to a file; whether it did.
 pub type Download = dyn Fn(&str, &Path) -> bool + Send + Sync;
-/// When each video was published, by id, as the results page words it.
-pub type Ages = dyn Fn(&str) -> BTreeMap<String, String> + Send + Sync;
 /// Gives results the pictures that could be fetched in time.
 type Fill = dyn Fn(Vec<Video>) -> Vec<Video> + Send + Sync;
 
@@ -79,14 +77,12 @@ pub struct YoutubeIntegrator {
     search: Arc<Search>,
     download: Arc<Download>,
     fill: Arc<Fill>,
-    ages: Arc<Ages>,
     pictures: PathBuf,
 }
 
 impl Default for YoutubeIntegrator {
     fn default() -> Self {
         Self::with(Arc::new(search), Arc::new(download), picture_directory())
-            .with_ages(Arc::new(ages))
     }
 }
 
@@ -98,9 +94,20 @@ fn picture_directory() -> PathBuf {
         .join("manifold/youtube")
 }
 
+/// What the site says to a search. The results page answers in about a
+/// second, with everything a card shows; `yt-dlp` takes two. So the page is
+/// asked first, and `yt-dlp` only if the page could not be read or had nothing
+/// in it, which is what a change to the page looks like from here.
+fn search(text: &str) -> Answer {
+    match page(text) {
+        Some(found) if !found.is_empty() => Ok(found),
+        _ => ytdlp(text),
+    }
+}
+
 /// The search goes in on standard input, not the argument list other users can
 /// read. A line of that form is how `yt-dlp` is told to search.
-fn search(text: &str) -> Answer {
+fn ytdlp(text: &str) -> Answer {
     let line = format!("ytsearch{RESULTS}:{}\n", text.replace(['\n', '\r'], " "));
     let mut child = Command::new("yt-dlp")
         .args(["--flat-playlist", "--no-warnings", "-J", "-a", "-"])
@@ -207,13 +214,11 @@ fn parse(body: &[u8]) -> Answer {
         .collect())
 }
 
-/// The results page for `text`, read for when each video was published. The
-/// listing `yt-dlp` gives has no date, and a page for each video costs seconds
-/// apiece; this page says it for all of them in one request. It is a page for
-/// people with the data inside it, so it can change without notice: when it
-/// does, this is empty and cards go without an age.
-fn ages(text: &str) -> BTreeMap<String, String> {
-    let Ok(mut child) = Command::new("curl")
+/// The results page for `text`, read for its videos. It is a page for people
+/// with the data inside it, so it can change without notice; a page that
+/// cannot be read is `None`, and the caller has another way.
+fn page(text: &str) -> Option<Vec<Video>> {
+    let mut child = Command::new("curl")
         .args(["-q", "--silent", "--fail", "--max-time", "8"])
         .args(["-A", "Mozilla/5.0", "-H", "Accept-Language: en"])
         // The text is read from standard input, off the argument list.
@@ -223,58 +228,108 @@ fn ages(text: &str) -> BTreeMap<String, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-    else {
-        return BTreeMap::new();
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(text.replace(['\n', '\r'], " ").as_bytes());
-    }
-    child
+        .ok()?;
+    let _ = child
+        .stdin
+        .take()?
+        .write_all(text.replace(['\n', '\r'], " ").as_bytes());
+    let out = child
         .wait_with_output()
         .ok()
-        .filter(|out| out.status.success())
-        .map(|out| published_ages(&out.stdout))
-        .unwrap_or_default()
+        .filter(|out| out.status.success())?;
+    parse_page(&out.stdout)
 }
 
-/// Each video's id and its "published" text, out of the page's data.
-fn published_ages(page: &[u8]) -> BTreeMap<String, String> {
+/// The text of a field the page writes either as `simpleText` or as runs.
+fn said(field: Option<&serde_json::Value>) -> Option<String> {
+    let field = field?;
+    let text = field
+        .get("simpleText")
+        .and_then(|text| text.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            field.get("runs")?.as_array().map(|runs| {
+                runs.iter()
+                    .filter_map(|run| run.get("text")?.as_str())
+                    .collect()
+            })
+        })?;
+    (!text.is_empty()).then_some(text)
+}
+
+/// `13:59:10` as seconds. A live stream has no length and so no text.
+fn seconds_of(length: &str) -> Option<u64> {
+    length.split(':').try_fold(0_u64, |total, part| {
+        total.checked_mul(60)?.checked_add(part.parse().ok()?)
+    })
+}
+
+/// `1,368,359 views` as a count; "No views" and a live stream's "watching" are
+/// not one.
+fn count_of(said: &str) -> Option<u64> {
+    let (number, rest) = said.split_once(' ')?;
+    matches!(rest, "view" | "views")
+        .then(|| number.replace(',', "").parse().ok())
+        .flatten()
+}
+
+/// The videos in the results page's data, in the order they are listed. An
+/// advertisement or a channel is not one, and a page without the data is not a
+/// page of no videos: it is `None`.
+fn parse_page(page: &[u8]) -> Option<Vec<Video>> {
     const START: &[u8] = b"var ytInitialData = ";
-    let mut found = BTreeMap::new();
-    let Some(from) = page
+    let from = page
         .windows(START.len())
-        .position(|window| window == START)
-        .map(|at| at + START.len())
-    else {
-        return found;
-    };
+        .position(|window| window == START)?
+        + START.len();
     // One value, so whatever follows it on the line is not read.
-    let Some(Ok(data)) = serde_json::Deserializer::from_slice(&page[from..])
-        .into_iter::<serde_json::Value>()
-        .next()
-    else {
-        return found;
-    };
-    let mut stack = vec![&data];
-    while let Some(value) = stack.pop() {
-        match value {
-            serde_json::Value::Object(object) => {
-                if let Some(renderer) = object.get("videoRenderer")
-                    && let Some(id) = renderer.get("videoId").and_then(|id| id.as_str())
-                    && let Some(said) = renderer
-                        .pointer("/publishedTimeText/simpleText")
-                        .and_then(|said| said.as_str())
-                    && plain_id(id)
-                {
-                    found.insert(id.to_string(), said.to_string());
+    let data: serde_json::Value = serde_json::Deserializer::from_slice(&page[from..])
+        .into_iter()
+        .next()?
+        .ok()?;
+    let mut renderers = Vec::new();
+    collect(&data, &mut renderers);
+    Some(
+        renderers
+            .into_iter()
+            .filter_map(|renderer| {
+                let id = renderer.get("videoId")?.as_str()?;
+                let title = said(renderer.get("title"))?;
+                if !plain_id(id) {
+                    return None;
                 }
-                stack.extend(object.values());
+                Some(Video {
+                    id: id.to_string(),
+                    title,
+                    channel: said(renderer.get("ownerText"))
+                        .or_else(|| said(renderer.get("longBylineText"))),
+                    seconds: said(renderer.get("lengthText")).and_then(|said| seconds_of(&said)),
+                    views: said(renderer.get("viewCountText")).and_then(|said| count_of(&said)),
+                    published: said(renderer.get("publishedTimeText")),
+                    url: format!("https://www.youtube.com/watch?v={id}"),
+                    // The 16:9 one: the others have bars, or cost more to
+                    // fetch for a picture this size.
+                    thumbnail: Some(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")),
+                    picture: None,
+                })
+            })
+            .take(RESULTS)
+            .collect(),
+    )
+}
+
+/// Every `videoRenderer` under `value`, in document order.
+fn collect<'a>(value: &'a serde_json::Value, found: &mut Vec<&'a serde_json::Value>) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if let Some(renderer) = object.get("videoRenderer") {
+                found.push(renderer);
             }
-            serde_json::Value::Array(all) => stack.extend(all),
-            _ => {}
+            object.values().for_each(|inner| collect(inner, found));
         }
+        serde_json::Value::Array(all) => all.iter().for_each(|inner| collect(inner, found)),
+        _ => {}
     }
-    found
 }
 
 /// An address this will fetch a picture from: https, and a host that is the
@@ -345,7 +400,7 @@ fn announce(state: &State, subscription: &str) {
     }
 }
 
-fn work(shared: &Shared, search: &Search, ages: &Ages, fill: &Fill) {
+fn work(shared: &Shared, search: &Search, fill: &Fill) {
     let Ok(mut state) = shared.state.lock() else {
         return;
     };
@@ -368,18 +423,7 @@ fn work(shared: &Shared, search: &Search, ages: &Ages, fill: &Fill) {
         drop(state);
         // Pictures are in hand before the answer is said, so that a card is
         // never given one after it is on screen (§10.5).
-        // The two ask the same site at the same time, so the age costs no
-        // wait. Without it a card is just without an age.
-        let (answer, ages) = std::thread::scope(|scope| {
-            let ages = scope.spawn(|| ages(&text));
-            (search(&text), ages.join().unwrap_or_default())
-        });
-        let answer = answer.map(|mut videos| {
-            for video in &mut videos {
-                video.published = ages.get(&video.id).cloned();
-            }
-            fill(videos)
-        });
+        let answer = search(&text).map(fill);
         let Ok(next) = shared.state.lock() else {
             return;
         };
@@ -423,15 +467,8 @@ impl YoutubeIntegrator {
             search,
             download,
             fill,
-            ages: Arc::new(|_| BTreeMap::new()),
             pictures,
         }
-    }
-
-    /// Asks for the ages of results too, with what is given.
-    pub fn with_ages(mut self, ages: Arc<Ages>) -> Self {
-        self.ages = ages;
-        self
     }
 
     /// What is known of the search for `text`, and, if nothing, a note to ask.
@@ -455,10 +492,7 @@ impl YoutubeIntegrator {
             let shared = Arc::clone(&self.shared);
             let search = Arc::clone(&self.search);
             let fill = Arc::clone(&self.fill);
-            let ages = Arc::clone(&self.ages);
-            std::thread::spawn(move || {
-                work(&shared, search.as_ref(), ages.as_ref(), fill.as_ref())
-            });
+            std::thread::spawn(move || work(&shared, search.as_ref(), fill.as_ref()));
         }
         self.shared.asked.notify_all();
         Ok(VideoSearch::Searching)

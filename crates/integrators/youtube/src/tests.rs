@@ -279,35 +279,63 @@ fn pictures_are_in_hand_before_the_answer_is_announced() {
 }
 
 #[test]
-fn the_age_is_read_from_the_results_page_and_given_to_the_videos_it_names() {
+fn the_results_page_is_read_into_videos_in_the_order_it_lists_them() {
     let page = br#"<html><script>var ytInitialData = {"contents": [
-        {"videoRenderer": {"videoId": "abc", "publishedTimeText": {"simpleText": "2y ago"}}},
-        {"x": [{"videoRenderer": {"videoId": "live1"}}]},
-        {"videoRenderer": {"videoId": "../x", "publishedTimeText": {"simpleText": "1d ago"}}}
-    ]};</script><script>var other = {"videoRenderer": {"videoId": "no"}};</script></html>"#;
-    let found = published_ages(page);
-    assert_eq!(found.len(), 1);
-    assert_eq!(found["abc"], "2y ago");
-    // A page that is not what was expected is no ages, never a failure.
-    assert!(published_ages(b"<html>blocked</html>").is_empty());
-    assert!(published_ages(b"var ytInitialData = nonsense").is_empty());
+        {"videoRenderer": {"videoId": "abc", "title": {"runs": [{"text": "One "}, {"text": "Two"}]},
+          "ownerText": {"runs": [{"text": "Chan"}]}, "lengthText": {"simpleText": "13:59:10"},
+          "viewCountText": {"simpleText": "1,368,359 views"},
+          "publishedTimeText": {"simpleText": "3y ago"}}},
+        {"x": [{"videoRenderer": {"videoId": "live1", "title": {"simpleText": "Live"},
+          "viewCountText": {"simpleText": "1,234 watching"}}}]},
+        {"adSlotRenderer": {"videoRenderer": {"videoId": "../x", "title": {"simpleText": "Bad id"}}}},
+        {"videoRenderer": {"videoId": "notitle"}},
+        {"videoRenderer": {"videoId": "none1", "title": {"simpleText": "N"},
+          "viewCountText": {"simpleText": "No views"}}}
+    ]};</script><script>var other = {"videoRenderer": {"videoId": "no", "title": {"simpleText": "x"}}};</script></html>"#;
+    let found = parse_page(page).expect("a page with data");
+    let ids: Vec<_> = found.iter().map(|video| video.id.as_str()).collect();
+    assert_eq!(ids, ["abc", "live1", "none1"]);
+    assert_eq!(found[0].title, "One Two");
+    assert_eq!(found[0].channel.as_deref(), Some("Chan"));
+    assert_eq!(found[0].seconds, Some(13 * 3600 + 59 * 60 + 10));
+    assert_eq!(found[0].views, Some(1_368_359));
+    assert_eq!(found[0].published.as_deref(), Some("3y ago"));
+    assert_eq!(found[0].url, "https://www.youtube.com/watch?v=abc");
+    assert_eq!(
+        found[0].thumbnail.as_deref(),
+        Some("https://i.ytimg.com/vi/abc/mqdefault.jpg")
+    );
+    // A live stream has no length, and "watching" is not a view count.
+    assert_eq!((found[1].seconds, found[1].views), (None, None));
+    assert_eq!(found[2].views, None);
+    // A page that is not what was expected is None, which is not "no videos".
+    assert_eq!(parse_page(b"<html>blocked</html>"), None);
+    assert_eq!(parse_page(b"var ytInitialData = nonsense"), None);
+    assert_eq!(
+        parse_page(br#"var ytInitialData = {"a": 1};"#),
+        Some(Vec::new())
+    );
+}
 
-    let integrator = YoutubeIntegrator::with(
-        Arc::new(|_: &str| Ok(vec![video("abc", "One"), video("zzz", "Two")])),
-        no_download(),
-        nowhere(),
-    )
-    .with_ages(Arc::new(|_: &str| {
-        BTreeMap::from([("abc".to_string(), "2y ago".to_string())])
-    }));
-    let (sender, events) = mpsc::channel();
-    integrator.set_event_sender(sender);
-    integrator.grant_lease(&lease(SEARCH_SUBSCRIPTION));
-    assert_eq!(integrator.known("rust"), Ok(VideoSearch::Searching));
-    events.recv_timeout(Duration::from_secs(5)).unwrap();
-    let Ok(VideoSearch::Found(found)) = integrator.known("rust") else {
-        panic!("answered")
+#[test]
+fn a_page_is_cut_to_the_results_wanted() {
+    let one = |id: usize| {
+        format!(r#"{{"videoRenderer": {{"videoId": "v{id}", "title": {{"simpleText": "T"}}}}}}"#)
     };
-    assert_eq!(found[0].published.as_deref(), Some("2y ago"));
-    assert_eq!(found[1].published, None, "a video the page did not list");
+    let all: Vec<_> = (0..20).map(one).collect();
+    let page = format!("var ytInitialData = {{\"c\": [{}]}};", all.join(","));
+    assert_eq!(parse_page(page.as_bytes()).unwrap().len(), RESULTS);
+}
+
+#[test]
+fn lengths_and_counts_are_read_as_the_page_says_them() {
+    assert_eq!(seconds_of("0:59"), Some(59));
+    assert_eq!(seconds_of("12:34"), Some(754));
+    assert_eq!(seconds_of("6:10:58"), Some(22258));
+    assert_eq!(seconds_of("LIVE"), None);
+    assert_eq!(seconds_of(""), None);
+    assert_eq!(count_of("1 view"), Some(1));
+    assert_eq!(count_of("59,259,468 views"), Some(59_259_468));
+    assert_eq!(count_of("No views"), None);
+    assert_eq!(count_of("5 watching"), None);
 }
