@@ -12,6 +12,8 @@ Providers declare the presentation of their inspection facts — sections and ro
 
 Facts are not the emitting Provider's alone to contribute. Inspection facts about a thing may come from somewhere other than the thing's source: a file emitted by the files Provider may carry facts a git capability, a text capability and a lua capability each discovered, none of which the files Provider needs to know exist — a track on disk with facts only a player knows is the same case. If only the emitting Provider could contribute, the files Provider would have to know those domains exist, which is the coupling §5.2 exists to prevent. So any role with something to say about the subject may contribute inspection facts, matched the same way actions are (§4.3): the Provider contributes what it already knew, a capability contributes what it discovered. Contributions are independent and merged by Core, as bids are — Core does not interpret a fact. **A contributed fact adds information about the subject; it may never change what the subject is.** Kind, facets and provenance belong to the emitting Provider — were a capability able to alter them, it would be silently deciding which other capabilities apply, the same overreach §13.3 forbids an overlay.
 
+A Provider states its own as `Provider::details`: labelled, already formatted (a duration is `4:05`; Core does not read units), derived from what the Item carries and so free to ask. Every Provider is asked and answers only for Items it recognises, as with relations. The item Layer's panel shows them (§9.4); capability-contributed facts, which need a probe, are not built.
+
 Because inspection resolves on demand rather than during search, a contributed fact is a probe under §6.2, answered under its declared freshness policy — not work done while matching.
 
 **Preview** is the auxiliary pane: a passive, Provider-shaped view of the same subject.
@@ -58,7 +60,7 @@ Core merges overlays at resolution, on the same terms as config overrides (§13)
 
 #### Actions belonging to another subject
 
-An action is never injected onto an item it does not act on. Clearing a browser's download list is an action on the browser, not on the directory the downloads live in — and an action Layer headed *Actions for ~/Downloads* containing something that does not act on `~/Downloads` breaks both the Subject model and the premise checks that depend on it.
+An action is never injected onto an item it does not act on. Clearing a browser's download list is an action on the browser, not on the directory the downloads live in — and an item Layer for `~/Downloads` containing something that does not act on `~/Downloads` breaks both the Subject model and the premise checks that depend on it.
 
 The mechanism is already here: the browser is an item, and the directory declares a reference to it. The browser's actions are one selection away, on the subject they actually target.
 

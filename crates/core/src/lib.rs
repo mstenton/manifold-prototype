@@ -922,7 +922,7 @@ impl Core {
     fn activate(&mut self) -> IntentOutcome {
         match self.interaction.layers.top().kind() {
             LayerKind::Scope { .. } => self.activate_in_scope(),
-            LayerKind::Action { .. } => self.activate_bid_action(),
+            LayerKind::Item { .. } => self.activate_bid_action(),
             LayerKind::Confirmation { .. } => self.activate_control(),
             LayerKind::Inspection { .. } => IntentOutcome::Continue,
         }
@@ -995,7 +995,7 @@ impl Core {
             return self.dispatch_action(&action, adapter, &subject_items);
         }
 
-        self.push_action_layer_for(subject_ids, &subject_items);
+        self.push_item_layer_for(subject_ids, &subject_items);
         IntentOutcome::Continue
     }
 
@@ -1182,7 +1182,7 @@ impl Core {
             self.enter_container(container);
             return IntentOutcome::Continue;
         }
-        self.push_action_layer_for(subject_ids, &subject_items);
+        self.push_item_layer_for(subject_ids, &subject_items);
         IntentOutcome::Continue
     }
 
@@ -1252,7 +1252,7 @@ impl Core {
     /// Shows the actions available on the current Subject (§4.4, §9.1,
     /// §11.2), bound to the intent of the same name: pushes the same kind
     /// of action Layer `activate_in_scope` falls back to when a Subject's
-    /// kind supplies no default — same bidding (`push_action_layer_for`),
+    /// kind supplies no default — same bidding (`push_item_layer_for`),
     /// same subject rules (`item_subject_on_top`), same Layer — reached
     /// directly rather than only as a consequence of that fallback. Only
     /// meaningful on a Scope layer, the one place §4.4's Subject is read
@@ -1283,7 +1283,7 @@ impl Core {
             return IntentOutcome::Continue;
         };
 
-        self.push_action_layer_for(subject_ids, &subject_items);
+        self.push_item_layer_for(subject_ids, &subject_items);
         IntentOutcome::Continue
     }
 
@@ -1514,7 +1514,7 @@ impl Core {
     /// `activate_in_scope`'s §4.4 fallback and `show_actions` so opening
     /// an action Layer has exactly one implementation regardless of which
     /// intent reached it.
-    fn push_action_layer_for(&mut self, subject_ids: Vec<ItemId>, subject_items: &[Item]) {
+    fn push_item_layer_for(&mut self, subject_ids: Vec<ItemId>, subject_items: &[Item]) {
         let offered = self.offered_actions_for(subject_items);
         let mut action_authors: BTreeMap<_, _> = offered
             .iter()
@@ -1545,7 +1545,7 @@ impl Core {
                 .collect(),
             _ => Vec::new(),
         };
-        self.interaction.layers.push_action_with_relations(
+        self.interaction.layers.push_item_layer_with_relations(
             subject_ids,
             actions,
             action_authors,
@@ -1573,7 +1573,7 @@ impl Core {
     /// no Controls (§9.1), so unlike `activate_in_scope` there is no
     /// Control branch here — every card on this Layer is a bid Action.
     fn activate_bid_action(&mut self) -> IntentOutcome {
-        let LayerKind::Action {
+        let LayerKind::Item {
             subject,
             actions,
             action_authors,
@@ -1794,7 +1794,7 @@ impl Core {
         loop {
             let top = self.interaction.layers.top();
             let is_invocation_construction = match top.kind() {
-                LayerKind::Action { .. } => true,
+                LayerKind::Item { .. } => true,
                 LayerKind::Scope { .. } => top.pending_argument().is_some(),
                 LayerKind::Confirmation { .. } => true,
                 LayerKind::Inspection { .. } => false,
@@ -2712,7 +2712,7 @@ impl Core {
                 }
                 (None, None) => self.domain_placeholder(),
             },
-            LayerKind::Action { .. } => Some("Choose an action".to_string()),
+            LayerKind::Item { .. } => Some("Choose an action".to_string()),
             LayerKind::Confirmation { .. } => match self.secret_prompt() {
                 Some(prompt) => Some(prompt.secret.to_string()),
                 None => self.awaits_text().then(|| "Type, then Enter".to_string()),
@@ -2747,10 +2747,7 @@ impl Core {
     /// The implicit default section comes first and has no heading, so the
     /// all-default case remains flat.
     fn section_presentation(&self) -> Vec<PresentedSection> {
-        if matches!(
-            self.interaction.layers.top().kind(),
-            LayerKind::Action { .. }
-        ) {
+        if matches!(self.interaction.layers.top().kind(), LayerKind::Item { .. }) {
             return self.item_layer_sections();
         }
         if self.declared_sections.is_empty() {
@@ -2991,7 +2988,7 @@ impl Core {
                 .ask_author(container.as_ref(), |provider, container| {
                     provider.context_panel(container)
                 }),
-            LayerKind::Action { panel, .. } => Some(panel.clone()),
+            LayerKind::Item { panel, .. } => Some(panel.clone()),
             LayerKind::Confirmation { prompt, .. } => Some(PanelSpec {
                 heading: PanelValue {
                     value: prompt.clone(),
@@ -3034,7 +3031,7 @@ impl Core {
         }
         match self.interaction.layers.top().kind() {
             LayerKind::Scope { .. } => self.render_scope(query_changed),
-            LayerKind::Action { .. } => self.render_action(),
+            LayerKind::Item { .. } => self.render_item_layer(),
             LayerKind::Confirmation { .. } => self.render_confirmation(),
             LayerKind::Inspection { .. } => {
                 // Inspection is not constructed in this slice (see
@@ -3487,7 +3484,7 @@ impl Core {
     /// rather than an `ItemId` built from the action's `id` string — the
     /// misuse that stand-in was (§3.3: an Action is not an Item, and has
     /// no provenance for §3.2's identity to apply to).
-    fn render_action(&mut self) -> QueryTimings {
+    fn render_item_layer(&mut self) -> QueryTimings {
         let providers_searched = Instant::now();
 
         // A changed tail replaces the visible set just as it does in a
@@ -3504,7 +3501,7 @@ impl Core {
             .establish(&action_keys, &[]);
 
         let top = self.interaction.layers.top();
-        let LayerKind::Action { .. } = top.kind() else {
+        let LayerKind::Item { .. } = top.kind() else {
             unreachable!("render dispatches here only when the top Layer is an Action layer");
         };
         let cursor = top.cursor().current();
@@ -5333,7 +5330,9 @@ mod tests {
     #[test]
     fn successful_dismiss_unwinds_invocation_scaffolding_before_exit() {
         let mut core = core_for_disposition(Ok(Outcome::Succeeded));
-        core.interaction.layers.push_action(Vec::new(), Vec::new());
+        core.interaction
+            .layers
+            .push_item_layer(Vec::new(), Vec::new());
 
         assert_eq!(
             core.invoke_action(&disposition_action(Disposition::Dismiss), 0, &[], None),

@@ -761,7 +761,7 @@ fn an_action_layers_subject_is_the_activated_item_not_the_action_layers_own_curs
     core.handle_intent(Intent::Activate); // subject fixed at "a"
     let _ = core.render();
 
-    let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
+    let LayerKind::Item { subject, .. } = core.top_layer().kind() else {
         panic!("expected an action Layer");
     };
     assert_eq!(subject, &vec![ItemId::from_str("a")]);
@@ -789,7 +789,7 @@ fn with_a_selection_of_two_items_the_action_layers_subject_is_both() {
     core.handle_intent(Intent::Activate); // subject fixed at {a, b}
     let _ = core.render();
 
-    let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
+    let LayerKind::Item { subject, .. } = core.top_layer().kind() else {
         panic!("expected an action Layer");
     };
     let mut got = subject.clone();
@@ -824,7 +824,7 @@ fn an_action_layers_bid_cards_do_not_change_when_its_own_cursor_moves() {
         "the bid cards themselves must not change"
     );
 
-    let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
+    let LayerKind::Item { subject, .. } = core.top_layer().kind() else {
         panic!("expected an action Layer");
     };
     assert_eq!(
@@ -1164,7 +1164,7 @@ fn activating_a_file_with_no_default_still_opens_the_action_layer() {
     frontend.present(presentation.entry, presentation.cards);
 
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        matches!(core.top_layer().kind(), LayerKind::Item { .. }),
         "a kind with no default must still open the action Layer"
     );
     assert_eq!(
@@ -1198,7 +1198,7 @@ fn show_actions_on_a_card_with_a_default_opens_the_action_layer_instead_of_runni
     frontend.present(presentation.entry, presentation.cards);
 
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        matches!(core.top_layer().kind(), LayerKind::Item { .. }),
         "ShowActions must open the action Layer even though \"a\" has a default"
     );
     assert_eq!(
@@ -1234,7 +1234,7 @@ fn show_actions_on_a_card_without_a_default_opens_the_same_layer_the_fallback_wo
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
 
-    assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
+    assert!(matches!(core.top_layer().kind(), LayerKind::Item { .. }));
 
     let transcript = frontend.transcript();
     let last = transcript.last().unwrap();
@@ -1318,7 +1318,7 @@ fn show_actions_with_the_cursor_on_an_action_inside_an_action_layer_changes_noth
     core.handle_intent(Intent::ShowActions);
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
-    assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
+    assert!(matches!(core.top_layer().kind(), LayerKind::Item { .. }));
 
     let labels_before: Vec<String> = frontend
         .transcript()
@@ -1333,7 +1333,7 @@ fn show_actions_with_the_cursor_on_an_action_inside_an_action_layer_changes_noth
     frontend.present(presentation.entry, presentation.cards);
 
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        matches!(core.top_layer().kind(), LayerKind::Item { .. }),
         "ShowActions must not replace the action Layer with another one"
     );
     let labels_after: Vec<String> = frontend
@@ -1368,14 +1368,14 @@ fn the_action_layers_subject_is_the_same_whichever_path_opened_it() {
     core_via_show_actions.handle_intent(Intent::ShowActions);
     let _ = core_via_show_actions.render();
 
-    let LayerKind::Action {
+    let LayerKind::Item {
         subject: fallback_subject,
         ..
     } = core_via_fallback.top_layer().kind()
     else {
         panic!("expected an action Layer");
     };
-    let LayerKind::Action {
+    let LayerKind::Item {
         subject: show_actions_subject,
         ..
     } = core_via_show_actions.top_layer().kind()
@@ -1954,7 +1954,7 @@ fn activating_a_file_inside_a_drilled_in_layer_still_opens_the_action_layer() {
     let presentation = core.render();
     frontend.present(presentation.entry, presentation.cards);
 
-    assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
+    assert!(matches!(core.top_layer().kind(), LayerKind::Item { .. }));
     let transcript = frontend.transcript();
     let mut labels: Vec<&str> = transcript
         .last()
@@ -2860,7 +2860,7 @@ fn push_and_invoke_the_only_bid_action(core: &mut Core) {
     core.handle_intent(Intent::ShowActions);
     let _ = core.render();
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        matches!(core.top_layer().kind(), LayerKind::Item { .. }),
         "repository-state is never a default action, so Activate must open the action Layer"
     );
     core.handle_intent(Intent::Activate); // invokes the (only) bid card the Cursor already starts on
@@ -3030,7 +3030,7 @@ fn invoking_the_repository_action_against_a_real_repository_reports_no_unavailab
 /// (`repository-state` never is one), the same push
 /// `push_and_invoke_the_only_bid_action` drives further.
 fn bid_action_ids(core: &Core) -> Vec<ActionId> {
-    let LayerKind::Action { actions, .. } = core.top_layer().kind() else {
+    let LayerKind::Item { actions, .. } = core.top_layer().kind() else {
         panic!("expected an Action layer");
     };
     actions.iter().map(|action| action.id.clone()).collect()
@@ -3642,7 +3642,7 @@ fn drill_into_sub(core: &mut Core) {
 /// Delete), and a test needs the second.
 fn move_cursor_to_bid_labelled(core: &mut Core, label: &str) {
     loop {
-        let LayerKind::Action {
+        let LayerKind::Item {
             actions, cursor, ..
         } = core.top_layer().kind()
         else {
@@ -3699,7 +3699,7 @@ fn invoking_delete_on_a_file_pops_the_action_layer() {
 
     core.handle_intent(Intent::ShowActions);
     let _ = core.render();
-    assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
+    assert!(matches!(core.top_layer().kind(), LayerKind::Item { .. }));
 
     move_cursor_to_bid_labelled(&mut core, "Delete");
     activate_delete(&mut core);
@@ -3798,7 +3798,7 @@ fn cancelling_or_escaping_delete_abandons_the_pending_action() {
         core.handle_intent(intent);
         let _ = core.render();
 
-        assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
+        assert!(matches!(core.top_layer().kind(), LayerKind::Item { .. }));
         assert!(file.exists());
         assert_eq!(
             core.last_outcome(),
@@ -4521,7 +4521,7 @@ fn escaping_the_destination_layer_copies_nothing_and_reports_no_failure() {
         "an abandoned action is never invoked, so nothing is reported"
     );
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        matches!(core.top_layer().kind(), LayerKind::Item { .. }),
         "escaping the destination Layer must return to the action Layer copy was activated from"
     );
     assert!(!dir.path.join("destdir").join("a.txt").exists());
@@ -4560,7 +4560,7 @@ fn show_actions_on_a_pending_layer_opens_the_action_layer_for_the_candidate_inst
     frontend.present(presentation.entry, presentation.cards);
 
     assert!(
-        matches!(core.top_layer().kind(), LayerKind::Action { .. }),
+        matches!(core.top_layer().kind(), LayerKind::Item { .. }),
         "ShowActions on a pending Layer must open an action Layer for the candidate under the cursor"
     );
     assert_eq!(core.last_outcome(), None, "nothing must have been invoked");
@@ -5067,7 +5067,7 @@ fn tab_on_a_leaf_card_completes_and_commits_in_one_press() {
     core.handle_intent(Intent::Complete);
     let _ = core.render();
 
-    let LayerKind::Action { subject, .. } = core.top_layer().kind() else {
+    let LayerKind::Item { subject, .. } = core.top_layer().kind() else {
         panic!("Tab on a leaf must advance to its action position");
     };
     assert_eq!(
@@ -5198,7 +5198,7 @@ fn tab_on_an_item_commits_it_as_a_chip_and_backspace_removes_it() {
     core.handle_intent(Intent::Complete);
     core.render();
 
-    assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
+    assert!(matches!(core.top_layer().kind(), LayerKind::Item { .. }));
     let tokens = core.committed_tokens();
     let [chip] = tokens.as_slice() else {
         panic!("one chip for the one subject, got {tokens:?}");

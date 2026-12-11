@@ -14,7 +14,7 @@ Visibility is a third, advisory, fire-and-forget channel from the loop owner to 
 
 *Consequence:* a Frontend that never reports visibility is granted no leases, holds no subscriptions, and renders static fallbacks everywhere. Headless and CLI are correct by construction rather than by special case, on the same shape as §10.4's text-safe rule.
 
-Sources: a scope Layer (optionally with a container binding), an action Layer, a confirmation Layer, an inspection Layer.
+Sources: a scope Layer (optionally with a container binding), an item Layer, a confirmation Layer, an inspection Layer.
 
 **The Layer stack has a root. Escape pops. Popping the root exits.** This is uniform and requires no special case for how the session began. The Back Control is presentation, not the mechanism: escape pops regardless of whether a Back Control is shown, so a Layer without one is not a Layer without a way out, and no role can trap a person by suppressing a Control.
 
@@ -31,7 +31,7 @@ One flag distinguishes them, and it composes with Composition — a dmenu invoca
 
 **A Back Control's presentation routes to whoever owns the Layer that would be returned to** — the destination, not the container that was entered. A directory reached from a file listing returns to a file listing, and the filesystem's idiom for a parent is `..`. The same directory reached from a browser's downloads list returns to a browser listing, where `..` is meaningless because it is a path and the destination is not a directory. Where a Layer has no single owner — several Providers contributing to one listing — Core's own default applies.
 
-**The action Layer is the item Layer.** It is what committing an Item (§12.4) opens: the subject as a chip, its actions, its related items (§13.3) and its context panel (§9.4). The kind stays one of the four; only its purpose is stated more widely than its menu.
+**The item Layer is what committing an Item (§12.4) opens:** the subject as a chip, its actions, its related items (§13.3) and its context panel (§9.4). It was the action Layer, and the code kind is now `LayerKind::Item`; the actions are one section of it, headed *Actions*, above *Related*.
 
 **Decision — Layer is a closed set.** Core matches on the four kinds rather than driving a trait. A trait would only be required if Layer kinds could arrive from outside the binary, and §13 places Layer kinds firmly outside what config may define. *Revisit if* that changes.
 
@@ -55,7 +55,7 @@ Compositions — launcher, dmenu, switcher, picker, dashboard — are named defa
 
 **System panel** — top, Core-owned, genuinely persistent status. Clock, session context.
 
-**Context panel** — owned by whoever authors the Layer. A scope Layer's panel comes from its Provider only where that Provider is the sole author of the Layer. Where several Providers contribute to one listing, there is no single owner and Core's default applies; today that means no panel, because Core authors panels only for action and confirmation Layers. This is the same ownership rule already used for Back routing (§9.1), applied to a region that predates multi-Provider Layers. Drilling into a container bound to one Provider restores that Provider's panel because the Layer has an owner again. An action Layer's panel comes from Core, built from the subject's Provider-supplied description: its name, its picture where it has one, and its supporting lines as the facts known about it. It is the compact view of the same facts inspection holds (§13.1) and may never contradict them. This is where "Actions for image.jpg" lives, alongside a thumbnail and whatever metadata is worth showing. It is always contextual and never a status bar.
+**Context panel** — owned by whoever authors the Layer. A scope Layer's panel comes from its Provider only where that Provider is the sole author of the Layer. Where several Providers contribute to one listing, there is no single owner and Core's default applies; today that means no panel, because Core authors panels only for action and confirmation Layers. This is the same ownership rule already used for Back routing (§9.1), applied to a region that predates multi-Provider Layers. Drilling into a container bound to one Provider restores that Provider's panel because the Layer has an owner again. An action Layer's panel comes from Core, built from the subject's Provider-supplied description: its name, its picture where it has one, and the labelled details its Provider states (§13.1), falling back to its supporting lines when it states none. It is the compact view of the same facts inspection holds (§13.1) and may never contradict them. Its heading is the subject's name, which is why no card heading repeats it: *image.jpg*, a thumbnail and whatever facts are worth showing, with the actions as a section beneath. It is always contextual and never a status bar.
 
 ### 9.5 Suggested bindings
 

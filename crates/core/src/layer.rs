@@ -36,7 +36,7 @@ use crate::interaction::{Cursor, Entry, Selection, subject};
 /// requirement Core still has to fill. A selection Layer and a confirmation
 /// Layer carry the same value; neither has started the action yet.
 ///
-/// `subject` is the full `Item`s, not `ItemId`s the way `LayerKind::Action`
+/// `subject` is the full `Item`s, not `ItemId`s the way `LayerKind::Item`
 /// stores its own fixed subject: an action Layer's items are always one
 /// level beneath it, so `Core::activate_bid_action` can re-resolve them
 /// from that fixed neighbour; a pending resolution may end up arbitrarily
@@ -131,7 +131,7 @@ pub enum LayerKind {
     /// action Layer's subject is fixed at the moment it is pushed") —
     /// never recomputed from this Layer's own cursor, which points at an
     /// action card, not at the subject.
-    Action {
+    Item {
         subject: Vec<ItemId>,
         actions: Vec<Action>,
         action_authors: BTreeMap<ActionId, usize>,
@@ -262,7 +262,7 @@ impl Layer {
         committed_token: Option<CommittedToken>,
     ) -> Self {
         Self {
-            kind: LayerKind::Action {
+            kind: LayerKind::Item {
                 subject,
                 actions,
                 action_authors,
@@ -298,7 +298,7 @@ impl Layer {
     pub fn cursor(&self) -> &Cursor {
         match &self.kind {
             LayerKind::Scope { cursor, .. } => cursor,
-            LayerKind::Action { cursor, .. } => cursor,
+            LayerKind::Item { cursor, .. } => cursor,
             LayerKind::Confirmation { cursor, .. } => cursor,
             LayerKind::Inspection { cursor, .. } => cursor,
         }
@@ -309,7 +309,7 @@ impl Layer {
     pub fn selection(&self) -> &Selection {
         match &self.kind {
             LayerKind::Scope { selection, .. } => selection,
-            LayerKind::Action { selection, .. } => selection,
+            LayerKind::Item { selection, .. } => selection,
             LayerKind::Confirmation { selection, .. } => selection,
             LayerKind::Inspection { selection, .. } => selection,
         }
@@ -373,7 +373,7 @@ impl Layer {
             LayerKind::Scope {
                 committed_token, ..
             }
-            | LayerKind::Action {
+            | LayerKind::Item {
                 committed_token, ..
             } => committed_token.as_ref(),
             _ => None,
@@ -413,7 +413,7 @@ impl Layer {
     pub fn tail(&self) -> &Entry {
         match &self.kind {
             LayerKind::Scope { tail, .. } => tail,
-            LayerKind::Action { tail, .. } => tail,
+            LayerKind::Item { tail, .. } => tail,
             LayerKind::Confirmation { tail, .. } => tail,
             LayerKind::Inspection { tail, .. } => tail,
         }
@@ -425,7 +425,7 @@ impl Layer {
     pub(crate) fn tail_mut(&mut self) -> &mut Entry {
         match &mut self.kind {
             LayerKind::Scope { tail, .. } => tail,
-            LayerKind::Action { tail, .. } => tail,
+            LayerKind::Item { tail, .. } => tail,
             LayerKind::Confirmation { tail, .. } => tail,
             LayerKind::Inspection { tail, .. } => tail,
         }
@@ -603,7 +603,7 @@ impl Layer {
 
     pub(crate) fn action_author(&self, action: &ActionId) -> Option<usize> {
         match &self.kind {
-            LayerKind::Action { action_authors, .. } => action_authors.get(action).copied(),
+            LayerKind::Item { action_authors, .. } => action_authors.get(action).copied(),
             _ => None,
         }
     }
@@ -618,7 +618,7 @@ impl Layer {
     /// and on an Action layer it always empties out, because that
     /// Layer's own Cursor/Selection move over its bid cards
     /// (`CardKey::Action`), which is a different thing from a Subject
-    /// and also different from `LayerKind::Action`'s stored `subject`,
+    /// and also different from `LayerKind::Item`'s stored `subject`,
     /// the fixed target computed once from the Layer beneath at push
     /// time — not to be confused with either.
     pub fn item_subject(&self) -> Vec<&ItemId> {
@@ -641,7 +641,7 @@ impl Layer {
     pub(crate) fn own_keys(&self) -> Vec<CardKey> {
         match &self.kind {
             LayerKind::Scope { display_order, .. } => display_order.clone(),
-            LayerKind::Action { .. } => self.cards().into_iter().map(|card| card.key()).collect(),
+            LayerKind::Item { .. } => self.cards().into_iter().map(|card| card.key()).collect(),
             LayerKind::Confirmation { .. } | LayerKind::Inspection { .. } => Vec::new(),
         }
     }
@@ -650,7 +650,7 @@ impl Layer {
     /// Core owns these cards, so it performs this small local match rather
     /// than asking a Provider to re-query them.
     pub(crate) fn cards(&self) -> Vec<ActionCard<'_>> {
-        let LayerKind::Action {
+        let LayerKind::Item {
             actions,
             related,
             tail,
@@ -692,7 +692,7 @@ impl Layer {
     pub(crate) fn cursor_mut(&mut self) -> &mut Cursor {
         match &mut self.kind {
             LayerKind::Scope { cursor, .. } => cursor,
-            LayerKind::Action { cursor, .. } => cursor,
+            LayerKind::Item { cursor, .. } => cursor,
             LayerKind::Confirmation { cursor, .. } => cursor,
             LayerKind::Inspection { cursor, .. } => cursor,
         }
@@ -741,7 +741,7 @@ impl Layer {
             LayerKind::Scope {
                 cursor, selection, ..
             }
-            | LayerKind::Action {
+            | LayerKind::Item {
                 cursor, selection, ..
             }
             | LayerKind::Confirmation {
@@ -846,8 +846,8 @@ impl LayerStack {
     /// Pushes an action Layer (§9.1) whose subject and cards are fixed at
     /// this moment, from the Layer beneath (§4.4, §5.13) — never
     /// recomputed later from a Layer that may have moved on.
-    pub fn push_action(&mut self, subject: Vec<ItemId>, actions: Vec<Action>) {
-        self.push_action_with_relations(
+    pub fn push_item_layer(&mut self, subject: Vec<ItemId>, actions: Vec<Action>) {
+        self.push_item_layer_with_relations(
             subject,
             actions,
             BTreeMap::new(),
@@ -864,7 +864,7 @@ impl LayerStack {
         );
     }
 
-    pub fn push_action_with_relations(
+    pub fn push_item_layer_with_relations(
         &mut self,
         subject: Vec<ItemId>,
         actions: Vec<Action>,
@@ -969,7 +969,7 @@ impl LayerStack {
     /// is entirely contained in `gone` (§11's last paragraph: an
     /// Integrator reported a subject vanished, and this is the one place
     /// Core acts on that). Only an Action layer ever has a fixed subject
-    /// to compare against — `LayerKind::Action`'s own doc comment — so
+    /// to compare against — `LayerKind::Item`'s own doc comment — so
     /// every other kind is left alone and this stops there. Loops rather
     /// than popping once: nothing built yet stacks two Action layers, but
     /// nothing here assumes that either. Uses the ordinary `pop` this
@@ -981,7 +981,7 @@ impl LayerStack {
         let mut popped_any = false;
         loop {
             let should_pop = match self.top().kind() {
-                LayerKind::Action { subject, .. } => {
+                LayerKind::Item { subject, .. } => {
                     !subject.is_empty() && subject.iter().all(|id| gone.contains(id))
                 }
                 _ => false,
@@ -1160,7 +1160,7 @@ mod tests {
         stack.move_down(); // scope cursor -> b
         assert_eq!(stack.top().cursor().current(), Some(&keys[1]));
 
-        stack.push_action(vec![results[1].clone()], Vec::new());
+        stack.push_item_layer(vec![results[1].clone()], Vec::new());
         assert_eq!(stack.depth(), 2);
         assert_eq!(
             stack.top().cursor().current(),
@@ -1185,7 +1185,7 @@ mod tests {
         stack.top_mut().refresh_items("", items(&["a", "b", "c"]));
         stack.move_down(); // scope cursor -> a
 
-        stack.push_action(vec![results[0].clone()], Vec::new());
+        stack.push_item_layer(vec![results[0].clone()], Vec::new());
         stack.move_down(); // moves the action Layer's own (empty) cursor
 
         stack.pop();
@@ -1203,9 +1203,9 @@ mod tests {
         stack.top_mut().refresh_items("", items(&["a", "b", "c"]));
         stack.move_down(); // scope cursor -> a
 
-        stack.push_action(vec![results[0].clone()], Vec::new());
+        stack.push_item_layer(vec![results[0].clone()], Vec::new());
 
-        let LayerKind::Action { subject, .. } = stack.top().kind() else {
+        let LayerKind::Item { subject, .. } = stack.top().kind() else {
             panic!("expected an Action layer");
         };
         assert_eq!(subject, &vec![results[0].clone()]);
@@ -1229,12 +1229,12 @@ mod tests {
             unavailable: None,
             argument: None,
         }];
-        stack.push_action(vec![results[0].clone()], actions.clone());
+        stack.push_item_layer(vec![results[0].clone()], actions.clone());
 
         stack.move_down(); // moves the action Layer's own cursor over its bid cards
         stack.toggle_selection();
 
-        let LayerKind::Action {
+        let LayerKind::Item {
             subject,
             actions: bid,
             ..
@@ -1253,7 +1253,7 @@ mod tests {
     #[test]
     fn an_action_id_and_an_item_id_with_the_same_bytes_produce_different_cursor_positions() {
         let mut stack = LayerStack::new();
-        stack.push_action(
+        stack.push_item_layer(
             Vec::new(),
             vec![Action {
                 id: ActionId::from_str("a"),
@@ -1305,7 +1305,7 @@ mod tests {
     #[test]
     fn toggling_selection_on_an_action_inside_an_action_layer_changes_nothing() {
         let mut stack = LayerStack::new();
-        stack.push_action(
+        stack.push_item_layer(
             Vec::new(),
             vec![Action {
                 id: ActionId::from_str("a"),
