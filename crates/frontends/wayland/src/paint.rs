@@ -300,6 +300,17 @@ impl Painter<'_> {
         if let Some(ghost) = &frame.ghost {
             self.text(x, text_y, ghost, clipped(GHOST), None);
         }
+        // What the search is still waiting for, flush right in the bar (§7.1).
+        // It is not part of the query and is drawn only where it does not
+        // meet what was typed, so typing is never covered by it, and being in
+        // the bar it moves no card (§5.12).
+        if let Some(busy) = &frame.busy {
+            let width = self.width(busy, Style::new(MUTED));
+            let at = right - width;
+            if x + CHIP_GAP * 3 < at {
+                self.text(at, text_y, busy, clipped(MUTED), None);
+            }
+        }
         let caret = Rect {
             x: cursor_x,
             y: text_y + 1,

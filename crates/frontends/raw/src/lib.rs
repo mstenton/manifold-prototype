@@ -177,6 +177,15 @@ impl Frontend for RawFrontend {
             let _ = execute!(stdout, SetAttribute(Attribute::Reset));
         }
 
+        // What the search is still waiting for, dim and after a gap, so it
+        // reads as the terminal's own note and not as something typed (§7.1).
+        // The cursor is put back to the text below, so this never moves it.
+        if let Some(busy) = entry.busy {
+            let _ = execute!(stdout, SetAttribute(Attribute::Dim));
+            let _ = write!(stdout, "   {busy}");
+            let _ = execute!(stdout, SetAttribute(Attribute::Reset));
+        }
+
         // Raw mode turns off the terminal's own newline translation
         // (POSIX OPOST/ONLCR), so a bare "\n" would not return the
         // carriage — every line ends "\r\n" explicitly instead.

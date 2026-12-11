@@ -97,6 +97,7 @@ mod tests {
             text_cursor: 0,
             ghost: None,
             placeholder: None,
+            busy: None,
         };
         Frontend::present(&mut frontend, entry(), None, &[card("a", true)], &[], &[]);
         Frontend::present(

@@ -93,6 +93,8 @@ struct Frame {
     text_cursor: usize,
     ghost: Option<String>,
     placeholder: Option<String>,
+    /// What the search is still waiting for, trailing the query.
+    busy: Option<String>,
     panel: Option<PresentedPanel>,
     cards: Vec<PresentedCard>,
     /// A heading gets its own non-selectable row before the following card.
@@ -861,6 +863,7 @@ impl Frontend for WaylandFrontend {
         self.frame.text_cursor = entry.text_cursor;
         self.frame.ghost = entry.ghost.map(str::to_string);
         self.frame.placeholder = entry.placeholder.map(str::to_string);
+        self.frame.busy = entry.busy.map(str::to_string);
         // A panel that became another kind of panel fades in. A value changing
         // inside the same panel (a new track in the player) does not: that is
         // the panel doing its job.

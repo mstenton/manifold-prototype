@@ -119,6 +119,14 @@ pub struct Core {
     invocation_unavailable: BTreeMap<(usize, ActionId), Unavailable>,
     invocation_subject_unavailable: BTreeMap<ItemId, Unavailable>,
     search_unavailable: Vec<(Option<SectionId>, Unavailable)>,
+    /// Which Providers are still waiting for an answer to the query they were
+    /// last asked, and what each calls it (§7.1). Kept by author because an
+    /// answer that lands re-runs only its own Provider, which must be able to
+    /// clear its own entry and no one else's.
+    awaiting: BTreeMap<usize, String>,
+    /// What the entry shows trailing the query: `awaiting`, as text. `None`
+    /// when everything has arrived.
+    busy: Option<String>,
     /// Answered premises (§6.1, §6.2), keyed by the exact `PremiseRequest`
     /// an Adapter produced — not by Layer, not by item identity, so two
     /// different cards whose Adapter happens to produce an identical
@@ -409,6 +417,8 @@ impl Core {
             invocation_unavailable: BTreeMap::new(),
             invocation_subject_unavailable: BTreeMap::new(),
             search_unavailable: Vec::new(),
+            awaiting: BTreeMap::new(),
+            busy: None,
             probe_cache: BTreeMap::new(),
             relation_cache: BTreeMap::new(),
             attribute_cache: BTreeMap::new(),
@@ -3156,6 +3166,7 @@ impl Core {
                 tail,
                 text_cursor,
                 placeholder: self.presented_placeholder.as_deref(),
+                busy: self.busy.as_deref(),
                 ghost: tail_entry
                     .pending_completion()
                     .map(PendingCompletion::remainder),
@@ -3615,6 +3626,7 @@ impl Core {
         modifiers.retain(|modifier| !self.is_scope_modifier(modifier));
         let needs_search = self.interaction.layers.top().needs_search(&buffer);
         let live_authors = std::mem::take(&mut self.live_rerun_authors);
+        let live_asked = live_authors.clone();
         // The search itself only borrows `self.providers` (through
         // `search_all`/`children_of`) and `self.interaction.layers`
         // (through `top().container()`) — both shared borrows, so they
@@ -3626,7 +3638,11 @@ impl Core {
         let sigil_controls = self.sigil_controls();
         let searched_items = (sigil_controls.is_none() && needs_search).then(|| {
             match self.interaction.layers.top().container() {
-                Some(container) => self.children_of(container, &query, &modifiers),
+                Some(container) => {
+                    // A container's listing is not waiting on a search.
+                    self.awaiting.clear();
+                    self.children_of(container, &query, &modifiers)
+                }
                 // Global is a prompt, not a landing page: at more than
                 // one loaded Provider, the unbound, unscoped root has no
                 // container to list and no Provider whose idle state is
@@ -3713,6 +3729,21 @@ impl Core {
                 })
                 .collect::<Vec<_>>()
         });
+        if live_items.is_some() {
+            // An answer that landed re-ran its own Provider, which now says
+            // whether more is still coming: its entry is replaced or removed,
+            // and no other Provider's is touched.
+            let source = SourceRouter {
+                integrators: Arc::clone(&self.integrators),
+            };
+            for author in live_asked {
+                match self.providers[author].awaiting(&query, &source) {
+                    Some(waiting) => self.awaiting.insert(author, waiting),
+                    None => self.awaiting.remove(&author),
+                };
+            }
+            self.refresh_busy();
+        }
         let live_previous_keys = live_items
             .as_ref()
             .map(|_| self.interaction.layers.top().own_keys());
@@ -4128,6 +4159,7 @@ impl Core {
         let typed = query.trim().to_lowercase();
         let (conditions, _) = self.conditions_for(modifiers);
         let mut searched_unavailable = Vec::new();
+        let mut awaited: BTreeMap<usize, String> = BTreeMap::new();
         let mut items: Vec<_> = self
             .providers
             .iter()
@@ -4140,6 +4172,13 @@ impl Core {
                 let mut result =
                     provider.search_under(query, &own, &conditions, &source, RESULT_BUDGET);
                 result.items = self.within_conditions(result.items, &conditions);
+                // A Provider whose answer is still on its way says so, unless
+                // its search has already failed: that is not also waiting.
+                if result.reason.is_none()
+                    && let Some(waiting) = provider.awaiting(query, &source)
+                {
+                    awaited.insert(author, waiting);
+                }
                 if let Some(reason) = result.reason {
                     searched_unavailable.push((
                         provider
@@ -4165,6 +4204,8 @@ impl Core {
             })
             .collect();
         self.search_unavailable = searched_unavailable;
+        self.awaiting = awaited;
+        self.refresh_busy();
         // Stable sorting keeps a Provider's deterministic fallback intact when
         // weights tie, while Core remains the owner of the final sequence.
         let refining = !typed.is_empty();
@@ -4176,6 +4217,17 @@ impl Core {
         }
         items.truncate(RESULT_BUDGET);
         items
+    }
+
+    /// `busy` from `awaiting`: the names of what is still coming, once each.
+    fn refresh_busy(&mut self) {
+        let mut names: Vec<&str> = Vec::new();
+        for name in self.awaiting.values() {
+            if !names.contains(&name.as_str()) {
+                names.push(name);
+            }
+        }
+        self.busy = (!names.is_empty()).then(|| format!("searching {}…", names.join(", ")));
     }
 
     /// Removes what the request's conditions show to be out, from whatever a

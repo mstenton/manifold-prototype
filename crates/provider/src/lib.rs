@@ -390,6 +390,18 @@ pub trait Provider {
         None
     }
 
+    /// What this Provider is still waiting for after answering `query`, named
+    /// for a person (`YouTube`), or `None` when what it returned is all it
+    /// has. A Provider whose answer arrives after the keystroke (§7.1) says so
+    /// here, so that a list that is still filling is not taken for one that
+    /// is complete or empty (§5.10); Core shows it trailing the query, and asks
+    /// again when the answer lands. Asked after every search, so it must not
+    /// wait: it reads what the last search already learned.
+    fn awaiting(&self, query: &str, source: &dyn SourceAccess) -> Option<String> {
+        let _ = (query, source);
+        None
+    }
+
     /// What this Provider says about an Item and the place it is drilled into
     /// for the panel of a Layer (§9.4, §13.1), if it says anything. Each
     /// Provider is asked and answers only for what it recognises. The default

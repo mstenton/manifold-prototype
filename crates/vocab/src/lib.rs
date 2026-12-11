@@ -473,6 +473,12 @@ pub struct EntryView<'a> {
     pub ghost: Option<&'a str>,
     /// What an empty entry is waiting for, when it is not a query.
     pub placeholder: Option<&'a str>,
+    /// What the search is still waiting for, as text a Frontend may show
+    /// trailing the query (`searching YouTube…`). It is the third state beside
+    /// a list with something in it and one that is empty: an answer that has
+    /// not arrived is not an answer of nothing (§5.10, §7.1). It lives in the
+    /// bar and not among the cards, so it never moves one (§5.12).
+    pub busy: Option<&'a str>,
 }
 
 /// An item's stable id (§3.2), preserved through text for subject binding
