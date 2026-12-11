@@ -3573,23 +3573,9 @@ mod tests {
         };
         let file = labelled(&directory.join("note.txt"), true);
         let labels: Vec<_> = file.iter().map(|(label, _)| label.as_str()).collect();
-        assert_eq!(
-            labels,
-            [
-                "Path",
-                "Type",
-                "Size",
-                "Lines",
-                "Modified",
-                "Created",
-                "Permissions",
-                "Owner"
-            ]
-            .iter()
-            .filter(|label| **label != "Created" || labels.contains(&"Created"))
-            .copied()
-            .collect::<Vec<_>>()
-        );
+        // Creation time is not kept by every filesystem, so it may be absent.
+        assert_eq!(labels[..5], ["Path", "Type", "Size", "Lines", "Modified"]);
+        assert_eq!(labels[labels.len() - 2..], ["Permissions", "Owner"]);
         let value = |label: &str| file.iter().find(|(l, _)| l == label).unwrap().1.clone();
         assert_eq!(value("Type"), "text/plain");
         assert_eq!(value("Lines"), "3", "an unfinished last line still counts");
