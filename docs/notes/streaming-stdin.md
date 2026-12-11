@@ -1,6 +1,8 @@
-# Streaming standard input: what the model cannot yet do
+# Streaming standard input
 
-Not built. §7.1 says "if the pipe stays open and lines continue to arrive, that
+**Resolved.** The model change below was made (`aeea351`, §7.1 and §6.2
+updated), and streaming is built on it. What follows is the finding that led
+to it, kept as its evidence. §7.1 says "if the pipe stays open and lines continue to arrive, that
 is a live result set with a different event source". Reading the code to build it
 found two places where that sentence is not yet true.
 
@@ -30,9 +32,12 @@ every piped list, and `manifold-cli`'s one-line floor (§10.2, §17) would print
 it, so `identically through stdin` stops being true. Only the implicit default
 section is unheaded, and it cannot be live.
 
-## What it would take
+## What it took
 
-Either is a boundary change: it reverses a decision in §7.1/§6.2/§9.2, so it
+Option A was taken: a Provider declares `LiveResultSet { section: None }`, and
+the Selection View holds the lease (`LeaseElement::SelectionView`). It matches
+§6.2's rule that a surface element holds a lease, not a Layer or Scope. The
+rest below is the option analysis as it stood. Either was a boundary change: it reverses a decision in §7.1/§6.2/§9.2, so it
 goes in the same commit as its evidence and updates the section that owns it.
 
 - **A. The whole result set may be live.** A Provider declares that its

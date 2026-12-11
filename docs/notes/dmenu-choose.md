@@ -91,12 +91,20 @@ order, and the three follow-ups below.
   line's `answer`; typed text answers -1.
 - **`-i`** is already how matching behaves: always case-insensitive.
 
+## Also built, later
+
+- **Streaming.** A Provider may declare its whole listing live; the Selection
+  View holds the lease (§7.1, §6.2 updated, `streaming-stdin.md`). Lines now
+  arrive while the session is open, and the first frame waits at most 25 ms
+  for the input to end (`stdin-first-frame.md`).
+- **`MANIFOLD_COLUMNS=2,3`** (tab-separated display columns, from one): the
+  first shown field is the primary text, the others supporting text; typing
+  matches any shown field; choosing answers the whole line.
+
 ## Still not built
 
-- **Streaming stdin.** Blocked by the model, not by effort: see
-  `streaming-stdin.md`.
-- **TSV fields / display columns.** No demand yet; would be the Provider
-  stating a different primary from the answer, which the `answer` attribute
-  already allows.
-- **The Wayland window's `-l` and `-p` by eye.** Tested in layout and Core;
-  not looked at in a live session.
+- **A delimiter other than tab.** Tab is TSV; nothing asked for another.
+- **The Wayland window's `-l`, `-p` and columns by eye.** Tested in layout,
+  Core and the raw binary under a pseudo-terminal; not looked at in a live
+  Wayland session.
+- **Searching a very large streamed listing cheaply** (`stdin-first-frame.md`).
