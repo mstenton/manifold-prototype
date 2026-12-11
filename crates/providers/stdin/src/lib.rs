@@ -9,10 +9,14 @@ use manifold_provider::{
     Provider, SearchResult,
     score::{Score, Used},
 };
-use manifold_vocab::{Item, ItemId, PresentationHints, Registrations, ScopeName};
+use manifold_vocab::{
+    Attribute, AttributeName, AttributeShape, Item, ItemId, PresentationHints, Registrations,
+    ScopeName,
+};
 
 const PROVENANCE: &str = "stdin";
 const GLYPH: &str = "\u{f105}";
+const ANSWER: &str = "answer";
 const DEFAULT_PROMPT: &str = "Input";
 const TYPED_GLYPH: &str = "\u{f040}";
 
@@ -22,12 +26,19 @@ fn typed_id(text: &str) -> ItemId {
 
 /// The line that offers whatever was typed as the answer. Unique within the
 /// provenance (§3.2) because a piped line's identity starts with its number.
-fn typed(text: &str) -> Item {
+fn typed(text: &str, format: Format) -> Item {
+    let mut attributes = BTreeMap::new();
+    if format == Format::Index {
+        attributes.insert(
+            AttributeName::new(ANSWER),
+            Attribute::Text("-1".to_string()),
+        );
+    }
     Item {
         identity: typed_id(text),
         kind: "Line".to_string(),
         facets: BTreeSet::new(),
-        attributes: BTreeMap::new(),
+        attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             glyph: TYPED_GLYPH.to_string(),
@@ -43,6 +54,16 @@ fn typed(text: &str) -> Item {
 /// different event source — deliberately not built here. This provider
 /// reads once and holds what it read; `search` never touches the source
 /// again.
+/// What choosing a line answers with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Format {
+    /// The line itself.
+    #[default]
+    Line,
+    /// Its position in the input, from zero; typed text is -1.
+    Index,
+}
+
 pub struct StdinProvider {
     items: Vec<Item>,
     /// Whether what was typed is itself an acceptable answer. dmenu's
@@ -53,6 +74,7 @@ pub struct StdinProvider {
     /// not a new mechanism: it is the scope's card, whose name is what a
     /// committed scope shows (§8.3, §10.1).
     prompt: String,
+    format: Format,
 }
 
 impl StdinProvider {
@@ -85,7 +107,24 @@ impl StdinProvider {
             items,
             free_text: true,
             prompt: DEFAULT_PROMPT.to_string(),
+            format: Format::Line,
         })
+    }
+
+    /// What choosing a line answers with (`rofi -format i`).
+    pub fn with_format(mut self, format: Format) -> Self {
+        if format == Format::Index {
+            // Stated once, here: the Adapter prints whatever a line says its
+            // answer is, and knows nothing of formats.
+            for (position, item) in self.items.iter_mut().enumerate() {
+                item.attributes.insert(
+                    AttributeName::new(ANSWER),
+                    Attribute::Text(position.to_string()),
+                );
+            }
+        }
+        self.format = format;
+        self
     }
 
     /// Names the session, as the chip beside the Entry says.
@@ -114,6 +153,7 @@ impl Provider for StdinProvider {
 
     fn registrations(&self) -> Registrations {
         Registrations {
+            attribute_names: vec![(AttributeName::new(ANSWER), AttributeShape::Text)],
             scope: Some(ScopeName("stdin".to_string())),
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f120}", &self.prompt)),
             ..Default::default()
@@ -177,7 +217,7 @@ impl Provider for StdinProvider {
                 .iter()
                 .any(|item| item.presentation_hints.primary == typed_text)
         {
-            items.push(typed(typed_text));
+            items.push(typed(typed_text, self.format));
         }
         SearchResult {
             items,
@@ -301,5 +341,29 @@ mod tests {
         assert_eq!(provider.registrations().scope_card.unwrap().name, "Input");
         let named = provider.with_prompt("Run:");
         assert_eq!(named.registrations().scope_card.unwrap().name, "Run:");
+    }
+
+    fn answer(item: &Item) -> Option<&str> {
+        match item.attributes.get(&AttributeName::new(ANSWER)) {
+            Some(Attribute::Text(answer)) => Some(answer),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn by_default_a_line_states_no_answer_of_its_own() {
+        let provider = StdinProvider::from_reader(&b"alpha\n"[..]).unwrap();
+        assert_eq!(answer(&provider.search("", &[]).items[0]), None);
+    }
+
+    #[test]
+    fn index_format_answers_with_the_position_in_the_input_even_when_filtered() {
+        let provider = StdinProvider::from_reader(&b"alpha\nbeta\ngamma\n"[..])
+            .unwrap()
+            .with_format(Format::Index);
+        let found = provider.search("gam", &[]);
+        assert_eq!(answer(&found.items[0]), Some("2"));
+        // What was typed is not any line.
+        assert_eq!(answer(&found.items[1]), Some("-1"));
     }
 }

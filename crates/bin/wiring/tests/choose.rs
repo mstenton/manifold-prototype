@@ -16,7 +16,7 @@ use manifold_core::{Core, Intent, IntentOutcome};
 use manifold_integrator::Integrator;
 use manifold_integrator_stdout::StdoutIntegrator;
 use manifold_provider::Provider;
-use manifold_provider_stdin::StdinProvider;
+use manifold_provider_stdin::{Format, StdinProvider};
 
 #[derive(Clone, Default)]
 struct Shared(Arc<Mutex<Vec<u8>>>);
@@ -174,4 +174,28 @@ fn a_prompted_session_still_answers_with_the_line_alone() {
     core.handle_intent(Intent::CursorDown);
     assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
     assert_eq!(*written.0.lock().unwrap(), b"beta\n");
+}
+
+#[test]
+fn index_format_answers_with_the_position_not_the_text() {
+    let (mut core, written, _) = session_with(
+        StdinProvider::from_reader(&b"alpha\nbeta\ngamma\n"[..])
+            .unwrap()
+            .with_format(Format::Index),
+    );
+    type_text(&mut core, "gam");
+    assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
+    assert_eq!(*written.0.lock().unwrap(), b"2\n");
+}
+
+#[test]
+fn index_format_answers_minus_one_for_what_was_typed() {
+    let (mut core, written, _) = session_with(
+        StdinProvider::from_reader(&b"alpha\n"[..])
+            .unwrap()
+            .with_format(Format::Index),
+    );
+    type_text(&mut core, "zzz");
+    core.handle_intent(Intent::Activate);
+    assert_eq!(*written.0.lock().unwrap(), b"-1\n");
 }

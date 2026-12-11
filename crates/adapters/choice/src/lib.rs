@@ -5,14 +5,26 @@
 use manifold_adapter::Adapter;
 use manifold_protocols::{CHOOSE_REQUEST, ChooseRequest};
 use manifold_vocab::{
-    Action, ActionId, Disposition, Exposure, InvocationRequest, Item, Performer, RequestKind,
+    Action, ActionId, Attribute, AttributeName, Disposition, Exposure, InvocationRequest, Item,
+    Performer, RequestKind,
 };
 
 /// The kind the stdin Provider states for each line (§4.3).
 const LINE_KIND: &str = "Line";
 const CHOOSE_ACTION: &str = "choose";
+/// What a line answers with, when its Provider states something other than
+/// the line itself (§13.1: a Provider states what an Item is).
+const ANSWER_ATTRIBUTE: &str = "answer";
 
 pub struct ChoiceAdapter;
+
+/// The line's own text unless its Provider states a different answer.
+fn answer(item: &Item) -> String {
+    match item.attributes.get(&AttributeName::new(ANSWER_ATTRIBUTE)) {
+        Some(Attribute::Text(answer)) => answer.clone(),
+        _ => item.presentation_hints.primary.clone(),
+    }
+}
 
 impl Adapter for ChoiceAdapter {
     fn actions(&self, subject: &[Item]) -> Vec<Action> {
@@ -50,10 +62,7 @@ impl Adapter for ChoiceAdapter {
         vec![InvocationRequest {
             kind: RequestKind(CHOOSE_REQUEST.into()),
             payload: Box::new(ChooseRequest {
-                lines: subject
-                    .iter()
-                    .map(|item| item.presentation_hints.primary.clone())
-                    .collect(),
+                lines: subject.iter().map(answer).collect(),
             }),
         }]
     }
@@ -118,5 +127,21 @@ mod tests {
     fn another_action_is_not_this_adapters() {
         let none = ChoiceAdapter.invoke(&ActionId::from_str("copy"), &[line("a", "Line")], None);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_stated_answer_replaces_the_line_text() {
+        let mut stated = line("beta", "Line");
+        stated.attributes.insert(
+            AttributeName::new(ANSWER_ATTRIBUTE),
+            Attribute::Text("1".to_string()),
+        );
+        let requests = ChoiceAdapter.invoke(
+            &ActionId::from_str(CHOOSE_ACTION),
+            &[line("alpha", "Line"), stated],
+            None,
+        );
+        let chosen = requests[0].payload.downcast_ref::<ChooseRequest>().unwrap();
+        assert_eq!(chosen.lines, ["alpha", "1"]);
     }
 }

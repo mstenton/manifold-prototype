@@ -192,6 +192,14 @@ pub fn core() -> Core {
             });
             // What was typed is an answer unless the script says it must be
             // given one of its own lines (§7.2).
+            let lines = match std::env::var("MANIFOLD_FORMAT").as_deref() {
+                Ok("index") => lines.with_format(manifold_provider_stdin::Format::Index),
+                Ok("line") | Err(_) => lines,
+                Ok(other) => {
+                    eprintln!("unrecognised format: {other} (line, index)");
+                    std::process::exit(1);
+                }
+            };
             let lines = match prompt() {
                 Some(prompt) => lines.with_prompt(&prompt),
                 None => lines,
