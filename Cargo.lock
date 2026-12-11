@@ -1700,6 +1700,7 @@ dependencies = [
  "manifold-provider",
  "manifold-provider-applications",
  "manifold-provider-editor",
+ "manifold-provider-emoji",
  "manifold-provider-files",
  "manifold-provider-games",
  "manifold-provider-music",

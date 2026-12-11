@@ -1,15 +1,20 @@
 //! The emoji domain (§4): a bundled table, narrowed by name, tag, group and
 //! skin tone, with what was used last offered first.
 
-use std::{collections::BTreeSet, path::PathBuf, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::OnceLock,
+};
 
 use manifold_provider::{
     Provider, SearchResult, SigilCandidate, SourceAccess,
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, Modifier,
-    ModifierId, PresentationHints, Registrations, ScopeName,
+    Attribute, AttributeName, AttributeShape, Detail, Facet, FacetContract, Item, ItemId, Modifier,
+    ModifierId, PresentationHints, Registrations, RelationName, RelationOffer, ScopeName,
+    VisualProminence,
 };
 
 /// See `NOTICE.md` for where this comes from.
@@ -19,6 +24,17 @@ const TEXT: &str = "text";
 const RECENT_LIST: &str = "recent-list";
 const GROUP_MODIFIER: &str = "emoji:group:";
 const TONE_MODIFIER: &str = "emoji:tone:";
+const ONLY_MODIFIER: &str = "emoji:only:";
+/// The same emoji in each skin tone, and emoji that mean nearly the same.
+const TONES_RELATION: &str = "emoji-tones";
+const SIMILAR_RELATION: &str = "emoji-similar";
+/// How many similar emoji are offered: a neighbourhood, not the whole table.
+const SIMILAR_LIMIT: usize = 12;
+/// What `#toned` and `#recent` narrow to.
+const ONLY: [(&str, &str); 2] = [
+    ("toned", "Emoji that come in skin tones"),
+    ("recent", "Emoji used lately"),
+];
 
 /// A name to type and the table's group number. Group 2 is the bare skin tone
 /// and hair swatches, which nobody asks for by group.
@@ -98,6 +114,73 @@ fn score(emoji: &Emoji, word: &str) -> Option<u8> {
     }
 }
 
+/// Which emoji a glyph is, and which skin tone it is shown in (an index into
+/// `TONES`; `None` for the plain one). Items are recognised by what they are,
+/// so a copied `👋` in another Provider's list is found as well (§13.1).
+fn find(glyph: &str) -> Option<(&'static Emoji, Option<usize>)> {
+    static BY_GLYPH: OnceLock<BTreeMap<&'static str, (usize, Option<usize>)>> = OnceLock::new();
+    let by_glyph = BY_GLYPH.get_or_init(|| {
+        let mut found = BTreeMap::new();
+        for (position, emoji) in table().iter().enumerate() {
+            found.insert(emoji.glyph, (position, None));
+            for (tone, toned) in emoji.toned.into_iter().flatten().enumerate() {
+                found.insert(toned, (position, Some(tone)));
+            }
+        }
+        found
+    });
+    let (position, tone) = *by_glyph.get(glyph)?;
+    Some((&table()[position], tone))
+}
+
+/// How many emoji carry each tag: a tag on few says more than one on many
+/// (`face` is on hundreds, `pizza` on one).
+fn tag_counts() -> &'static BTreeMap<&'static str, usize> {
+    static COUNTS: OnceLock<BTreeMap<&'static str, usize>> = OnceLock::new();
+    COUNTS.get_or_init(|| {
+        let mut counts = BTreeMap::new();
+        for emoji in table() {
+            for tag in emoji.tags.split('|').filter(|tag| !tag.is_empty()) {
+                *counts.entry(tag).or_insert(0) += 1;
+            }
+        }
+        counts
+    })
+}
+
+/// How alike two emoji are: the tags they share, each worth the less the more
+/// emoji have it, and a little for the same group.
+fn likeness(of: &Emoji, other: &Emoji) -> f64 {
+    let counts = tag_counts();
+    let theirs: BTreeSet<&str> = other.tags.split('|').collect();
+    let shared: f64 = of
+        .tags
+        .split('|')
+        .filter(|tag| theirs.contains(tag))
+        .map(|tag| 1.0 / counts.get(tag).copied().unwrap_or(1) as f64)
+        .sum();
+    if shared == 0.0 {
+        return 0.0;
+    }
+    shared + if of.group == other.group { 0.01 } else { 0.0 }
+}
+
+/// `1F44B 1F3FF` as `U+1F44B U+1F3FF`.
+fn code_points(glyph: &str) -> String {
+    glyph
+        .chars()
+        .map(|c| format!("U+{:04X}", c as u32))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn group_name(number: u8) -> &'static str {
+    GROUPS
+        .iter()
+        .find(|(_, group)| *group == number)
+        .map_or("components", |(name, _)| name)
+}
+
 pub struct EmojiProvider {
     recent_list: PathBuf,
 }
@@ -116,7 +199,13 @@ impl EmojiProvider {
         Self { recent_list }
     }
 
+    /// A toned emoji says which tone it is in, as its only supporting line;
+    /// the same name five times over would otherwise be five identical cards.
     fn item(&self, emoji: &Emoji, glyph: &str) -> Item {
+        let supporting = match find(glyph) {
+            Some((_, Some(tone))) => vec![format!("{} skin tone", TONES[tone])],
+            _ => Vec::new(),
+        };
         Item {
             identity: ItemId::from_str(&format!("emoji:{glyph}")),
             kind: "Emoji".to_string(),
@@ -135,7 +224,7 @@ impl EmojiProvider {
                 gauges: Default::default(),
                 glyph: glyph.to_string(),
                 primary: emoji.name.to_string(),
-                supporting: Vec::new(),
+                supporting,
                 bound_slots: Vec::new(),
                 trailing: Vec::new(),
                 visual: None,
@@ -144,30 +233,53 @@ impl EmojiProvider {
     }
 }
 
-/// The group and tone asked for, or `None` if a Modifier is not this
-/// Provider's to honour (§10.1).
-fn narrowing(modifiers: &[ModifierId]) -> Option<(Vec<u8>, Option<usize>)> {
-    let mut groups = Vec::new();
-    let mut tone = None;
+/// What an Item says it is, if it says it is some text.
+fn text_of(item: &Item) -> Option<&str> {
+    match item.attributes.get(&AttributeName::new(TEXT))? {
+        Attribute::Text(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// What the active Modifiers ask for.
+#[derive(Default)]
+struct Narrowing {
+    groups: Vec<u8>,
+    tone: Option<usize>,
+    toned: bool,
+    recent: bool,
+}
+
+/// What was asked for, or `None` if a Modifier is not this Provider's to
+/// honour (§10.1).
+fn narrowing(modifiers: &[ModifierId]) -> Option<Narrowing> {
+    let mut asked = Narrowing::default();
     let is = |modifier: &ModifierId, prefix: &str, name: &str| {
         *modifier == ModifierId::from_str(&format!("{prefix}{name}"))
     };
     for modifier in modifiers {
-        let group = GROUPS
+        if let Some((_, number)) = GROUPS
             .iter()
-            .find(|(name, _)| is(modifier, GROUP_MODIFIER, name));
-        match group {
-            Some((_, number)) => groups.push(*number),
-            None => {
-                tone = Some(
-                    TONES
-                        .iter()
-                        .position(|name| is(modifier, TONE_MODIFIER, name))?,
-                );
+            .find(|(name, _)| is(modifier, GROUP_MODIFIER, name))
+        {
+            asked.groups.push(*number);
+        } else if let Some((name, _)) = ONLY
+            .iter()
+            .find(|(name, _)| is(modifier, ONLY_MODIFIER, name))
+        {
+            match *name {
+                "toned" => asked.toned = true,
+                _ => asked.recent = true,
             }
+        } else {
+            asked.tone = Some(
+                TONES
+                    .iter()
+                    .position(|name| is(modifier, TONE_MODIFIER, name))?,
+            );
         }
     }
-    Some((groups, tone))
+    Some(asked)
 }
 
 impl Provider for EmojiProvider {
@@ -184,6 +296,10 @@ impl Provider for EmojiProvider {
                 (AttributeName::new(TEXT), AttributeShape::Text),
                 (AttributeName::new(RECENT_LIST), AttributeShape::Path),
             ],
+            relation_names: vec![
+                RelationName::new(TONES_RELATION),
+                RelationName::new(SIMILAR_RELATION),
+            ],
             scope: Some(ScopeName("emoji".to_string())),
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f118}", "Emoji")),
             // Nearly any word names some emoji (§8.5).
@@ -193,16 +309,24 @@ impl Provider for EmojiProvider {
     }
 
     fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
-        let groups = GROUPS.iter().map(|(name, _)| (GROUP_MODIFIER, *name));
-        let tones = TONES.iter().map(|name| (TONE_MODIFIER, *name));
+        let groups = GROUPS
+            .iter()
+            .map(|(name, _)| (GROUP_MODIFIER, *name, format!("The {name} group")));
+        let tones = TONES
+            .iter()
+            .map(|name| (TONE_MODIFIER, *name, format!("{name} skin tone")));
+        let only = ONLY
+            .iter()
+            .map(|(name, detail)| (ONLY_MODIFIER, *name, detail.to_string()));
         groups
             .chain(tones)
-            .filter(|(_, name)| name.starts_with(partial))
-            .map(|(prefix, name)| {
-                let (kind, detail) = if prefix == GROUP_MODIFIER {
-                    ("group", format!("The {name} group"))
-                } else {
-                    ("tone", format!("{name} skin tone"))
+            .chain(only)
+            .filter(|(_, name, _)| name.starts_with(partial))
+            .map(|(prefix, name, detail)| {
+                let kind = match prefix {
+                    GROUP_MODIFIER => "group",
+                    TONE_MODIFIER => "tone",
+                    _ => "only",
                 };
                 SigilCandidate::Modifier(
                     Modifier::new(
@@ -215,6 +339,111 @@ impl Provider for EmojiProvider {
                 )
             })
             .collect()
+    }
+
+    /// An emoji is its glyph: its panel leads with it, at size (§9.4).
+    fn panel_lead(&self, item: &Item) -> Option<VisualProminence> {
+        find(text_of(item)?).map(|_| VisualProminence::Dominant)
+    }
+
+    fn details(&self, item: &Item, _: &dyn SourceAccess) -> Vec<Detail> {
+        let Some(glyph) = text_of(item) else {
+            return Vec::new();
+        };
+        let Some((emoji, tone)) = find(glyph) else {
+            return Vec::new();
+        };
+        let mut details = vec![
+            Detail {
+                label: "Group".to_string(),
+                value: group_name(emoji.group).to_string(),
+            },
+            Detail {
+                label: "Code points".to_string(),
+                value: code_points(glyph),
+            },
+        ];
+        match (tone, emoji.toned) {
+            (Some(tone), _) => details.push(Detail {
+                label: "Skin tone".to_string(),
+                value: TONES[tone].to_string(),
+            }),
+            (None, Some(_)) => details.push(Detail {
+                label: "Skin tones".to_string(),
+                value: format!("{} variants", TONES.len()),
+            }),
+            (None, None) => {}
+        }
+        let tags: Vec<&str> = emoji.tags.split('|').filter(|t| !t.is_empty()).collect();
+        if !tags.is_empty() {
+            details.push(Detail {
+                label: "Also called".to_string(),
+                value: tags.into_iter().take(8).collect::<Vec<_>>().join(", "),
+            });
+        }
+        details
+    }
+
+    fn relations(&self, item: &Item) -> Vec<RelationOffer> {
+        let Some((emoji, _)) = text_of(item).and_then(find) else {
+            return Vec::new();
+        };
+        let mut offers = Vec::new();
+        if emoji.toned.is_some() {
+            offers.push(RelationOffer {
+                name: RelationName::new(TONES_RELATION),
+                label: "Skin tones".to_string(),
+            });
+        }
+        offers.push(RelationOffer {
+            name: RelationName::new(SIMILAR_RELATION),
+            label: "Similar".to_string(),
+        });
+        offers
+    }
+
+    fn resolve_relation(
+        &self,
+        item: &Item,
+        relation: &RelationName,
+        _: &dyn SourceAccess,
+    ) -> Option<Vec<Item>> {
+        let glyph = text_of(item)?;
+        let (emoji, tone) = find(glyph)?;
+        if *relation == RelationName::new(TONES_RELATION) {
+            // The plain one and every tone but the one being looked at.
+            let all = std::iter::once(emoji.glyph).chain(emoji.toned.into_iter().flatten());
+            return Some(
+                all.filter(|candidate| *candidate != glyph)
+                    .map(|candidate| self.item(emoji, candidate))
+                    .collect(),
+            );
+        }
+        if *relation == RelationName::new(SIMILAR_RELATION) {
+            let mut alike: Vec<(f64, &Emoji)> = table()
+                .iter()
+                .filter(|other| other.glyph != emoji.glyph)
+                .map(|other| (likeness(emoji, other), other))
+                .filter(|(likeness, _)| *likeness > 0.0)
+                .collect();
+            // Stable, so ties keep the table's order.
+            alike.sort_by(|a, b| b.0.total_cmp(&a.0));
+            return Some(
+                alike
+                    .into_iter()
+                    .take(SIMILAR_LIMIT)
+                    .map(|(_, other)| {
+                        // Looked at in a tone, the neighbours are too, where
+                        // they have one.
+                        let shown = tone
+                            .and_then(|tone| other.toned.map(|toned| toned[tone]))
+                            .unwrap_or(other.glyph);
+                        self.item(other, shown)
+                    })
+                    .collect(),
+            );
+        }
+        None
     }
 
     fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
@@ -245,7 +474,13 @@ impl Provider for EmojiProvider {
 
 impl EmojiProvider {
     fn matches(&self, query: &str, modifiers: &[ModifierId], limit: usize) -> SearchResult {
-        let Some((groups, tone)) = narrowing(modifiers) else {
+        let Some(Narrowing {
+            groups,
+            tone,
+            toned,
+            recent: recent_only,
+        }) = narrowing(modifiers)
+        else {
             return SearchResult::default();
         };
         let query = query.to_lowercase();
@@ -255,14 +490,16 @@ impl EmojiProvider {
             Some(tone) => emoji.toned.map(|toned| toned[tone]),
             None => Some(emoji.glyph),
         };
-        let eligible = |emoji: &&Emoji| groups.is_empty() || groups.contains(&emoji.group);
+        let eligible = |emoji: &&Emoji| {
+            (groups.is_empty() || groups.contains(&emoji.group))
+                && (!toned || emoji.toned.is_some())
+        };
+        let used = std::fs::read_to_string(&self.recent_list).unwrap_or_default();
 
         // With nothing typed, what was used last leads; once typing starts the
         // order depends only on the words, so it stays predictable.
-        let recent: Vec<(&Emoji, &str)> = if words.is_empty() {
-            std::fs::read_to_string(&self.recent_list)
-                .unwrap_or_default()
-                .lines()
+        let recent: Vec<(&Emoji, &str)> = if words.is_empty() || recent_only {
+            used.lines()
                 .filter_map(|used| {
                     table().iter().filter(eligible).find_map(|emoji| {
                         let toned = emoji.toned.into_iter().flatten();
@@ -273,6 +510,8 @@ impl EmojiProvider {
                         Some((emoji, if tone.is_some() { shown(emoji)? } else { glyph }))
                     })
                 })
+                // Words narrow what was used, as they narrow everything.
+                .filter(|(emoji, _)| words.iter().all(|word| score(emoji, word).is_some()))
                 .collect()
         } else {
             Vec::new()
@@ -288,7 +527,8 @@ impl EmojiProvider {
                     .map(|word| score(emoji, word))
                     .try_fold(u8::MAX, |worst, score| Some(worst.min(score?)))?;
                 let glyph = shown(emoji)?;
-                (!recent.iter().any(|(_, used)| *used == glyph)).then_some((worst, emoji, glyph))
+                (!recent_only && !recent.iter().any(|(_, used)| *used == glyph))
+                    .then_some((worst, emoji, glyph))
             })
             .collect();
         // Stable, so the table's own order holds within a score.
@@ -363,5 +603,113 @@ mod tests {
                 .is_empty()
         );
         assert!(search(&provider, "waving", &["files:lua"]).items.is_empty());
+    }
+
+    fn item_of(glyph: &str) -> Item {
+        EmojiProvider::new(PathBuf::new()).item(find(glyph).unwrap().0, glyph)
+    }
+
+    fn resolved(provider: &EmojiProvider, glyph: &str, relation: &str) -> Vec<String> {
+        struct NoSource;
+        impl SourceAccess for NoSource {
+            fn source(
+                &self,
+                _: &manifold_vocab::SourceRequest,
+            ) -> Result<manifold_vocab::SourceResponse, manifold_vocab::Unavailable> {
+                Err(manifold_vocab::Unavailable::NotApplicable)
+            }
+        }
+        provider
+            .resolve_relation(&item_of(glyph), &RelationName::new(relation), &NoSource)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.presentation_hints.glyph)
+            .collect()
+    }
+
+    #[test]
+    fn a_toned_emoji_relates_to_its_other_tones_and_the_plain_one() {
+        let provider = provider("tones", "");
+        let tones = resolved(&provider, "👋🏿", TONES_RELATION);
+        assert_eq!(tones, ["👋", "👋🏻", "👋🏼", "👋🏽", "👋🏾"]);
+        // Every other tone of the plain one, and not itself.
+        assert_eq!(resolved(&provider, "👋", TONES_RELATION).len(), 5);
+        // Nothing to offer on an emoji with no tones.
+        assert!(
+            provider
+                .relations(&item_of("🍕"))
+                .iter()
+                .all(|offer| offer.name != RelationName::new(TONES_RELATION))
+        );
+    }
+
+    #[test]
+    fn similar_emoji_share_rare_tags_and_follow_the_tone_looked_at() {
+        let provider = provider("similar", "");
+        let similar = resolved(&provider, "💙", SIMILAR_RELATION);
+        assert!(!similar.is_empty() && similar.len() <= SIMILAR_LIMIT);
+        assert!(!similar.contains(&"💙".to_string()));
+        assert!(similar.contains(&"🩵".to_string()), "{similar:?}");
+        // Looked at in a tone, the neighbours that have one are in it.
+        let toned = resolved(&provider, "👋🏿", SIMILAR_RELATION);
+        assert!(toned.iter().any(|glyph| glyph.ends_with('🏿')), "{toned:?}");
+    }
+
+    #[test]
+    fn what_is_not_an_emoji_is_not_related_or_led_with() {
+        let provider = provider("not", "");
+        let mut text = item_of("🍕");
+        text.attributes.insert(
+            AttributeName::new(TEXT),
+            Attribute::Text("pizza".to_string()),
+        );
+        assert!(provider.relations(&text).is_empty());
+        assert_eq!(provider.panel_lead(&text), None);
+        assert_eq!(
+            provider.panel_lead(&item_of("🍕")),
+            Some(VisualProminence::Dominant)
+        );
+    }
+
+    #[test]
+    fn the_panel_states_what_an_emoji_is() {
+        struct NoSource;
+        impl SourceAccess for NoSource {
+            fn source(
+                &self,
+                _: &manifold_vocab::SourceRequest,
+            ) -> Result<manifold_vocab::SourceResponse, manifold_vocab::Unavailable> {
+                Err(manifold_vocab::Unavailable::NotApplicable)
+            }
+        }
+        let provider = provider("details", "");
+        let details = provider.details(&item_of("👋🏿"), &NoSource);
+        let value = |label: &str| {
+            details
+                .iter()
+                .find(|detail| detail.label == label)
+                .map(|detail| detail.value.as_str())
+        };
+        assert_eq!(value("Code points"), Some("U+1F44B U+1F3FF"));
+        assert_eq!(value("Skin tone"), Some("dark"));
+        assert_eq!(value("Group"), Some("people"));
+    }
+
+    #[test]
+    fn toned_and_recent_narrow_like_any_modifier() {
+        let provider = provider("only", "🍕\n👋🏿\n");
+        let toned = search(&provider, "", &["emoji:only:toned"]);
+        assert!(toned.items.iter().all(|item| {
+            find(&item.presentation_hints.glyph).is_some_and(|(emoji, _)| emoji.toned.is_some())
+        }));
+        // Only what was used, and the words still apply.
+        assert_eq!(
+            glyphs(&search(&provider, "", &["emoji:only:recent"])),
+            ["🍕", "👋🏿"]
+        );
+        assert_eq!(
+            glyphs(&search(&provider, "waving", &["emoji:only:recent"])),
+            ["👋🏿"]
+        );
     }
 }

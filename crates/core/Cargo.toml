@@ -32,3 +32,4 @@ manifold-provider-games = { path = "../providers/games" }
 manifold-adapter-application = { path = "../adapters/application" }
 manifold-provider-applications = { path = "../providers/applications" }
 manifold-desktop-entry = { path = "../desktop-entry" }
+manifold-provider-emoji = { path = "../providers/emoji" }
