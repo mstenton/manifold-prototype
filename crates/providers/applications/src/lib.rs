@@ -9,7 +9,7 @@ use std::{
 use manifold_desktop_entry::{DesktopEntry, Icons};
 use manifold_protocols::{Window, WindowListRequest};
 use manifold_provider::{
-    Provider, SearchResult, SigilCandidate, SourceAccess,
+    Presents, Provider, SearchResult, SigilCandidate, SourceAccess,
     score::{Score, Used, matched},
 };
 use manifold_vocab::{
@@ -206,62 +206,8 @@ fn application_item(application: &Application) -> Item {
 }
 
 impl Provider for ApplicationsProvider {
-    /// What a desktop entry says of an application, and where a window is.
-    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
-        let detail = |label: &str, value: String| Detail {
-            label: label.to_string(),
-            value,
-        };
-        let text = |name: &str| match item.attributes.get(&AttributeName::new(name)) {
-            Some(Attribute::Text(value)) if !value.is_empty() => Some(value.clone()),
-            _ => None,
-        };
-        if item.facets.contains(&Facet(WINDOW_FACET.to_string())) {
-            return [
-                ("Application", CLASS_ATTRIBUTE),
-                ("Title", TITLE_ATTRIBUTE),
-                ("Workspace", WORKSPACE_ATTRIBUTE),
-            ]
-            .into_iter()
-            .filter_map(|(label, name)| text(name).map(|value| detail(label, value)))
-            .collect();
-        }
-        let Some(Attribute::Path(path)) = item.attributes.get(&AttributeName::new(ENTRY_ATTRIBUTE))
-        else {
-            return Vec::new();
-        };
-        let Some(application) = self
-            .entries
-            .get()
-            .and_then(|entries| entries.iter().find(|a| &a.entry.path == path))
-        else {
-            return Vec::new();
-        };
-        let entry = &application.entry;
-        let mut said = Vec::new();
-        if let Some(generic) = &entry.generic_name {
-            said.push(detail("Kind", generic.clone()));
-        }
-        if !entry.command.is_empty() {
-            said.push(detail("Command", entry.command.join(" ")));
-        }
-        if entry.terminal {
-            said.push(detail("Runs in", "A terminal".to_string()));
-        }
-        if let Some(directory) = &entry.directory {
-            said.push(detail(
-                "Starts in",
-                directory.to_string_lossy().into_owned(),
-            ));
-        }
-        if let Some(class) = &entry.window_class {
-            said.push(detail("Window class", class.clone()));
-        }
-        if !entry.keywords.is_empty() {
-            said.push(detail("Keywords", entry.keywords.join(", ")));
-        }
-        said.push(detail("Entry", entry.path.to_string_lossy().into_owned()));
-        said
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
     }
 
     fn registrations(&self) -> Registrations {
@@ -402,6 +348,66 @@ impl Provider for ApplicationsProvider {
             }
         }
         score.kind(39).total()
+    }
+}
+
+impl Presents for ApplicationsProvider {
+    /// What a desktop entry says of an application, and where a window is.
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
+        let detail = |label: &str, value: String| Detail {
+            label: label.to_string(),
+            value,
+        };
+        let text = |name: &str| match item.attributes.get(&AttributeName::new(name)) {
+            Some(Attribute::Text(value)) if !value.is_empty() => Some(value.clone()),
+            _ => None,
+        };
+        if item.facets.contains(&Facet(WINDOW_FACET.to_string())) {
+            return [
+                ("Application", CLASS_ATTRIBUTE),
+                ("Title", TITLE_ATTRIBUTE),
+                ("Workspace", WORKSPACE_ATTRIBUTE),
+            ]
+            .into_iter()
+            .filter_map(|(label, name)| text(name).map(|value| detail(label, value)))
+            .collect();
+        }
+        let Some(Attribute::Path(path)) = item.attributes.get(&AttributeName::new(ENTRY_ATTRIBUTE))
+        else {
+            return Vec::new();
+        };
+        let Some(application) = self
+            .entries
+            .get()
+            .and_then(|entries| entries.iter().find(|a| &a.entry.path == path))
+        else {
+            return Vec::new();
+        };
+        let entry = &application.entry;
+        let mut said = Vec::new();
+        if let Some(generic) = &entry.generic_name {
+            said.push(detail("Kind", generic.clone()));
+        }
+        if !entry.command.is_empty() {
+            said.push(detail("Command", entry.command.join(" ")));
+        }
+        if entry.terminal {
+            said.push(detail("Runs in", "A terminal".to_string()));
+        }
+        if let Some(directory) = &entry.directory {
+            said.push(detail(
+                "Starts in",
+                directory.to_string_lossy().into_owned(),
+            ));
+        }
+        if let Some(class) = &entry.window_class {
+            said.push(detail("Window class", class.clone()));
+        }
+        if !entry.keywords.is_empty() {
+            said.push(detail("Keywords", entry.keywords.join(", ")));
+        }
+        said.push(detail("Entry", entry.path.to_string_lossy().into_owned()));
+        said
     }
 }
 

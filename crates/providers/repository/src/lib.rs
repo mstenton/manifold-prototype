@@ -11,7 +11,7 @@ use manifold_protocols::{
     RepositoryDescription, RepositoryDescriptionRequest,
 };
 use manifold_provider::{
-    Provider, SearchResult, SourceAccess,
+    Presents, Provider, SearchResult, SourceAccess,
     score::{Score, Used},
 };
 use manifold_vocab::{
@@ -87,6 +87,10 @@ impl RepositoryProvider {
 }
 
 impl Provider for RepositoryProvider {
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
+    }
+
     fn initialize(&self, source: Arc<dyn SourceAccess>) {
         // Starts the walk without waiting for it.
         let _ = read_snapshot(&self.root, source.as_ref(), Duration::ZERO);
@@ -147,21 +151,6 @@ impl Provider for RepositoryProvider {
             .kind(30)
             .recent(touched)
             .total()
-    }
-
-    /// What the repository itself says; the folder it is, and what is in it,
-    /// is the files Provider's to say, since a repository has a path (§13.1).
-    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
-        if !item.facets.contains(&Facet(REPOSITORY_FACET.to_string())) {
-            return Vec::new();
-        }
-        match item.attributes.get(&AttributeName::new(BRANCH_ATTRIBUTE)) {
-            Some(Attribute::Text(branch)) => vec![Detail {
-                label: "Branch".to_string(),
-                value: branch.clone(),
-            }],
-            _ => Vec::new(),
-        }
     }
 
     fn registrations(&self) -> Registrations {
@@ -225,6 +214,23 @@ impl Provider for RepositoryProvider {
         _modifiers: &[manifold_vocab::ModifierId],
     ) -> Option<SearchResult> {
         (container.provenance == PROVENANCE).then_some(SearchResult::default())
+    }
+}
+
+impl Presents for RepositoryProvider {
+    /// What the repository itself says; the folder it is, and what is in it,
+    /// is the files Provider's to say, since a repository has a path (§13.1).
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
+        if !item.facets.contains(&Facet(REPOSITORY_FACET.to_string())) {
+            return Vec::new();
+        }
+        match item.attributes.get(&AttributeName::new(BRANCH_ATTRIBUTE)) {
+            Some(Attribute::Text(branch)) => vec![Detail {
+                label: "Branch".to_string(),
+                value: branch.clone(),
+            }],
+            _ => Vec::new(),
+        }
     }
 }
 

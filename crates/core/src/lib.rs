@@ -625,7 +625,7 @@ impl Core {
                 .extend(
                     self.providers
                         .iter()
-                        .filter_map(|p| p.picture_subscription()),
+                        .filter_map(|p| p.presents()?.picture_subscription()),
                 );
         }
         for (author, live) in &self.live_result_sets {
@@ -1709,7 +1709,7 @@ impl Core {
             [item] => self
                 .providers
                 .iter()
-                .find_map(|provider| provider.panel_lead(item)),
+                .find_map(|provider| provider.presents()?.panel_lead(item)),
             _ => None,
         };
         self.interaction.layers.push_item_layer_with_relations(
@@ -1734,7 +1734,11 @@ impl Core {
         first
             .into_iter()
             .chain((0..self.providers.len()).filter(|index| Some(*index) != first))
-            .flat_map(|index| self.providers[index].details(item, &source))
+            .flat_map(|index| {
+                self.providers[index]
+                    .presents()
+                    .map_or_else(Vec::new, |presents| presents.details(item, &source))
+            })
             .collect()
     }
 
@@ -1752,7 +1756,10 @@ impl Core {
         let mut answered = true;
         let mut found = None;
         for provider in &self.providers {
-            match provider.picture(item, &source) {
+            match provider
+                .presents()
+                .map_or(Ok(None), |presents| presents.picture(item, &source))
+            {
                 Ok(Some(path)) => {
                     found = Some(path);
                     break;
@@ -3469,7 +3476,7 @@ impl Core {
         let spec = match self.interaction.layers.top().kind() {
             LayerKind::Scope { container, .. } => self
                 .ask_author(container.as_ref(), |provider, container| {
-                    provider.context_panel(container)
+                    provider.presents()?.context_panel(container)
                 }),
             LayerKind::Item { panel, .. } => Some(panel.clone()),
             LayerKind::Confirmation { prompt, .. } => Some(PanelSpec {
@@ -4667,7 +4674,10 @@ impl Core {
             .contains(&CardKey::Item(item.identity.clone()))
         {
             let attributes = self.attributes_for_presented_item(author, item);
-            self.providers[author].presentation_hints(item, &attributes)
+            self.providers[author].presents().map_or_else(
+                || item.presentation_hints.clone(),
+                |presents| presents.presentation_hints(item, &attributes),
+            )
         } else {
             item.presentation_hints.clone()
         };
@@ -5288,7 +5298,7 @@ const DEFAULT_BACK_LABEL: &str = "Back";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_provider::SearchResult;
+    use manifold_provider::{Presents, SearchResult};
     use manifold_vocab::{
         Action, ActionId, AttributeName, AttributeShape, BoundSlot, CardSlot, Facet, FacetContract,
         IntegratorEvent, Item, Lease, LiveOrdering, LiveResultSet, RequestKind, Section, SectionId,
@@ -5659,6 +5669,10 @@ mod tests {
 
     struct LivePanelProvider;
     impl Provider for LivePanelProvider {
+        fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+            Some(self)
+        }
+
         fn search(
             &self,
             _query: &str,
@@ -5667,7 +5681,9 @@ mod tests {
         ) -> SearchResult {
             SearchResult::default()
         }
+    }
 
+    impl Presents for LivePanelProvider {
         fn context_panel(&self, _container: Option<&Item>) -> Option<PanelSpec> {
             Some(PanelSpec {
                 heading: PanelValue {
@@ -5692,6 +5708,10 @@ mod tests {
 
     struct PanelThenNoneProvider;
     impl Provider for PanelThenNoneProvider {
+        fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+            Some(self)
+        }
+
         fn search(
             &self,
             _query: &str,
@@ -5700,7 +5720,9 @@ mod tests {
         ) -> SearchResult {
             SearchResult::default()
         }
+    }
 
+    impl Presents for PanelThenNoneProvider {
         fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
             container.is_none().then(|| PanelSpec {
                 heading: PanelValue {
@@ -5729,6 +5751,10 @@ mod tests {
     }
 
     impl Provider for PanelProvider {
+        fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+            Some(self)
+        }
+
         fn search(
             &self,
             _query: &str,
@@ -5770,6 +5796,15 @@ mod tests {
             (container.provenance == self.name).then_some(SearchResult::default())
         }
 
+        fn registrations(&self) -> manifold_vocab::Registrations {
+            manifold_vocab::Registrations {
+                scope: Some(manifold_vocab::ScopeName(self.name.to_string())),
+                ..Default::default()
+            }
+        }
+    }
+
+    impl Presents for PanelProvider {
         fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
             container
                 .is_none_or(|container| container.provenance == self.name)
@@ -5791,13 +5826,6 @@ mod tests {
                         progress: None,
                     }],
                 })
-        }
-
-        fn registrations(&self) -> manifold_vocab::Registrations {
-            manifold_vocab::Registrations {
-                scope: Some(manifold_vocab::ScopeName(self.name.to_string())),
-                ..Default::default()
-            }
         }
     }
 

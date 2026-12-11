@@ -15,7 +15,7 @@ use manifold_protocols::{
     FilesystemSnapshot, FilesystemSnapshotReadRequest, Measure,
 };
 use manifold_provider::score::{DEPTH, Score, Used, nearness};
-use manifold_provider::{Provider, SearchResult, SourceAccess, age};
+use manifold_provider::{Presents, Provider, SearchResult, SourceAccess, age};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
     CommittedTokenKind, Conditions, Detail, Facet, FacetContract, IdentityKey, Integers, Item,
@@ -1804,6 +1804,10 @@ impl FilesProvider {
 }
 
 impl Provider for FilesProvider {
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
+    }
+
     /// Starts the walk at launch, so that it is under way, and usually done,
     /// by the time anything is typed.
     fn initialize(&self, source: Arc<dyn SourceAccess>) {
@@ -2222,49 +2226,6 @@ impl Provider for FilesProvider {
         attributes
     }
 
-    /// Everything this Provider can say of a file or directory from the
-    /// filesystem itself (§13.1), read when its Layer opens. The OS is not an
-    /// external program (§5.1), so a stat here is the Provider's own business.
-    ///
-    /// Asked of anything that *has a path*, by facet, whoever emitted it: an
-    /// editor's recent file is a file, and what a file is, is said here.
-    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
-        if !item.facets.contains(&Facet(PATH_FACET.to_string())) {
-            return Vec::new();
-        }
-        let Some(Attribute::Path(path)) = item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE))
-        else {
-            return Vec::new();
-        };
-        // Another Provider's item has no type of ours on it; the index knows.
-        let mime = match item
-            .attributes
-            .get(&AttributeName::new(MIME_TYPE_ATTRIBUTE))
-        {
-            Some(Attribute::Text(mime)) => Some(mime.as_str()),
-            _ => self
-                .mime
-                .as_ref()
-                .and_then(|index| index.mime_for_path(path)),
-        };
-        let is_text = item.facets.contains(&Facet(TEXT_FACET.to_string()));
-        file_details(path, mime, is_text, SystemTime::now())
-    }
-
-    fn presentation_hints(
-        &self,
-        item: &Item,
-        attributes: &BTreeMap<AttributeName, Attribute>,
-    ) -> PresentationHints {
-        let mut hints = item.presentation_hints.clone();
-        hints.trailing = trailing_details(
-            attributes,
-            item.facets.contains(&Facet(CONTAINER_FACET.to_string())),
-            SystemTime::now(),
-        );
-        hints
-    }
-
     fn relations(&self, item: &Item) -> Vec<RelationOffer> {
         item.attributes
             .contains_key(&AttributeName::new(PATH_ATTRIBUTE))
@@ -2486,6 +2447,50 @@ impl Provider for FilesProvider {
             trailing: Vec::new(),
             visual: None,
         })
+    }
+}
+
+impl Presents for FilesProvider {
+    /// Everything this Provider can say of a file or directory from the
+    /// filesystem itself (§13.1), read when its Layer opens. The OS is not an
+    /// external program (§5.1), so a stat here is the Provider's own business.
+    ///
+    /// Asked of anything that *has a path*, by facet, whoever emitted it: an
+    /// editor's recent file is a file, and what a file is, is said here.
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
+        if !item.facets.contains(&Facet(PATH_FACET.to_string())) {
+            return Vec::new();
+        }
+        let Some(Attribute::Path(path)) = item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE))
+        else {
+            return Vec::new();
+        };
+        // Another Provider's item has no type of ours on it; the index knows.
+        let mime = match item
+            .attributes
+            .get(&AttributeName::new(MIME_TYPE_ATTRIBUTE))
+        {
+            Some(Attribute::Text(mime)) => Some(mime.as_str()),
+            _ => self
+                .mime
+                .as_ref()
+                .and_then(|index| index.mime_for_path(path)),
+        };
+        let is_text = item.facets.contains(&Facet(TEXT_FACET.to_string()));
+        file_details(path, mime, is_text, SystemTime::now())
+    }
+    fn presentation_hints(
+        &self,
+        item: &Item,
+        attributes: &BTreeMap<AttributeName, Attribute>,
+    ) -> PresentationHints {
+        let mut hints = item.presentation_hints.clone();
+        hints.trailing = trailing_details(
+            attributes,
+            item.facets.contains(&Facet(CONTAINER_FACET.to_string())),
+            SystemTime::now(),
+        );
+        hints
     }
 }
 

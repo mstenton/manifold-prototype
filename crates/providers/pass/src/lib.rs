@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use manifold_protocols::{SecretListRequest, SecretStore};
 use manifold_provider::{
-    Provider, SearchResult, SigilCandidate, SourceAccess, age,
+    Presents, Provider, SearchResult, SigilCandidate, SourceAccess, age,
     score::{Score, Used},
 };
 use manifold_vocab::{
@@ -129,6 +129,10 @@ fn rank(entry: &str, words: &[&str]) -> u8 {
 }
 
 impl Provider for PassProvider {
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
+    }
+
     fn initialize(&self, source: Arc<dyn SourceAccess>) {
         let _ = self.source.set(source);
     }
@@ -136,29 +140,6 @@ impl Provider for PassProvider {
     /// Which secrets are used, and when, is never written down (§10.6).
     fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
         None
-    }
-
-    /// Where an entry sits in the store. Never anything it holds.
-    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
-        if !item.facets.contains(&Facet(SECRET_FACET.to_string())) {
-            return Vec::new();
-        }
-        let Some(Attribute::Text(name)) = item.attributes.get(&AttributeName::new(NAME_ATTRIBUTE))
-        else {
-            return Vec::new();
-        };
-        let (folder, entry) = name.rsplit_once('/').unwrap_or(("", name.as_str()));
-        let mut said = vec![Detail {
-            label: "Entry".to_string(),
-            value: entry.to_string(),
-        }];
-        if !folder.is_empty() {
-            said.push(Detail {
-                label: "Folder".to_string(),
-                value: folder.to_string(),
-            });
-        }
-        said
     }
 
     fn registrations(&self) -> Registrations {
@@ -292,6 +273,31 @@ impl Provider for PassProvider {
                 .collect(),
             reason: None,
         }
+    }
+}
+
+impl Presents for PassProvider {
+    /// Where an entry sits in the store. Never anything it holds.
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
+        if !item.facets.contains(&Facet(SECRET_FACET.to_string())) {
+            return Vec::new();
+        }
+        let Some(Attribute::Text(name)) = item.attributes.get(&AttributeName::new(NAME_ATTRIBUTE))
+        else {
+            return Vec::new();
+        };
+        let (folder, entry) = name.rsplit_once('/').unwrap_or(("", name.as_str()));
+        let mut said = vec![Detail {
+            label: "Entry".to_string(),
+            value: entry.to_string(),
+        }];
+        if !folder.is_empty() {
+            said.push(Detail {
+                label: "Folder".to_string(),
+                value: folder.to_string(),
+            });
+        }
+        said
     }
 }
 

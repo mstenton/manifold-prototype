@@ -14,7 +14,7 @@ use manifold_protocols::{
     Window, WindowListRequest,
 };
 use manifold_provider::{
-    Provider, SearchResult, SigilCandidate, SourceAccess, age,
+    Presents, Provider, SearchResult, SigilCandidate, SourceAccess, age,
     score::{Score, USE, Used},
 };
 use manifold_vocab::{
@@ -314,6 +314,10 @@ fn modifier_id(name: &str) -> ModifierId {
 }
 
 impl Provider for BrowserProvider {
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
+    }
+
     /// Asks for the open tabs to be recorded before anyone wants them.
     fn initialize(&self, source: Arc<dyn SourceAccess>) {
         let _ = ask::<()>(source.as_ref(), "browser-prepare", BrowserPrepareRequest);
@@ -613,37 +617,6 @@ impl Provider for BrowserProvider {
             .total()
     }
 
-    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
-        if item.provenance != PROVENANCE || !matches!(item.kind.as_str(), "Page" | "Tab") {
-            return Vec::new();
-        }
-        let mut details = Vec::new();
-        if let Some(Attribute::Text(url)) = item.attributes.get(&AttributeName::new(URL)) {
-            // The site beside the address, since the address alone is long
-            // and its host is what a person recognises it by.
-            if let Some(site) = site_of(url) {
-                details.push(Detail {
-                    label: "Site".to_string(),
-                    value: site.to_string(),
-                });
-            }
-            details.push(Detail {
-                label: "Address".to_string(),
-                value: url.clone(),
-            });
-        }
-        if let Some(Attribute::Integer { value, .. }) =
-            item.attributes.get(&AttributeName::new(VISITED))
-            && let Some(when) = age(*value, SystemTime::now())
-        {
-            details.push(Detail {
-                label: "Visited".to_string(),
-                value: when,
-            });
-        }
-        details
-    }
-
     /// What has been downloaded, newest first (§8.2). Files only: a folder
     /// here is usually something unpacked, which the files domain browses.
     fn children(
@@ -712,6 +685,39 @@ impl Provider for BrowserProvider {
             glyph: item.presentation_hints.glyph.clone(),
             kind: CommittedTokenKind::Container,
         })
+    }
+}
+
+impl Presents for BrowserProvider {
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
+        if item.provenance != PROVENANCE || !matches!(item.kind.as_str(), "Page" | "Tab") {
+            return Vec::new();
+        }
+        let mut details = Vec::new();
+        if let Some(Attribute::Text(url)) = item.attributes.get(&AttributeName::new(URL)) {
+            // The site beside the address, since the address alone is long
+            // and its host is what a person recognises it by.
+            if let Some(site) = site_of(url) {
+                details.push(Detail {
+                    label: "Site".to_string(),
+                    value: site.to_string(),
+                });
+            }
+            details.push(Detail {
+                label: "Address".to_string(),
+                value: url.clone(),
+            });
+        }
+        if let Some(Attribute::Integer { value, .. }) =
+            item.attributes.get(&AttributeName::new(VISITED))
+            && let Some(when) = age(*value, SystemTime::now())
+        {
+            details.push(Detail {
+                label: "Visited".to_string(),
+                value: when,
+            });
+        }
+        details
     }
 }
 

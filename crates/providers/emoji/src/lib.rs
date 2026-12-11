@@ -8,7 +8,7 @@ use std::{
 };
 
 use manifold_provider::{
-    Provider, SearchResult, SigilCandidate, SourceAccess,
+    Presents, Provider, SearchResult, SigilCandidate, SourceAccess,
     score::{Score, Used},
 };
 use manifold_vocab::{
@@ -295,6 +295,10 @@ fn narrowing(modifiers: &[ModifierId]) -> Option<Narrowing> {
 }
 
 impl Provider for EmojiProvider {
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: vec![
@@ -364,49 +368,6 @@ impl Provider for EmojiProvider {
                 })
             })
             .collect()
-    }
-
-    /// An emoji is its glyph: its panel leads with it, at size (§9.4).
-    fn panel_lead(&self, item: &Item) -> Option<VisualProminence> {
-        find(text_of(item)?).map(|_| VisualProminence::Dominant)
-    }
-
-    fn details(&self, item: &Item, _: &dyn SourceAccess) -> Vec<Detail> {
-        let Some(glyph) = text_of(item) else {
-            return Vec::new();
-        };
-        let Some((emoji, tone)) = find(glyph) else {
-            return Vec::new();
-        };
-        let mut details = vec![
-            Detail {
-                label: "Group".to_string(),
-                value: group_name(emoji.group).to_string(),
-            },
-            Detail {
-                label: "Code points".to_string(),
-                value: code_points(glyph),
-            },
-        ];
-        match (tone, emoji.toned) {
-            (Some(tone), _) => details.push(Detail {
-                label: "Skin tone".to_string(),
-                value: TONES[tone].to_string(),
-            }),
-            (None, Some(_)) => details.push(Detail {
-                label: "Skin tones".to_string(),
-                value: format!("{} variants", TONES.len()),
-            }),
-            (None, None) => {}
-        }
-        let tags: Vec<&str> = emoji.tags.split('|').filter(|t| !t.is_empty()).collect();
-        if !tags.is_empty() {
-            details.push(Detail {
-                label: "Also called".to_string(),
-                value: tags.into_iter().take(8).collect::<Vec<_>>().join(", "),
-            });
-        }
-        details
     }
 
     fn relations(&self, item: &Item) -> Vec<RelationOffer> {
@@ -505,6 +466,50 @@ impl Provider for EmojiProvider {
         limit: usize,
     ) -> SearchResult {
         self.matches(query, modifiers, conditions, limit)
+    }
+}
+
+impl Presents for EmojiProvider {
+    fn details(&self, item: &Item, _: &dyn SourceAccess) -> Vec<Detail> {
+        let Some(glyph) = text_of(item) else {
+            return Vec::new();
+        };
+        let Some((emoji, tone)) = find(glyph) else {
+            return Vec::new();
+        };
+        let mut details = vec![
+            Detail {
+                label: "Group".to_string(),
+                value: group_name(emoji.group).to_string(),
+            },
+            Detail {
+                label: "Code points".to_string(),
+                value: code_points(glyph),
+            },
+        ];
+        match (tone, emoji.toned) {
+            (Some(tone), _) => details.push(Detail {
+                label: "Skin tone".to_string(),
+                value: TONES[tone].to_string(),
+            }),
+            (None, Some(_)) => details.push(Detail {
+                label: "Skin tones".to_string(),
+                value: format!("{} variants", TONES.len()),
+            }),
+            (None, None) => {}
+        }
+        let tags: Vec<&str> = emoji.tags.split('|').filter(|t| !t.is_empty()).collect();
+        if !tags.is_empty() {
+            details.push(Detail {
+                label: "Also called".to_string(),
+                value: tags.into_iter().take(8).collect::<Vec<_>>().join(", "),
+            });
+        }
+        details
+    }
+    /// An emoji is its glyph: its panel leads with it, at size (§9.4).
+    fn panel_lead(&self, item: &Item) -> Option<VisualProminence> {
+        find(text_of(item)?).map(|_| VisualProminence::Dominant)
     }
 }
 

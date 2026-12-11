@@ -8,7 +8,7 @@ use manifold_protocols::{
     MusicLibraryResult, MusicPlaybackTarget, MusicQueue, MusicQueueRequest, MusicTrack,
 };
 use manifold_provider::{
-    Provider, SearchResult, SourceAccess,
+    Presents, Provider, SearchResult, SourceAccess,
     score::{Score, Used},
 };
 use manifold_vocab::{
@@ -115,6 +115,10 @@ impl Default for MusicProvider {
 }
 
 impl Provider for MusicProvider {
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
+    }
+
     fn initialize(&self, source: Arc<dyn SourceAccess>) {
         *self.source.lock().unwrap() = Some(source);
     }
@@ -170,43 +174,6 @@ impl Provider for MusicProvider {
         }
     }
 
-    fn picture_subscription(&self) -> Option<manifold_vocab::SubscriptionName> {
-        Some(manifold_vocab::SubscriptionName(
-            ARTWORK_SUBSCRIPTION.to_string(),
-        ))
-    }
-
-    fn picture(
-        &self,
-        item: &Item,
-        source: &dyn SourceAccess,
-    ) -> Result<Option<std::path::PathBuf>, Unavailable> {
-        // Only a library song is named by its file; a queue entry is named by
-        // the player's own id, which the library cannot look a picture up by.
-        let Some(Attribute::Text(target)) = item
-            .attributes
-            .get(&AttributeName::new(MUSIC_LIBRARY_TARGET_ATTRIBUTE))
-        else {
-            return Ok(None);
-        };
-        let Some(MusicPlaybackTarget::Track { path: song }) = MusicPlaybackTarget::decode(target)
-        else {
-            return Ok(None);
-        };
-        if item.provenance != PROVENANCE {
-            return Ok(None);
-        }
-        let response = source.source(&SourceRequest {
-            kind: manifold_vocab::RequestKind(ARTWORK_REQUEST.to_string()),
-            payload: Box::new(MusicArtworkRequest { song }),
-        })?;
-        response
-            .payload
-            .downcast::<MusicArtwork>()
-            .map(|artwork| artwork.path)
-            .map_err(|_| Unavailable::Failed)
-    }
-
     /// A song relates to its album and to its artist, each only where the song
     /// says one. A song that names neither offers nothing at all, so nothing
     /// is shown for it, and not a note that nothing is related (§13.3).
@@ -250,36 +217,6 @@ impl Provider for MusicProvider {
             return None;
         };
         Some(vec![container_item(binding)])
-    }
-
-    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
-        if item.provenance != PROVENANCE || item.kind != "Track" {
-            return Vec::new();
-        }
-        let text = |name: &str| match item.attributes.get(&AttributeName::new(name)) {
-            Some(Attribute::Text(value)) => Some(value.clone()),
-            _ => None,
-        };
-        let duration = match item.attributes.get(&AttributeName::new(DURATION_ATTRIBUTE)) {
-            Some(Attribute::Integer { value, .. }) => {
-                u64::try_from(*value).ok().map(format_duration)
-            }
-            _ => None,
-        };
-        [
-            ("Artist", text(ARTIST_ATTRIBUTE)),
-            ("Album", text(ALBUM_ATTRIBUTE)),
-            ("Year", text(YEAR_ATTRIBUTE)),
-            ("Length", duration),
-        ]
-        .into_iter()
-        .filter_map(|(label, value)| {
-            value.map(|value| Detail {
-                label: label.to_string(),
-                value,
-            })
-        })
-        .collect()
     }
 
     fn sections(&self) -> Vec<Section> {
@@ -357,44 +294,6 @@ impl Provider for MusicProvider {
         } else {
             Some(SectionId(QUEUE_SECTION.to_string()))
         }
-    }
-
-    fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
-        // Core asks every Provider about a drilled container, so another
-        // domain's container is declined here (§9.4, §5.5).
-        if container.is_some_and(|container| container.provenance != PROVENANCE) {
-            return None;
-        }
-        // The values the player fills, each with what shows before it does.
-        let bound = |field: &str, fallback: &str| PanelValue {
-            value: fallback.to_string(),
-            binding: Some(PanelBinding {
-                subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
-                field: field.to_string(),
-            }),
-        };
-        let field = |label: &str, name: &str, fallback: &str| PanelField {
-            label: label.to_string(),
-            value: bound(name, fallback),
-            progress: None,
-        };
-        Some(PanelSpec {
-            heading: bound("title", "Nothing playing"),
-            visual: Some(PanelVisual {
-                glyph: "\u{f001}".to_string(),
-                prominence: VisualProminence::Prominent,
-                image: bound("artwork", ""),
-            }),
-            fields: vec![
-                field("Artist", "artist", ""),
-                field("Album", "album", ""),
-                field("Details", "details", ""),
-                PanelField {
-                    progress: Some(bound("progress", "")),
-                    ..field("Time", "time", "")
-                },
-            ],
-        })
     }
 
     fn sighting(&self, item: &Item) -> Option<Sighting> {
@@ -644,6 +543,110 @@ impl Provider for MusicProvider {
             label: item.presentation_hints.primary.clone(),
             glyph: item.presentation_hints.glyph.clone(),
             kind: CommittedTokenKind::Container,
+        })
+    }
+}
+
+impl Presents for MusicProvider {
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
+        if item.provenance != PROVENANCE || item.kind != "Track" {
+            return Vec::new();
+        }
+        let text = |name: &str| match item.attributes.get(&AttributeName::new(name)) {
+            Some(Attribute::Text(value)) => Some(value.clone()),
+            _ => None,
+        };
+        let duration = match item.attributes.get(&AttributeName::new(DURATION_ATTRIBUTE)) {
+            Some(Attribute::Integer { value, .. }) => {
+                u64::try_from(*value).ok().map(format_duration)
+            }
+            _ => None,
+        };
+        [
+            ("Artist", text(ARTIST_ATTRIBUTE)),
+            ("Album", text(ALBUM_ATTRIBUTE)),
+            ("Year", text(YEAR_ATTRIBUTE)),
+            ("Length", duration),
+        ]
+        .into_iter()
+        .filter_map(|(label, value)| {
+            value.map(|value| Detail {
+                label: label.to_string(),
+                value,
+            })
+        })
+        .collect()
+    }
+    fn picture(
+        &self,
+        item: &Item,
+        source: &dyn SourceAccess,
+    ) -> Result<Option<std::path::PathBuf>, Unavailable> {
+        // Only a library song is named by its file; a queue entry is named by
+        // the player's own id, which the library cannot look a picture up by.
+        let Some(Attribute::Text(target)) = item
+            .attributes
+            .get(&AttributeName::new(MUSIC_LIBRARY_TARGET_ATTRIBUTE))
+        else {
+            return Ok(None);
+        };
+        let Some(MusicPlaybackTarget::Track { path: song }) = MusicPlaybackTarget::decode(target)
+        else {
+            return Ok(None);
+        };
+        if item.provenance != PROVENANCE {
+            return Ok(None);
+        }
+        let response = source.source(&SourceRequest {
+            kind: manifold_vocab::RequestKind(ARTWORK_REQUEST.to_string()),
+            payload: Box::new(MusicArtworkRequest { song }),
+        })?;
+        response
+            .payload
+            .downcast::<MusicArtwork>()
+            .map(|artwork| artwork.path)
+            .map_err(|_| Unavailable::Failed)
+    }
+    fn picture_subscription(&self) -> Option<manifold_vocab::SubscriptionName> {
+        Some(manifold_vocab::SubscriptionName(
+            ARTWORK_SUBSCRIPTION.to_string(),
+        ))
+    }
+    fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
+        // Core asks every Provider about a drilled container, so another
+        // domain's container is declined here (§9.4, §5.5).
+        if container.is_some_and(|container| container.provenance != PROVENANCE) {
+            return None;
+        }
+        // The values the player fills, each with what shows before it does.
+        let bound = |field: &str, fallback: &str| PanelValue {
+            value: fallback.to_string(),
+            binding: Some(PanelBinding {
+                subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
+                field: field.to_string(),
+            }),
+        };
+        let field = |label: &str, name: &str, fallback: &str| PanelField {
+            label: label.to_string(),
+            value: bound(name, fallback),
+            progress: None,
+        };
+        Some(PanelSpec {
+            heading: bound("title", "Nothing playing"),
+            visual: Some(PanelVisual {
+                glyph: "\u{f001}".to_string(),
+                prominence: VisualProminence::Prominent,
+                image: bound("artwork", ""),
+            }),
+            fields: vec![
+                field("Artist", "artist", ""),
+                field("Album", "album", ""),
+                field("Details", "details", ""),
+                PanelField {
+                    progress: Some(bound("progress", "")),
+                    ..field("Time", "time", "")
+                },
+            ],
         })
     }
 }

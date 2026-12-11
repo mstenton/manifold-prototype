@@ -1,4 +1,4 @@
-use manifold_provider::{Provider, SearchResult, SourceAccess};
+use manifold_provider::{Presents, Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
     BoundSlot, CardSlot, Item, ItemId, LiveOrdering, LiveResultSet, PanelBinding, PanelField,
     PanelSpec, PanelValue, PresentationHints, Registrations, ScopeName, Section, SectionId,
@@ -26,6 +26,10 @@ impl Default for CounterProvider {
 }
 
 impl Provider for CounterProvider {
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             scope: Some(ScopeName("counter".to_string())),
@@ -52,31 +56,6 @@ impl Provider for CounterProvider {
 
     fn section_for(&self, _: &Item) -> Option<SectionId> {
         Some(SectionId("system-counter".to_string()))
-    }
-
-    fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
-        // This domain has no containers, so every one is another's (§9.4).
-        if container.is_some() {
-            return None;
-        }
-        Some(PanelSpec {
-            heading: PanelValue {
-                value: "Counter".to_string(),
-                binding: None,
-            },
-            visual: None,
-            fields: vec![PanelField {
-                label: "Value".to_string(),
-                value: PanelValue {
-                    value: "0".to_string(),
-                    binding: Some(PanelBinding {
-                        subscription: SubscriptionName("system.counter".to_string()),
-                        field: "count".to_string(),
-                    }),
-                },
-                progress: None,
-            }],
-        })
     }
 
     /// Declares no Modifiers, so under one it contributes nothing (§10.1).
@@ -114,6 +93,33 @@ impl Provider for CounterProvider {
             }],
             reason: None,
         }
+    }
+}
+
+impl Presents for CounterProvider {
+    fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
+        // This domain has no containers, so every one is another's (§9.4).
+        if container.is_some() {
+            return None;
+        }
+        Some(PanelSpec {
+            heading: PanelValue {
+                value: "Counter".to_string(),
+                binding: None,
+            },
+            visual: None,
+            fields: vec![PanelField {
+                label: "Value".to_string(),
+                value: PanelValue {
+                    value: "0".to_string(),
+                    binding: Some(PanelBinding {
+                        subscription: SubscriptionName("system.counter".to_string()),
+                        field: "count".to_string(),
+                    }),
+                },
+                progress: None,
+            }],
+        })
     }
 }
 

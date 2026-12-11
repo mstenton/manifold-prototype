@@ -297,67 +297,6 @@ pub trait Provider {
         BTreeMap::new()
     }
 
-    /// Labelled facts about `item`, shown in the panel of the Layer that opens
-    /// on it (§9.4, §13.1). Every Provider is asked and answers only for Items
-    /// it recognises, as it does for relations; the default has nothing to say.
-    ///
-    /// A Provider answers for what the Item *is*, by facet, as an Adapter
-    /// matches an action (§4.3), and not for what it emitted: a recent file
-    /// from the editor is also a file, and the files Provider says what a file
-    /// is. Each states its own part and Core joins them. `source` is for what
-    /// only an Integrator knows; it is asked when the Layer opens, so ask for
-    /// little (§1.2).
-    fn details(&self, item: &Item, source: &dyn SourceAccess) -> Vec<Detail> {
-        let _ = (item, source);
-        Vec::new()
-    }
-
-    /// A picture of `item`, as an image file a Frontend can read, for the panel
-    /// of the Layer that opens on it (§9.4). Asked when that Layer opens, so
-    /// it may go through `source`. `Ok(None)` is an Item with no picture, which
-    /// is final; `Err` is a source that could not answer in time, which Core
-    /// does not remember, so the next open asks again (§11.5). The panel shows
-    /// the Item's glyph until there is a picture. The default has none.
-    fn picture(
-        &self,
-        item: &Item,
-        source: &dyn SourceAccess,
-    ) -> Result<Option<std::path::PathBuf>, Unavailable> {
-        let _ = (item, source);
-        Ok(None)
-    }
-
-    /// How prominently `item`'s panel leads with its glyph when it has no
-    /// picture (§9.4, §10.3). An emoji *is* its glyph, so its panel shows it
-    /// at size and not as an accessory to the heading; a file has a picture or
-    /// nothing. `None`, the default, leaves the glyph an accessory. The author
-    /// names a prominence on the §10.3 scale and never a size: the Frontend
-    /// decides what prominent means.
-    fn panel_lead(&self, item: &Item) -> Option<manifold_vocab::VisualProminence> {
-        let _ = item;
-        None
-    }
-
-    /// The subscription on which an Integrator says that a picture this
-    /// Provider could not get in time (`picture` answered `Err`) has since
-    /// arrived (§6.2). Core holds it as a lease for the open panel only while
-    /// a picture is outstanding, and asks `picture` again when told. The
-    /// default has no late pictures.
-    fn picture_subscription(&self) -> Option<manifold_vocab::SubscriptionName> {
-        None
-    }
-
-    /// Formats this Provider's presentation from eager and resolved lazy
-    /// attributes. The default retains the Item's eagerly supplied hints.
-    fn presentation_hints(
-        &self,
-        item: &Item,
-        attributes: &BTreeMap<AttributeName, Attribute>,
-    ) -> PresentationHints {
-        let _ = attributes;
-        item.presentation_hints.clone()
-    }
-
     /// Lists `container`'s children, filtered by `query` and opaque active
     /// Modifier identities. Core forwards the identities unchanged; the
     /// Provider alone matches the Modifiers it authored (§4.2). `Core` asks
@@ -451,6 +390,82 @@ pub trait Provider {
         None
     }
 
+    /// What this Provider says about an Item and the place it is drilled into
+    /// for the panel of a Layer (§9.4, §13.1), if it says anything. Each
+    /// Provider is asked and answers only for what it recognises. The default
+    /// is a Provider with nothing to present, which most Providers that only
+    /// list things are; one that has implements [`Presents`] and returns
+    /// itself here.
+    fn presents(&self) -> Option<&dyn Presents> {
+        None
+    }
+}
+
+/// What a Provider presents of an Item, and of a place it owns, in the panel of
+/// the Layer that opens on it (§9.4, §13.1). A capability of a Provider and not
+/// part of every one: the ones that only list things have nothing to say here,
+/// and ask for nothing by not implementing it. Every method has a default that
+/// says nothing, so a Provider states only the part it has.
+///
+/// These were six hooks on [`Provider`], each added when a new need arrived;
+/// they are asked at the same moment, for the same Layer, and belong together.
+pub trait Presents {
+    /// Labelled facts about `item`, shown in the panel of the Layer that opens
+    /// on it (§9.4, §13.1). Every Provider is asked and answers only for Items
+    /// it recognises, as it does for relations; the default has nothing to say.
+    ///
+    /// A Provider answers for what the Item *is*, by facet, as an Adapter
+    /// matches an action (§4.3), and not for what it emitted: a recent file
+    /// from the editor is also a file, and the files Provider says what a file
+    /// is. Each states its own part and Core joins them. `source` is for what
+    /// only an Integrator knows; it is asked when the Layer opens, so ask for
+    /// little (§1.2).
+    fn details(&self, item: &Item, source: &dyn SourceAccess) -> Vec<Detail> {
+        let _ = (item, source);
+        Vec::new()
+    }
+    /// A picture of `item`, as an image file a Frontend can read, for the panel
+    /// of the Layer that opens on it (§9.4). Asked when that Layer opens, so
+    /// it may go through `source`. `Ok(None)` is an Item with no picture, which
+    /// is final; `Err` is a source that could not answer in time, which Core
+    /// does not remember, so the next open asks again (§11.5). The panel shows
+    /// the Item's glyph until there is a picture. The default has none.
+    fn picture(
+        &self,
+        item: &Item,
+        source: &dyn SourceAccess,
+    ) -> Result<Option<std::path::PathBuf>, Unavailable> {
+        let _ = (item, source);
+        Ok(None)
+    }
+    /// How prominently `item`'s panel leads with its glyph when it has no
+    /// picture (§9.4, §10.3). An emoji *is* its glyph, so its panel shows it
+    /// at size and not as an accessory to the heading; a file has a picture or
+    /// nothing. `None`, the default, leaves the glyph an accessory. The author
+    /// names a prominence on the §10.3 scale and never a size: the Frontend
+    /// decides what prominent means.
+    fn panel_lead(&self, item: &Item) -> Option<manifold_vocab::VisualProminence> {
+        let _ = item;
+        None
+    }
+    /// The subscription on which an Integrator says that a picture this
+    /// Provider could not get in time (`picture` answered `Err`) has since
+    /// arrived (§6.2). Core holds it as a lease for the open panel only while
+    /// a picture is outstanding, and asks `picture` again when told. The
+    /// default has no late pictures.
+    fn picture_subscription(&self) -> Option<manifold_vocab::SubscriptionName> {
+        None
+    }
+    /// Formats this Provider's presentation from eager and resolved lazy
+    /// attributes. The default retains the Item's eagerly supplied hints.
+    fn presentation_hints(
+        &self,
+        item: &Item,
+        attributes: &BTreeMap<AttributeName, Attribute>,
+    ) -> PresentationHints {
+        let _ = attributes;
+        item.presentation_hints.clone()
+    }
     /// Declares this Provider-authored scope Layer's context panel (§9.4).
     /// `None` leaves the region absent, with no space, paint, or lease.
     fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {

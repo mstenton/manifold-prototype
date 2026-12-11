@@ -13,7 +13,7 @@ use manifold_protocols::{
     GameClientRequest, GameCollection, GameCollectionsRequest, GameListRequest,
 };
 use manifold_provider::{
-    Provider, SearchResult, SigilCandidate, SourceAccess, age,
+    Presents, Provider, SearchResult, SigilCandidate, SourceAccess, age,
     score::{Score, Used, matched},
 };
 use manifold_vocab::{
@@ -789,90 +789,12 @@ fn found(result: Result<Vec<Item>, Unavailable>) -> SearchResult {
 }
 
 impl Provider for GamesProvider {
-    fn initialize(&self, source: Arc<dyn SourceAccess>) {
-        let _ = self.source.set(source);
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
     }
 
-    /// What the library says of a game: where it is from, whether it is
-    /// here, how long it has been played and how big it is, and its genres and
-    /// collections from the catalog (§13.1).
-    fn details(&self, item: &Item, source: &dyn SourceAccess) -> Vec<Detail> {
-        if !item.facets.contains(&Facet(GAME_FACET.to_string())) {
-            return Vec::new();
-        }
-        let detail = |label: &str, value: String| Detail {
-            label: label.to_string(),
-            value,
-        };
-        let text = |name: &str| match item.attributes.get(&AttributeName::new(name)) {
-            Some(Attribute::Text(value)) => Some(value.clone()),
-            _ => None,
-        };
-        let integer = |name: &str| match item.attributes.get(&AttributeName::new(name)) {
-            Some(Attribute::Integer { value, .. }) => Some(*value),
-            _ => None,
-        };
-        let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
-        let mut said = Vec::new();
-        if let Some(source_name) = text(SOURCE_ATTRIBUTE) {
-            let mut letters = source_name.chars();
-            let shown: String = letters
-                .next()
-                .map(|first| first.to_uppercase().chain(letters).collect())
-                .unwrap_or_default();
-            said.push(detail("Library", shown));
-        }
-        let status = if has(RUNNING_FACET) {
-            "Running"
-        } else if has(UNINSTALLED_FACET) {
-            "Not installed"
-        } else {
-            "Installed"
-        };
-        said.push(detail("Status", status.to_string()));
-        if let Some(minutes) = integer(PLAYTIME_ATTRIBUTE).and_then(|m| u64::try_from(m).ok()) {
-            said.push(detail(
-                "Playtime",
-                if minutes < 60 {
-                    format!("{minutes} min")
-                } else {
-                    format!("{:.1} h", minutes as f64 / 60.0)
-                },
-            ));
-        }
-        if let Some(when) =
-            integer(PLAYED_ATTRIBUTE).and_then(|seconds| age(seconds, SystemTime::now()))
-        {
-            said.push(detail("Last played", when));
-        }
-        if let Some(bytes) = integer(SIZE_ATTRIBUTE).and_then(|b| u64::try_from(b).ok()) {
-            said.push(detail("Size", size(bytes)));
-        }
-        if let Some(Attribute::Path(directory)) = item
-            .attributes
-            .get(&AttributeName::new(DIRECTORY_ATTRIBUTE))
-        {
-            said.push(detail(
-                "Installed at",
-                directory.to_string_lossy().into_owned(),
-            ));
-        }
-        // The catalog costs more than the list, so it is asked only here.
-        if let (Some(id), Ok(catalog)) = (text(ID_ATTRIBUTE), catalog(source)) {
-            if let Some(genres) = catalog.genres.get(&id).filter(|genres| !genres.is_empty()) {
-                said.push(detail("Genres", genres.join(", ")));
-            }
-            let held: Vec<&str> = catalog
-                .collections
-                .iter()
-                .filter(|collection| collection.ids.contains(&id))
-                .map(|collection| collection.name.as_str())
-                .collect();
-            if !held.is_empty() {
-                said.push(detail("Collections", held.join(", ")));
-            }
-        }
-        said
+    fn initialize(&self, source: Arc<dyn SourceAccess>) {
+        let _ = self.source.set(source);
     }
 
     fn registrations(&self) -> Registrations {
@@ -964,46 +886,6 @@ impl Provider for GamesProvider {
             }
             _ => None,
         }
-    }
-
-    fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
-        if !ours(container) {
-            return None;
-        }
-        let source = self.source.get()?.as_ref();
-        let games = installed_games(source).ok()?;
-        // The root is the library's own; a container is the place it names.
-        let Some(container) = container else {
-            return panel(games, SystemTime::now());
-        };
-        let Some(Attribute::Text(name)) = container
-            .attributes
-            .get(&AttributeName::new(CONTAINER_ATTRIBUTE))
-        else {
-            return None;
-        };
-        // Only what the place needs is read: a group list is cheap, and people
-        // and the client are asked after only where they are shown.
-        let groups = collections(source).unwrap_or_default();
-        let hint = &container.presentation_hints;
-        let people = match name.as_str() {
-            FRIENDS | CLIENT => contacts(source).map_or(0, |people| people.len()),
-            _ => 0,
-        };
-        let client_running = (name == CLIENT)
-            .then(|| client(source).map(|client| client.running))
-            .flatten();
-        container_panel(
-            name,
-            &hint.primary,
-            &hint.glyph,
-            &Place {
-                games: &games,
-                groups: &groups,
-                people,
-                client_running,
-            },
-        )
     }
 
     fn standing_subject(&self, container: Option<&Item>) -> Option<Item> {
@@ -1313,6 +1195,129 @@ impl Provider for GamesProvider {
             .kind(kind)
             .recent(played)
             .total()
+    }
+}
+
+impl Presents for GamesProvider {
+    /// What the library says of a game: where it is from, whether it is
+    /// here, how long it has been played and how big it is, and its genres and
+    /// collections from the catalog (§13.1).
+    fn details(&self, item: &Item, source: &dyn SourceAccess) -> Vec<Detail> {
+        if !item.facets.contains(&Facet(GAME_FACET.to_string())) {
+            return Vec::new();
+        }
+        let detail = |label: &str, value: String| Detail {
+            label: label.to_string(),
+            value,
+        };
+        let text = |name: &str| match item.attributes.get(&AttributeName::new(name)) {
+            Some(Attribute::Text(value)) => Some(value.clone()),
+            _ => None,
+        };
+        let integer = |name: &str| match item.attributes.get(&AttributeName::new(name)) {
+            Some(Attribute::Integer { value, .. }) => Some(*value),
+            _ => None,
+        };
+        let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
+        let mut said = Vec::new();
+        if let Some(source_name) = text(SOURCE_ATTRIBUTE) {
+            let mut letters = source_name.chars();
+            let shown: String = letters
+                .next()
+                .map(|first| first.to_uppercase().chain(letters).collect())
+                .unwrap_or_default();
+            said.push(detail("Library", shown));
+        }
+        let status = if has(RUNNING_FACET) {
+            "Running"
+        } else if has(UNINSTALLED_FACET) {
+            "Not installed"
+        } else {
+            "Installed"
+        };
+        said.push(detail("Status", status.to_string()));
+        if let Some(minutes) = integer(PLAYTIME_ATTRIBUTE).and_then(|m| u64::try_from(m).ok()) {
+            said.push(detail(
+                "Playtime",
+                if minutes < 60 {
+                    format!("{minutes} min")
+                } else {
+                    format!("{:.1} h", minutes as f64 / 60.0)
+                },
+            ));
+        }
+        if let Some(when) =
+            integer(PLAYED_ATTRIBUTE).and_then(|seconds| age(seconds, SystemTime::now()))
+        {
+            said.push(detail("Last played", when));
+        }
+        if let Some(bytes) = integer(SIZE_ATTRIBUTE).and_then(|b| u64::try_from(b).ok()) {
+            said.push(detail("Size", size(bytes)));
+        }
+        if let Some(Attribute::Path(directory)) = item
+            .attributes
+            .get(&AttributeName::new(DIRECTORY_ATTRIBUTE))
+        {
+            said.push(detail(
+                "Installed at",
+                directory.to_string_lossy().into_owned(),
+            ));
+        }
+        // The catalog costs more than the list, so it is asked only here.
+        if let (Some(id), Ok(catalog)) = (text(ID_ATTRIBUTE), catalog(source)) {
+            if let Some(genres) = catalog.genres.get(&id).filter(|genres| !genres.is_empty()) {
+                said.push(detail("Genres", genres.join(", ")));
+            }
+            let held: Vec<&str> = catalog
+                .collections
+                .iter()
+                .filter(|collection| collection.ids.contains(&id))
+                .map(|collection| collection.name.as_str())
+                .collect();
+            if !held.is_empty() {
+                said.push(detail("Collections", held.join(", ")));
+            }
+        }
+        said
+    }
+    fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
+        if !ours(container) {
+            return None;
+        }
+        let source = self.source.get()?.as_ref();
+        let games = installed_games(source).ok()?;
+        // The root is the library's own; a container is the place it names.
+        let Some(container) = container else {
+            return panel(games, SystemTime::now());
+        };
+        let Some(Attribute::Text(name)) = container
+            .attributes
+            .get(&AttributeName::new(CONTAINER_ATTRIBUTE))
+        else {
+            return None;
+        };
+        // Only what the place needs is read: a group list is cheap, and people
+        // and the client are asked after only where they are shown.
+        let groups = collections(source).unwrap_or_default();
+        let hint = &container.presentation_hints;
+        let people = match name.as_str() {
+            FRIENDS | CLIENT => contacts(source).map_or(0, |people| people.len()),
+            _ => 0,
+        };
+        let client_running = (name == CLIENT)
+            .then(|| client(source).map(|client| client.running))
+            .flatten();
+        container_panel(
+            name,
+            &hint.primary,
+            &hint.glyph,
+            &Place {
+                games: &games,
+                groups: &groups,
+                people,
+                client_running,
+            },
+        )
     }
 }
 

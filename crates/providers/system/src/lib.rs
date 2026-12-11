@@ -26,7 +26,7 @@ use std::{
 };
 
 use manifold_provider::{
-    Provider, SearchResult, SigilCandidate, SourceAccess,
+    Presents, Provider, SearchResult, SigilCandidate, SourceAccess,
     score::{Score, Used},
 };
 use manifold_vocab::{
@@ -282,6 +282,10 @@ impl SystemProvider {
 }
 
 impl Provider for SystemProvider {
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: vec![(Facet(READING_FACET.to_string()), FacetContract::None)],
@@ -473,42 +477,6 @@ impl Provider for SystemProvider {
         score.total()
     }
 
-    fn details(&self, item: &Item, _: &dyn SourceAccess) -> Vec<Detail> {
-        let inventory = self.inventory();
-        let said = |label: &str, value: &str| Detail {
-            label: label.to_string(),
-            value: value.to_string(),
-        };
-        match self.subject(&inventory, item) {
-            Some(Subject::Device(device)) => device
-                .facts
-                .iter()
-                .map(|(label, value)| said(label, value))
-                .chain(std::iter::once(said(
-                    "Monitored",
-                    &format!("{} readings", inventory.monitoring(&device.key).count()),
-                )))
-                .collect(),
-            Some(Subject::Reading(reading)) => {
-                let mut details = Vec::new();
-                if let Some(device) = reading
-                    .device
-                    .as_deref()
-                    .and_then(|key| inventory.device(key))
-                {
-                    details.push(said("Of", &device.name));
-                }
-                if let Some(subtitle) = &reading.subtitle {
-                    details.push(said("Sensor", subtitle));
-                }
-                details.push(said("Measures", reading.quantity.name()));
-                details.push(said("Read from", &reading.source));
-                details
-            }
-            None => Vec::new(),
-        }
-    }
-
     fn relations(&self, item: &Item) -> Vec<RelationOffer> {
         let inventory = self.inventory();
         match self.subject(&inventory, item) {
@@ -550,6 +518,44 @@ impl Provider for SystemProvider {
                     .collect(),
             ),
             _ => None,
+        }
+    }
+}
+
+impl Presents for SystemProvider {
+    fn details(&self, item: &Item, _: &dyn SourceAccess) -> Vec<Detail> {
+        let inventory = self.inventory();
+        let said = |label: &str, value: &str| Detail {
+            label: label.to_string(),
+            value: value.to_string(),
+        };
+        match self.subject(&inventory, item) {
+            Some(Subject::Device(device)) => device
+                .facts
+                .iter()
+                .map(|(label, value)| said(label, value))
+                .chain(std::iter::once(said(
+                    "Monitored",
+                    &format!("{} readings", inventory.monitoring(&device.key).count()),
+                )))
+                .collect(),
+            Some(Subject::Reading(reading)) => {
+                let mut details = Vec::new();
+                if let Some(device) = reading
+                    .device
+                    .as_deref()
+                    .and_then(|key| inventory.device(key))
+                {
+                    details.push(said("Of", &device.name));
+                }
+                if let Some(subtitle) = &reading.subtitle {
+                    details.push(said("Sensor", subtitle));
+                }
+                details.push(said("Measures", reading.quantity.name()));
+                details.push(said("Read from", &reading.source));
+                details
+            }
+            None => Vec::new(),
         }
     }
 }

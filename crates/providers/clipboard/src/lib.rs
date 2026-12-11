@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use manifold_protocols::{Clipping, ClippingContent, ClippingListRequest};
 use manifold_provider::{
-    Provider, SearchResult, SigilCandidate, SourceAccess,
+    Presents, Provider, SearchResult, SigilCandidate, SourceAccess,
     score::{Score, Used},
 };
 use manifold_vocab::{
@@ -113,31 +113,13 @@ fn modifier_id(name: &str) -> ModifierId {
 }
 
 impl Provider for ClipboardProvider {
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
+    }
+
     /// What passed through the clipboard is never written down (§10.6).
     fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
         None
-    }
-
-    /// What a clipping is, said without repeating it: its content is private
-    /// (§10.6) and is already the card.
-    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
-        if !item.facets.contains(&Facet(CLIPPING_FACET.to_string())) {
-            return Vec::new();
-        }
-        let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
-        let kind = if item.presentation_hints.visual.is_some() {
-            "Picture"
-        } else if has(URL) {
-            "Web address"
-        } else if has(TYPABLE_FACET) {
-            "Text"
-        } else {
-            "Binary data"
-        };
-        vec![Detail {
-            label: "Kind".to_string(),
-            value: kind.to_string(),
-        }]
     }
 
     fn registrations(&self) -> Registrations {
@@ -252,6 +234,30 @@ impl Provider for ClipboardProvider {
                 .collect(),
             reason: None,
         }
+    }
+}
+
+impl Presents for ClipboardProvider {
+    /// What a clipping is, said without repeating it: its content is private
+    /// (§10.6) and is already the card.
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
+        if !item.facets.contains(&Facet(CLIPPING_FACET.to_string())) {
+            return Vec::new();
+        }
+        let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
+        let kind = if item.presentation_hints.visual.is_some() {
+            "Picture"
+        } else if has(URL) {
+            "Web address"
+        } else if has(TYPABLE_FACET) {
+            "Text"
+        } else {
+            "Binary data"
+        };
+        vec![Detail {
+            label: "Kind".to_string(),
+            value: kind.to_string(),
+        }]
     }
 }
 

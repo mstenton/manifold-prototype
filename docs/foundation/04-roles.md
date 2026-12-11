@@ -40,6 +40,8 @@ An Adapter that selects a concrete Integrator holds program knowledge inside a s
 
 Whoever implements a transformation declares its Modifier. Core declares Modifiers for matching, ordering, and result cardinality in its own machinery. A Provider declares domain eligibility, and where that eligibility is a test on a facet or an attribute it declares it as data for Core to evaluate rather than interpreting an identity itself (§10.1). An Adapter declares capability facts it can bid on, such as openable or playable. A role declares that it can answer a set of names; Core authors the cards. Names are proposed in response to a partial token rather than registered exhaustively.
 
+**A Provider's parts are capabilities, not one wide interface.** Every Provider lists things; what else it does is separate. What a Provider presents of an Item and of a place it owns, in the panel of a Layer (§9.4, §13.1), is the `Presents` capability: its facts, its picture, how its glyph leads, and the panel of a container. A Provider that has none returns nothing from `presents()` and states none of it. A capability is carved out where its parts are asked together, for the same Layer, and few Providers implement them; more may follow as groups do, not before. The capabilities are Core's to ask and no Provider's to call (§5.2).
+
 ### 4.3 Independent bidding
 
 Adapters do not form a hierarchy and do not know about each other. Every Adapter whose match succeeds bids; Core merges.

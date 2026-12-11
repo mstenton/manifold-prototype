@@ -14,7 +14,7 @@ use manifold_protocols::{
     EditorStateRequest,
 };
 use manifold_provider::{
-    Provider, SearchResult, SigilCandidate, SourceAccess,
+    Presents, Provider, SearchResult, SigilCandidate, SourceAccess,
     score::{Score, Used, matched},
 };
 use manifold_vocab::{
@@ -317,6 +317,10 @@ fn ours(container: Option<&Item>) -> bool {
 }
 
 impl Provider for EditorProvider {
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
+    }
+
     fn initialize(&self, source: Arc<dyn SourceAccess>) {
         let _ = self.source.set(source);
     }
@@ -420,61 +424,6 @@ impl Provider for EditorProvider {
         Some(SectionId(section.to_string()))
     }
 
-    /// What Emacs knows of an item that is its own: that a file is one it has
-    /// been editing, which buffer a file is open in, and where in a file an
-    /// agenda entry is. What the file itself is — its size, its type, its
-    /// lines — is the files Provider's to say, since a recent file is also a
-    /// file (§13.1).
-    fn details(&self, item: &Item, source: &dyn SourceAccess) -> Vec<Detail> {
-        let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
-        let detail = |label: &str, value: String| Detail {
-            label: label.to_string(),
-            value,
-        };
-        if has("buffer") {
-            let name = match item.attributes.get(&AttributeName::new("buffer-name")) {
-                Some(Attribute::Text(name)) => name.clone(),
-                _ => item.presentation_hints.primary.clone(),
-            };
-            return vec![
-                detail("In Emacs", format!("Open as {name}")),
-                detail(
-                    "Changes",
-                    if has("unsaved") { "Unsaved" } else { "Saved" }.to_string(),
-                ),
-            ];
-        }
-        if has("editor-recent") {
-            let mut said = vec![detail("In Emacs", "Edited lately, not open".to_string())];
-            if let (Some(Attribute::Path(file)), Ok(state)) = (
-                item.attributes.get(&AttributeName::new("path")),
-                state(source),
-            ) && let Some(place) = state.recent.iter().position(|recent| recent == file)
-            {
-                said.push(detail(
-                    "Recent",
-                    format!("{} of {}", place + 1, state.recent.len()),
-                ));
-            }
-            return said;
-        }
-        if has("agenda-entry") {
-            let mut said = Vec::new();
-            if let Some(Attribute::Path(file)) =
-                item.attributes.get(&AttributeName::new("agenda-file"))
-            {
-                said.push(detail("File", location_of(file)));
-            }
-            if let Some(Attribute::Text(line)) =
-                item.attributes.get(&AttributeName::new("agenda-line"))
-            {
-                said.push(detail("Line", line.clone()));
-            }
-            return said;
-        }
-        Vec::new()
-    }
-
     fn sighting(&self, item: &Item) -> Option<Sighting> {
         match item.attributes.get(&AttributeName::new("path")) {
             Some(Attribute::Path(file)) => {
@@ -482,44 +431,6 @@ impl Provider for EditorProvider {
             }
             _ => None,
         }
-    }
-
-    fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
-        if !ours(container) {
-            return None;
-        }
-        let source = self.source.get()?.as_ref();
-        let (state, agenda) = (state(source).ok()?, agenda(source).ok()?);
-        let fixed = |value: String| PanelValue {
-            value,
-            binding: None,
-        };
-        let count = |label: &str, count: usize| PanelField {
-            label: label.to_string(),
-            value: fixed(count.to_string()),
-            progress: None,
-        };
-        let days = |wanted: fn(i64) -> bool| {
-            agenda
-                .iter()
-                .filter(|entry| entry.days.is_some_and(wanted))
-                .count()
-        };
-        Some(PanelSpec {
-            heading: fixed(match days(|days| days == 0) {
-                0 => "Nothing due today".to_string(),
-                today => format!("{today} due today"),
-            }),
-            visual: None,
-            fields: vec![
-                count("Overdue", days(|days| days < 0)),
-                count("Open buffers", state.buffers.len()),
-                count(
-                    "Unsaved",
-                    state.buffers.iter().filter(|buffer| buffer.unsaved).count(),
-                ),
-            ],
-        })
     }
 
     fn standing_subject(&self, container: Option<&Item>) -> Option<Item> {
@@ -686,6 +597,100 @@ impl Provider for EditorProvider {
             .kind(kind)
             .recent(saved)
             .total()
+    }
+}
+
+impl Presents for EditorProvider {
+    /// What Emacs knows of an item that is its own: that a file is one it has
+    /// been editing, which buffer a file is open in, and where in a file an
+    /// agenda entry is. What the file itself is — its size, its type, its
+    /// lines — is the files Provider's to say, since a recent file is also a
+    /// file (§13.1).
+    fn details(&self, item: &Item, source: &dyn SourceAccess) -> Vec<Detail> {
+        let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
+        let detail = |label: &str, value: String| Detail {
+            label: label.to_string(),
+            value,
+        };
+        if has("buffer") {
+            let name = match item.attributes.get(&AttributeName::new("buffer-name")) {
+                Some(Attribute::Text(name)) => name.clone(),
+                _ => item.presentation_hints.primary.clone(),
+            };
+            return vec![
+                detail("In Emacs", format!("Open as {name}")),
+                detail(
+                    "Changes",
+                    if has("unsaved") { "Unsaved" } else { "Saved" }.to_string(),
+                ),
+            ];
+        }
+        if has("editor-recent") {
+            let mut said = vec![detail("In Emacs", "Edited lately, not open".to_string())];
+            if let (Some(Attribute::Path(file)), Ok(state)) = (
+                item.attributes.get(&AttributeName::new("path")),
+                state(source),
+            ) && let Some(place) = state.recent.iter().position(|recent| recent == file)
+            {
+                said.push(detail(
+                    "Recent",
+                    format!("{} of {}", place + 1, state.recent.len()),
+                ));
+            }
+            return said;
+        }
+        if has("agenda-entry") {
+            let mut said = Vec::new();
+            if let Some(Attribute::Path(file)) =
+                item.attributes.get(&AttributeName::new("agenda-file"))
+            {
+                said.push(detail("File", location_of(file)));
+            }
+            if let Some(Attribute::Text(line)) =
+                item.attributes.get(&AttributeName::new("agenda-line"))
+            {
+                said.push(detail("Line", line.clone()));
+            }
+            return said;
+        }
+        Vec::new()
+    }
+    fn context_panel(&self, container: Option<&Item>) -> Option<PanelSpec> {
+        if !ours(container) {
+            return None;
+        }
+        let source = self.source.get()?.as_ref();
+        let (state, agenda) = (state(source).ok()?, agenda(source).ok()?);
+        let fixed = |value: String| PanelValue {
+            value,
+            binding: None,
+        };
+        let count = |label: &str, count: usize| PanelField {
+            label: label.to_string(),
+            value: fixed(count.to_string()),
+            progress: None,
+        };
+        let days = |wanted: fn(i64) -> bool| {
+            agenda
+                .iter()
+                .filter(|entry| entry.days.is_some_and(wanted))
+                .count()
+        };
+        Some(PanelSpec {
+            heading: fixed(match days(|days| days == 0) {
+                0 => "Nothing due today".to_string(),
+                today => format!("{today} due today"),
+            }),
+            visual: None,
+            fields: vec![
+                count("Overdue", days(|days| days < 0)),
+                count("Open buffers", state.buffers.len()),
+                count(
+                    "Unsaved",
+                    state.buffers.iter().filter(|buffer| buffer.unsaved).count(),
+                ),
+            ],
+        })
     }
 }
 
