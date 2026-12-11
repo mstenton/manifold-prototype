@@ -38,7 +38,7 @@ An Adapter that selects a concrete Integrator holds program knowledge inside a s
 
 **A Control is presented as a Card, with the same slots as any other card (§10.1).** Being Core-authored restricts nothing about how a Control is shown.
 
-Whoever implements a transformation declares its Modifier. Core declares Modifiers for matching, ordering, and result cardinality in its own machinery. A Provider declares domain eligibility. An Adapter declares capability facts it can bid on, such as openable or playable. A role declares that it can answer a set of names; Core authors the cards. Names are proposed in response to a partial token rather than registered exhaustively.
+Whoever implements a transformation declares its Modifier. Core declares Modifiers for matching, ordering, and result cardinality in its own machinery. A Provider declares domain eligibility, and where that eligibility is a test on a facet or an attribute it declares it as data for Core to evaluate rather than interpreting an identity itself (§10.1). An Adapter declares capability facts it can bid on, such as openable or playable. A role declares that it can answer a set of names; Core authors the cards. Names are proposed in response to a partial token rather than registered exhaustively.
 
 ### 4.3 Independent bidding
 

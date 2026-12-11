@@ -278,3 +278,119 @@ fn an_age_reads_as_older_or_newer_than() {
         )
     );
 }
+
+// Ranges, sets, negation, contradiction and order, over the real files
+// Provider, walk and values Provider. Core composes them (§4.2); the files
+// Provider reads the result off sizes and times the walk recorded.
+
+/// What is shown, in the order it is shown.
+fn ordered(core: &mut Core) -> Vec<String> {
+    std::thread::sleep(Duration::from_millis(300));
+    core.render()
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.clone())
+        .collect()
+}
+
+#[test]
+fn a_range_of_sizes_includes_both_ends_and_nothing_outside_them() {
+    let directory = Directory::new("range");
+    let mut core = core(&directory);
+    type_in(&mut core, "#size(15kB..25kB) ");
+    assert_eq!(shown(&mut core), ["big.bin"]);
+
+    let mut wide = self::core(&directory);
+    type_in(&mut wide, "#size(10b..20kB) ");
+    assert_eq!(shown(&mut wide), ["big.bin", "small.txt"]);
+}
+
+#[test]
+fn a_set_of_sizes_is_any_of_them() {
+    let directory = Directory::new("set");
+    let mut core = core(&directory);
+    type_in(&mut core, "#size(3b,10b) ");
+    assert_eq!(shown(&mut core), ["old.txt", "small.txt"]);
+}
+
+#[test]
+fn a_bang_asks_for_everything_but() {
+    let directory = Directory::new("not");
+    let mut core = core(&directory);
+    type_in(&mut core, "#size(!<10kB) ");
+    assert_eq!(shown(&mut core), ["big.bin", "deep.bin"]);
+
+    let mut apart = self::core(&directory);
+    type_in(&mut apart, "#size(!10b..20kB) ");
+    assert_eq!(shown(&mut apart), ["deep.bin", "old.txt"]);
+}
+
+#[test]
+fn an_age_range_is_a_stretch_of_time() {
+    let directory = Directory::new("age-range");
+    let mut core = core(&directory);
+    type_in(&mut core, "#modified(2w..6w) ");
+    assert_eq!(shown(&mut core), ["old.txt"]);
+}
+
+#[test]
+fn folders_and_files_asked_together_resolve_to_the_later_instead_of_an_empty_screen() {
+    let directory = Directory::new("dir-file");
+    let mut core = core(&directory);
+    type_in(&mut core, "#dir #file ");
+    // The listing, as `#file` alone has always been: what is here, not the tree.
+    assert_eq!(shown(&mut core), ["big.bin", "old.txt", "small.txt"]);
+
+    let mut other = self::core(&directory);
+    type_in(&mut other, "#file #dir ");
+    assert_eq!(shown(&mut other), ["folder"]);
+}
+
+#[test]
+fn contradictory_sizes_resolve_to_the_later_one() {
+    let directory = Directory::new("contradiction");
+    let mut core = core(&directory);
+    type_in(&mut core, "#size(>1MB) #size(<1kB) ");
+    assert_eq!(shown(&mut core), ["old.txt", "small.txt"]);
+}
+
+#[test]
+fn an_order_ranks_the_whole_tree_not_just_the_first_names() {
+    let directory = Directory::new("order");
+    let mut core = core(&directory);
+    type_in(&mut core, "#file #largest ");
+    assert_eq!(
+        ordered(&mut core),
+        ["deep.bin", "big.bin", "small.txt", "old.txt"]
+    );
+
+    let mut smallest = self::core(&directory);
+    type_in(&mut smallest, "#file #smallest ");
+    assert_eq!(
+        ordered(&mut smallest),
+        ["old.txt", "small.txt", "big.bin", "deep.bin"]
+    );
+
+    let mut newest = self::core(&directory);
+    type_in(&mut newest, "#file #newest ");
+    assert_eq!(
+        ordered(&mut newest).last().map(String::as_str),
+        Some("old.txt"),
+        "a month old is last when newest leads"
+    );
+
+    let mut oldest = self::core(&directory);
+    type_in(&mut oldest, "#file #oldest ");
+    assert_eq!(
+        ordered(&mut oldest).first().map(String::as_str),
+        Some("old.txt")
+    );
+}
+
+#[test]
+fn an_order_composes_with_a_filter() {
+    let directory = Directory::new("order-filter");
+    let mut core = core(&directory);
+    type_in(&mut core, "#size(>5kB) #smallest ");
+    assert_eq!(ordered(&mut core), ["big.bin", "deep.bin"]);
+}

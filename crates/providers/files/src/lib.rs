@@ -12,15 +12,16 @@ use std::time::{Duration, Instant, SystemTime};
 
 use manifold_protocols::{
     ContentMatch, ContentMatches, ContentSearchRequest, FilesystemEntry, FilesystemExclusion,
-    FilesystemSnapshot, FilesystemSnapshotReadRequest,
+    FilesystemSnapshot, FilesystemSnapshotReadRequest, Measure,
 };
 use manifold_provider::score::{DEPTH, Score, Used, nearness};
 use manifold_provider::{Provider, SearchResult, SourceAccess, age};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
-    CommittedTokenKind, Comparison, Detail, Facet, FacetContract, IdentityKey, Item, ItemId,
-    Modifier, ModifierId, PresentationHints, Registrations, RelationName, RelationOffer, ScopeName,
-    Sighting, SourceRequest, Unavailable, Unit, Value, ValueKind, VisualProminence,
+    CommittedTokenKind, Conditions, Detail, Facet, FacetContract, IdentityKey, Integers, Item,
+    ItemId, Meaning, Modifier, ModifierId, PresentationHints, Registrations, RelationName,
+    RelationOffer, ScopeName, Sighting, SourceRequest, Unavailable, Unit, ValueKind,
+    VisualProminence,
 };
 
 const PARENT_GLYPH: &str = "\u{f060}";
@@ -45,6 +46,10 @@ const DIR_MODIFIER: &str = "files:dir";
 const FILE_MODIFIER: &str = "files:file";
 const SIZE_MODIFIER: &str = "files:size";
 const MODIFIED_MODIFIER: &str = "files:modified";
+const NEWEST_MODIFIER: &str = "files:newest";
+const OLDEST_MODIFIER: &str = "files:oldest";
+const LARGEST_MODIFIER: &str = "files:largest";
+const SMALLEST_MODIFIER: &str = "files:smallest";
 
 /// How long a search may spend reading metadata to apply a size or an age. The
 /// name walk keeps none, so each name that passes the cheaper tests costs a
@@ -52,6 +57,8 @@ const MODIFIED_MODIFIER: &str = "files:modified";
 /// tree inside one keystroke (measured at 1.4 s on a real home, §1.2). Past
 /// this the answer is what was found so far, and says so.
 const MEASURE_BUDGET: Duration = Duration::from_millis(50);
+/// How many matches an ordered search keeps before choosing the best of them.
+const ORDERED_SCAN: usize = 200_000;
 const TYPE_MODIFIER_PREFIX: &str = "files:type:";
 const MIME_DATABASE_DIR: &str = "/usr/share/mime";
 const TYPE_CANDIDATE_LIMIT: usize = 64;
@@ -1175,6 +1182,7 @@ struct Match<'a> {
     name: &'a str,
     path: &'a Path,
     is_directory: bool,
+    measure: Option<Measure>,
 }
 
 /// The best `limit` matches seen so far. A common letter matches most of a
@@ -1260,49 +1268,130 @@ fn missed(name: &str, query: &str) -> i64 {
     if starts_a_word { 1 } else { 2 }
 }
 
-/// The Modifiers that carry a typed value, split from the identity they ride
-/// in (§11.3). Files interprets them and nothing else does.
-fn measures(modifiers: &[ModifierId]) -> Vec<Value> {
-    modifiers
-        .iter()
-        .filter_map(ModifierId::split_value)
-        .filter(|(base, _)| {
-            base == &ModifierId::from_str(SIZE_MODIFIER)
-                || base == &ModifierId::from_str(MODIFIED_MODIFIER)
-        })
-        .map(|(_, value)| value)
-        .collect()
+/// What the request's conditions ask of a file, in this Provider's terms.
+/// Core composed them from every Modifier (§4.2); this only reads the result,
+/// so a contradiction, a range, a set or a negation arrives already settled and
+/// is no business of the walk.
+#[derive(Default)]
+struct Wanted {
+    /// `Some(true)` for folders only, `Some(false)` for files only.
+    directories: Option<bool>,
+    size: Option<Integers>,
+    modified: Option<Integers>,
+    /// What to order by, and whether largest or newest comes first.
+    order: Option<(Sort, bool)>,
 }
 
-fn is_measure(modifier: &ModifierId) -> bool {
-    !measures(std::slice::from_ref(modifier)).is_empty()
+#[derive(Clone, Copy, PartialEq)]
+enum Sort {
+    Size,
+    Modified,
 }
 
-/// Whether `path` satisfies every value. This reads the entry's metadata, one
-/// stat each, so a caller walking the whole tree bounds the time it spends
-/// here (`MEASURE_BUDGET`, §1.2).
-fn within_measures(values: &[Value], path: &Path, is_directory: bool, now: SystemTime) -> bool {
-    if values.is_empty() {
-        return true;
+impl Wanted {
+    fn from(conditions: &Conditions) -> Self {
+        let integers = |attribute: &str, unit: &str| {
+            conditions
+                .integer(&AttributeName::new(attribute))
+                .filter(|(held, _)| **held == Unit::new(unit))
+                .map(|(_, set)| set.clone())
+        };
+        Self {
+            directories: conditions.facet(&Facet(CONTAINER_FACET.to_string())),
+            size: integers(SIZE_ATTRIBUTE, "bytes"),
+            modified: integers(MODIFIED_ATTRIBUTE, "seconds"),
+            order: conditions.order().and_then(|order| {
+                let sort = match order.by.as_str() {
+                    SIZE_ATTRIBUTE => Sort::Size,
+                    MODIFIED_ATTRIBUTE => Sort::Modified,
+                    _ => return None,
+                };
+                Some((sort, order.descending))
+            }),
+        }
     }
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    let age = metadata
-        .modified()
-        .ok()
-        .map(|modified| now.duration_since(modified).unwrap_or_default().as_secs());
-    values.iter().all(|value| match *value {
+
+    fn dirs(&self) -> bool {
+        self.directories == Some(true)
+    }
+
+    fn files(&self) -> bool {
+        self.directories == Some(false)
+    }
+
+    /// Whether a size or a time narrows the result.
+    fn filters(&self) -> bool {
+        self.size.is_some() || self.modified.is_some()
+    }
+
+    /// Whether a size or a time is asked about at all.
+    fn measures(&self) -> bool {
+        self.size.is_some() || self.modified.is_some() || self.order.is_some()
+    }
+
+    fn admits(&self, is_directory: bool, measure: Measure) -> bool {
         // A directory has no size of its own (see `trailing_details`).
-        Value::Size { .. } if is_directory => false,
-        Value::Size { bytes, than } => match than {
-            Comparison::Above => metadata.len() > bytes,
-            Comparison::Below => metadata.len() < bytes,
+        if self.size.is_some() && is_directory {
+            return false;
+        }
+        self.size
+            .as_ref()
+            .is_none_or(|size| size.contains(i64::try_from(measure.size).unwrap_or(i64::MAX)))
+            && self
+                .modified
+                .as_ref()
+                .is_none_or(|modified| modified.contains(measure.modified))
+    }
+
+    /// The key an ordering ranks by.
+    fn key(&self, measure: Measure) -> i64 {
+        match self.order {
+            Some((Sort::Size, _)) => i64::try_from(measure.size).unwrap_or(i64::MAX),
+            _ => measure.modified,
+        }
+    }
+}
+
+/// Puts what the walk measured on the Item as the attributes everything else
+/// reads them as, so that a result Core can check carries what to check it by.
+fn carry(item: &mut Item, is_directory: bool, measure: Option<Measure>) {
+    let Some(measure) = measure else {
+        return;
+    };
+    if !is_directory {
+        item.attributes.insert(
+            AttributeName::new(SIZE_ATTRIBUTE),
+            Attribute::Integer {
+                value: i64::try_from(measure.size).unwrap_or(i64::MAX),
+                unit: Unit::new("bytes"),
+            },
+        );
+    }
+    item.attributes.insert(
+        AttributeName::new(MODIFIED_ATTRIBUTE),
+        Attribute::Integer {
+            value: measure.modified,
+            unit: Unit::new("seconds"),
         },
-        Value::Age { seconds, than } => age.is_some_and(|age| match than {
-            Comparison::Above => age > seconds,
-            Comparison::Below => age < seconds,
-        }),
+    );
+}
+
+/// One stat. Only for an entry whose walk did not record it: every other test
+/// has already run, and the caller bounds the time spent here (`MEASURE_BUDGET`,
+/// §1.2).
+fn stat(path: &Path) -> Option<Measure> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(Measure {
+        size: metadata.len(),
+        modified: i64::try_from(
+            metadata
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs(),
+        )
+        .ok()?,
     })
 }
 
@@ -1313,7 +1402,7 @@ fn search_names<'a>(
     limit: usize,
     root: &Path,
     beneath: &[u8],
-    admit: impl Fn(&str, bool, &Path) -> bool,
+    admit: impl Fn(&str, bool, &Path, Option<Measure>) -> bool,
 ) -> Vec<Match<'a>> {
     // Each needle's matches are disjoint from the others': a query is one
     // needle, and a name has only one ending.
@@ -1354,7 +1443,7 @@ fn search_names<'a>(
             {
                 return;
             }
-            if admit(name, entry.is_directory, &entry.path) {
+            if admit(name, entry.is_directory, &entry.path, entry.measure) {
                 best.push(Match {
                     miss,
                     far,
@@ -1362,6 +1451,7 @@ fn search_names<'a>(
                     name,
                     path: &entry.path,
                     is_directory: entry.is_directory,
+                    measure: entry.measure,
                 });
             }
         };
@@ -1393,34 +1483,27 @@ impl FilesProvider {
         within: Option<&Path>,
         query: &str,
         modifiers: &[manifold_vocab::ModifierId],
+        conditions: &Conditions,
         source: &dyn manifold_provider::SourceAccess,
         limit: usize,
     ) -> SearchResult {
         let hidden = modifiers.contains(&ModifierId::from_str(HIDDEN_MODIFIER));
-        let dirs = modifiers.contains(&ModifierId::from_str(DIR_MODIFIER));
-        let files = modifiers.contains(&ModifierId::from_str(FILE_MODIFIER));
+        let wanted = Wanted::from(conditions);
+        let (dirs, files) = (wanted.dirs(), wanted.files());
         let type_filters: Vec<_> = modifiers
             .iter()
             .filter_map(|modifier| self.mime.as_ref().and_then(|mime| mime.resolve(modifier)))
             .collect();
         let inside_only = modifiers.contains(&ModifierId::from_str(CONTENT_MODIFIER));
-        let values = measures(modifiers);
-        let now = SystemTime::now();
         if modifiers.iter().any(|modifier| {
-            ![
-                HIDDEN_MODIFIER,
-                DIR_MODIFIER,
-                FILE_MODIFIER,
-                CONTENT_MODIFIER,
-            ]
-            .iter()
-            .any(|id| modifier == &ModifierId::from_str(id))
-                && !is_measure(modifier)
+            ![HIDDEN_MODIFIER, CONTENT_MODIFIER]
+                .iter()
+                .any(|id| modifier == &ModifierId::from_str(id))
                 && !self
                     .mime
                     .as_ref()
                     .is_some_and(|mime| mime.ids.contains_key(modifier))
-        }) || (dirs && (files || inside_only))
+        }) || (dirs && inside_only)
         {
             return SearchResult::default();
         }
@@ -1429,7 +1512,7 @@ impl FilesProvider {
         if within.is_none()
             && query.is_empty()
             && type_filters.is_empty()
-            && values.is_empty()
+            && !wanted.measures()
             && !inside_only
         {
             return match list_dir(&self.dir) {
@@ -1443,7 +1526,6 @@ impl FilesProvider {
                                 && type_filters
                                     .iter()
                                     .all(|filter| filter.matches(&lower_basename(path)))
-                                && within_measures(&values, path, *is_directory, now)
                         })
                         .take(limit)
                         .map(|(path, is_directory)| {
@@ -1469,16 +1551,25 @@ impl FilesProvider {
         let endings = type_filters.first().map(|filter| &filter.tails);
         let started = Instant::now();
         let cut_short = Cell::new(false);
-        let admit = |name: &str, is_directory: bool, path: &Path| {
+        let admit = |name: &str, is_directory: bool, path: &Path, measure: Option<Measure>| {
             (hidden || !name.starts_with('.'))
                 && (!dirs || is_directory)
                 && (!files || !is_directory)
                 && type_filters.iter().all(|filter| filter.matches(name))
-                && (values.is_empty() || {
-                    let in_time = started.elapsed() < MEASURE_BUDGET;
-                    cut_short.set(cut_short.get() || !in_time);
-                    in_time && within_measures(&values, path, is_directory, now)
-                })
+                && (!wanted.filters()
+                    || match measure {
+                        // Recorded by the walk: a comparison, with no cost to cap.
+                        Some(measure) => wanted.admits(is_directory, measure),
+                        // Not recorded: a stat, which is the one test that has to
+                        // be bounded (§1.2).
+                        None => {
+                            let in_time = started.elapsed() < MEASURE_BUDGET;
+                            cut_short.set(cut_short.get() || !in_time);
+                            in_time
+                                && stat(path)
+                                    .is_some_and(|measure| wanted.admits(is_directory, measure))
+                        }
+                    })
         };
         let root = within.unwrap_or(&self.dir);
         let beneath = within.map_or(Vec::new(), |within| {
@@ -1486,29 +1577,73 @@ impl FilesProvider {
             bytes.push(b'/');
             bytes
         });
-        let found = search_names(
+        // Name relevance decides which `limit` matches are kept, so asking for
+        // another order means every admitted match has to be seen before the
+        // best are chosen, whatever its name: that is the cost of a sort over
+        // a tree, and it is bounded, not avoided.
+        let scan = if wanted.order.is_some() {
+            ORDERED_SCAN
+        } else {
+            limit
+        };
+        let mut found = search_names(
             &snapshot,
             &lower_query,
             endings,
-            limit,
+            scan,
             root,
             &beneath,
             admit,
         );
-        let mut found: Vec<(PathBuf, bool)> = found
+        if let Some((_, descending)) = wanted.order {
+            let mut keyed: Vec<_> = found
+                .into_iter()
+                .map(|found| {
+                    let key = found
+                        .measure
+                        .or_else(|| stat(found.path))
+                        .map(|measure| wanted.key(measure));
+                    (key, found)
+                })
+                .collect();
+            // What cannot be ranked goes last, whichever way it runs.
+            let ranked = |(a, _): &(Option<i64>, Match), (b, _): &(Option<i64>, Match)| match (a, b)
+            {
+                (Some(a), Some(b)) if descending => b.cmp(a),
+                (Some(a), Some(b)) => a.cmp(b),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            };
+            // Only the best `limit` need to be in order, so the rest of a
+            // tree's worth is partitioned off in one pass instead of sorted.
+            if limit < keyed.len() {
+                keyed.select_nth_unstable_by(limit, ranked);
+                keyed.truncate(limit);
+            }
+            keyed.sort_by(ranked);
+            found = keyed.into_iter().map(|(_, found)| found).collect();
+            found.truncate(limit);
+        }
+        let mut found: Vec<(PathBuf, bool, Option<Measure>)> = found
             .into_iter()
-            .map(|found| (found.path.to_path_buf(), found.is_directory))
+            .map(|found| (found.path.to_path_buf(), found.is_directory, found.measure))
             .collect();
-        if within.is_none() {
+        if within.is_none() && wanted.order.is_none() {
             self.keep_chosen(&mut found, &lower_query, limit, admit);
         }
         let mut items: Vec<Item> = found
             .into_iter()
-            .map(|(path, is_directory)| {
+            .map(|(path, is_directory, measure)| {
                 // Found anywhere in the tree, so say where. A listing need not.
                 let whereabouts = path.parent().map(location).into_iter().collect();
                 let mut item = item_from_path(path, is_directory, self.mime.as_ref());
                 item.presentation_hints.supporting = whereabouts;
+                // What was asked about, said eagerly: it is already in hand,
+                // and Core holds what comes back to the same conditions.
+                if wanted.measures() {
+                    carry(&mut item, is_directory, measure);
+                }
                 item
             })
             .collect();
@@ -1551,18 +1686,18 @@ impl FilesProvider {
     /// have dropped it, in place of the weakest of the rest.
     fn keep_chosen(
         &self,
-        found: &mut Vec<(PathBuf, bool)>,
+        found: &mut Vec<(PathBuf, bool, Option<Measure>)>,
         query: &str,
         limit: usize,
-        admit: impl Fn(&str, bool, &Path) -> bool,
+        admit: impl Fn(&str, bool, &Path, Option<Measure>) -> bool,
     ) {
         let Some(chosen) = self.chosen.get().filter(|_| !query.is_empty()) else {
             return;
         };
-        let missing: Vec<(PathBuf, bool)> = chosen
+        let missing: Vec<(PathBuf, bool, Option<Measure>)> = chosen
             .iter()
             .filter(|path| path.starts_with(&self.dir))
-            .filter(|path| !found.iter().any(|(listed, _)| listed == *path))
+            .filter(|path| !found.iter().any(|(listed, ..)| listed == *path))
             .filter_map(|path| {
                 let name = lower_basename(path);
                 if !name.contains(query) {
@@ -1570,7 +1705,7 @@ impl FilesProvider {
                 }
                 // Gone since it was chosen, it is not offered again.
                 let is_directory = std::fs::symlink_metadata(path).ok()?.is_dir();
-                admit(&name, is_directory, path).then(|| (path.clone(), is_directory))
+                admit(&name, is_directory, path, None).then(|| (path.clone(), is_directory, None))
             })
             .take(limit)
             .collect();
@@ -1685,8 +1820,6 @@ impl Provider for FilesProvider {
                 "hidden",
                 "Hidden files and folders",
             ),
-            (DIR_MODIFIER, "#dir", "\u{f07b}", "folders", "Folders"),
-            (FILE_MODIFIER, "#file", "\u{f15b}", "files", "Files"),
             (
                 CONTENT_MODIFIER,
                 "#content",
@@ -1705,8 +1838,84 @@ impl Provider for FilesProvider {
             )
         })
         .collect();
-        // Modifiers that take a value name what they need and nothing about who
-        // supplies it (§11.3). Typing `#size(` is answered by Core.
+        // What follows is declared as data (`Meaning`), not interpreted here:
+        // Core composes these with every other Modifier, settles a
+        // contradiction, and hands this Provider the result as `Conditions`.
+        // A Modifier that takes a value names what it needs and nothing about
+        // who supplies it (§11.3); typing `#size(` is answered by Core.
+        let container = || Facet(CONTAINER_FACET.to_string());
+        let by = |attribute: &str, descending: bool| Meaning::Order {
+            by: AttributeName::new(attribute),
+            descending,
+        };
+        candidates.extend(
+            [
+                (
+                    DIR_MODIFIER,
+                    "#dir",
+                    "\u{f07b}",
+                    "folders",
+                    "Folders",
+                    Meaning::Facet {
+                        facet: container(),
+                        present: true,
+                    },
+                ),
+                (
+                    FILE_MODIFIER,
+                    "#file",
+                    "\u{f15b}",
+                    "files",
+                    "Files",
+                    Meaning::Facet {
+                        facet: container(),
+                        present: false,
+                    },
+                ),
+                (
+                    NEWEST_MODIFIER,
+                    "#newest",
+                    "\u{f017}",
+                    "newest first",
+                    "Most recently changed first",
+                    by(MODIFIED_ATTRIBUTE, true),
+                ),
+                (
+                    OLDEST_MODIFIER,
+                    "#oldest",
+                    "\u{f017}",
+                    "oldest first",
+                    "Least recently changed first",
+                    by(MODIFIED_ATTRIBUTE, false),
+                ),
+                (
+                    LARGEST_MODIFIER,
+                    "#largest",
+                    "\u{f1c0}",
+                    "largest first",
+                    "Biggest first",
+                    by(SIZE_ATTRIBUTE, true),
+                ),
+                (
+                    SMALLEST_MODIFIER,
+                    "#smallest",
+                    "\u{f1c0}",
+                    "smallest first",
+                    "Smallest first",
+                    by(SIZE_ATTRIBUTE, false),
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, label, ..)| label[1..].starts_with(partial))
+            .map(|(id, label, glyph, title, detail, meaning)| {
+                manifold_provider::SigilCandidate::Modifier(
+                    Modifier::new(ModifierId::from_str(id), label, glyph)
+                        .titled(title)
+                        .about(detail)
+                        .meaning(meaning),
+                )
+            }),
+        );
         candidates.extend(
             [
                 (
@@ -1716,6 +1925,10 @@ impl Provider for FilesProvider {
                     "\u{f1c0}",
                     ValueKind::Size,
                     "Filter by file size",
+                    Meaning::Within {
+                        attribute: AttributeName::new(SIZE_ATTRIBUTE),
+                        unit: Unit::new("bytes"),
+                    },
                 ),
                 (
                     MODIFIED_MODIFIER,
@@ -1724,16 +1937,21 @@ impl Provider for FilesProvider {
                     "\u{f017}",
                     ValueKind::Age,
                     "Filter by when a file changed",
+                    Meaning::Within {
+                        attribute: AttributeName::new(MODIFIED_ATTRIBUTE),
+                        unit: Unit::new("seconds"),
+                    },
                 ),
             ]
             .into_iter()
             .filter(|(_, label, ..)| label[1..].starts_with(partial))
-            .map(|(id, label, title, glyph, kind, detail)| {
+            .map(|(id, label, title, glyph, kind, detail, meaning)| {
                 manifold_provider::SigilCandidate::Modifier(
                     Modifier::new(ModifierId::from_str(id), label, glyph)
                         .titled(title)
                         .about(detail)
-                        .taking(kind),
+                        .taking(kind)
+                        .meaning(meaning),
                 )
             }),
         );
@@ -1801,7 +2019,25 @@ impl Provider for FilesProvider {
         source: &dyn manifold_provider::SourceAccess,
         limit: usize,
     ) -> SearchResult {
-        self.find(None, query, modifiers, source, limit)
+        self.find(
+            None,
+            query,
+            modifiers,
+            &Conditions::default(),
+            source,
+            limit,
+        )
+    }
+
+    fn search_under(
+        &self,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        conditions: &Conditions,
+        source: &dyn manifold_provider::SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        self.find(None, query, modifiers, conditions, source, limit)
     }
 
     /// Typing inside a directory searches everything beneath it, not only
@@ -1814,6 +2050,25 @@ impl Provider for FilesProvider {
         source: &dyn manifold_provider::SourceAccess,
         limit: usize,
     ) -> Option<SearchResult> {
+        self.search_within_under(
+            container,
+            query,
+            modifiers,
+            &Conditions::default(),
+            source,
+            limit,
+        )
+    }
+
+    fn search_within_under(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[ModifierId],
+        conditions: &Conditions,
+        source: &dyn manifold_provider::SourceAccess,
+        limit: usize,
+    ) -> Option<SearchResult> {
         if container.provenance != PROVENANCE || query.is_empty() {
             return None;
         }
@@ -1823,7 +2078,7 @@ impl Provider for FilesProvider {
         else {
             return None;
         };
-        Some(self.find(Some(path), query, modifiers, source, limit))
+        Some(self.find(Some(path), query, modifiers, conditions, source, limit))
     }
 
     fn remember(&self, keys: &[Vec<u8>]) {
@@ -2070,6 +2325,17 @@ impl Provider for FilesProvider {
         modifiers: &[ModifierId],
         limit: usize,
     ) -> Option<SearchResult> {
+        self.children_under(container, query, modifiers, &Conditions::default(), limit)
+    }
+
+    fn children_under(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[ModifierId],
+        conditions: &Conditions,
+        limit: usize,
+    ) -> Option<SearchResult> {
         if container.provenance != PROVENANCE {
             return None;
         }
@@ -2080,29 +2346,29 @@ impl Provider for FilesProvider {
             return None;
         };
         let hidden = modifiers.contains(&ModifierId::from_str(HIDDEN_MODIFIER));
-        let dirs = modifiers.contains(&ModifierId::from_str(DIR_MODIFIER));
-        let files = modifiers.contains(&ModifierId::from_str(FILE_MODIFIER));
-        let values = measures(modifiers);
-        let now = SystemTime::now();
+        let wanted = Wanted::from(conditions);
+        let (dirs, files) = (wanted.dirs(), wanted.files());
+        // One directory's own entries, so a stat each is bounded by the
+        // directory and not by the tree.
+        let measured = |path: &Path, is_directory: bool| {
+            !wanted.filters()
+                || stat(path).is_some_and(|measure| wanted.admits(is_directory, measure))
+        };
         let type_filters: Vec<_> = modifiers
             .iter()
             .filter_map(|modifier| self.mime.as_ref().and_then(|mime| mime.resolve(modifier)))
             .collect();
         if modifiers.iter().any(|modifier| {
-            ![HIDDEN_MODIFIER, DIR_MODIFIER, FILE_MODIFIER]
-                .iter()
-                .any(|id| modifier == &ModifierId::from_str(id))
-                && !is_measure(modifier)
+            modifier != &ModifierId::from_str(HIDDEN_MODIFIER)
                 && !self
                     .mime
                     .as_ref()
                     .is_some_and(|mime| mime.ids.contains_key(modifier))
-        }) || (dirs && files)
-        {
+        }) {
             return Some(SearchResult::default());
         }
 
-        Some(match list_dir(path) {
+        let mut result = match list_dir(path) {
             Ok(entries) => SearchResult {
                 items: if query.is_empty() {
                     entries
@@ -2114,7 +2380,7 @@ impl Provider for FilesProvider {
                                 && type_filters
                                     .iter()
                                     .all(|filter| filter.matches(&lower_basename(path)))
-                                && within_measures(&values, path, *is_directory, now)
+                                && measured(path, *is_directory)
                         })
                         .take(limit)
                         .map(|(path, is_directory)| {
@@ -2131,7 +2397,7 @@ impl Provider for FilesProvider {
                                 && (!dirs || is_directory)
                                 && (!files || !is_directory)
                                 && type_filters.iter().all(|filter| filter.matches(&name))
-                                && within_measures(&values, &path, is_directory, now)
+                                && measured(&path, is_directory)
                                 && matches_query(&name, &lower_query))
                             .then_some((path, is_directory, name))
                         })
@@ -2159,7 +2425,21 @@ impl Provider for FilesProvider {
                 items: Vec::new(),
                 reason: Some(Unavailable::Failed),
             },
-        })
+        };
+        // Said eagerly, so that what Core checks and orders by is on the Item.
+        if wanted.measures() {
+            for item in &mut result.items {
+                if let Some(Attribute::Path(path)) = item
+                    .attributes
+                    .get(&AttributeName::new(PATH_ATTRIBUTE))
+                    .cloned()
+                {
+                    let is_directory = item.facets.contains(&Facet(CONTAINER_FACET.to_string()));
+                    carry(item, is_directory, stat(&path));
+                }
+            }
+        }
+        Some(result)
     }
 
     /// A directory's committed token (§12.3, §12.4) is its own presentation
@@ -2212,6 +2492,7 @@ impl Provider for FilesProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_vocab::Predicate;
 
     struct NoSource;
 
@@ -2236,8 +2517,17 @@ mod tests {
 
     impl FilesProvider {
         fn search(&self, query: &str, modifiers: &[ModifierId]) -> SearchResult {
+            self.search_where(query, modifiers, &Conditions::default())
+        }
+
+        fn search_where(
+            &self,
+            query: &str,
+            modifiers: &[ModifierId],
+            conditions: &Conditions,
+        ) -> SearchResult {
             self.initialize(Arc::new(NoSource));
-            <Self as Provider>::search(self, query, modifiers, &NoSource)
+            self.search_under(query, modifiers, conditions, &NoSource, usize::MAX)
         }
     }
 
@@ -2250,9 +2540,11 @@ mod tests {
             let entry = entry.map_err(|_| Unavailable::Failed)?;
             let file_type = entry.file_type().map_err(|_| Unavailable::Failed)?;
             let entry = FilesystemEntry {
+                // Measured as the real walk measures, so these tests take the
+                // path the product takes.
+                measure: stat(&entry.path()),
                 path: entry.path(),
                 is_directory: file_type.is_dir(),
-                measure: None,
             };
             if exclusion.excludes(&entry) {
                 continue;
@@ -2802,7 +3094,7 @@ mod tests {
                 limit,
                 Path::new("/"),
                 b"",
-                |_, _, _| true,
+                |_, _, _, _| true,
             )
             .into_iter()
             .map(|found| found.path.to_path_buf())
@@ -2842,7 +3134,7 @@ mod tests {
                 50,
                 Path::new("/"),
                 b"",
-                |name, _, _| name.ends_with(".lua"),
+                |name, _, _, _| name.ends_with(".lua"),
             )
             .into_iter()
             .map(|found| found.path.to_path_buf())
@@ -2880,7 +3172,7 @@ mod tests {
                         50,
                         root,
                         b"",
-                        |_, _, _| true,
+                        |_, _, _, _| true,
                     ));
                     started.elapsed()
                 })
@@ -3121,37 +3413,38 @@ mod tests {
         std::fs::create_dir(dir.path.join(".hidden-folder")).unwrap();
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
 
-        let names = |modifiers: &[ModifierId]| {
+        // `#hidden` is this Provider's own; `#dir` and `#file` are declarative,
+        // so Core composes them and the Provider reads the result.
+        let container = |present: bool| Predicate::Facet {
+            facet: Facet(CONTAINER_FACET.to_string()),
+            present,
+        };
+        let names = |modifiers: &[ModifierId], asked: &[Predicate]| {
+            let (conditions, _) = Conditions::compose(asked.iter().cloned(), None);
             provider
-                .search("", modifiers)
+                .search_where("", modifiers, &conditions)
                 .items
                 .into_iter()
                 .map(|item| item.presentation_hints.primary)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(&[]), ["folder", "visible.txt"]);
+        let hidden = [ModifierId::from_str(HIDDEN_MODIFIER)];
+        assert_eq!(names(&[], &[]), ["folder", "visible.txt"]);
         assert_eq!(
-            names(&[ModifierId::from_str(HIDDEN_MODIFIER)]),
+            names(&hidden, &[]),
             [".hidden-folder", "folder", ".hidden.txt", "visible.txt"]
         );
-        assert_eq!(names(&[ModifierId::from_str(DIR_MODIFIER)]), ["folder"]);
+        assert_eq!(names(&[], &[container(true)]), ["folder"]);
+        assert_eq!(names(&[], &[container(false)]), ["visible.txt"]);
         assert_eq!(
-            names(&[ModifierId::from_str(FILE_MODIFIER)]),
-            ["visible.txt"]
-        );
-        assert_eq!(
-            names(&[
-                ModifierId::from_str(HIDDEN_MODIFIER),
-                ModifierId::from_str(DIR_MODIFIER)
-            ]),
+            names(&hidden, &[container(true)]),
             [".hidden-folder", "folder"]
         );
-        assert!(
-            names(&[
-                ModifierId::from_str(DIR_MODIFIER),
-                ModifierId::from_str(FILE_MODIFIER)
-            ])
-            .is_empty()
+        // Core resolves `#dir #file` to the later one before a Provider sees
+        // it; there is no empty screen for the Provider to produce.
+        assert_eq!(
+            names(&[], &[container(true), container(false)]),
+            ["visible.txt"]
         );
     }
 
@@ -3212,9 +3505,13 @@ mod tests {
                 "#file",
                 "#hidden",
                 "#image",
+                "#largest",
                 "#media",
                 "#modified",
+                "#newest",
+                "#oldest",
                 "#size",
+                "#smallest",
                 "#text",
                 "#video",
             ]
@@ -3393,13 +3690,16 @@ mod tests {
             chosen("plan-gone"),
         ]);
         let mut found = vec![
-            (dir.path.join("plan"), false),
-            (dir.path.join("plan-b"), false),
+            (dir.path.join("plan"), false, None),
+            (dir.path.join("plan-b"), false, None),
         ];
 
-        provider.keep_chosen(&mut found, "plan", 2, |_, _, _| true);
+        provider.keep_chosen(&mut found, "plan", 2, |_, _, _, _| true);
 
-        let names: Vec<_> = found.iter().map(|(path, _)| lower_basename(path)).collect();
+        let names: Vec<_> = found
+            .iter()
+            .map(|(path, ..)| lower_basename(path))
+            .collect();
         assert_eq!(names, ["plan", "plan-chosen-long-ago"]);
     }
 

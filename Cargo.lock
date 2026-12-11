@@ -1705,6 +1705,7 @@ dependencies = [
  "manifold-provider-games",
  "manifold-provider-music",
  "manifold-provider-system",
+ "manifold-provider-values",
  "manifold-vocab",
 ]
 

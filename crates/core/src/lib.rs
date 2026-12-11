@@ -14,13 +14,14 @@ use manifold_provider::{Provider, SourceAccess, score::Used};
 use manifold_vocab::{
     Action, ActionId, Argument, ArgumentRequirement, Attachment, AttachmentRequest, Attribute,
     AttributeName, BindValue, CardKey, CardSlot, CardSpec, CommittedToken, CommittedTokenKind,
-    Control, ControlEmphasis, ControlId, CoreEffect, Detail, Disposition, EntryView, Exposure,
-    IdentityKey, IntegratorEvent, InvocationRequest, Item, ItemId, Lease, LeaseElement,
-    LiveOrdering, LiveResultSet, Modifier, ModifierId, Outcome, PanelField, PanelSpec, PanelValue,
-    PanelVisual, Performer, PremiseFailure, PremiseRequest, PresentationHints, PresentedCard,
-    PresentedHint, PresentedPanel, PresentedSection, RaiseApplicationRequest, Registry,
-    RegistryError, RelationName, RelationOffer, RequestKind, SecretPrompt, Section, SectionId,
-    Sighting, SourceRequest, SourceResponse, SubscriptionName, Unavailable, VisualProminence,
+    Conditions, Control, ControlEmphasis, ControlId, CoreEffect, Detail, Disposition, EntryView,
+    Exposure, IdentityKey, IntegratorEvent, InvocationRequest, Item, ItemId, Lease, LeaseElement,
+    LiveOrdering, LiveResultSet, Meaning, Modifier, ModifierId, Order, Outcome, PanelField,
+    PanelSpec, PanelValue, PanelVisual, Performer, Predicate, PremiseFailure, PremiseRequest,
+    PresentationHints, PresentedCard, PresentedHint, PresentedPanel, PresentedSection,
+    RaiseApplicationRequest, Registry, RegistryError, RelationName, RelationOffer, RequestKind,
+    SecretPrompt, Section, SectionId, Sighting, SourceRequest, SourceResponse, SubscriptionName,
+    Superseded, Unavailable, VisualProminence,
 };
 
 /// Core's ordinary result budget (§1.2). A Provider receives this limit so it
@@ -167,6 +168,11 @@ pub struct Core {
     /// Filled as candidates are generated, always before one can be committed,
     /// and never contradicted: an identity has one author.
     modifier_authors: std::cell::RefCell<BTreeMap<ModifierId, usize>>,
+    /// What each declarative Modifier means, by the identity its Provider
+    /// declared it with (its value, if it takes one, is not part of the key).
+    /// Filled alongside `modifier_authors`. Core composes and evaluates these
+    /// itself; the Provider that declared one is never handed it (§4.2).
+    modifier_meanings: std::cell::RefCell<BTreeMap<ModifierId, Meaning>>,
     /// Scopes a global search can be carried into, and what each card says.
     fallbacks: Vec<(String, String, String)>,
 }
@@ -436,6 +442,7 @@ impl Core {
             bangs: Vec::new(),
             value_providers: Vec::new(),
             modifier_authors: Default::default(),
+            modifier_meanings: Default::default(),
             fallbacks: Vec::new(),
         })
     }
@@ -2563,6 +2570,15 @@ impl Core {
                 continue;
             };
             registry.insert(modifier.id.clone(), author);
+            if let Some(meaning) = &modifier.means {
+                let base = modifier
+                    .id
+                    .split_value()
+                    .map_or_else(|| modifier.id.clone(), |(base, _)| base);
+                self.modifier_meanings
+                    .borrow_mut()
+                    .insert(base, meaning.clone());
+            }
             match by_name.get(&modifier.label) {
                 Some(at) => {
                     if let Slot::Folded(members, _) = &mut slots[*at]
@@ -2612,9 +2628,65 @@ impl Core {
                 },
             };
             let (_, own) = members.into_iter().find(|(who, _)| *who == author)?;
-            mine.push(own);
+            // A declarative Modifier is Core's to evaluate. It still had to be
+            // offered by this Provider for it to stay in the result, but what
+            // it means is not forwarded: the Provider reads it as `Conditions`.
+            if self.meaning_of(&own).is_none() {
+                mine.push(own);
+            }
         }
         Some(mine)
+    }
+
+    /// What `id` means, if its Provider declared it as data (`Meaning`).
+    fn meaning_of(&self, id: &ModifierId) -> Option<Meaning> {
+        let base = id
+            .split_value()
+            .map_or_else(|| id.clone(), |(base, _)| base);
+        self.modifier_meanings.borrow().get(&base).cloned()
+    }
+
+    /// Everything the declarative Modifiers in `active` ask, composed once for
+    /// every Provider (§4.2). Two that cannot both hold are resolved here, by
+    /// the rule in `Conditions::compose`, so no Provider has a rule of its own;
+    /// which subjects were resolved is returned so that a caller can say so.
+    ///
+    /// The clock is read here, once per search, and nowhere else: an Age is
+    /// relative until this turns it into a moment.
+    fn conditions_for(&self, active: &[ModifierId]) -> (Conditions, Vec<Superseded>) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+            });
+        let mut predicates = Vec::new();
+        let mut order = None;
+        for id in active {
+            // Every author of a joint Modifier declared the same request.
+            let own = id
+                .members()
+                .and_then(|members| members.into_iter().next().map(|(_, own)| own))
+                .unwrap_or_else(|| id.clone());
+            let Some(meaning) = self.meaning_of(&own) else {
+                continue;
+            };
+            match meaning {
+                Meaning::Facet { facet, present } => {
+                    predicates.push(Predicate::Facet { facet, present });
+                }
+                Meaning::Within { attribute, unit } => {
+                    if let Some((_, value)) = own.split_value() {
+                        predicates.push(Predicate::Integer {
+                            attribute,
+                            unit,
+                            within: value.integers_at(now),
+                        });
+                    }
+                }
+                Meaning::Order { by, descending } => order = Some(Order { by, descending }),
+            }
+        }
+        Conditions::compose(predicates, order)
     }
 
     /// The Modifiers a `#name(argument` could complete to (§11.3). Whoever
@@ -2666,6 +2738,10 @@ impl Core {
                     // The chip and the line beneath the typed form say what it
                     // means, never the plumbing it is typed as.
                     modifier.title = Some(format!("{} {}", template.name(), value.meaning));
+                    // What it means is the template's. Without it a value typed
+                    // in one go, never having offered its bare name, would be
+                    // forwarded as an identity nothing could read.
+                    modifier.means = template.means.clone();
                     found.push((Some(author), modifier));
                 }
             }
@@ -3554,7 +3630,17 @@ impl Core {
                             .into_iter()
                             .map(|found| (found.author, found.item))
                             .collect(),
-                        None => self.join_sightings(found, !query.is_empty()),
+                        None => {
+                            let mut shown = self.join_sightings(found, !query.is_empty());
+                            // Joining re-ranks by relevance; an asked-for
+                            // order is applied again over it.
+                            if let (conditions, _) = self.conditions_for(&modifiers)
+                                && let Some(order) = conditions.order()
+                            {
+                                shown.sort_by(|(_, a), (_, b)| order.compare(a, b));
+                            }
+                            shown
+                        }
                     }
                 }
             }
@@ -3563,6 +3649,7 @@ impl Core {
             let source = SourceRouter {
                 integrators: Arc::clone(&self.integrators),
             };
+            let (conditions, _) = self.conditions_for(&modifiers);
             live_authors
                 .into_iter()
                 .filter(|author| Self::scope_allows(&self.addressed_only, *author, &scope_authors))
@@ -3576,14 +3663,18 @@ impl Core {
                         .unwrap_or(LiveOrdering::Stable);
                     (
                         author,
-                        self.providers[author]
-                            .search_limited(
-                                &query,
-                                &self.modifiers_for(author, &modifiers).unwrap_or_default(),
-                                &source,
-                                RESULT_BUDGET,
-                            )
-                            .items,
+                        Self::within_conditions(
+                            self.providers[author]
+                                .search_under(
+                                    &query,
+                                    &self.modifiers_for(author, &modifiers).unwrap_or_default(),
+                                    &conditions,
+                                    &source,
+                                    RESULT_BUDGET,
+                                )
+                                .items,
+                            &conditions,
+                        ),
                         ordering,
                     )
                 })
@@ -4002,6 +4093,7 @@ impl Core {
             self.remind_providers();
         }
         let typed = query.trim().to_lowercase();
+        let (conditions, _) = self.conditions_for(modifiers);
         let mut searched_unavailable = Vec::new();
         let mut items: Vec<_> = self
             .providers
@@ -4012,7 +4104,9 @@ impl Core {
                 Some((author, provider, self.modifiers_for(author, modifiers)?))
             })
             .flat_map(|(author, provider, own)| {
-                let result = provider.search_limited(query, &own, &source, RESULT_BUDGET);
+                let mut result =
+                    provider.search_under(query, &own, &conditions, &source, RESULT_BUDGET);
+                result.items = Self::within_conditions(result.items, &conditions);
                 if let Some(reason) = result.reason {
                     searched_unavailable.push((
                         provider
@@ -4042,8 +4136,27 @@ impl Core {
         // weights tie, while Core remains the owner of the final sequence.
         let refining = !typed.is_empty();
         items.sort_by_key(|found| std::cmp::Reverse(found.weight(refining)));
+        // An order the request asked for outranks relevance, and the stable
+        // sort leaves relevance as the tie-break.
+        if let Some(order) = conditions.order() {
+            items.sort_by(|a, b| order.compare(&a.item, &b.item));
+        }
         items.truncate(RESULT_BUDGET);
         items
+    }
+
+    /// Removes what the request's conditions show to be out, from whatever a
+    /// Provider returned (§4.2). A Provider that pruned while it searched has
+    /// nothing removed here; one that ignored them is still held to them. What
+    /// cannot be read without forcing a lazy attribute is kept.
+    fn within_conditions(items: Vec<Item>, conditions: &Conditions) -> Vec<Item> {
+        if conditions.is_empty() {
+            return items;
+        }
+        items
+            .into_iter()
+            .filter(|item| !conditions.refutes(item))
+            .collect()
     }
 
     /// One card per thing: where exactly one result recognises a key, the raw
@@ -4410,6 +4523,7 @@ impl Core {
         let source = SourceRouter {
             integrators: Arc::clone(&self.integrators),
         };
+        let (conditions, _) = self.conditions_for(modifiers);
         let found = self
             .providers
             .iter()
@@ -4419,9 +4533,18 @@ impl Core {
                 // Typing looks beneath the container, not only at its
                 // direct children, where the Provider can.
                 provider
-                    .search_within(container, query, &own, &source, RESULT_BUDGET)
-                    .or_else(|| provider.children_limited(container, query, &own, RESULT_BUDGET))
-                    .map(|result| (author, result.items))
+                    .search_within_under(
+                        container,
+                        query,
+                        &own,
+                        &conditions,
+                        &source,
+                        RESULT_BUDGET,
+                    )
+                    .or_else(|| {
+                        provider.children_under(container, query, &own, &conditions, RESULT_BUDGET)
+                    })
+                    .map(|result| (author, Self::within_conditions(result.items, &conditions)))
             });
         let Some((author, items)) = found else {
             return Vec::new();
@@ -4444,6 +4567,9 @@ impl Core {
             })
             .collect();
         weighed.sort_by_key(|(weight, _)| std::cmp::Reverse(*weight));
+        if let Some(order) = conditions.order() {
+            weighed.sort_by(|(_, a), (_, b)| order.compare(a, b));
+        }
         weighed
             .into_iter()
             .map(|(_, item)| (author, item))

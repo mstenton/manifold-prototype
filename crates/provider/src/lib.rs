@@ -92,7 +92,9 @@ pub trait Provider {
 
     /// Searches the domain for `query`, under opaque active Modifier
     /// identities. Core forwards them unchanged; the Provider alone matches
-    /// the identities it authored (§4.2).
+    /// the identities it authored (§4.2). A Modifier declared with a
+    /// `Meaning` is not among them: Core evaluates it and tells the Provider
+    /// through `search_under`.
     fn search(
         &self,
         query: &str,
@@ -113,6 +115,52 @@ pub trait Provider {
         let mut result = self.search(query, modifiers, source);
         result.items.truncate(limit);
         result
+    }
+
+    /// `search_limited`, told also what the request's declarative Modifiers
+    /// require (§4.2). Core composes them once, so a Provider that can prune by
+    /// them while it searches does, and reads no Modifier identity to do so.
+    /// One that cannot loses nothing it was responsible for: Core removes
+    /// whatever it returns that is plainly out, though a search that stops at
+    /// its limit before filtering can come back thin, which is why a Provider
+    /// that can prune should.
+    fn search_under(
+        &self,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        conditions: &manifold_vocab::Conditions,
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        let _ = conditions;
+        self.search_limited(query, modifiers, source, limit)
+    }
+
+    /// `search_within`, told what the declarative Modifiers require.
+    fn search_within_under(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        conditions: &manifold_vocab::Conditions,
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        let _ = conditions;
+        self.search_within(container, query, modifiers, source, limit)
+    }
+
+    /// `children_limited`, told what the declarative Modifiers require.
+    fn children_under(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        conditions: &manifold_vocab::Conditions,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        let _ = conditions;
+        self.children_limited(container, query, modifiers, limit)
     }
 
     /// What lies beneath a container that matches `query`, at any depth, when

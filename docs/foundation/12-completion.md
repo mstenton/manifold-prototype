@@ -15,7 +15,7 @@ The Entry grammar has four sigils, each addressing a different vocabulary:
 | `:` | Manifold | Resolves to a Control. |
 | `!` | User vocabulary | Expands into canonical Entry syntax. |
 
-A sigil is token-initial, not query-initial. It addresses a vocabulary and does not gate one: a Control may surface without a sigil, including Back in every spatial Layer. A space immediately following a sigil disables sigil parsing for that token, so literal text beginning with a sigil is searchable. Modifiers stack. A Modifier argument is enclosed in parentheses, as in `#before(2026-08-01)` or `#artist(linkin park)`.
+A sigil is token-initial, not query-initial. It addresses a vocabulary and does not gate one: a Control may surface without a sigil, including Back in every spatial Layer. A space immediately following a sigil disables sigil parsing for that token, so literal text beginning with a sigil is searchable. Modifiers stack. A Modifier argument is enclosed in parentheses, as in `#before(2026-08-01)` or `#artist(linkin park)`. A quantity says how much of it in one grammar for every Modifier that takes one: `>10MB` and `<10MB` are sides, `10MB..1GB` is a range with both ends included, `1kB,2kB,4kB` is any of them, and a leading `!` is everything but (`#size(!10MB..1GB)`).
 
 A user shortcut contributes no semantic state; its expansion does. It expands into canonical Entry syntax rather than remaining an opaque token.
 

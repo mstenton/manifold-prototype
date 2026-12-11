@@ -3,13 +3,25 @@
 //! that every requirer of a Size or an Age gets one parser and one set of
 //! completions, and none of them knows this crate exists (§4.1, §5.2).
 //!
+//! What can be typed after the parenthesis, for any kind:
+//!
+//! | typed | means |
+//! |---|---|
+//! | `>10MB`, `<10MB` | more than, less than |
+//! | `10MB..1GB` | between, both ends included |
+//! | `1kB,2kB,4kB` | any of these |
+//! | `!` before any of them | everything but |
+//!
+//! They all become one `Choice`, so a requirer handles a range or a negation
+//! exactly as it handles a bound.
+//!
 //! Everything here is a pure function of the typed text. Candidates are
 //! generated on every keystroke from free context only (§11.2), so this reads
 //! no clock and touches no filesystem: an Age stays *relative* ("older than
 //! two weeks"), and whoever compares it to a file measures from its own now.
 
 use manifold_provider::{Provider, SearchResult, SourceAccess};
-use manifold_vocab::{Comparison, ModifierId, Value, ValueCandidate, ValueKind};
+use manifold_vocab::{Choice, ModifierId, Value, ValueCandidate, ValueKind};
 
 pub struct ValuesProvider;
 
@@ -19,20 +31,12 @@ impl Provider for ValuesProvider {
     }
 
     fn value_candidates(&self, kind: ValueKind, partial: &str) -> Vec<ValueCandidate> {
-        match kind {
-            ValueKind::Size => complete(partial, SIZE_UNITS, SIZE_EXAMPLES, |amount, than| {
-                Value::Size {
-                    bytes: amount,
-                    than,
-                }
-            }),
-            ValueKind::Age => complete(partial, AGE_UNITS, AGE_EXAMPLES, |amount, than| {
-                Value::Age {
-                    seconds: amount,
-                    than,
-                }
-            }),
-        }
+        let (units, examples) = match kind {
+            ValueKind::Size => (SIZE_UNITS, SIZE_EXAMPLES),
+            ValueKind::Age => (AGE_UNITS, AGE_EXAMPLES),
+            ValueKind::Number => (NUMBER_UNITS, NUMBER_EXAMPLES),
+        };
+        complete(kind, partial, units, examples)
     }
 }
 
@@ -45,6 +49,9 @@ const SIZE_UNITS: Units = &[
     (&["m", "mb"], 1_000_000),
     (&["g", "gb"], 1_000_000_000),
 ];
+
+/// A number has one spelling, which is no spelling at all.
+const NUMBER_UNITS: Units = &[(&[""], 1)];
 
 const AGE_UNITS: Units = &[
     (&["s"], 1),
@@ -60,25 +67,35 @@ const AGE_UNITS: Units = &[
 /// reaching for, so that `#size(` is a menu to move through and not a blank.
 const SIZE_EXAMPLES: &[&str] = &["100kB", "10MB", "1GB"];
 const AGE_EXAMPLES: &[&str] = &["1h", "1d", "1w", "1mo"];
+const NUMBER_EXAMPLES: &[&str] = &["10", "100", "1000"];
 
 /// The value in plain words. Only this crate knows how a Size or an Age is
 /// spoken, so the card and the chip that show it never format one themselves.
-fn meaning(value: &Value) -> String {
-    match *value {
-        Value::Size { bytes, than } => {
-            let side = match than {
-                Comparison::Above => "over",
-                Comparison::Below => "under",
-            };
-            format!("{side} {}", say_size(bytes))
+fn meaning(kind: ValueKind, choice: &Choice) -> String {
+    let say = |amount: u64| match kind {
+        ValueKind::Size => say_size(amount),
+        ValueKind::Age => say_age(amount),
+        ValueKind::Number => amount.to_string(),
+    };
+    match choice {
+        Choice::Above(amount) => match kind {
+            ValueKind::Size | ValueKind::Number => format!("over {}", say(*amount)),
+            ValueKind::Age => format!("older than {}", say(*amount)),
+        },
+        Choice::Below(amount) => match kind {
+            ValueKind::Size | ValueKind::Number => format!("under {}", say(*amount)),
+            ValueKind::Age => format!("newer than {}", say(*amount)),
+        },
+        Choice::Between(low, high) => format!("between {} and {}", say(*low), say(*high)),
+        Choice::OneOf(amounts) => {
+            let said: Vec<_> = amounts.iter().map(|amount| say(*amount)).collect();
+            match said.split_last() {
+                Some((last, [])) => format!("exactly {last}"),
+                Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+                None => String::new(),
+            }
         }
-        Value::Age { seconds, than } => {
-            let side = match than {
-                Comparison::Above => "older than",
-                Comparison::Below => "newer than",
-            };
-            format!("{side} {}", say_age(seconds))
-        }
+        Choice::Not(inner) => format!("not {}", meaning(kind, inner)),
     }
 }
 
@@ -139,76 +156,173 @@ fn amount(thousandths: u64, per_unit: u64) -> Option<u64> {
     Some(thousandths.checked_mul(per_unit)? / 1000)
 }
 
-fn complete(
-    partial: &str,
-    units: Units,
-    examples: &[&str],
-    build: impl Fn(u64, Comparison) -> Value + Copy,
-) -> Vec<ValueCandidate> {
-    let (than, rest) = match partial.chars().next() {
-        Some('>') => (Some(Comparison::Above), &partial[1..]),
-        Some('<') => (Some(Comparison::Below), &partial[1..]),
-        _ => (None, partial),
-    };
-    // Nothing yet after the side: offer what is worth reaching for.
-    if rest.is_empty() {
-        let sides = than.map_or(vec!['>', '<'], |side| {
-            vec![if side == Comparison::Above { '>' } else { '<' }]
-        });
-        return sides
-            .into_iter()
-            .flat_map(|sign| {
-                examples
-                    .iter()
-                    .map(move |example| format!("{sign}{example}"))
-            })
-            .flat_map(|text| complete(&text, units, &[], build))
-            .collect();
-    }
-    let Some((thousandths, unit)) = number(rest) else {
+/// How the amounts typed relate to one another.
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    Above,
+    Below,
+    Range,
+    Set,
+    /// One amount and no side: `10MB` does not say whether more or less.
+    Bare,
+}
+
+/// What one typed amount could be completed to: the text it becomes and what
+/// it is worth. With `exact`, only the unit it already names, for an amount
+/// that has been followed by another and so is no longer being typed.
+fn amounts(text: &str, units: Units, exact: bool) -> Vec<(String, u64)> {
+    let Some((thousandths, unit)) = number(text) else {
         return Vec::new();
     };
     let unit_lower = unit.to_lowercase();
-    // What this could be completed to, each with the unit it settles on.
-    let mut spellings: Vec<(String, u64)> = Vec::new();
+    let digits = &text[..text.len() - unit.len()];
+    let mut spellings: Vec<(String, String, u64)> = Vec::new();
     for (names, per_unit) in units {
         for name in *names {
-            if unit.is_empty() || name.starts_with(&unit_lower) {
-                // Keep what was typed when it already names the unit.
-                let text = if *name == unit_lower {
-                    unit.to_string()
-                } else {
-                    name.to_string()
-                };
-                spellings.push((text, *per_unit));
+            let wanted = if exact {
+                *name == unit_lower
+            } else {
+                unit.is_empty() || name.starts_with(&unit_lower)
+            };
+            if !wanted {
+                continue;
             }
+            let Some(total) = amount(thousandths, *per_unit) else {
+                continue;
+            };
+            // A bare number is whole: `1.5` of nothing is not a quantity.
+            if name.is_empty() && thousandths % 1000 != 0 {
+                continue;
+            }
+            // Keep what was typed when it already names the unit; an
+            // unspecified unit is completed, never defaulted.
+            let spelled = if *name == unit_lower { unit } else { name };
+            spellings.push(((*name).to_string(), format!("{digits}{spelled}"), total));
         }
     }
     // A typed unit that spells itself exactly leads, so the Cursor starts on
     // what was typed (§12).
-    spellings.sort_by_key(|(text, _)| text.to_lowercase() != unit_lower);
+    spellings.sort_by_key(|(name, ..)| *name != unit_lower);
+    spellings
+        .into_iter()
+        .map(|(_, text, total)| (text, total))
+        .collect()
+}
 
-    // With no side given, both are offered: `10MB` alone does not say
-    // whether more or less is wanted.
-    let sides = than.map_or(vec![Comparison::Above, Comparison::Below], |side| {
-        vec![side]
-    });
+fn complete(
+    kind: ValueKind,
+    partial: &str,
+    units: Units,
+    examples: &[&str],
+) -> Vec<ValueCandidate> {
+    let (negated, body) = partial
+        .strip_prefix('!')
+        .map_or((false, partial), |rest| (true, rest));
+    let (form, text) = match body.chars().next() {
+        Some('>') => (Form::Above, &body[1..]),
+        Some('<') => (Form::Below, &body[1..]),
+        _ if body.contains("..") => (Form::Range, body),
+        _ if body.contains(',') => (Form::Set, body),
+        _ => (Form::Bare, body),
+    };
+    // Nothing yet to complete: offer what is worth reaching for, so that the
+    // parenthesis is a menu to move through and not a blank.
+    if text.is_empty() {
+        let sides: &[char] = match form {
+            Form::Above => &['>'],
+            Form::Below => &['<'],
+            _ => &['>', '<'],
+        };
+        let bang = if negated { "!" } else { "" };
+        return sides
+            .iter()
+            .flat_map(|sign| {
+                examples
+                    .iter()
+                    .map(move |example| format!("{bang}{sign}{example}"))
+            })
+            .flat_map(|typed| complete(kind, &typed, units, &[]))
+            .collect();
+    }
+    let pieces: Vec<&str> = match form {
+        Form::Range => text.split("..").collect(),
+        Form::Set => text.split(',').collect(),
+        _ => vec![text],
+    };
+    if form == Form::Range && pieces.len() != 2 {
+        return Vec::new();
+    }
+    let Some((last, before)) = pieces.split_last() else {
+        return Vec::new();
+    };
+    // An amount followed by another is finished, so it must name its unit; the
+    // one still being typed is the one that completes.
+    let mut settled: Vec<(String, u64)> = Vec::new();
+    for piece in before {
+        match amounts(piece, units, true).into_iter().next() {
+            Some(found) => settled.push(found),
+            None => return Vec::new(),
+        }
+    }
+    let last = if last.is_empty() {
+        // `10kB..` with nothing after: offer the examples for the end.
+        examples
+            .iter()
+            .flat_map(|example| amounts(example, units, false))
+            .collect()
+    } else {
+        amounts(last, units, false)
+    };
+
+    let sides: &[Form] = match form {
+        Form::Bare => &[Form::Above, Form::Below],
+        Form::Above => &[Form::Above],
+        Form::Below => &[Form::Below],
+        Form::Range => &[Form::Range],
+        Form::Set => &[Form::Set],
+    };
     let mut candidates = Vec::new();
     for side in sides {
-        let sign = match side {
-            Comparison::Above => '>',
-            Comparison::Below => '<',
-        };
-        for (spelling, per_unit) in &spellings {
-            let Some(total) = amount(thousandths, *per_unit) else {
-                continue;
+        for (spelling, total) in &last {
+            let mut typed: Vec<&(String, u64)> = settled.iter().collect();
+            let own = (spelling.clone(), *total);
+            typed.push(&own);
+            let (text, choice) = match side {
+                Form::Above => (format!(">{spelling}"), Choice::Above(*total)),
+                Form::Below => (format!("<{spelling}"), Choice::Below(*total)),
+                Form::Range => {
+                    if typed[0].1 > typed[1].1 {
+                        continue;
+                    }
+                    (
+                        format!("{}..{}", typed[0].0, typed[1].0),
+                        Choice::Between(typed[0].1, typed[1].1),
+                    )
+                }
+                Form::Set => {
+                    let mut worth: Vec<u64> = typed.iter().map(|(_, total)| *total).collect();
+                    worth.sort_unstable();
+                    worth.dedup();
+                    (
+                        typed
+                            .iter()
+                            .map(|(spelled, _)| spelled.as_str())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        Choice::OneOf(worth),
+                    )
+                }
+                Form::Bare => continue,
             };
-            let digits = &rest[..rest.len() - unit.len()];
+            let (text, choice) = if negated {
+                (format!("!{text}"), Choice::Not(Box::new(choice)))
+            } else {
+                (text, choice)
+            };
             candidates.push(ValueCandidate {
-                // An unspecified unit is completed, never defaulted.
-                text: format!("{sign}{digits}{spelling}"),
-                value: build(total, side),
-                meaning: meaning(&build(total, side)),
+                text,
+                meaning: meaning(kind, &choice),
+                value: Value::new(kind, choice),
             });
         }
     }
@@ -219,65 +333,54 @@ fn complete(
 mod tests {
     use super::*;
 
-    fn size(partial: &str) -> Vec<(String, Value)> {
+    fn offered(kind: ValueKind, partial: &str) -> Vec<(String, Choice)> {
         ValuesProvider
-            .value_candidates(ValueKind::Size, partial)
+            .value_candidates(kind, partial)
             .into_iter()
-            .map(|c| (c.text, c.value))
+            .map(|c| (c.text, c.value.choice))
             .collect()
     }
 
-    fn age(partial: &str) -> Vec<(String, Value)> {
-        ValuesProvider
-            .value_candidates(ValueKind::Age, partial)
-            .into_iter()
-            .map(|c| (c.text, c.value))
-            .collect()
+    fn size(partial: &str) -> Vec<(String, Choice)> {
+        offered(ValueKind::Size, partial)
+    }
+
+    fn age(partial: &str) -> Vec<(String, Choice)> {
+        offered(ValueKind::Age, partial)
+    }
+
+    fn texts(found: Vec<(String, Choice)>) -> Vec<String> {
+        found.into_iter().map(|(text, _)| text).collect()
     }
 
     #[test]
     fn a_complete_size_resolves_to_itself_first() {
         let found = size(">10MB");
         assert_eq!(found[0].0, ">10MB");
-        assert_eq!(
-            found[0].1,
-            Value::Size {
-                bytes: 10_000_000,
-                than: Comparison::Above
-            }
-        );
+        assert_eq!(found[0].1, Choice::Above(10_000_000));
     }
 
     #[test]
     fn a_bare_size_is_offered_both_ways() {
-        let texts: Vec<_> = size("10MB").into_iter().map(|c| c.0).collect();
-        assert_eq!(texts, [">10MB", "<10MB"]);
+        assert_eq!(texts(size("10MB")), [">10MB", "<10MB"]);
     }
 
     #[test]
     fn a_number_alone_is_completed_with_units_not_defaulted() {
-        let texts: Vec<_> = size(">10").into_iter().map(|c| c.0).collect();
         assert_eq!(
-            texts,
+            texts(size(">10")),
             [">10b", ">10k", ">10kb", ">10m", ">10mb", ">10g", ">10gb"]
         );
     }
 
     #[test]
     fn a_unit_prefix_completes_and_keeps_what_was_typed_first() {
-        let texts: Vec<_> = size(">10M").into_iter().map(|c| c.0).collect();
-        assert_eq!(texts, [">10M", ">10mb"]);
+        assert_eq!(texts(size(">10M")), [">10M", ">10mb"]);
     }
 
     #[test]
     fn fractions_are_fixed_point() {
-        assert_eq!(
-            size(">1.5k")[0].1,
-            Value::Size {
-                bytes: 1_500,
-                than: Comparison::Above
-            }
-        );
+        assert_eq!(size(">1.5k")[0].1, Choice::Above(1_500));
         assert!(
             size(">1.5555k").is_empty(),
             "past three places is not offered"
@@ -301,13 +404,10 @@ mod tests {
 
     #[test]
     fn nothing_typed_after_the_side_offers_examples_to_move_through() {
-        let texts =
-            |partial: &str| -> Vec<String> { size(partial).into_iter().map(|c| c.0).collect() };
-        assert_eq!(texts(">"), [">100kB", ">10MB", ">1GB"]);
-        assert_eq!(texts("<"), ["<100kB", "<10MB", "<1GB"]);
-        assert_eq!(texts("").len(), 6);
-        let ages: Vec<_> = age(">").into_iter().map(|c| c.0).collect();
-        assert_eq!(ages, [">1h", ">1d", ">1w", ">1mo"]);
+        assert_eq!(texts(size(">")), [">100kB", ">10MB", ">1GB"]);
+        assert_eq!(texts(size("<")), ["<100kB", "<10MB", "<1GB"]);
+        assert_eq!(size("").len(), 6);
+        assert_eq!(texts(age(">")), [">1h", ">1d", ">1w", ">1mo"]);
     }
 
     #[test]
@@ -319,38 +419,14 @@ mod tests {
 
     #[test]
     fn an_age_is_relative_seconds() {
-        assert_eq!(
-            age("<2w")[0].1,
-            Value::Age {
-                seconds: 1_209_600,
-                than: Comparison::Below
-            }
-        );
-        assert_eq!(
-            age(">3d")[0].1,
-            Value::Age {
-                seconds: 259_200,
-                than: Comparison::Above
-            }
-        );
+        assert_eq!(age("<2w")[0].1, Choice::Below(1_209_600));
+        assert_eq!(age(">3d")[0].1, Choice::Above(259_200));
     }
 
     #[test]
     fn m_is_minutes_for_an_age_and_megabytes_for_a_size() {
-        assert_eq!(
-            age(">5m")[0].1,
-            Value::Age {
-                seconds: 300,
-                than: Comparison::Above
-            }
-        );
-        assert_eq!(
-            size(">5m")[0].1,
-            Value::Size {
-                bytes: 5_000_000,
-                than: Comparison::Above
-            }
-        );
+        assert_eq!(age(">5m")[0].1, Choice::Above(300));
+        assert_eq!(size(">5m")[0].1, Choice::Above(5_000_000));
     }
 
     #[test]
@@ -359,16 +435,127 @@ mod tests {
     }
 
     #[test]
-    fn a_value_survives_its_trip_through_a_modifier_identity() {
-        let value = Value::Age {
-            seconds: 1_209_600,
-            than: Comparison::Below,
-        };
-        let id = ModifierId::from_str("files:modified").with_value(&value);
-        assert_eq!(
-            id.split_value(),
-            Some((ModifierId::from_str("files:modified"), value))
+    fn a_range_runs_between_two_amounts_both_ends_included() {
+        let found = size("10kB..1MB");
+        assert_eq!(found[0].0, "10kB..1MB");
+        assert_eq!(found[0].1, Choice::Between(10_000, 1_000_000));
+        // Still being typed: the last amount completes, the first is settled.
+        assert_eq!(texts(size("10kB..1M")), ["10kB..1M", "10kB..1mb"]);
+        // Nothing after the dots yet: examples, minus those that run backwards.
+        assert_eq!(texts(age("1d..")), ["1d..1d", "1d..1w", "1d..1mo"]);
+    }
+
+    #[test]
+    fn a_range_that_runs_backwards_or_has_an_unfinished_start_is_not_offered() {
+        assert!(size("1MB..10kB").is_empty());
+        assert!(
+            size("10..1MB").is_empty(),
+            "the first amount must say its unit"
         );
+        assert!(size("1kB..2kB..3kB").is_empty());
+    }
+
+    #[test]
+    fn a_set_is_any_of_its_amounts() {
+        let found = size("1kB,2kB,4kB");
+        assert_eq!(found[0].0, "1kB,2kB,4kB");
+        assert_eq!(found[0].1, Choice::OneOf(vec![1_000, 2_000, 4_000]));
+        assert_eq!(
+            size("4kB,1kB,4kB")[0].1,
+            Choice::OneOf(vec![1_000, 4_000]),
+            "a set has no order and no repeats"
+        );
+    }
+
+    #[test]
+    fn a_bang_asks_for_everything_but() {
+        let found = size("!10kB..1MB");
+        assert_eq!(found[0].0, "!10kB..1MB");
+        assert_eq!(
+            found[0].1,
+            Choice::Not(Box::new(Choice::Between(10_000, 1_000_000)))
+        );
+        assert_eq!(
+            size("!>1GB")[0].1,
+            Choice::Not(Box::new(Choice::Above(1_000_000_000)))
+        );
+        assert_eq!(
+            texts(size("!")),
+            ["!>100kB", "!>10MB", "!>1GB", "!<100kB", "!<10MB", "!<1GB"]
+        );
+    }
+
+    #[test]
+    fn ranges_sets_and_negations_are_spoken_plainly() {
+        let said = |kind, partial| {
+            ValuesProvider.value_candidates(kind, partial)[0]
+                .meaning
+                .clone()
+        };
+        assert_eq!(said(ValueKind::Size, "10kB..1MB"), "between 10 kB and 1 MB");
+        assert_eq!(said(ValueKind::Size, "1kB,2kB,4kB"), "1 kB, 2 kB or 4 kB");
+        assert_eq!(
+            said(ValueKind::Size, "!10kB..1MB"),
+            "not between 10 kB and 1 MB"
+        );
+        assert_eq!(said(ValueKind::Age, "!<1w"), "not newer than 1 week");
+    }
+
+    #[test]
+    fn a_value_survives_its_trip_through_a_modifier_identity() {
+        for choice in [
+            Choice::Below(1_209_600),
+            Choice::Above(7),
+            Choice::Between(10, 20),
+            Choice::OneOf(vec![1, 2, 3]),
+            Choice::Not(Box::new(Choice::Between(10, 20))),
+            Choice::Not(Box::new(Choice::Not(Box::new(Choice::OneOf(vec![5]))))),
+        ] {
+            let value = Value::new(ValueKind::Age, choice);
+            let id = ModifierId::from_str("files:modified").with_value(&value);
+            assert_eq!(
+                id.split_value(),
+                Some((ModifierId::from_str("files:modified"), value.clone())),
+                "{value:?}"
+            );
+        }
         assert_eq!(ModifierId::from_str("files:dir").split_value(), None);
+    }
+}
+
+#[cfg(test)]
+mod number_tests {
+    use super::*;
+
+    fn number(partial: &str) -> Vec<(String, Choice)> {
+        ValuesProvider
+            .value_candidates(ValueKind::Number, partial)
+            .into_iter()
+            .map(|c| (c.text, c.value.choice))
+            .collect()
+    }
+
+    #[test]
+    fn a_plain_number_takes_bounds_ranges_sets_and_negation() {
+        assert_eq!(number(">120")[0], (">120".to_string(), Choice::Above(120)));
+        assert_eq!(
+            number("60..90")[0],
+            ("60..90".to_string(), Choice::Between(60, 90))
+        );
+        assert_eq!(number("80,100,120")[0].1, Choice::OneOf(vec![80, 100, 120]));
+        assert_eq!(
+            number("!>120")[0].1,
+            Choice::Not(Box::new(Choice::Above(120)))
+        );
+        assert_eq!(number("120").len(), 2, "a bare number is offered both ways");
+    }
+
+    #[test]
+    fn a_number_is_whole_and_has_no_unit() {
+        assert!(number(">1.5").is_empty());
+        assert!(number(">12kb").is_empty());
+        assert!(number(">").len() >= 3);
+        let said = &ValuesProvider.value_candidates(ValueKind::Number, "60..90")[0];
+        assert_eq!(said.meaning, "between 60 and 90");
     }
 }

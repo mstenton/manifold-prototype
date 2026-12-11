@@ -54,7 +54,8 @@ These are findings, not decisions.
    are registered apart (`Core::add_value_provider`), in the manner of
    `add_bang`. Whether that is the right home or a sign the role wants a name
    of its own is open.
-2. **The files walk keeps no metadata, so a value filter costs a stat per
+2. **(Resolved: see [declarative-modifiers.md](declarative-modifiers.md).)
+   The files walk kept no metadata, so a value filter cost a stat per
    name.** `size` and `modified` are lazy attributes, read when a card is
    shown. The first cut applied a value only to one directory's listing and
    refused a tree search. That was wrong in use: a home with no plain files at
@@ -109,10 +110,11 @@ they sit in the Frontend. The MIME `type:sig · sig files` cards that share the
 - **Date**, and so the clock question above.
 - **A value requirement on an Action** (§11.3's table). Only Modifiers take a
   value so far; the declared-requirement path for Actions is untouched.
-- **Ordering** (`#order(size)`). Same attributes, but it needs the rule for
+- ~~**Ordering** (`#order(size)`).~~ Built as `#newest`, `#oldest`, `#largest`, `#smallest`, in [declarative-modifiers.md](declarative-modifiers.md); an argument-taking `#order(...)` still needs a text value kind.
+- ~~**Ordering**~~ (original entry, kept for its reasoning): `#order(size)`. Same attributes, but it needs the rule for
   Providers that cannot honour it and for two order Modifiers
   ([modifier-open-questions.md](modifier-open-questions.md)).
-- **Conflict rule** for two Modifiers of one name. `#size(>1MB) #size(<1kB)`
+- ~~**Conflict rule** for two Modifiers of one name.~~ Settled: the later one stands ([declarative-modifiers.md](declarative-modifiers.md)). Original: `#size(>1MB) #size(<1kB)`
   composes by intersection and yields nothing, the same gap as `#dir #file`.
 - **A standing latency measurement.** The three numbers above were taken once
   by hand. §1.2 says the budget is measured continuously; add the selective

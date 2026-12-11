@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+mod conditions;
+pub use conditions::{Conditions, Integers, Order, Predicate, Subject, Superseded, Words};
 mod key;
 pub use key::{Key, KeyCode, Modifiers, NamedKey};
 mod registry;
@@ -582,13 +584,6 @@ const JOINT: u8 = 1;
 const MEMBER_SEPARATOR: u8 = 2;
 const MEMBER_END: u8 = 3;
 
-/// Which side of a quantity a value asks for. `>` is more than it, `<` less.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Comparison {
-    Above,
-    Below,
-}
-
 /// The kinds of value a Modifier or Action may require (§11.3). Closed, as
 /// §3.2's attribute shapes are: a kind is a shared vocabulary that a
 /// requirer and a Provider of it must agree on, so it is not open to whatever
@@ -600,55 +595,155 @@ pub enum ValueKind {
     /// How long ago: a number of seconds, measured back from now by whoever
     /// consumes it. Keeping it relative keeps the clock out of parsing.
     Age,
+    /// A whole number with no unit to spell: a tempo, a rating, a count. The
+    /// kind a Provider reaches for when its quantity is not a size or an age,
+    /// so a new attribute needs no new kind in this crate. Which attribute and
+    /// in what unit is the declaring Modifier's (`Meaning::Within`), not the
+    /// value's.
+    Number,
 }
 
-/// A typed value, structured so the role that receives it never parses text.
-/// Integers only, for the reasons in `docs/notes/attribute-value-kinds.md`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Value {
-    Size { bytes: u64, than: Comparison },
-    Age { seconds: u64, than: Comparison },
-}
-
-impl Value {
-    pub fn kind(&self) -> ValueKind {
+impl ValueKind {
+    fn name(self) -> &'static str {
         match self {
-            Value::Size { .. } => ValueKind::Size,
-            Value::Age { .. } => ValueKind::Age,
+            ValueKind::Size => "size",
+            ValueKind::Age => "age",
+            ValueKind::Number => "number",
+        }
+    }
+}
+
+/// How much of a quantity is asked for: one side of a number, a stretch
+/// between two, any of a few, or none of what another choice names. These
+/// compose into one set of integers (`Choice::integers`), so a requirer says
+/// `#size(!10kB..1MB)` and the Provider that consumes it handles it the same
+/// as `#size(>1MB)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Choice {
+    Above(u64),
+    Below(u64),
+    /// Both ends included.
+    Between(u64, u64),
+    OneOf(Vec<u64>),
+    Not(Box<Choice>),
+}
+
+impl Choice {
+    /// The integers this asks for.
+    pub fn integers(&self) -> Integers {
+        // Amounts past what an i64 holds are clamped: nothing measured is that
+        // large, and a clamp is a smaller lie than a wrap.
+        let clamp = |amount: u64| i64::try_from(amount).unwrap_or(i64::MAX);
+        match self {
+            Choice::Above(amount) => Integers::above(clamp(*amount)),
+            Choice::Below(amount) => Integers::below(clamp(*amount)),
+            Choice::Between(low, high) => Integers::between(clamp(*low), clamp(*high)),
+            Choice::OneOf(amounts) => Integers::one_of(amounts.iter().map(|amount| clamp(*amount))),
+            Choice::Not(inner) => inner.integers().complement(),
         }
     }
 
     fn encode(&self) -> String {
-        let (name, amount, than) = match self {
-            Value::Size { bytes, than } => ("size", *bytes, than),
-            Value::Age { seconds, than } => ("age", *seconds, than),
-        };
-        let than = match than {
-            Comparison::Above => '>',
-            Comparison::Below => '<',
-        };
-        format!("{name}{than}{amount}")
+        match self {
+            Choice::Above(amount) => format!(">{amount}"),
+            Choice::Below(amount) => format!("<{amount}"),
+            Choice::Between(low, high) => format!(":{low}..{high}"),
+            Choice::OneOf(amounts) => format!(
+                "={}",
+                amounts
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Choice::Not(inner) => format!("!{}", inner.encode()),
+        }
     }
 
     fn decode(text: &str) -> Option<Self> {
-        let (name, rest) = text.split_at(text.find(['>', '<'])?);
-        let than = match rest.chars().next()? {
-            '>' => Comparison::Above,
-            _ => Comparison::Below,
-        };
-        let amount = rest[1..].parse().ok()?;
-        match name {
-            "size" => Some(Value::Size {
-                bytes: amount,
-                than,
-            }),
-            "age" => Some(Value::Age {
-                seconds: amount,
-                than,
-            }),
+        let mut characters = text.chars();
+        let rest = characters.as_str().get(1..)?;
+        match characters.next()? {
+            '>' => Some(Choice::Above(rest.parse().ok()?)),
+            '<' => Some(Choice::Below(rest.parse().ok()?)),
+            ':' => {
+                let (low, high) = rest.split_once("..")?;
+                Some(Choice::Between(low.parse().ok()?, high.parse().ok()?))
+            }
+            '=' => Some(Choice::OneOf(
+                rest.split(',')
+                    .map(|amount| amount.parse().ok())
+                    .collect::<Option<_>>()?,
+            )),
+            '!' => Some(Choice::Not(Box::new(Choice::decode(rest)?))),
             _ => None,
         }
     }
+}
+
+/// A typed value, structured so the role that receives it never parses text.
+/// Integers only, for the reasons in `docs/notes/attribute-value-kinds.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Value {
+    pub kind: ValueKind,
+    pub choice: Choice,
+}
+
+impl Value {
+    pub fn new(kind: ValueKind, choice: Choice) -> Self {
+        Self { kind, choice }
+    }
+
+    /// The integers this asks for, as a test on the attribute it measures.
+    /// An Age is *how long ago*, so it is reflected about `now` into when:
+    /// the one place a clock is read on behalf of a value, and it is the
+    /// caller's, never the parser's.
+    pub fn integers_at(&self, now: i64) -> Integers {
+        let asked = self.choice.integers();
+        match self.kind {
+            ValueKind::Size | ValueKind::Number => asked,
+            ValueKind::Age => asked.reflected(now),
+        }
+    }
+
+    fn encode(&self) -> String {
+        format!("{}{}", self.kind.name(), self.choice.encode())
+    }
+
+    fn decode(text: &str) -> Option<Self> {
+        let at = text.find(['>', '<', ':', '=', '!'])?;
+        let kind = match &text[..at] {
+            "size" => ValueKind::Size,
+            "age" => ValueKind::Age,
+            "number" => ValueKind::Number,
+            _ => return None,
+        };
+        Some(Self {
+            kind,
+            choice: Choice::decode(&text[at..])?,
+        })
+    }
+}
+
+/// What a Modifier *means*, declared as data so that Core can compose it with
+/// every other Modifier and evaluate it, instead of forwarding an identity that
+/// only its author understands (§4.2). A Modifier that carries one is
+/// *declarative*; one that does not is domain logic and stays opaque.
+///
+/// Names here are open and kinds are closed (§3.2): a Provider names its own
+/// facet or attribute, and nothing in Core knows any of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Meaning {
+    /// The facet is present, or absent.
+    Facet { facet: Facet, present: bool },
+    /// The attribute, in `unit`, is within the typed value. Needs
+    /// `Modifier::taking` to say what kind of value.
+    Within {
+        attribute: AttributeName,
+        unit: Unit,
+    },
+    /// Results are ordered by the attribute.
+    Order { by: AttributeName, descending: bool },
 }
 
 /// One way to finish what was typed as a value's text: the text it replaces
@@ -733,6 +828,10 @@ pub struct Modifier {
     /// (§12, §11.3). It never names who supplies it: Core routes to whichever
     /// Provider serves that kind, as it does for a selection requirement.
     pub argument: Option<ValueKind>,
+    /// What it means as data, when it can be said that way (`Meaning`). Core
+    /// composes and evaluates these for every Provider; without one the
+    /// Modifier is opaque and its author alone interprets it.
+    pub means: Option<Meaning>,
 }
 
 impl Modifier {
@@ -744,7 +843,14 @@ impl Modifier {
             title: None,
             detail: None,
             argument: None,
+            means: None,
         }
+    }
+
+    /// Declares what this Modifier means, so that Core evaluates it.
+    pub fn meaning(mut self, means: Meaning) -> Self {
+        self.means = Some(means);
+        self
     }
 
     pub fn taking(mut self, kind: ValueKind) -> Self {
@@ -797,6 +903,10 @@ pub struct Item {
 pub struct AttributeName(String);
 
 impl AttributeName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// The field is private so only this crate can construct one from a
     /// bare string; a role registering an attribute name still needs to
     /// name it, so a public constructor is required for the registration

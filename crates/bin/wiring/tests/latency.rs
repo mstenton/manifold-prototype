@@ -50,5 +50,30 @@ fn one_launch() {
         times.sort();
         line.push_str(&format!(" warm_{name}={}", micros(times[WARM / 2])));
     }
+    // A value over what the walk recorded, §1.2's selective case: a filter that
+    // matches almost nothing has to look at every entry, so this is where a
+    // stat per name would show. Counts, never what was found. The text ends in
+    // a space, which closes the Modifier as a person typing it would.
+    for (name, query) in [
+        ("rare_size", "#size(>2gb) "),
+        ("rare_age", "#modified(<1m) "),
+        ("size_range", "#size(10MB..100MB) "),
+        ("not_small", "#size(!<5mb) "),
+        ("largest", "#file #largest "),
+    ] {
+        let mut times = Vec::new();
+        let mut shown = 0;
+        for _ in 0..WARM {
+            let _ = core.set_buffer("");
+            let started = Instant::now();
+            shown = core.set_buffer(query).cards.len();
+            times.push(started.elapsed());
+        }
+        times.sort();
+        line.push_str(&format!(
+            " warm_{name}={} n_{name}={shown}",
+            micros(times[WARM / 2])
+        ));
+    }
     println!("SAMPLE {line}");
 }

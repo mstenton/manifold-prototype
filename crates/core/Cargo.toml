@@ -17,6 +17,7 @@ manifold-adapter-media = { path = "../adapters/media" }
 manifold-integrator-git = { path = "../integrators/git" }
 manifold-integrator-filesystem = { path = "../integrators/filesystem" }
 manifold-provider-files = { path = "../providers/files" }
+manifold-provider-values = { path = "../providers/values" }
 manifold-frontend = { path = "../frontend" }
 manifold-frontend-recording = { path = "../frontends/recording" }
 manifold-protocols = { path = "../protocols" }
