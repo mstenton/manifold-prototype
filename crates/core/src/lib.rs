@@ -1693,12 +1693,21 @@ impl Core {
             [item] => self.details_for(item, authors.first().map(|(author, _)| *author)),
             _ => Vec::new(),
         };
+        // Whether the subject is its glyph (§9.4): asked of every Provider, as
+        // `details` is, since it is what the Item is that decides.
+        let lead = match subject_items {
+            [item] => self
+                .providers
+                .iter()
+                .find_map(|provider| provider.panel_lead(item)),
+            _ => None,
+        };
         self.interaction.layers.push_item_layer_with_relations(
             subject_ids,
             actions,
             action_authors,
             related,
-            action_panel(subject_items, details, picture),
+            action_panel(subject_items, details, picture, lead),
             item_token(subject_items),
         );
     }
@@ -4981,6 +4990,7 @@ fn action_panel(
     subject: &[Item],
     details: Vec<Detail>,
     picture: Option<std::path::PathBuf>,
+    lead: Option<VisualProminence>,
 ) -> PanelSpec {
     let [item] = subject else {
         return PanelSpec {
@@ -5004,11 +5014,14 @@ fn action_panel(
     let picture = picture.or_else(|| hints.visual.as_ref().map(|visual| visual.image.clone()));
     let visual = PanelVisual {
         glyph: hints.glyph.clone(),
-        // A well only where there is a picture to put in it (§10.5); the
-        // glyph alone is an accessory to the heading.
-        prominence: picture
-            .as_ref()
-            .map_or(VisualProminence::Accessory, |_| VisualProminence::Prominent),
+        // A well only where there is a picture to put in it (§10.5), or where
+        // the Provider says the subject is its glyph (§9.4); otherwise the
+        // glyph is an accessory to the heading.
+        prominence: match (&picture, lead) {
+            (Some(_), _) => VisualProminence::Prominent,
+            (None, Some(lead)) => lead,
+            (None, None) => VisualProminence::Accessory,
+        },
         image: value(&picture.map_or_else(String::new, |path| path.to_string_lossy().into_owned())),
     };
     let field = |label: &str, text: &str| PanelField {

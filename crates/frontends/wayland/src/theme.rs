@@ -98,6 +98,8 @@ pub(crate) const SUPPORTING_LINES: usize = 2;
 pub(crate) const ICON_SIZE: u32 = 24;
 /// The side of the square a panel's prominent visual takes.
 pub(crate) const PANEL_VISUAL: u32 = 110;
+/// The size a glyph is set at when it leads a panel: most of the well.
+pub(crate) const PANEL_LEAD_SIZE: f32 = 72.0;
 /// How strong a picture's wash is where it starts, and how far across the
 /// card it reaches.
 pub(crate) const WASH_ALPHA: u8 = 38;

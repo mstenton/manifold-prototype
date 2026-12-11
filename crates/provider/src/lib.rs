@@ -279,6 +279,17 @@ pub trait Provider {
         Ok(None)
     }
 
+    /// How prominently `item`'s panel leads with its glyph when it has no
+    /// picture (§9.4, §10.3). An emoji *is* its glyph, so its panel shows it
+    /// at size and not as an accessory to the heading; a file has a picture or
+    /// nothing. `None`, the default, leaves the glyph an accessory. The author
+    /// names a prominence on the §10.3 scale and never a size: the Frontend
+    /// decides what prominent means.
+    fn panel_lead(&self, item: &Item) -> Option<manifold_vocab::VisualProminence> {
+        let _ = item;
+        None
+    }
+
     /// The subscription on which an Integrator says that a picture this
     /// Provider could not get in time (`picture` answered `Err`) has since
     /// arrived (§6.2). Core holds it as a lease for the open panel only while

@@ -65,6 +65,9 @@ struct Style {
     clip: (i32, i32),
     /// Extra space after each letter, in ems.
     tracking: f32,
+    /// The height of the line the text is set in. A glyph drawn large needs a
+    /// line to match, or it is placed as if it were body text.
+    line_height: f32,
 }
 
 impl Style {
@@ -74,6 +77,16 @@ impl Style {
             color,
             clip: (0, i32::MAX),
             tracking: 0.0,
+            line_height: LINE_HEIGHT,
+        }
+    }
+
+    /// A glyph that is the subject itself, as large as a panel's well allows.
+    fn lead(color: Rgba) -> Self {
+        Self {
+            size: PANEL_LEAD_SIZE,
+            line_height: PANEL_LEAD_SIZE * 1.25,
+            ..Self::new(color)
         }
     }
 
@@ -740,9 +753,19 @@ impl Painter<'_> {
                     Some(thumbnail) => self.picture(well, thumbnail, PANEL_PICTURE_RADIUS, appear),
                     None => {
                         self.rounded(well, PANEL_PICTURE_RADIUS, RAISED.faded(appear));
-                        let x = well.x + (PANEL_VISUAL as i32 - GLYPH_WIDTH) / 2;
-                        let y = well.y + (PANEL_VISUAL as i32 - LINE_HEIGHT as i32) / 2;
-                        self.text(x, y, &visual.glyph, Style::new(MUTED.faded(appear)), None);
+                        // A subject that is its glyph leads with it, at size and
+                        // in its own colours; any other glyph stands in quietly.
+                        if visual.prominence == VisualProminence::Dominant {
+                            let style = Style::lead(TEXT.faded(appear));
+                            let width = advance(&shape(self.fonts, &visual.glyph, style));
+                            let x = well.x + (PANEL_VISUAL as i32 - width) / 2;
+                            let y = well.y + (PANEL_VISUAL as i32 - style.line_height as i32) / 2;
+                            self.text(x, y, &visual.glyph, style, None);
+                        } else {
+                            let x = well.x + (PANEL_VISUAL as i32 - GLYPH_WIDTH) / 2;
+                            let y = well.y + (PANEL_VISUAL as i32 - LINE_HEIGHT as i32) / 2;
+                            self.text(x, y, &visual.glyph, Style::new(MUTED.faded(appear)), None);
+                        }
                     }
                 }
                 let taken = (PANEL_VISUAL + PANEL_PADDING) as i32;
@@ -1167,7 +1190,7 @@ fn chip_parts(glyph: &str, label: &str) -> (String, String) {
 }
 
 fn shape(fonts: &mut Fonts, text: &str, style: Style) -> Buffer {
-    fonts.shape(&one_line(text), style.size, LINE_HEIGHT, style.tracking)
+    fonts.shape(&one_line(text), style.size, style.line_height, style.tracking)
 }
 
 fn advance(buffer: &Buffer) -> i32 {
