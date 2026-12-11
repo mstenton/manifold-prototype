@@ -12,9 +12,9 @@ use manifold_provider::{
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, Detail, Facet, FacetContract, Item, ItemId, Modifier,
-    ModifierId, PresentationHints, Registrations, RelationName, RelationOffer, ScopeName,
-    VisualProminence,
+    Attribute, AttributeName, AttributeShape, Conditions, Detail, Facet, FacetContract, Item,
+    ItemId, Meaning, Modifier, ModifierId, PresentationHints, Registrations, RelationName,
+    RelationOffer, ScopeName, VisualProminence,
 };
 
 /// See `NOTICE.md` for where this comes from.
@@ -25,6 +25,8 @@ const RECENT_LIST: &str = "recent-list";
 const GROUP_MODIFIER: &str = "emoji:group:";
 const TONE_MODIFIER: &str = "emoji:tone:";
 const ONLY_MODIFIER: &str = "emoji:only:";
+/// Whether an emoji comes in skin tones, which `#toned` asks for.
+const TONED_FACET: &str = "toned";
 /// The same emoji in each skin tone, and emoji that mean nearly the same.
 const TONES_RELATION: &str = "emoji-tones";
 const SIMILAR_RELATION: &str = "emoji-similar";
@@ -209,7 +211,15 @@ impl EmojiProvider {
         Item {
             identity: ItemId::from_str(&format!("emoji:{glyph}")),
             kind: "Emoji".to_string(),
-            facets: BTreeSet::from([Facet(TEXT.to_string())]),
+            facets: BTreeSet::from([Facet(TEXT.to_string())])
+                .into_iter()
+                .chain(
+                    emoji
+                        .toned
+                        .is_some()
+                        .then(|| Facet(TONED_FACET.to_string())),
+                )
+                .collect(),
             attributes: [
                 (AttributeName::new(TEXT), Attribute::Text(glyph.to_string())),
                 (
@@ -241,12 +251,13 @@ fn text_of(item: &Item) -> Option<&str> {
     }
 }
 
-/// What the active Modifiers ask for.
+/// What the Modifiers this Provider reads for itself ask for. Whether an emoji
+/// comes in skin tones is not among them: `#toned` is declared as a facet, so
+/// Core composes it and hands it over as `Conditions` (§4.2).
 #[derive(Default)]
 struct Narrowing {
     groups: Vec<u8>,
     tone: Option<usize>,
-    toned: bool,
     recent: bool,
 }
 
@@ -268,8 +279,8 @@ fn narrowing(modifiers: &[ModifierId]) -> Option<Narrowing> {
             .find(|(name, _)| is(modifier, ONLY_MODIFIER, name))
         {
             match *name {
-                "toned" => asked.toned = true,
-                _ => asked.recent = true,
+                "recent" => asked.recent = true,
+                _ => return None,
             }
         } else {
             asked.tone = Some(
@@ -285,13 +296,16 @@ fn narrowing(modifiers: &[ModifierId]) -> Option<Narrowing> {
 impl Provider for EmojiProvider {
     fn registrations(&self) -> Registrations {
         Registrations {
-            facets: vec![(
-                Facet(TEXT.to_string()),
-                FacetContract::RequiresAttribute {
-                    name: AttributeName::new(TEXT),
-                    shape: AttributeShape::Text,
-                },
-            )],
+            facets: vec![
+                (
+                    Facet(TEXT.to_string()),
+                    FacetContract::RequiresAttribute {
+                        name: AttributeName::new(TEXT),
+                        shape: AttributeShape::Text,
+                    },
+                ),
+                (Facet(TONED_FACET.to_string()), FacetContract::None),
+            ],
             attribute_names: vec![
                 (AttributeName::new(TEXT), AttributeShape::Text),
                 (AttributeName::new(RECENT_LIST), AttributeShape::Path),
@@ -328,15 +342,21 @@ impl Provider for EmojiProvider {
                     TONE_MODIFIER => "tone",
                     _ => "only",
                 };
-                SigilCandidate::Modifier(
-                    Modifier::new(
-                        ModifierId::from_str(&format!("{prefix}{name}")),
-                        &format!("#{name}"),
-                        "\u{f02b}",
-                    )
-                    .titled(&format!("{kind}:{name}"))
-                    .about(&detail),
+                let modifier = Modifier::new(
+                    ModifierId::from_str(&format!("{prefix}{name}")),
+                    &format!("#{name}"),
+                    "\u{f02b}",
                 )
+                .titled(&format!("{kind}:{name}"))
+                .about(&detail);
+                SigilCandidate::Modifier(if name == "toned" {
+                    modifier.meaning(Meaning::Facet {
+                        facet: Facet(TONED_FACET.to_string()),
+                        present: true,
+                    })
+                } else {
+                    modifier
+                })
             })
             .collect()
     }
@@ -458,7 +478,7 @@ impl Provider for EmojiProvider {
     }
 
     fn search(&self, query: &str, modifiers: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
-        self.matches(query, modifiers, usize::MAX)
+        self.matches(query, modifiers, &Conditions::default(), usize::MAX)
     }
 
     fn search_limited(
@@ -468,16 +488,32 @@ impl Provider for EmojiProvider {
         _: &dyn SourceAccess,
         limit: usize,
     ) -> SearchResult {
-        self.matches(query, modifiers, limit)
+        self.matches(query, modifiers, &Conditions::default(), limit)
+    }
+
+    fn search_under(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        conditions: &Conditions,
+        _: &dyn SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        self.matches(query, modifiers, conditions, limit)
     }
 }
 
 impl EmojiProvider {
-    fn matches(&self, query: &str, modifiers: &[ModifierId], limit: usize) -> SearchResult {
+    fn matches(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        conditions: &Conditions,
+        limit: usize,
+    ) -> SearchResult {
         let Some(Narrowing {
             groups,
             tone,
-            toned,
             recent: recent_only,
         }) = narrowing(modifiers)
         else {
@@ -490,9 +526,13 @@ impl EmojiProvider {
             Some(tone) => emoji.toned.map(|toned| toned[tone]),
             None => Some(emoji.glyph),
         };
+        // Pruned here, not left for Core to remove afterwards: a search that
+        // stops at its limit would otherwise come back with only the emoji
+        // that happened to rank first and then failed the facet.
+        let toned = conditions.facet(&Facet(TONED_FACET.to_string()));
         let eligible = |emoji: &&Emoji| {
             (groups.is_empty() || groups.contains(&emoji.group))
-                && (!toned || emoji.toned.is_some())
+                && toned.is_none_or(|wanted| emoji.toned.is_some() == wanted)
         };
         let used = std::fs::read_to_string(&self.recent_list).unwrap_or_default();
 
@@ -549,6 +589,7 @@ impl EmojiProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_vocab::Predicate;
 
     fn provider(test: &str, recent: &str) -> EmojiProvider {
         let list =
@@ -570,7 +611,14 @@ mod tests {
             .iter()
             .map(|id| ModifierId::from_str(id))
             .collect();
-        provider.matches(query, &modifiers, 10)
+        provider.matches(query, &modifiers, &Conditions::default(), 10)
+    }
+
+    /// Searched as Core searches: declarative Modifiers composed once and handed
+    /// over as conditions, the rest as identities.
+    fn search_asking(provider: &EmojiProvider, query: &str, asked: &[Predicate]) -> SearchResult {
+        let (conditions, _) = Conditions::compose(asked.iter().cloned(), None);
+        provider.matches(query, &[], &conditions, 10)
     }
 
     #[test]
@@ -695,13 +743,53 @@ mod tests {
         assert_eq!(value("Group"), Some("people"));
     }
 
+    fn toned(present: bool) -> Predicate {
+        Predicate::Facet {
+            facet: Facet(TONED_FACET.to_string()),
+            present,
+        }
+    }
+
     #[test]
-    fn toned_and_recent_narrow_like_any_modifier() {
-        let provider = provider("only", "🍕\n👋🏿\n");
-        let toned = search(&provider, "", &["emoji:only:toned"]);
-        assert!(toned.items.iter().all(|item| {
-            find(&item.presentation_hints.glyph).is_some_and(|(emoji, _)| emoji.toned.is_some())
+    fn toned_is_declared_as_a_facet_and_pruned_by_the_conditions() {
+        let provider = provider("toned", "");
+        let only = search_asking(&provider, "", &[toned(true)]);
+        assert!(!only.items.is_empty());
+        assert!(only.items.iter().all(|item| {
+            item.facets.contains(&Facet(TONED_FACET.to_string()))
+                && find(&item.presentation_hints.glyph)
+                    .is_some_and(|(emoji, _)| emoji.toned.is_some())
         }));
+        let without = search_asking(&provider, "", &[toned(false)]);
+        assert!(
+            without
+                .items
+                .iter()
+                .all(|item| { !item.facets.contains(&Facet(TONED_FACET.to_string())) })
+        );
+        // With a limit this small, pruning after the fact would leave gaps.
+        assert_eq!(only.items.len(), 10);
+    }
+
+    #[test]
+    fn toned_is_declared_and_never_forwarded_as_an_identity() {
+        let provider = provider("toned-declared", "");
+        let declared = provider.modifier_candidates("toned");
+        let Some(SigilCandidate::Modifier(modifier)) = declared.first() else {
+            panic!("#toned is offered");
+        };
+        assert!(modifier.means.is_some());
+        // A Provider handed it anyway would not honour it silently.
+        assert!(
+            search(&provider, "", &["emoji:only:toned"])
+                .items
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn recent_narrows_like_any_modifier() {
+        let provider = provider("only", "🍕\n👋🏿\n");
         // Only what was used, and the words still apply.
         assert_eq!(
             glyphs(&search(&provider, "", &["emoji:only:recent"])),
