@@ -10,7 +10,8 @@
 //! beneath it may.
 
 use std::{
-    io::{self, Write},
+    fs::{File, OpenOptions},
+    io::{self, IsTerminal, Write},
     sync::mpsc,
     thread,
     time::Instant,
@@ -26,17 +27,70 @@ use manifold_frontend::{
 };
 use manifold_vocab::IntegratorEvent;
 
+/// Where the interface is drawn. Standard output is what a script reads, so
+/// when it is a pipe (`choice=$(… | manifold-raw)`, §7.2) the interface goes to
+/// the controlling terminal instead; drawing on the pipe would put escape
+/// codes in the caller's variable. Keys already come from the terminal either
+/// way, because crossterm reads `/dev/tty` when stdin is not one.
+enum Screen {
+    Stdout(io::Stdout),
+    Tty(File),
+}
+
+impl Screen {
+    fn open() -> Self {
+        Self::choose(
+            io::stdout().is_terminal(),
+            OpenOptions::new().write(true).open("/dev/tty"),
+        )
+    }
+
+    /// The terminal when stdout is not one and a terminal can be opened;
+    /// otherwise stdout, since drawing somewhere beats not drawing.
+    fn choose(stdout_is_terminal: bool, tty: io::Result<File>) -> Self {
+        match tty {
+            Ok(tty) if !stdout_is_terminal => Self::Tty(tty),
+            _ => Self::Stdout(io::stdout()),
+        }
+    }
+}
+
+impl Write for Screen {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Stdout(out) => out.write(bytes),
+            Self::Tty(tty) => tty.write(bytes),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Stdout(out) => out.flush(),
+            Self::Tty(tty) => tty.flush(),
+        }
+    }
+}
+
 /// Realises `Frontend::present` by clearing the screen and reprinting
 /// everything (task instructions: correct and sufficient at this size, no
-/// partial redraw). Holds nothing of its own — `entry` and `cards` are
-/// Core's render, handed across whole on every call (§4), so there is no
-/// state here for this Frontend to keep in step with Core's.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct RawFrontend;
+/// partial redraw). Holds nothing of its own but where to draw — `entry` and
+/// `cards` are Core's render, handed across whole on every call (§4), so there
+/// is no state here for this Frontend to keep in step with Core's.
+pub struct RawFrontend {
+    screen: Screen,
+}
 
 impl RawFrontend {
     pub fn new() -> Self {
-        Self
+        Self {
+            screen: Screen::open(),
+        }
+    }
+}
+
+impl Default for RawFrontend {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -81,7 +135,7 @@ impl Frontend for RawFrontend {
         sections: &[PresentedSection],
         hints: &[PresentedHint],
     ) {
-        let mut stdout = io::stdout();
+        let stdout = &mut self.screen;
         // Redraw the whole view on every intent (task instructions) rather
         // than tracking a diff — correct and cheap at this size.
         let _ = execute!(
@@ -425,6 +479,29 @@ fn present_and_report(core: &mut Core, frontend: &mut RawFrontend) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn some_file() -> io::Result<File> {
+        File::open("/dev/null")
+    }
+
+    #[test]
+    fn a_piped_stdout_draws_on_the_terminal() {
+        assert!(matches!(Screen::choose(false, some_file()), Screen::Tty(_)));
+    }
+
+    #[test]
+    fn a_terminal_stdout_is_drawn_on_directly() {
+        assert!(matches!(
+            Screen::choose(true, some_file()),
+            Screen::Stdout(_)
+        ));
+    }
+
+    #[test]
+    fn with_no_terminal_to_open_stdout_is_still_drawn_on() {
+        let none = Err(io::ErrorKind::NotFound.into());
+        assert!(matches!(Screen::choose(false, none), Screen::Stdout(_)));
+    }
     use manifold_vocab::{CardSpec, PanelField, PanelSpec, PanelValue, PresentedPanel};
 
     #[test]

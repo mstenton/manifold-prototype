@@ -14,4 +14,6 @@ fn main() {
         eprintln!("raw frontend exited with an error: {err}");
         std::process::exit(1);
     }
+    // 1 for leaving piped content without an answer (§7.2).
+    std::process::exit(manifold_wiring::exit_status());
 }
