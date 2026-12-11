@@ -21,6 +21,8 @@ A Modifier is a declarative card whose commitment transforms the request represe
 
 A Modifier changes the semantic answer requested from Manifold, not merely the strategy used to obtain or render that answer. It is subjectless, performs no worldly effect, is represented in interaction state for as long as it is active, is never ambient, and is removable through ordinary editing or navigation. Modifiers compose with other Modifiers where meaningful. Modifier subtypes are open and descriptive, including filter, match, order, group, relation, and projection. When a Modifier is active, a Provider that cannot honour it does not contribute to the result set.
 
+**One name is one request.** Several Providers may offer the same Modifier (`#running` from applications and from games). Core folds them into one card, as sightings of one thing are one card (§13.3); committing it is one token, and each Provider is handed only the identity it declared. A Provider that means something different by the name must take a different name — the grammar is Core's (§12), and a name means one thing. **Core decides who contributes:** a Provider that did not offer every active Modifier is left out of the result, and offers nothing further, so what is offered next is exactly what the Providers still answering could do. This is the same narrowing `@` performs by Core-declared selection, reached by the Modifiers Providers declare.
+
 **Scope addressing is a Core-declared Modifier over Provider selection.** `@` names a Provider's domain and Core narrows the contributing Providers directly; it does not ask Providers to interpret the scope Modifier. Its commitment reuses the ordinary Modifier token, Layer push and pop mechanics.
 
 ### 10.2 Slots

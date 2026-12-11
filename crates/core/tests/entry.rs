@@ -99,11 +99,21 @@ fn search_text_before_the_expression_is_kept() {
 
 #[test]
 fn incomplete_ambiguous_and_literal_expressions_are_not_committed() {
-    for typed in ["#lu ", "#both ", "# lua ", "lua "] {
+    for typed in ["#lu ", "# lua ", "lua "] {
         let mut core = core();
         type_in(&mut core, typed);
         assert_eq!(entry(&mut core), state(&[], typed), "typed {typed:?}");
     }
+}
+
+/// §10.1: a name two Providers both offer is one request, so it commits, once.
+/// This replaced a rule that left it a candidate for ever, which made
+/// `#running` impossible to type out when apps and games both offer it.
+#[test]
+fn a_name_two_providers_offer_commits_as_one_request() {
+    let mut core = core();
+    type_in(&mut core, "#both ");
+    assert_eq!(entry(&mut core), state(&["both"], ""));
 }
 
 #[test]

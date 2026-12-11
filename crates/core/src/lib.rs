@@ -163,6 +163,10 @@ pub struct Core {
     /// from `providers` because they find no Items, and everything that counts
     /// Providers (a sole scope, section headings) must not count them.
     value_providers: Vec<Box<dyn Provider>>,
+    /// Which Provider authored each Modifier identity it was offered (§10.1).
+    /// Filled as candidates are generated, always before one can be committed,
+    /// and never contradicted: an identity has one author.
+    modifier_authors: std::cell::RefCell<BTreeMap<ModifierId, usize>>,
     /// Scopes a global search can be carried into, and what each card says.
     fallbacks: Vec<(String, String, String)>,
 }
@@ -431,6 +435,7 @@ impl Core {
             rooted: None,
             bangs: Vec::new(),
             value_providers: Vec::new(),
+            modifier_authors: Default::default(),
             fallbacks: Vec::new(),
         })
     }
@@ -2474,38 +2479,133 @@ impl Core {
         if !token.starts_with('#') {
             return None;
         }
-        let scope_authors = self.scope_authors(&self.interaction.layers.committed_modifiers());
+        let committed = self.interaction.layers.committed_modifiers();
+        let scope_authors = self.scope_authors(&committed);
         // `#size(>10M`: a Modifier that takes a value, being given one (§12).
         if let Some((name, argument)) = partial.split_once('(') {
             return Some(self.valued_modifier_candidates(
                 name,
                 argument.strip_suffix(')').unwrap_or(argument),
                 &scope_authors,
+                &committed,
             ));
         }
-        Some(
-            answerers
-                .iter()
-                .flat_map(|answerer| match answerer {
-                    sigil::SigilAuthority::Core(answer) => answer(partial),
-                    sigil::SigilAuthority::Providers => self
-                        .providers
-                        .iter()
-                        .enumerate()
-                        .filter(|(author, _)| {
-                            Self::scope_allows(&self.addressed_only, *author, &scope_authors)
-                        })
-                        .flat_map(|(_, provider)| provider.modifier_candidates(partial))
-                        .collect(),
-                    sigil::SigilAuthority::Scopes => self.scope_sigil_candidates(partial),
-                })
-                .filter_map(|candidate| match candidate {
-                    manifold_provider::SigilCandidate::Modifier(modifier) => Some(modifier),
-                    manifold_provider::SigilCandidate::Control(_)
-                    | manifold_provider::SigilCandidate::Scope(_) => None,
-                })
-                .collect(),
-        )
+        let offered: Vec<(Option<usize>, Modifier)> = answerers
+            .iter()
+            .flat_map(
+                |answerer| -> Vec<(Option<usize>, manifold_provider::SigilCandidate)> {
+                    match answerer {
+                        sigil::SigilAuthority::Core(answer) => {
+                            answer(partial).into_iter().map(|c| (None, c)).collect()
+                        }
+                        sigil::SigilAuthority::Providers => self
+                            .providers
+                            .iter()
+                            .enumerate()
+                            .filter(|(author, _)| {
+                                Self::scope_allows(&self.addressed_only, *author, &scope_authors)
+                            // Only those that could still answer what is already
+                            // asked offer anything further (§10.1).
+                            && self.modifiers_for(*author, &committed).is_some()
+                            })
+                            .flat_map(|(author, provider)| {
+                                provider
+                                    .modifier_candidates(partial)
+                                    .into_iter()
+                                    .map(move |candidate| (Some(author), candidate))
+                            })
+                            .collect(),
+                        sigil::SigilAuthority::Scopes => self
+                            .scope_sigil_candidates(partial)
+                            .into_iter()
+                            .map(|c| (None, c))
+                            .collect(),
+                    }
+                },
+            )
+            .filter_map(|(author, candidate)| match candidate {
+                manifold_provider::SigilCandidate::Modifier(modifier) => Some((author, modifier)),
+                manifold_provider::SigilCandidate::Control(_)
+                | manifold_provider::SigilCandidate::Scope(_) => None,
+            })
+            .collect();
+        Some(self.fold_by_name(offered))
+    }
+
+    /// One card for one request, however many Providers offer it (§10.1). A
+    /// Modifier is the request being asked, so two Providers offering `#running`
+    /// are two answerers of one request, as two sightings of one thing are one
+    /// card (§13.3). Folded, it commits as one token and its identity names every
+    /// author, so each is later handed only what it declared. A Provider whose
+    /// meaning differs must take a different name: the grammar is Core's, and a
+    /// name means one thing (§12).
+    fn fold_by_name(&self, offered: Vec<(Option<usize>, Modifier)>) -> Vec<Modifier> {
+        enum Slot {
+            Folded(Vec<(usize, ModifierId)>, Modifier),
+            Alone(Modifier),
+        }
+        let mut registry = self.modifier_authors.borrow_mut();
+        let mut slots: Vec<Slot> = Vec::new();
+        let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
+        for (author, modifier) in offered {
+            let Some(author) = author else {
+                // Core's own cards keep the place they were offered.
+                slots.push(Slot::Alone(modifier));
+                continue;
+            };
+            registry.insert(modifier.id.clone(), author);
+            match by_name.get(&modifier.label) {
+                Some(at) => {
+                    if let Slot::Folded(members, _) = &mut slots[*at]
+                        && !members.iter().any(|(who, _)| *who == author)
+                    {
+                        members.push((author, modifier.id));
+                    }
+                }
+                None => {
+                    by_name.insert(modifier.label.clone(), slots.len());
+                    slots.push(Slot::Folded(vec![(author, modifier.id.clone())], modifier));
+                }
+            }
+        }
+        slots
+            .into_iter()
+            .map(|slot| match slot {
+                Slot::Alone(modifier) => modifier,
+                Slot::Folded(members, mut modifier) => {
+                    if members.len() > 1 {
+                        modifier.id = ModifierId::joint(&members);
+                    }
+                    modifier
+                }
+            })
+            .collect()
+    }
+
+    /// What `author` is handed of the Modifiers in `active`: its own identities,
+    /// unwrapped from any joint one. `None` when any of them was offered without
+    /// it, which is how a Provider that cannot honour a Modifier is left out of
+    /// the result (§10.1). Core decides this from who authored what, instead of
+    /// each Provider recognising identities that are not its own.
+    fn modifiers_for(&self, author: usize, active: &[ModifierId]) -> Option<Vec<ModifierId>> {
+        let registry = self.modifier_authors.borrow();
+        let mut mine = Vec::new();
+        for id in active {
+            let members = match id.members() {
+                Some(members) => members,
+                None => match registry.get(id) {
+                    Some(owner) => vec![(*owner, id.clone())],
+                    // Core's own (a scope): nothing to narrow by.
+                    None => {
+                        mine.push(id.clone());
+                        continue;
+                    }
+                },
+            };
+            let (_, own) = members.into_iter().find(|(who, _)| *who == author)?;
+            mine.push(own);
+        }
+        Some(mine)
     }
 
     /// The Modifiers a `#name(argument` could complete to (§11.3). Whoever
@@ -2517,24 +2617,33 @@ impl Core {
         name: &str,
         argument: &str,
         scope_authors: &[usize],
+        committed: &[ModifierId],
     ) -> Vec<Modifier> {
-        let templates: Vec<Modifier> = self
+        let templates: Vec<(usize, Modifier)> = self
             .providers
             .iter()
             .enumerate()
-            .filter(|(author, _)| Self::scope_allows(&self.addressed_only, *author, scope_authors))
-            .flat_map(|(_, provider)| provider.modifier_candidates(name))
-            .filter_map(|candidate| match candidate {
+            .filter(|(author, _)| {
+                Self::scope_allows(&self.addressed_only, *author, scope_authors)
+                    && self.modifiers_for(*author, committed).is_some()
+            })
+            .flat_map(|(author, provider)| {
+                provider
+                    .modifier_candidates(name)
+                    .into_iter()
+                    .map(move |candidate| (author, candidate))
+            })
+            .filter_map(|(author, candidate)| match candidate {
                 manifold_provider::SigilCandidate::Modifier(modifier)
                     if modifier.argument.is_some() && modifier.label[1..] == *name =>
                 {
-                    Some(modifier)
+                    Some((author, modifier))
                 }
                 _ => None,
             })
             .collect();
         let mut found = Vec::new();
-        for template in templates {
+        for (author, template) in templates {
             let Some(kind) = template.argument else {
                 continue;
             };
@@ -2548,11 +2657,11 @@ impl Core {
                     // The chip and the line beneath the typed form say what it
                     // means, never the plumbing it is typed as.
                     modifier.title = Some(format!("{} {}", template.name(), value.meaning));
-                    found.push(modifier);
+                    found.push((Some(author), modifier));
                 }
             }
         }
-        found
+        self.fold_by_name(found)
     }
 
     /// A Modifier that takes a value but has not been given one. It can be
@@ -3448,6 +3557,7 @@ impl Core {
             live_authors
                 .into_iter()
                 .filter(|author| Self::scope_allows(&self.addressed_only, *author, &scope_authors))
+                .filter(|author| self.modifiers_for(*author, &modifiers).is_some())
                 .map(|author| {
                     let ordering = self
                         .live_result_sets
@@ -3458,7 +3568,12 @@ impl Core {
                     (
                         author,
                         self.providers[author]
-                            .search_limited(&query, &modifiers, &source, RESULT_BUDGET)
+                            .search_limited(
+                                &query,
+                                &self.modifiers_for(author, &modifiers).unwrap_or_default(),
+                                &source,
+                                RESULT_BUDGET,
+                            )
                             .items,
                         ordering,
                     )
@@ -3884,8 +3999,11 @@ impl Core {
             .iter()
             .enumerate()
             .filter(|(author, _)| Self::scope_allows(&self.addressed_only, *author, scope_authors))
-            .flat_map(|(author, provider)| {
-                let result = provider.search_limited(query, modifiers, &source, RESULT_BUDGET);
+            .filter_map(|(author, provider)| {
+                Some((author, provider, self.modifiers_for(author, modifiers)?))
+            })
+            .flat_map(|(author, provider, own)| {
+                let result = provider.search_limited(query, &own, &source, RESULT_BUDGET);
                 if let Some(reason) = result.reason {
                     searched_unavailable.push((
                         provider
@@ -4288,13 +4406,12 @@ impl Core {
             .iter()
             .enumerate()
             .find_map(|(author, provider)| {
+                let own = self.modifiers_for(author, modifiers)?;
                 // Typing looks beneath the container, not only at its
                 // direct children, where the Provider can.
                 provider
-                    .search_within(container, query, modifiers, &source, RESULT_BUDGET)
-                    .or_else(|| {
-                        provider.children_limited(container, query, modifiers, RESULT_BUDGET)
-                    })
+                    .search_within(container, query, &own, &source, RESULT_BUDGET)
+                    .or_else(|| provider.children_limited(container, query, &own, RESULT_BUDGET))
                     .map(|result| (author, result.items))
             });
         let Some((author, items)) = found else {

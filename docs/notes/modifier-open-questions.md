@@ -1,7 +1,7 @@
 # Modifier open questions
 
 - Is Modifier state text-resolved or stored as a committed token?
-- May one Modifier card be jointly constituted by several roles?
+- ~~May one Modifier card be jointly constituted by several roles?~~ Yes, by several Providers, by name: one name is one request (§10.1). See [shared-modifiers.md](shared-modifiers.md). Still open: a card jointly constituted by a Provider and an Adapter.
 - Does facet identity exist separately from display text?
 - What composition metadata applies to conflicting or duplicate Modifiers?
 - First concrete conflict: `#dir #file` currently yields no files because the

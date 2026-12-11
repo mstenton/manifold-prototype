@@ -55,7 +55,7 @@ This is not a mode. After an action resolves, further typing means *argument* ra
 
 **The grammar is Core-owned and fixed.** Providers do not define syntax. If `@music` and `@files` parsed differently, predictability would be gone.
 
-**Resolution denotes one card.** Tab assists completion and is not required for a fully typed expression to resolve. Two cards may share a name, so ambiguous text remains a candidate.
+**Resolution denotes one card.** Tab assists completion and is not required for a fully typed expression to resolve. Two Items may share a name, so ambiguous text remains a candidate. **Modifiers are the exception:** a name is one request however many Providers can answer it, so the same name from several Providers is one card (§10.1).
 
 A command needs no special handling under this: a commands Provider emits command items, the default action on a command item runs it, and typed text becomes the argument. `shutdown now` is subject, default action, argument — the same shape as everything else.
 

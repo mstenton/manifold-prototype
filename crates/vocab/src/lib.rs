@@ -532,14 +532,55 @@ impl ModifierId {
         Self(bytes)
     }
 
+    /// One card standing for the same request offered by several Providers
+    /// (§10.1). It is Core's identity, never a Provider's: it names which
+    /// Provider authored which of its own identities, so that Core can hand
+    /// each one only what it declared. Self-describing, so a committed token
+    /// keeps its meaning however Core's candidates change afterwards.
+    pub fn joint(members: &[(usize, ModifierId)]) -> Self {
+        let mut members = members.to_vec();
+        members.sort();
+        let mut bytes = vec![JOINT];
+        for (author, id) in members {
+            bytes.extend(author.to_string().into_bytes());
+            bytes.push(MEMBER_SEPARATOR);
+            bytes.extend(id.0);
+            bytes.push(MEMBER_END);
+        }
+        Self(bytes)
+    }
+
+    /// The Providers' own identities inside a joint one, with who authored
+    /// each. `None` for an identity that is not joint.
+    pub fn members(&self) -> Option<Vec<(usize, ModifierId)>> {
+        let rest = self.0.strip_prefix(&[JOINT])?;
+        rest.split(|byte| *byte == MEMBER_END)
+            .filter(|member| !member.is_empty())
+            .map(|member| {
+                let at = member.iter().position(|byte| *byte == MEMBER_SEPARATOR)?;
+                let author = std::str::from_utf8(&member[..at]).ok()?.parse().ok()?;
+                Some((author, Self(member[at + 1..].to_vec())))
+            })
+            .collect()
+    }
+
     /// The declared identity and the value it carries, if it carries one. The
     /// declaring Provider calls this on the identities it is handed.
     pub fn split_value(&self) -> Option<(ModifierId, Value)> {
+        if self.0.first() == Some(&JOINT) {
+            return None;
+        }
         let at = self.0.iter().position(|byte| *byte == 0)?;
         let value = Value::decode(std::str::from_utf8(&self.0[at + 1..]).ok()?)?;
         Some((Self(self.0[..at].to_vec()), value))
     }
 }
+
+/// Control bytes that frame a joint identity. No Provider identity holds one:
+/// they are built from text with `from_str`.
+const JOINT: u8 = 1;
+const MEMBER_SEPARATOR: u8 = 2;
+const MEMBER_END: u8 = 3;
 
 /// Which side of a quantity a value asks for. `>` is more than it, `<` less.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
