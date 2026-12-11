@@ -269,3 +269,35 @@ fn a_client_that_is_up_is_a_place_to_go_into_and_one_that_is_down_is_the_thing_t
     assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
     fs::remove_dir_all(root).unwrap();
 }
+
+/// The panel Core shows after drilling in, as the heading and its rows.
+fn panel(core: &mut Core) -> (String, Vec<(String, String)>) {
+    let shown = core.render().panel.expect("a panel is shown here");
+    let rows = shown
+        .spec
+        .fields
+        .iter()
+        .map(|field| (field.label.clone(), field.value.value.clone()))
+        .collect();
+    (shown.spec.heading.value.clone(), rows)
+}
+
+#[test]
+fn drilling_into_a_container_shows_that_place_in_the_panel_and_not_the_library() {
+    let root = with_groups("panels");
+    let mut core = core_with_client(root.clone(), true, "panels");
+    // At home, the library: nothing is running, so not a game.
+    assert_eq!(panel(&mut core).0, "Library");
+
+    drill(&mut core, &["Installed"]);
+    let (heading, rows) = panel(&mut core);
+    assert_eq!(heading, "Installed");
+    assert_eq!(rows[0], ("Games".to_string(), "1".to_string()));
+
+    let mut core = core_with_client(root.clone(), true, "panels");
+    drill(&mut core, &["Collections", "Co-op Night"]);
+    let (heading, rows) = panel(&mut core);
+    assert_eq!(heading, "Co-op Night");
+    assert_eq!(rows[0], ("Games".to_string(), "1".to_string()));
+    fs::remove_dir_all(root).unwrap();
+}

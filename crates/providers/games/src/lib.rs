@@ -563,33 +563,62 @@ fn home(
     items
 }
 
-/// The panel is about what is happening now: the running game, or, when
-/// nothing is, the library as a whole. It never features the game played last,
-/// which the first row of *Recently played* already is, one line below.
-fn panel(games: Vec<Game>, now: SystemTime) -> Option<PanelSpec> {
+/// A panel of plain values: a heading, the glyph standing for it (or its
+/// picture), and the rows that have something to say. A row with no value is
+/// left out and not shown empty.
+fn spec(
+    heading: &str,
+    glyph: &str,
+    image: Option<std::path::PathBuf>,
+    rows: impl IntoIterator<Item = (&'static str, Option<String>)>,
+) -> PanelSpec {
     let fixed = |value: String| PanelValue {
         value,
         binding: None,
     };
-    let field = |label: &str, value: Option<String>| {
-        Some(PanelField {
-            label: label.to_string(),
-            value: fixed(value?),
-            progress: None,
-        })
+    PanelSpec {
+        heading: fixed(heading.to_string()),
+        visual: Some(PanelVisual {
+            glyph: glyph.to_string(),
+            prominence: VisualProminence::Prominent,
+            image: fixed(
+                image
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
+        }),
+        fields: rows
+            .into_iter()
+            .filter_map(|(label, value)| {
+                Some(PanelField {
+                    label: label.to_string(),
+                    value: fixed(value?),
+                    progress: None,
+                })
+            })
+            .collect(),
+    }
+}
+
+/// What a set of installed games adds up to. A sum of nothing is not shown as
+/// "0 h played": it is left out.
+fn tally(games: &[Game]) -> [(&'static str, Option<String>); 2] {
+    let sum = |each: fn(&Game) -> Option<u64>| {
+        Some(games.iter().filter_map(each).sum::<u64>()).filter(|sum| *sum > 0)
     };
-    let visual = |image: Option<std::path::PathBuf>| PanelVisual {
-        glyph: "\u{f11b}".to_string(),
-        prominence: VisualProminence::Prominent,
-        image: fixed(
-            image
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        ),
-    };
+    [
+        ("Played", sum(|game| game.playtime_minutes).map(playtime)),
+        ("On disk", sum(|game| game.size_bytes).map(size)),
+    ]
+}
+
+/// The root panel is about what is happening now: the running game, or, when
+/// nothing is, the library as a whole. It never features the game played last,
+/// which the first row of *Recently played* already is, one line below.
+fn panel(games: Vec<Game>, now: SystemTime) -> Option<PanelSpec> {
     if let Some(game) = games.iter().find(|game| game.running).cloned() {
-        // "Running for 42 min" when the library can say how long, so that the
-        // panel tells of this session and the Played row of all of them.
+        // "Running for 42 minutes" when the library can say how long, so that
+        // the panel tells of this session and the Played row of all of them.
         let status = match game.running_since.and_then(|since| age(since, now)) {
             Some(elapsed) if elapsed.ends_with(" ago") => {
                 format!("Running for {}", elapsed.trim_end_matches(" ago"))
@@ -597,44 +626,146 @@ fn panel(games: Vec<Game>, now: SystemTime) -> Option<PanelSpec> {
             Some(_) => "Just started".to_string(),
             None => "Running".to_string(),
         };
-        let fields = [
-            ("Status", Some(status)),
-            ("Played", game.playtime_minutes.map(playtime)),
-            ("Size", game.size_bytes.map(size)),
-        ]
-        .into_iter()
-        .filter_map(|(label, value)| field(label, value))
-        .collect();
-        return Some(PanelSpec {
-            heading: fixed(game.name),
-            visual: Some(visual(game.cover.or(game.art))),
-            fields,
-        });
+        return Some(spec(
+            &game.name,
+            "\u{f11b}",
+            game.cover.or(game.art),
+            [
+                ("Status", Some(status)),
+                ("Played", game.playtime_minutes.map(playtime)),
+                ("Size", game.size_bytes.map(size)),
+            ],
+        ));
     }
     if games.is_empty() {
         return None;
     }
-    let total = |sum: u64| (sum > 0).then_some(sum);
-    let minutes = total(games.iter().filter_map(|game| game.playtime_minutes).sum());
-    let bytes = total(games.iter().filter_map(|game| game.size_bytes).sum());
     let last = games
         .iter()
         .filter_map(|game| game.last_played)
         .max()
         .and_then(|time| age(time, now));
-    let fields = [
-        ("Installed", Some(games.len().to_string())),
-        ("Played", minutes.map(playtime)),
-        ("On disk", bytes.map(size)),
-        ("Last session", last),
-    ]
-    .into_iter()
-    .filter_map(|(label, value)| field(label, value))
-    .collect();
-    Some(PanelSpec {
-        heading: fixed("Library".to_string()),
-        visual: Some(visual(None)),
-        fields,
+    let [played, disk] = tally(&games);
+    Some(spec(
+        "Library",
+        "\u{f11b}",
+        None,
+        [
+            ("Installed", Some(games.len().to_string())),
+            played,
+            disk,
+            ("Last session", last),
+        ],
+    ))
+}
+
+/// What the Provider knows of the place a container stands for, for the panel
+/// of the Layer drilled into it (§9.4): a panel describes where you are, so
+/// each container says what is in it and not what is in the library.
+struct Place<'a> {
+    games: &'a [Game],
+    groups: &'a [GameCollection],
+    people: usize,
+    client_running: Option<bool>,
+}
+
+fn container_panel(name: &str, label: &str, glyph: &str, place: &Place) -> Option<PanelSpec> {
+    // A group's games, and the part of them that is installed. Owning a game
+    // is not having it, and a group holds both.
+    let members = |wanted: &dyn Fn(&GameCollection) -> bool| {
+        let ids: BTreeSet<&str> = place
+            .groups
+            .iter()
+            .filter(|group| wanted(group))
+            .flat_map(|group| group.ids.iter().map(String::as_str))
+            .collect();
+        let here: Vec<Game> = place
+            .games
+            .iter()
+            .filter(|game| ids.contains(game.id.as_str()))
+            .cloned()
+            .collect();
+        let [played, disk] = tally(&here);
+        spec(
+            label,
+            glyph,
+            None,
+            [
+                ("Games", Some(ids.len().to_string())),
+                ("Installed", Some(here.len().to_string())),
+                played,
+                disk,
+            ],
+        )
+    };
+    Some(match name {
+        INSTALLED => {
+            let [played, disk] = tally(place.games);
+            let unplayed = place
+                .games
+                .iter()
+                .filter(|game| game.last_played.is_none())
+                .count();
+            spec(
+                label,
+                glyph,
+                None,
+                [
+                    ("Games", Some(place.games.len().to_string())),
+                    played,
+                    disk,
+                    ("Never played", (unplayed > 0).then(|| unplayed.to_string())),
+                ],
+            )
+        }
+        FAVOURITES => members(&|group| group.favourite),
+        COLLECTIONS => {
+            let groups: Vec<_> = place
+                .groups
+                .iter()
+                .filter(|group| !group.favourite && !group.ids.is_empty())
+                .collect();
+            let games: BTreeSet<&str> = groups
+                .iter()
+                .flat_map(|group| group.ids.iter().map(String::as_str))
+                .collect();
+            spec(
+                label,
+                glyph,
+                None,
+                [
+                    ("Groups", Some(groups.len().to_string())),
+                    ("Games grouped", Some(games.len().to_string())),
+                ],
+            )
+        }
+        FRIENDS => spec(
+            label,
+            glyph,
+            None,
+            [("People", Some(place.people.to_string()))],
+        ),
+        CLIENT => spec(
+            label,
+            glyph,
+            None,
+            [
+                (
+                    "Status",
+                    place
+                        .client_running
+                        .map(|up| if up { "Running" } else { "Not running" }.to_string()),
+                ),
+                (
+                    "People",
+                    (place.people > 0).then(|| place.people.to_string()),
+                ),
+            ],
+        ),
+        other => {
+            let group = other.strip_prefix(COLLECTION_PREFIX)?;
+            members(&|collection| !collection.favourite && collection.name == group)
+        }
     })
 }
 
@@ -839,8 +970,40 @@ impl Provider for GamesProvider {
         if !ours(container) {
             return None;
         }
-        let source = self.source.get()?;
-        panel(installed_games(source.as_ref()).ok()?, SystemTime::now())
+        let source = self.source.get()?.as_ref();
+        let games = installed_games(source).ok()?;
+        // The root is the library's own; a container is the place it names.
+        let Some(container) = container else {
+            return panel(games, SystemTime::now());
+        };
+        let Some(Attribute::Text(name)) = container
+            .attributes
+            .get(&AttributeName::new(CONTAINER_ATTRIBUTE))
+        else {
+            return None;
+        };
+        // Only what the place needs is read: a group list is cheap, and people
+        // and the client are asked after only where they are shown.
+        let groups = collections(source).unwrap_or_default();
+        let hint = &container.presentation_hints;
+        let people = match name.as_str() {
+            FRIENDS | CLIENT => contacts(source).map_or(0, |people| people.len()),
+            _ => 0,
+        };
+        let client_running = (name == CLIENT)
+            .then(|| client(source).map(|client| client.running))
+            .flatten();
+        container_panel(
+            name,
+            &hint.primary,
+            &hint.glyph,
+            &Place {
+                games: &games,
+                groups: &groups,
+                people,
+                client_running,
+            },
+        )
     }
 
     fn standing_subject(&self, container: Option<&Item>) -> Option<Item> {
@@ -1590,6 +1753,133 @@ mod catalog_tests {
         assert_eq!(names(four).len(), 4);
         // A game never played is not recent.
         assert!(names(vec![game("new", "new", true, None)]).is_empty());
+    }
+
+    /// Four games, two of them installed, and a group of three of them.
+    fn shelf() -> (Vec<Game>, Vec<GameCollection>) {
+        let mut hades = game("1", "Hades", true, Some(900));
+        hades.playtime_minutes = Some(600);
+        hades.size_bytes = Some(15_000_000_000);
+        let mut celeste = game("2", "Celeste", true, None);
+        celeste.playtime_minutes = Some(90);
+        celeste.size_bytes = Some(1_200_000_000);
+        let groups = vec![
+            GameCollection {
+                favourite: true,
+                name: "Favourites".to_string(),
+                ids: vec!["1".into()],
+            },
+            GameCollection {
+                favourite: false,
+                name: "Co-op".to_string(),
+                ids: vec!["1".into(), "3".into(), "4".into()],
+            },
+        ];
+        (vec![hades, celeste], groups)
+    }
+
+    fn rows(panel: &PanelSpec) -> Vec<(String, String)> {
+        panel
+            .fields
+            .iter()
+            .map(|field| (field.label.clone(), field.value.value.clone()))
+            .collect()
+    }
+
+    fn row(label: &str, value: &str) -> (String, String) {
+        (label.to_string(), value.to_string())
+    }
+
+    #[test]
+    fn each_container_has_a_panel_that_says_what_is_in_it() {
+        let (games, groups) = shelf();
+        let place = Place {
+            games: &games,
+            groups: &groups,
+            people: 25,
+            client_running: Some(true),
+        };
+        let panel = |name: &str| container_panel(name, "Label", "g", &place).unwrap();
+
+        // Installed: its own sums, and what was never opened.
+        let installed = panel(INSTALLED);
+        assert_eq!(installed.heading.value, "Label");
+        assert_eq!(
+            rows(&installed),
+            [
+                row("Games", "2"),
+                row("Played", "11 h played"),
+                row("On disk", "16.2 GB"),
+                row("Never played", "1"),
+            ]
+        );
+        // A collection counts what it owns and what of it is here, and sums
+        // only the installed part, so it does not claim a size it cannot know.
+        assert_eq!(
+            rows(&panel("collection:Co-op")),
+            [
+                row("Games", "3"),
+                row("Installed", "1"),
+                row("Played", "10 h played"),
+                row("On disk", "15.0 GB"),
+            ]
+        );
+        assert_eq!(
+            rows(&panel(FAVOURITES)),
+            [
+                row("Games", "1"),
+                row("Installed", "1"),
+                row("Played", "10 h played"),
+                row("On disk", "15.0 GB"),
+            ]
+        );
+        // The list of groups counts groups and not favourites among them, and
+        // a game in two groups once.
+        assert_eq!(
+            rows(&panel(COLLECTIONS)),
+            [row("Groups", "1"), row("Games grouped", "3")]
+        );
+        assert_eq!(rows(&panel(FRIENDS)), [row("People", "25")]);
+        assert_eq!(
+            rows(&panel(CLIENT)),
+            [row("Status", "Running"), row("People", "25")]
+        );
+        // A name nobody here made is no place of this Provider's.
+        assert!(container_panel("elsewhere", "x", "g", &place).is_none());
+        // A group that has gone leaves an empty one, not a borrowed one.
+        assert_eq!(rows(&panel("collection:Gone"))[0], row("Games", "0"));
+    }
+
+    /// Asked for through the Provider, as Core asks: the container is the one
+    /// drilled into, and the panel is that place's and not the library's.
+    #[test]
+    fn the_panel_follows_the_container_drilled_into() {
+        struct Shelf(Vec<Game>, Vec<GameCollection>);
+        impl SourceAccess for Shelf {
+            fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+                let payload: Box<dyn std::any::Any + Send + Sync> = match request.kind.0.as_str() {
+                    "game-list" => Box::new(self.0.clone()),
+                    "game-collections" => Box::new(self.1.clone()),
+                    _ => return Err(Unavailable::NotApplicable),
+                };
+                Ok(SourceResponse { payload })
+            }
+        }
+        let (games, groups) = shelf();
+        let provider = GamesProvider::default();
+        provider.initialize(Arc::new(Shelf(games, groups)));
+
+        let root = provider.context_panel(None).unwrap();
+        assert_eq!(root.heading.value, "Library");
+        let group = container("collection:Co-op", "Co-op", "\u{f1b3}", None);
+        let inside = provider.context_panel(Some(&group)).unwrap();
+        assert_eq!(inside.heading.value, "Co-op");
+        assert_eq!(inside.fields[0].label, "Games");
+        assert_eq!(inside.fields[0].value.value, "3");
+        // Something that is not a container of this Provider's has no panel
+        // from it.
+        let game = item(game("1", "Hades", true, None), false, SystemTime::now());
+        assert!(provider.context_panel(Some(&game)).is_none());
     }
 
     #[test]
