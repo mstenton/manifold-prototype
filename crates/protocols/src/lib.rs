@@ -22,6 +22,7 @@ mod repository_description;
 mod repository_description_request;
 mod repository_state;
 mod secret;
+mod stdin;
 mod suggest;
 mod text;
 mod worktree;
@@ -72,6 +73,7 @@ pub use secret::{
     OpenSecretUrlRequest, RenameSecretRequest, SecretField, SecretListRequest, SecretStore,
     ShowSecretRequest,
 };
+pub use stdin::{STDIN_LINES_REQUEST, STDIN_LINES_SUBSCRIPTION, StdinLines, StdinLinesRequest};
 pub use suggest::SuggestRequest;
 pub use text::{CopyTextRequest, InsertTextRequest, RecordUseRequest};
 pub use worktree::WorktreeRequest;
