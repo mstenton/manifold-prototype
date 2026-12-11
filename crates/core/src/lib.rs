@@ -1138,7 +1138,11 @@ impl Core {
             .top_mut()
             .tail_mut()
             .commit_pending_completion();
-        let outcome = self.activate();
+        let outcome = if self.tab_commits_item_subject() {
+            self.commit_item_subject()
+        } else {
+            self.activate()
+        };
         if self.interaction.layers.depth() > depth_before {
             self.interaction
                 .layers
@@ -1148,6 +1152,38 @@ impl Core {
                 .set_buffer(&tail_before);
         }
         outcome
+    }
+
+    /// Whether Tab on the Cursor's card commits an Item as the subject (§12.4)
+    /// rather than doing what Enter does. Only a browsing Scope layer with the
+    /// Cursor on an Item: choosing an argument (§11.3) is still Enter's act, and
+    /// a Control or Modifier card has no item identity to commit.
+    fn tab_commits_item_subject(&self) -> bool {
+        let top = self.interaction.layers.top();
+        matches!(top.kind(), LayerKind::Scope { .. })
+            && top.pending_argument().is_none()
+            && matches!(top.cursor().current(), Some(CardKey::Item(_)))
+    }
+
+    /// Tab on an Item (§12.4): commit it as a chip and open its Layer, the
+    /// same flow §11.3 reaches from the Entry — a subject, then its actions.
+    /// Unlike Enter this never runs the default action: committing a subject
+    /// is choosing *what*, and the default action is a shortcut past choosing
+    /// *how*. A container is the exception, since entering it is its own
+    /// commitment (§8.2) and has a chip of its own.
+    fn commit_item_subject(&mut self) -> IntentOutcome {
+        let Some((subject_ids, subject_items)) = self.item_subject_on_top() else {
+            return IntentOutcome::Continue;
+        };
+        if let Some((_, action)) = self.default_action_for(&subject_items)
+            && let (Performer::Core(CoreEffect::EnterContainer), [container]) =
+                (action.performer, subject_items.as_slice())
+        {
+            self.enter_container(container);
+            return IntentOutcome::Continue;
+        }
+        self.push_action_layer_for(subject_ids, &subject_items);
+        IntentOutcome::Continue
     }
 
     /// Commits either a request or Core scope Modifier through the single
@@ -1499,6 +1535,7 @@ impl Core {
             action_authors,
             related,
             action_panel(subject_items),
+            item_token(subject_items),
         );
     }
 
@@ -4499,6 +4536,22 @@ fn text_prompt(action: &Action, subject: &[Item]) -> String {
         [item] => format!("{}: {}", action.label, item.presentation_hints.primary),
         _ => format!("{}: {} items", action.label, subject.len()),
     }
+}
+
+/// The chip an Item leaves in the Entry once committed as a subject (§12.4).
+/// The key is the Item's identity, not its text: two items may share a title,
+/// and editing the text must not silently rebind the subject. Several
+/// subjects have no single identity to carry, so they leave no chip.
+fn item_token(subject: &[Item]) -> Option<CommittedToken> {
+    let [item] = subject else {
+        return None;
+    };
+    Some(CommittedToken {
+        key: CardKey::Item(item.identity.clone()),
+        label: item.presentation_hints.primary.clone(),
+        glyph: item.presentation_hints.glyph.clone(),
+        kind: CommittedTokenKind::Item,
+    })
 }
 
 fn action_panel(subject: &[Item]) -> PanelSpec {

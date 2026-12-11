@@ -1273,6 +1273,10 @@ pub enum CommittedTokenKind {
     /// says where to look and not how to narrow, so a Frontend can tell the
     /// two apart: `@files` and `#lua` are different kinds of thing.
     Scope,
+    /// An Item committed as the subject of what follows (§12.4). Its identity
+    /// is the token's `CardKey`, so the binding survives two items sharing a
+    /// name; the text is only what is shown for it.
+    Item,
 }
 
 /// What two sources can be talking about at once, compared exactly.

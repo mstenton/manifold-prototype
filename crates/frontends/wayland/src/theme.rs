@@ -359,6 +359,14 @@ pub(crate) fn chip(kind: CommittedTokenKind) -> Chip {
             Rgba(232, 150, 172, 255),
             Rgba(214, 192, 198, 255),
         ),
+        // The thing being acted on: green, so the subject sits apart from
+        // where it was found (teal), what narrowed it (violet) and what is
+        // to be done to it (amber).
+        CommittedTokenKind::Item => Chip::lit(
+            Rgba(88, 168, 98, 72),
+            Rgba(150, 210, 158, 255),
+            Rgba(192, 210, 194, 255),
+        ),
         // Something to be done: amber, warm and a touch orange.
         CommittedTokenKind::Action => Chip::lit(
             Rgba(204, 124, 40, 72),

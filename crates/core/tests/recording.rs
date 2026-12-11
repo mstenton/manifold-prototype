@@ -5180,3 +5180,57 @@ fn the_pending_candidate_produces_no_card_and_cannot_be_activated_or_selected() 
         "toggling selects the real item under the Cursor, never the ghost text"
     );
 }
+
+/// §12.4: Tab on an Item commits it as a chip and opens its Layer. The chip
+/// carries the Item's identity, not its text, and Backspace on the empty tail
+/// removes it, returning to the list as it was left (§12).
+#[test]
+fn tab_on_an_item_commits_it_as_a_chip_and_backspace_removes_it() {
+    use manifold_vocab::CommittedTokenKind;
+
+    let (mut core, mut frontend) = core_with_both_default_capabilities(vec![file_item("a")]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    core.handle_intent(Intent::CursorDown); // scope cursor -> a
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+
+    core.handle_intent(Intent::Complete);
+    core.render();
+
+    assert!(matches!(core.top_layer().kind(), LayerKind::Action { .. }));
+    let tokens = core.committed_tokens();
+    let [chip] = tokens.as_slice() else {
+        panic!("one chip for the one subject, got {tokens:?}");
+    };
+    assert_eq!(chip.kind, CommittedTokenKind::Item);
+    assert_eq!(chip.key, CardKey::Item(file_item("a").identity));
+
+    core.handle_intent(Intent::DeleteBackward);
+    core.render();
+    assert!(matches!(core.top_layer().kind(), LayerKind::Scope { .. }));
+    assert!(
+        core.committed_tokens().is_empty(),
+        "the chip went with the Layer"
+    );
+}
+
+/// §12.4: committing a subject chooses *what*, so Tab never runs a default
+/// action the way Enter does. Text typed after the chip filters its actions.
+#[test]
+fn text_after_an_item_chip_filters_its_actions() {
+    let (mut core, mut frontend) = core_with_both_default_capabilities(vec![file_item("a")]);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    core.handle_intent(Intent::CursorDown);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    core.handle_intent(Intent::Complete);
+    core.handle_intent(Intent::Insert('d'));
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+
+    let last = frontend.transcript().last().unwrap().clone();
+    let labels: Vec<&str> = last.iter().map(|card| card.spec.primary.as_str()).collect();
+    assert_eq!(labels, ["Delete"]);
+}

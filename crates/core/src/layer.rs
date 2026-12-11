@@ -137,6 +137,11 @@ pub enum LayerKind {
         action_authors: BTreeMap<ActionId, usize>,
         related: Vec<Item>,
         panel: PanelSpec,
+        /// The subject as a chip (§12.4): committing an Item is the same
+        /// kind of act as committing a Modifier or entering a container, so
+        /// it is stored the same way and popped by the same means. `None`
+        /// where the subject is several Items, which no one identity names.
+        committed_token: Option<CommittedToken>,
         cursor: Cursor,
         selection: Selection,
         tail: Entry,
@@ -254,6 +259,7 @@ impl Layer {
         action_authors: BTreeMap<ActionId, usize>,
         related: Vec<Item>,
         panel: PanelSpec,
+        committed_token: Option<CommittedToken>,
     ) -> Self {
         Self {
             kind: LayerKind::Action {
@@ -262,6 +268,7 @@ impl Layer {
                 action_authors,
                 related,
                 panel,
+                committed_token,
                 cursor: Cursor::new(),
                 selection: Selection::new(),
                 tail: Entry::new(),
@@ -356,14 +363,17 @@ impl Layer {
     }
 
     /// The token committed by entering this Layer (§12.3, §12.4), if any.
-    /// `None` for every kind but a container-bound Scope layer — the root
-    /// and every non-Scope kind have nothing to show here, and a Scope
+    /// `None` for the root, for a Confirmation or Inspection Layer, and for
+    /// an Action Layer whose subject is not one Item. A Scope
     /// layer whose own Provider declined to commit is `None` too, exactly
     /// like `container` already can be `Some` while nothing was declared
     /// about it.
     pub fn committed_token(&self) -> Option<&CommittedToken> {
         match &self.kind {
             LayerKind::Scope {
+                committed_token, ..
+            }
+            | LayerKind::Action {
                 committed_token, ..
             } => committed_token.as_ref(),
             _ => None,
@@ -844,6 +854,7 @@ impl LayerStack {
                 visual: None,
                 fields: Vec::new(),
             },
+            None,
         );
     }
 
@@ -854,6 +865,7 @@ impl LayerStack {
         action_authors: BTreeMap<ActionId, usize>,
         related: Vec<Item>,
         panel: PanelSpec,
+        committed_token: Option<CommittedToken>,
     ) {
         self.stack.push(Layer::action(
             subject,
@@ -861,6 +873,7 @@ impl LayerStack {
             action_authors,
             related,
             panel,
+            committed_token,
         ));
     }
 
