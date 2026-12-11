@@ -25,6 +25,7 @@ fn video(id: &str, title: &str) -> Video {
         channel: Some("Chan".to_string()),
         seconds: Some(754),
         views: Some(1_234_567),
+        published: Some("2y ago".to_string()),
         url: format!("https://www.youtube.com/watch?v={id}"),
         thumbnail: None,
         picture: None,

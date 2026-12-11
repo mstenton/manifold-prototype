@@ -20,6 +20,7 @@ const VIDEO_PICTURE: &str = "video-picture";
 const VIDEO_CHANNEL: &str = "video-channel";
 const VIDEO_LENGTH: &str = "video-length";
 const VIDEO_VIEWS: &str = "video-views";
+const VIDEO_PUBLISHED: &str = "video-published";
 const SUGGESTIONS_SECTION: &str = "web:results";
 const SUBSCRIPTION: &str = "search-suggestions";
 const VIDEO_SUBSCRIPTION: &str = "video-search";
@@ -98,10 +99,14 @@ impl SearchProvider {
     fn video(&self, video: &Video) -> Item {
         let said_views = video.views.map(views);
         let said_length = video.seconds.map(length);
-        let facts: Vec<String> = [video.channel.clone(), said_views.clone()]
-            .into_iter()
-            .flatten()
-            .collect();
+        let facts: Vec<String> = [
+            video.channel.clone(),
+            said_views.clone(),
+            video.published.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let mut attributes = vec![
             (AttributeName::new(URL), Attribute::Text(video.url.clone())),
             (
@@ -116,6 +121,7 @@ impl SearchProvider {
             (VIDEO_CHANNEL, video.channel.clone()),
             (VIDEO_LENGTH, said_length.clone()),
             (VIDEO_VIEWS, said_views),
+            (VIDEO_PUBLISHED, video.published.clone()),
         ] {
             attributes
                 .extend(value.map(|value| (AttributeName::new(name), Attribute::Text(value))));
@@ -234,6 +240,7 @@ impl Provider for SearchProvider {
                 (AttributeName::new(VIDEO_CHANNEL), AttributeShape::Text),
                 (AttributeName::new(VIDEO_LENGTH), AttributeShape::Text),
                 (AttributeName::new(VIDEO_VIEWS), AttributeShape::Text),
+                (AttributeName::new(VIDEO_PUBLISHED), AttributeShape::Text),
             ],
             scope: Some(ScopeName(self.scope.to_string())),
             scope_card: Some(manifold_vocab::ScopeCard::new(
@@ -367,6 +374,7 @@ impl Presents for SearchProvider {
             ("Channel", VIDEO_CHANNEL),
             ("Length", VIDEO_LENGTH),
             ("Views", VIDEO_VIEWS),
+            ("Published", VIDEO_PUBLISHED),
         ]
         .into_iter()
         .filter_map(
@@ -510,6 +518,7 @@ mod tests {
             channel: Some("Chan".to_string()),
             seconds: Some(754),
             views: Some(1_234_567),
+            published: Some("2y ago".to_string()),
             url: format!("https://www.youtube.com/watch?v={id}"),
             thumbnail: Some(format!("https://i.ytimg.com/vi/{id}/hq.jpg")),
             picture: Some(format!("/pictures/{id}.jpg").into()),
@@ -583,7 +592,10 @@ mod tests {
             card.attributes[&AttributeName::new(URL)],
             Attribute::Text("https://www.youtube.com/watch?v=abc".to_string())
         );
-        assert_eq!(card.presentation_hints.supporting, ["Chan · 1.2M views"]);
+        assert_eq!(
+            card.presentation_hints.supporting,
+            ["Chan · 1.2M views · 2y ago"]
+        );
         assert_eq!(card.presentation_hints.trailing, ["12:34"]);
         // The picture was fetched before the answer, so the card is declared
         // with it; one that had none is declared without (§10.5).
@@ -610,6 +622,7 @@ mod tests {
                 ("Channel".to_string(), "Chan".to_string()),
                 ("Length".to_string(), "12:34".to_string()),
                 ("Views".to_string(), "1.2M views".to_string()),
+                ("Published".to_string(), "2y ago".to_string()),
             ]
         );
         assert_eq!(

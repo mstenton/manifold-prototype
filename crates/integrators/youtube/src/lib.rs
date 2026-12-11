@@ -51,6 +51,8 @@ pub type Answer = Result<Vec<Video>, Unavailable>;
 pub type Search = dyn Fn(&str) -> Answer + Send + Sync;
 /// Fetches an address to a file; whether it did.
 pub type Download = dyn Fn(&str, &Path) -> bool + Send + Sync;
+/// When each video was published, by id, as the results page words it.
+pub type Ages = dyn Fn(&str) -> BTreeMap<String, String> + Send + Sync;
 /// Gives results the pictures that could be fetched in time.
 type Fill = dyn Fn(Vec<Video>) -> Vec<Video> + Send + Sync;
 
@@ -77,12 +79,14 @@ pub struct YoutubeIntegrator {
     search: Arc<Search>,
     download: Arc<Download>,
     fill: Arc<Fill>,
+    ages: Arc<Ages>,
     pictures: PathBuf,
 }
 
 impl Default for YoutubeIntegrator {
     fn default() -> Self {
         Self::with(Arc::new(search), Arc::new(download), picture_directory())
+            .with_ages(Arc::new(ages))
     }
 }
 
@@ -192,6 +196,7 @@ fn parse(body: &[u8]) -> Answer {
                 // The last is the largest, which a panel can use and a list
                 // can scale down.
                 picture: None,
+                published: None,
                 thumbnail: entry
                     .get("thumbnails")
                     .and_then(serde_json::Value::as_array)
@@ -200,6 +205,76 @@ fn parse(body: &[u8]) -> Answer {
             })
         })
         .collect())
+}
+
+/// The results page for `text`, read for when each video was published. The
+/// listing `yt-dlp` gives has no date, and a page for each video costs seconds
+/// apiece; this page says it for all of them in one request. It is a page for
+/// people with the data inside it, so it can change without notice: when it
+/// does, this is empty and cards go without an age.
+fn ages(text: &str) -> BTreeMap<String, String> {
+    let Ok(mut child) = Command::new("curl")
+        .args(["-q", "--silent", "--fail", "--max-time", "8"])
+        .args(["-A", "Mozilla/5.0", "-H", "Accept-Language: en"])
+        // The text is read from standard input, off the argument list.
+        .args(["--get", "--data-urlencode", "search_query@-"])
+        .arg("https://www.youtube.com/results")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return BTreeMap::new();
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(text.replace(['\n', '\r'], " ").as_bytes());
+    }
+    child
+        .wait_with_output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| published_ages(&out.stdout))
+        .unwrap_or_default()
+}
+
+/// Each video's id and its "published" text, out of the page's data.
+fn published_ages(page: &[u8]) -> BTreeMap<String, String> {
+    const START: &[u8] = b"var ytInitialData = ";
+    let mut found = BTreeMap::new();
+    let Some(from) = page
+        .windows(START.len())
+        .position(|window| window == START)
+        .map(|at| at + START.len())
+    else {
+        return found;
+    };
+    // One value, so whatever follows it on the line is not read.
+    let Some(Ok(data)) = serde_json::Deserializer::from_slice(&page[from..])
+        .into_iter::<serde_json::Value>()
+        .next()
+    else {
+        return found;
+    };
+    let mut stack = vec![&data];
+    while let Some(value) = stack.pop() {
+        match value {
+            serde_json::Value::Object(object) => {
+                if let Some(renderer) = object.get("videoRenderer")
+                    && let Some(id) = renderer.get("videoId").and_then(|id| id.as_str())
+                    && let Some(said) = renderer
+                        .pointer("/publishedTimeText/simpleText")
+                        .and_then(|said| said.as_str())
+                    && plain_id(id)
+                {
+                    found.insert(id.to_string(), said.to_string());
+                }
+                stack.extend(object.values());
+            }
+            serde_json::Value::Array(all) => stack.extend(all),
+            _ => {}
+        }
+    }
+    found
 }
 
 /// An address this will fetch a picture from: https, and a host that is the
@@ -270,7 +345,7 @@ fn announce(state: &State, subscription: &str) {
     }
 }
 
-fn work(shared: &Shared, search: &Search, fill: &Fill) {
+fn work(shared: &Shared, search: &Search, ages: &Ages, fill: &Fill) {
     let Ok(mut state) = shared.state.lock() else {
         return;
     };
@@ -293,7 +368,18 @@ fn work(shared: &Shared, search: &Search, fill: &Fill) {
         drop(state);
         // Pictures are in hand before the answer is said, so that a card is
         // never given one after it is on screen (§10.5).
-        let answer = search(&text).map(fill);
+        // The two ask the same site at the same time, so the age costs no
+        // wait. Without it a card is just without an age.
+        let (answer, ages) = std::thread::scope(|scope| {
+            let ages = scope.spawn(|| ages(&text));
+            (search(&text), ages.join().unwrap_or_default())
+        });
+        let answer = answer.map(|mut videos| {
+            for video in &mut videos {
+                video.published = ages.get(&video.id).cloned();
+            }
+            fill(videos)
+        });
         let Ok(next) = shared.state.lock() else {
             return;
         };
@@ -337,8 +423,15 @@ impl YoutubeIntegrator {
             search,
             download,
             fill,
+            ages: Arc::new(|_| BTreeMap::new()),
             pictures,
         }
+    }
+
+    /// Asks for the ages of results too, with what is given.
+    pub fn with_ages(mut self, ages: Arc<Ages>) -> Self {
+        self.ages = ages;
+        self
     }
 
     /// What is known of the search for `text`, and, if nothing, a note to ask.
@@ -362,7 +455,10 @@ impl YoutubeIntegrator {
             let shared = Arc::clone(&self.shared);
             let search = Arc::clone(&self.search);
             let fill = Arc::clone(&self.fill);
-            std::thread::spawn(move || work(&shared, search.as_ref(), fill.as_ref()));
+            let ages = Arc::clone(&self.ages);
+            std::thread::spawn(move || {
+                work(&shared, search.as_ref(), ages.as_ref(), fill.as_ref())
+            });
         }
         self.shared.asked.notify_all();
         Ok(VideoSearch::Searching)

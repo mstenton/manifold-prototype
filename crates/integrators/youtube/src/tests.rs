@@ -11,6 +11,7 @@ fn video(id: &str, title: &str) -> Video {
         channel: None,
         seconds: None,
         views: None,
+        published: None,
         url: format!("https://www.youtube.com/watch?v={id}"),
         thumbnail: None,
         picture: None,
@@ -275,4 +276,38 @@ fn pictures_are_in_hand_before_the_answer_is_announced() {
     // A picture that could not be fetched leaves the card without one.
     assert_eq!(found[1].picture, None);
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn the_age_is_read_from_the_results_page_and_given_to_the_videos_it_names() {
+    let page = br#"<html><script>var ytInitialData = {"contents": [
+        {"videoRenderer": {"videoId": "abc", "publishedTimeText": {"simpleText": "2y ago"}}},
+        {"x": [{"videoRenderer": {"videoId": "live1"}}]},
+        {"videoRenderer": {"videoId": "../x", "publishedTimeText": {"simpleText": "1d ago"}}}
+    ]};</script><script>var other = {"videoRenderer": {"videoId": "no"}};</script></html>"#;
+    let found = published_ages(page);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found["abc"], "2y ago");
+    // A page that is not what was expected is no ages, never a failure.
+    assert!(published_ages(b"<html>blocked</html>").is_empty());
+    assert!(published_ages(b"var ytInitialData = nonsense").is_empty());
+
+    let integrator = YoutubeIntegrator::with(
+        Arc::new(|_: &str| Ok(vec![video("abc", "One"), video("zzz", "Two")])),
+        no_download(),
+        nowhere(),
+    )
+    .with_ages(Arc::new(|_: &str| {
+        BTreeMap::from([("abc".to_string(), "2y ago".to_string())])
+    }));
+    let (sender, events) = mpsc::channel();
+    integrator.set_event_sender(sender);
+    integrator.grant_lease(&lease(SEARCH_SUBSCRIPTION));
+    assert_eq!(integrator.known("rust"), Ok(VideoSearch::Searching));
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    let Ok(VideoSearch::Found(found)) = integrator.known("rust") else {
+        panic!("answered")
+    };
+    assert_eq!(found[0].published.as_deref(), Some("2y ago"));
+    assert_eq!(found[1].published, None, "a video the page did not list");
 }

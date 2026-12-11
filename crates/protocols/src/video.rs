@@ -26,6 +26,9 @@ pub struct Video {
     pub channel: Option<String>,
     pub seconds: Option<u64>,
     pub views: Option<u64>,
+    /// When it was published, as the site words it ("2y ago"). It is the
+    /// site's text and not a date: the search listing carries only that.
+    pub published: Option<String>,
     /// Where the video is, as an address to open.
     pub url: String,
     /// Where its picture is, which only the Integrator that serves it goes to.
