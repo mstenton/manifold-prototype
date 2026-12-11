@@ -36,6 +36,7 @@ use manifold_integrator_stdin::StdinIntegrator;
 use manifold_integrator_stdout::StdoutIntegrator;
 use manifold_integrator_steam::SteamIntegrator;
 use manifold_integrator_system::SystemIntegrator;
+use manifold_integrator_youtube::YoutubeIntegrator;
 use manifold_provider::Provider;
 use manifold_provider_applications::ApplicationsProvider;
 use manifold_provider_browser::BrowserProvider;
@@ -275,6 +276,7 @@ pub fn core() -> Core {
         Box::new(SteamIntegrator::from_environment()),
         Box::new(EmacsIntegrator::default()),
         Box::new(DuckDuckGoIntegrator::default()),
+        Box::new(YoutubeIntegrator::default()),
         Box::new(StdoutIntegrator::new(chosen())),
     ];
     if let Some(stdin) = stdin {

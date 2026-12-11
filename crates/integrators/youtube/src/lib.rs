@@ -1,0 +1,412 @@
+//! YouTube results and their pictures, through `yt-dlp` and `curl` (§4, §5.1).
+//! Neither is an official interface, so either can change without notice.
+//!
+//! A search takes seconds, and a Provider is asked on the keystroke path, so
+//! nothing here waits (§1.2): a question is answered from what has arrived, the
+//! asking happens on a worker once typing has paused, and an event says to look
+//! again (§7.1). What is still coming is said in the answer (`Searching`), and
+//! is never the same as nothing found (§5.10).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{ErrorKind, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Arc, Condvar, Mutex, mpsc::Sender},
+    time::{Duration, Instant},
+};
+
+use manifold_integrator::Integrator;
+use manifold_protocols::{
+    Video, VideoSearch, VideoSearchRequest, VideoThumbnail, VideoThumbnailRequest,
+};
+use manifold_vocab::{
+    IntegratorEvent, InvocationRequest, Lease, Outcome, RequestKind, SourceRequest, SourceResponse,
+    SubscriptionName, Unavailable,
+};
+
+pub const SEARCH_SUBSCRIPTION: &str = "video-search";
+pub const THUMBNAIL_SUBSCRIPTION: &str = "video-thumbnail";
+
+/// How long the text must stand still before it is sent anywhere. Longer than a
+/// suggestion's: a search costs seconds and is sent to a site, so it is for text
+/// that has stopped changing and not for each letter on the way.
+const PAUSE: Duration = Duration::from_millis(450);
+/// How many results to ask for. More cost more time.
+const RESULTS: usize = 8;
+/// How long `yt-dlp` has before it is stopped.
+const SEARCH_LIMIT: Duration = Duration::from_secs(12);
+const PICTURE_LIMIT_SECONDS: &str = "6";
+/// Searches kept. A session of typing makes many, and each holds its results.
+const KEPT: usize = 32;
+/// How long a failed search is believed: the same text asked again after this
+/// is tried again, and not told the old failure for the rest of the session.
+const FAILURE_STANDS: Duration = Duration::from_secs(30);
+
+pub type Answer = Result<Vec<Video>, Unavailable>;
+pub type Search = dyn Fn(&str) -> Answer + Send + Sync;
+/// Fetches an address to a file; whether it did.
+pub type Download = dyn Fn(&str, &Path) -> bool + Send + Sync;
+
+#[derive(Default)]
+struct State {
+    answers: BTreeMap<String, (Instant, Answer)>,
+    /// The newest unanswered text. Older ones are abandoned, never queued.
+    wanted: Option<String>,
+    working: bool,
+    /// Pictures being fetched, by video, so one is never fetched twice at once.
+    fetching: BTreeSet<String>,
+    leases: BTreeSet<Lease>,
+    sender: Option<Sender<IntegratorEvent>>,
+}
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    asked: Condvar,
+}
+
+pub struct YoutubeIntegrator {
+    shared: Arc<Shared>,
+    search: Arc<Search>,
+    download: Arc<Download>,
+    pictures: PathBuf,
+}
+
+impl Default for YoutubeIntegrator {
+    fn default() -> Self {
+        Self::with(Arc::new(search), Arc::new(download), picture_directory())
+    }
+}
+
+/// Where pictures are kept: runtime files, gone with the session.
+fn picture_directory() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("manifold/youtube")
+}
+
+/// The search goes in on standard input, not the argument list other users can
+/// read. A line of that form is how `yt-dlp` is told to search.
+fn search(text: &str) -> Answer {
+    let line = format!("ytsearch{RESULTS}:{}\n", text.replace(['\n', '\r'], " "));
+    let mut child = Command::new("yt-dlp")
+        .args(["--flat-playlist", "--no-warnings", "-J", "-a", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| match error.kind() {
+            ErrorKind::NotFound => Unavailable::NotInstalled,
+            _ => Unavailable::Failed,
+        })?;
+    child
+        .stdin
+        .take()
+        .ok_or(Unavailable::Failed)?
+        .write_all(line.as_bytes())
+        .map_err(|_| Unavailable::Failed)?;
+    // Read as it arrives: a full pipe would stop the child, and the wait below
+    // would then be for something that cannot finish.
+    let mut out = child.stdout.take().ok_or(Unavailable::Failed)?;
+    let reader = std::thread::spawn(move || {
+        let mut body = Vec::new();
+        let _ = out.read_to_end(&mut body);
+        body
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < SEARCH_LIMIT => {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(Unavailable::TimedOut);
+            }
+        }
+    };
+    let body = reader.join().map_err(|_| Unavailable::Failed)?;
+    if status.success() {
+        parse(&body)
+    } else {
+        Err(Unavailable::Failed)
+    }
+}
+
+/// A video's id as the site writes it: letters, digits, `-` and `_`. It is
+/// joined into an address and a file name, so nothing else is let through.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// What `yt-dlp -J` says of a flat search: `{"entries": [{id, title, channel,
+/// duration, view_count, thumbnails: [{url}]}]}`.
+fn parse(body: &[u8]) -> Answer {
+    let found: serde_json::Value = serde_json::from_slice(body).map_err(|_| Unavailable::Failed)?;
+    let entries = found
+        .get("entries")
+        .and_then(serde_json::Value::as_array)
+        .ok_or(Unavailable::Failed)?;
+    Ok(entries
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.get("id")?.as_str()?;
+            let title = entry.get("title")?.as_str()?;
+            if !plain_id(id) || title.is_empty() {
+                return None;
+            }
+            let text = |key: &str| {
+                entry
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string)
+            };
+            Some(Video {
+                id: id.to_string(),
+                title: title.to_string(),
+                channel: text("channel").or_else(|| text("uploader")),
+                seconds: entry
+                    .get("duration")
+                    .and_then(serde_json::Value::as_f64)
+                    .filter(|seconds| *seconds >= 0.0)
+                    .map(|seconds| seconds as u64),
+                views: entry.get("view_count").and_then(serde_json::Value::as_u64),
+                url: format!("https://www.youtube.com/watch?v={id}"),
+                // The last is the largest, which a panel can use and a list
+                // can scale down.
+                thumbnail: entry
+                    .get("thumbnails")
+                    .and_then(serde_json::Value::as_array)
+                    .and_then(|all| all.iter().rev().find_map(|one| one.get("url")?.as_str()))
+                    .map(str::to_string),
+            })
+        })
+        .collect())
+}
+
+/// An address this will fetch a picture from: https, and a host that is the
+/// site's own image host and nothing that merely contains it. The address came
+/// out of a program's output, and it goes to `curl`.
+fn picture_address(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    (host == "ytimg.com" || host.ends_with(".ytimg.com"))
+        && !host.contains(['@', ':', '\\'])
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn download(url: &str, to: &Path) -> bool {
+    Command::new("curl")
+        .args([
+            "-q",
+            "--silent",
+            "--fail",
+            "--max-time",
+            PICTURE_LIMIT_SECONDS,
+        ])
+        .arg("--output")
+        .arg(to)
+        .arg("--")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Tells each lease on `subscription` to look again.
+fn announce(state: &State, subscription: &str) {
+    if let Some(sender) = &state.sender {
+        for lease in state
+            .leases
+            .iter()
+            .filter(|lease| lease.subscription.0 == subscription)
+        {
+            // A closed channel means the session is over.
+            let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
+        }
+    }
+}
+
+fn work(shared: &Shared, search: &Search) {
+    let Ok(mut state) = shared.state.lock() else {
+        return;
+    };
+    loop {
+        let Some(text) = state.wanted.clone() else {
+            let Ok(next) = shared.asked.wait(state) else {
+                return;
+            };
+            state = next;
+            continue;
+        };
+        // Newer text restarts the pause.
+        let Ok((next, pause)) = shared.asked.wait_timeout(state, PAUSE) else {
+            return;
+        };
+        state = next;
+        if !pause.timed_out() || state.wanted.as_ref() != Some(&text) {
+            continue;
+        }
+        drop(state);
+        let answer = search(&text);
+        let Ok(next) = shared.state.lock() else {
+            return;
+        };
+        state = next;
+        if state.answers.len() >= KEPT {
+            state.answers.clear();
+        }
+        state.answers.insert(text.clone(), (Instant::now(), answer));
+        if state.wanted.as_ref() == Some(&text) {
+            state.wanted = None;
+        }
+        announce(&state, SEARCH_SUBSCRIPTION);
+    }
+}
+
+impl YoutubeIntegrator {
+    /// An Integrator that searches and fetches with what it is given, so that
+    /// the rest can be tested without a network.
+    pub fn with(search: Arc<Search>, download: Arc<Download>, pictures: PathBuf) -> Self {
+        Self {
+            shared: Arc::default(),
+            search,
+            download,
+            pictures,
+        }
+    }
+
+    /// What is known of the search for `text`, and, if nothing, a note to ask.
+    fn known(&self, text: &str) -> Result<VideoSearch, Unavailable> {
+        let mut state = self.shared.state.lock().map_err(|_| Unavailable::Failed)?;
+        let held = state
+            .answers
+            .get(text)
+            .filter(|(when, answer)| answer.is_ok() || when.elapsed() < FAILURE_STANDS)
+            .map(|(_, answer)| answer.clone());
+        if let Some(answer) = held {
+            state.wanted = None;
+            return answer.map(VideoSearch::Found);
+        }
+        state.answers.remove(text);
+        state.wanted = Some(text.to_string());
+        // No thread until somebody searches: a session that never does pays
+        // nothing (§6.2).
+        if !state.working {
+            state.working = true;
+            let shared = Arc::clone(&self.shared);
+            let search = Arc::clone(&self.search);
+            std::thread::spawn(move || work(&shared, search.as_ref()));
+        }
+        self.shared.asked.notify_all();
+        Ok(VideoSearch::Searching)
+    }
+
+    /// The picture as a file if it is already there. If not, it is fetched, and
+    /// this says it ran out of time: the panel waits for the lease to be told
+    /// (§6.2), and reopening finds the file.
+    fn picture(&self, request: &VideoThumbnailRequest) -> Result<VideoThumbnail, Unavailable> {
+        if !plain_id(&request.id) || !picture_address(&request.url) {
+            return Err(Unavailable::NotApplicable);
+        }
+        let path = self.pictures.join(format!("{}.jpg", request.id));
+        if path.is_file() {
+            return Ok(VideoThumbnail { path });
+        }
+        let mut state = self.shared.state.lock().map_err(|_| Unavailable::Failed)?;
+        if state.fetching.insert(request.id.clone()) {
+            let shared = Arc::clone(&self.shared);
+            let download = Arc::clone(&self.download);
+            let (id, url) = (request.id.clone(), request.url.clone());
+            let directory = self.pictures.clone();
+            std::thread::spawn(move || {
+                let landed = std::fs::create_dir_all(&directory).is_ok() && {
+                    // Written aside and then renamed, so a half-written file is
+                    // never taken for a picture.
+                    let part = directory.join(format!("{id}.part"));
+                    let done = download(&url, &part)
+                        && std::fs::rename(&part, directory.join(format!("{id}.jpg"))).is_ok();
+                    if !done {
+                        let _ = std::fs::remove_file(&part);
+                    }
+                    done
+                };
+                if let Ok(mut state) = shared.state.lock() {
+                    state.fetching.remove(&id);
+                    if landed {
+                        announce(&state, THUMBNAIL_SUBSCRIPTION);
+                    }
+                }
+            });
+        }
+        Err(Unavailable::TimedOut)
+    }
+}
+
+impl Integrator for YoutubeIntegrator {
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![
+            RequestKind("video-search".into()),
+            RequestKind("video-thumbnail".into()),
+        ]
+    }
+
+    fn invoke(&self, _: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        Err(Unavailable::NotApplicable)
+    }
+
+    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        if let Some(request) = request.payload.downcast_ref::<VideoSearchRequest>() {
+            return Ok(SourceResponse {
+                payload: Box::new(self.known(&request.text)?),
+            });
+        }
+        if let Some(request) = request.payload.downcast_ref::<VideoThumbnailRequest>() {
+            return Ok(SourceResponse {
+                payload: Box::new(self.picture(request)?),
+            });
+        }
+        Err(Unavailable::Failed)
+    }
+
+    fn subscriptions(&self) -> Vec<SubscriptionName> {
+        [SEARCH_SUBSCRIPTION, THUMBNAIL_SUBSCRIPTION]
+            .map(|name| SubscriptionName(name.to_string()))
+            .to_vec()
+    }
+
+    fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.sender = Some(sender);
+        }
+    }
+
+    fn grant_lease(&self, lease: &Lease) {
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.leases.insert(lease.clone());
+        }
+    }
+
+    fn release_lease(&self, lease: &Lease) {
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.leases.remove(lease);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

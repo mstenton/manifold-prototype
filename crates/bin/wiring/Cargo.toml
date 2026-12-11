@@ -26,6 +26,7 @@ manifold-core = { path = "../../core" }
 manifold-integrator = { path = "../../integrator" }
 manifold-integrator-clipboard = { path = "../../integrators/clipboard" }
 manifold-integrator-duckduckgo = { path = "../../integrators/duckduckgo" }
+manifold-integrator-youtube = { path = "../../integrators/youtube" }
 manifold-integrator-counter = { path = "../../integrators/counter" }
 manifold-integrator-system = { path = "../../integrators/system" }
 manifold-integrator-filesystem = { path = "../../integrators/filesystem" }

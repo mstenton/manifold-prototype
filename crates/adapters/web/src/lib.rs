@@ -180,6 +180,8 @@ impl Adapter for UrlAdapter {
     fn default_for_kinds(&self) -> Vec<(String, ActionId)> {
         vec![
             ("Page".to_string(), ActionId::from_str(OPEN)),
+            // A video result is for watching; a page is for reading.
+            ("Video".to_string(), ActionId::from_str(PLAY)),
             ("BrowserHost".to_string(), ActionId::from_str(LAUNCH)),
         ]
     }

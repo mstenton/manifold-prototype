@@ -1687,6 +1687,7 @@ dependencies = [
  "manifold-adapter-game",
  "manifold-adapter-media",
  "manifold-adapter-repository",
+ "manifold-adapter-web",
  "manifold-desktop-entry",
  "manifold-frontend",
  "manifold-frontend-recording",
@@ -1696,6 +1697,7 @@ dependencies = [
  "manifold-integrator-git",
  "manifold-integrator-steam",
  "manifold-integrator-system",
+ "manifold-integrator-youtube",
  "manifold-protocols",
  "manifold-provider",
  "manifold-provider-applications",
@@ -1706,6 +1708,7 @@ dependencies = [
  "manifold-provider-music",
  "manifold-provider-system",
  "manifold-provider-values",
+ "manifold-provider-web",
  "manifold-vocab",
 ]
 
@@ -1928,6 +1931,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-youtube"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-protocols",
+ "manifold-vocab",
+ "serde_json",
+]
+
+[[package]]
 name = "manifold-protocols"
 version = "0.1.0"
 
@@ -2131,6 +2144,7 @@ dependencies = [
  "manifold-integrator-stdout",
  "manifold-integrator-steam",
  "manifold-integrator-system",
+ "manifold-integrator-youtube",
  "manifold-protocols",
  "manifold-provider",
  "manifold-provider-applications",

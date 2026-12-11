@@ -34,3 +34,6 @@ manifold-adapter-application = { path = "../adapters/application" }
 manifold-provider-applications = { path = "../providers/applications" }
 manifold-desktop-entry = { path = "../desktop-entry" }
 manifold-provider-emoji = { path = "../providers/emoji" }
+manifold-provider-web = { path = "../providers/web" }
+manifold-adapter-web = { path = "../adapters/web" }
+manifold-integrator-youtube = { path = "../integrators/youtube" }

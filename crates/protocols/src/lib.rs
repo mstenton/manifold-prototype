@@ -26,6 +26,7 @@ mod stdin;
 mod suggest;
 mod system;
 mod text;
+mod video;
 mod worktree;
 
 pub use application::{
@@ -78,4 +79,5 @@ pub use stdin::{STDIN_LINES_REQUEST, STDIN_LINES_SUBSCRIPTION, StdinLines, Stdin
 pub use suggest::SuggestRequest;
 pub use system::SystemFamily;
 pub use text::{CopyTextRequest, InsertTextRequest, RecordUseRequest};
+pub use video::{Video, VideoSearch, VideoSearchRequest, VideoThumbnail, VideoThumbnailRequest};
 pub use worktree::WorktreeRequest;
