@@ -31,6 +31,8 @@ One flag distinguishes them, and it composes with Composition — a dmenu invoca
 
 **A Back Control's presentation routes to whoever owns the Layer that would be returned to** — the destination, not the container that was entered. A directory reached from a file listing returns to a file listing, and the filesystem's idiom for a parent is `..`. The same directory reached from a browser's downloads list returns to a browser listing, where `..` is meaningless because it is a path and the destination is not a directory. Where a Layer has no single owner — several Providers contributing to one listing — Core's own default applies.
 
+**The action Layer is the item Layer.** It is what committing an Item (§12.4) opens: the subject as a chip, its actions, its related items (§13.3) and its context panel (§9.4). The kind stays one of the four; only its purpose is stated more widely than its menu.
+
 **Decision — Layer is a closed set.** Core matches on the four kinds rather than driving a trait. A trait would only be required if Layer kinds could arrive from outside the binary, and §13 places Layer kinds firmly outside what config may define. *Revisit if* that changes.
 
 ### 9.2 Sections
@@ -53,7 +55,7 @@ Compositions — launcher, dmenu, switcher, picker, dashboard — are named defa
 
 **System panel** — top, Core-owned, genuinely persistent status. Clock, session context.
 
-**Context panel** — owned by whoever authors the Layer. A scope Layer's panel comes from its Provider only where that Provider is the sole author of the Layer. Where several Providers contribute to one listing, there is no single owner and Core's default applies; today that means no panel, because Core authors panels only for action and confirmation Layers. This is the same ownership rule already used for Back routing (§9.1), applied to a region that predates multi-Provider Layers. Drilling into a container bound to one Provider restores that Provider's panel because the Layer has an owner again. An action Layer's panel comes from Core, built from the subject's Provider-supplied description. This is where "Actions for image.jpg" lives, alongside a thumbnail and whatever metadata is worth showing. It is always contextual and never a status bar.
+**Context panel** — owned by whoever authors the Layer. A scope Layer's panel comes from its Provider only where that Provider is the sole author of the Layer. Where several Providers contribute to one listing, there is no single owner and Core's default applies; today that means no panel, because Core authors panels only for action and confirmation Layers. This is the same ownership rule already used for Back routing (§9.1), applied to a region that predates multi-Provider Layers. Drilling into a container bound to one Provider restores that Provider's panel because the Layer has an owner again. An action Layer's panel comes from Core, built from the subject's Provider-supplied description: its name, its picture where it has one, and its supporting lines as the facts known about it. It is the compact view of the same facts inspection holds (§13.1) and may never contradict them. This is where "Actions for image.jpg" lives, alongside a thumbnail and whatever metadata is worth showing. It is always contextual and never a status bar.
 
 ### 9.5 Suggested bindings
 

@@ -4,7 +4,7 @@
 
 ## 12. Completion
 
-Tab completes. It never changes focus.
+Tab completes. It never changes focus. Committing an Item as the subject (§12.4) is completion that also opens the Item's Layer, as committing a scope already opens its Layer (§9.1); focus stays in the Entry throughout.
 
 The Entry grammar has four sigils, each addressing a different vocabulary:
 
@@ -66,3 +66,7 @@ Text equality is insufficient: two items may share a title. When Tab commits an 
 **This is the same flow as §11.3** — subject, action, argument — reached from the Entry rather than the action Layer. It must not be implemented twice.
 
 Action discovery may be prefetched once an exact subject is established, but execution still revalidates (§6.1).
+
+**An Item commits as a chip, as a Modifier or a container does.** Tab on an Item stores its identity as a token and pushes its Layer (§9.1's item Layer); what is typed after the chip filters that Layer's actions, then becomes the argument. Backspace on the empty tail removes the chip by the same pop that removes any commitment. Tab chooses *what*, so it never runs a default action — Enter is the shortcut past choosing *how*. A container still enters, because entering it is a commitment with its own chip (§8.2). Several subjects have no single identity and leave no chip.
+
+This settles `docs/notes/modifier-open-questions.md`'s first question for Items: committed state is a stored token with identity, not text re-resolved on each keystroke. Modifiers already behave that way.
