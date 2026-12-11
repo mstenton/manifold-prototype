@@ -51,6 +51,16 @@ pub trait SourceAccess: Send + Sync {
     fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable>;
 }
 
+/// A source with nothing to say: every request is not applicable. For a Provider
+/// that is asked something it needs no Integrator to answer, and for tests.
+pub struct NoSource;
+
+impl SourceAccess for NoSource {
+    fn source(&self, _: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        Err(Unavailable::NotApplicable)
+    }
+}
+
 /// A selectable answer to a sigil token. The vocabulary remains closed: new
 /// card kinds widen this enum with their corresponding vocabulary type.
 #[derive(Debug, Clone)]
@@ -228,10 +238,15 @@ pub trait Provider {
     /// Labelled facts about `item`, shown in the panel of the Layer that opens
     /// on it (§9.4, §13.1). Every Provider is asked and answers only for Items
     /// it recognises, as it does for relations; the default has nothing to say.
-    /// It reads what the Item already carries, so opening the Layer costs no
-    /// probe. Anything slower belongs to a lazy attribute or a probe (§6.2).
-    fn details(&self, item: &Item) -> Vec<Detail> {
-        let _ = item;
+    ///
+    /// A Provider answers for what the Item *is*, by facet, as an Adapter
+    /// matches an action (§4.3), and not for what it emitted: a recent file
+    /// from the editor is also a file, and the files Provider says what a file
+    /// is. Each states its own part and Core joins them. `source` is for what
+    /// only an Integrator knows; it is asked when the Layer opens, so ask for
+    /// little (§1.2).
+    fn details(&self, item: &Item, source: &dyn SourceAccess) -> Vec<Detail> {
+        let _ = (item, source);
         Vec::new()
     }
 

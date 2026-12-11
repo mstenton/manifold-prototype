@@ -18,8 +18,8 @@ use manifold_provider::{
     score::{Score, Used, matched},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Facet,
-    FacetContract, IdentityKey, Item, ItemId, Modifier, ModifierId, PanelField, PanelSpec,
+    Attribute, AttributeName, AttributeShape, CardKey, CommittedToken, CommittedTokenKind, Detail,
+    Facet, FacetContract, IdentityKey, Item, ItemId, Modifier, ModifierId, PanelField, PanelSpec,
     PanelValue, PresentationHints, Registrations, RequestKind, ScopeName, Section, SectionId,
     Sighting, SourceRequest, Unavailable,
 };
@@ -145,6 +145,15 @@ fn location(file: &Path) -> Option<String> {
             None => directory.to_string_lossy().into_owned(),
         },
     )
+}
+
+/// A file as a person would write it, home as `~`.
+fn location_of(file: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.and_then(|home| file.strip_prefix(home).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.to_string_lossy()),
+        None => file.to_string_lossy().into_owned(),
+    }
 }
 
 /// A buffer on a file is also that file, and offers what a file does.
@@ -405,6 +414,61 @@ impl Provider for EditorProvider {
             "editor-more"
         };
         Some(SectionId(section.to_string()))
+    }
+
+    /// What Emacs knows of an item that is its own: that a file is one it has
+    /// been editing, which buffer a file is open in, and where in a file an
+    /// agenda entry is. What the file itself is — its size, its type, its
+    /// lines — is the files Provider's to say, since a recent file is also a
+    /// file (§13.1).
+    fn details(&self, item: &Item, source: &dyn SourceAccess) -> Vec<Detail> {
+        let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
+        let detail = |label: &str, value: String| Detail {
+            label: label.to_string(),
+            value,
+        };
+        if has("buffer") {
+            let name = match item.attributes.get(&AttributeName::new("buffer-name")) {
+                Some(Attribute::Text(name)) => name.clone(),
+                _ => item.presentation_hints.primary.clone(),
+            };
+            return vec![
+                detail("In Emacs", format!("Open as {name}")),
+                detail(
+                    "Changes",
+                    if has("unsaved") { "Unsaved" } else { "Saved" }.to_string(),
+                ),
+            ];
+        }
+        if has("editor-recent") {
+            let mut said = vec![detail("In Emacs", "Edited lately, not open".to_string())];
+            if let (Some(Attribute::Path(file)), Ok(state)) = (
+                item.attributes.get(&AttributeName::new("path")),
+                state(source),
+            ) && let Some(place) = state.recent.iter().position(|recent| recent == file)
+            {
+                said.push(detail(
+                    "Recent",
+                    format!("{} of {}", place + 1, state.recent.len()),
+                ));
+            }
+            return said;
+        }
+        if has("agenda-entry") {
+            let mut said = Vec::new();
+            if let Some(Attribute::Path(file)) =
+                item.attributes.get(&AttributeName::new("agenda-file"))
+            {
+                said.push(detail("File", location_of(file)));
+            }
+            if let Some(Attribute::Text(line)) =
+                item.attributes.get(&AttributeName::new("agenda-line"))
+            {
+                said.push(detail("Line", line.clone()));
+            }
+            return said;
+        }
+        Vec::new()
     }
 
     fn sighting(&self, item: &Item) -> Option<Sighting> {

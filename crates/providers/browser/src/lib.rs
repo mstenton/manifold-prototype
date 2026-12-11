@@ -572,7 +572,7 @@ impl Provider for BrowserProvider {
             .total()
     }
 
-    fn details(&self, item: &Item) -> Vec<Detail> {
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
         if item.provenance != PROVENANCE || !matches!(item.kind.as_str(), "Page" | "Tab") {
             return Vec::new();
         }
@@ -842,7 +842,7 @@ mod tests {
         };
         let item = page_item("history:https://www.example.org/a/b", "g", &page);
         let said: Vec<_> = BrowserProvider::new("/nonexistent".into())
-            .details(&item)
+            .details(&item, &manifold_provider::NoSource)
             .into_iter()
             .map(|detail| detail.label)
             .collect();

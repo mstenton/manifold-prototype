@@ -239,7 +239,7 @@ impl Provider for MusicProvider {
         Some(vec![container_item(binding)])
     }
 
-    fn details(&self, item: &Item) -> Vec<Detail> {
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
         if item.provenance != PROVENANCE || item.kind != "Track" {
             return Vec::new();
         }
@@ -1525,7 +1525,7 @@ mod tests {
             "library",
         );
         let said: Vec<_> = MusicProvider::new()
-            .details(&item)
+            .details(&item, &manifold_provider::NoSource)
             .into_iter()
             .map(|detail| (detail.label, detail.value))
             .collect();

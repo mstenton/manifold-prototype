@@ -1866,20 +1866,27 @@ impl Provider for FilesProvider {
     /// Everything this Provider can say of a file or directory from the
     /// filesystem itself (§13.1), read when its Layer opens. The OS is not an
     /// external program (§5.1), so a stat here is the Provider's own business.
-    fn details(&self, item: &Item) -> Vec<Detail> {
-        if item.provenance != PROVENANCE {
+    ///
+    /// Asked of anything that *has a path*, by facet, whoever emitted it: an
+    /// editor's recent file is a file, and what a file is, is said here.
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
+        if !item.facets.contains(&Facet(PATH_FACET.to_string())) {
             return Vec::new();
         }
         let Some(Attribute::Path(path)) = item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE))
         else {
             return Vec::new();
         };
+        // Another Provider's item has no type of ours on it; the index knows.
         let mime = match item
             .attributes
             .get(&AttributeName::new(MIME_TYPE_ATTRIBUTE))
         {
             Some(Attribute::Text(mime)) => Some(mime.as_str()),
-            _ => None,
+            _ => self
+                .mime
+                .as_ref()
+                .and_then(|index| index.mime_for_path(path)),
         };
         let is_text = item.facets.contains(&Facet(TEXT_FACET.to_string()));
         file_details(path, mime, is_text, SystemTime::now())

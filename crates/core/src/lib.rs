@@ -1564,11 +1564,7 @@ impl Core {
         };
         // One subject has facts to say; several have only a count (§13.1).
         let details = match subject_items {
-            [item] => self
-                .providers
-                .iter()
-                .flat_map(|provider| provider.details(item))
-                .collect(),
+            [item] => self.details_for(item, authors.first().map(|(author, _)| *author)),
             _ => Vec::new(),
         };
         self.interaction.layers.push_item_layer_with_relations(
@@ -1579,6 +1575,22 @@ impl Core {
             action_panel(subject_items, details, picture),
             item_token(subject_items),
         );
+    }
+
+    /// What every Provider says of `item`, joined (§13.1). Contributions are
+    /// independent and Core does not read them; the one that listed the Item
+    /// goes first, since it is what the Item most is, and the rest follow in
+    /// the order the Providers were given.
+    fn details_for(&self, item: &Item, listed_by: Option<usize>) -> Vec<Detail> {
+        let source = SourceRouter {
+            integrators: Arc::clone(&self.integrators),
+        };
+        let first = listed_by.filter(|author| *author < self.providers.len());
+        first
+            .into_iter()
+            .chain((0..self.providers.len()).filter(|index| Some(*index) != first))
+            .flat_map(|index| self.providers[index].details(item, &source))
+            .collect()
     }
 
     /// The subject's picture, asked of every Provider once per Item while Core

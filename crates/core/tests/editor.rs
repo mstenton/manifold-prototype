@@ -115,3 +115,98 @@ fn what_is_typed_into_capture_becomes_the_card() {
     }));
     fs::remove_dir_all(root).unwrap();
 }
+
+/// A client whose editor has `plan.org` open and has edited `notes.txt` lately.
+fn client_with_a_recent_file(root: &std::path::Path) -> Vec<String> {
+    let script = root.join("client-recent");
+    fs::write(
+        &script,
+        format!(
+            r#"for form; do :; done
+case "$form" in
+  *buffer-list*) printf '"b\\tplan.org\\t{open}\\t0\\nr\\t{recent}"' ;;
+  *org-map-entries*) printf '""' ;;
+  *) printf '"ok"' ;;
+esac
+"#,
+            open = root.join("plan.org").display(),
+            recent = root.join("notes.txt").display(),
+        ),
+    )
+    .unwrap();
+    vec!["sh".to_string(), script.display().to_string()]
+}
+
+/// §13.1, §13.3, §11: a recent file in the editor is also a text file, so its
+/// Layer is the file's as well as the editor's — what the file is, what is
+/// related to it, what can be done to it — with the editor adding its own.
+#[test]
+fn a_recent_file_in_the_editor_is_also_a_file() {
+    let root = made_up("recent");
+    fs::write(root.join("notes.txt"), "one\ntwo\n").unwrap();
+    let mut core = Core::new(
+        vec![
+            Box::new(EditorProvider::default()),
+            Box::new(FilesProvider::from_dir(&root).unwrap()),
+        ],
+        vec![
+            Box::new(EditorAdapter),
+            Box::new(FileAdapter),
+            Box::new(ContainerAdapter),
+        ],
+        vec![
+            Box::new(EmacsIntegrator::new(client_with_a_recent_file(&root))),
+            Box::new(FilesystemIntegrator::default()),
+        ],
+    )
+    .unwrap();
+    let found = core.set_buffer("notes.txt");
+    assert!(
+        found
+            .cards
+            .iter()
+            .any(|card| card.spec.primary == "notes.txt"),
+        "the recent file is found"
+    );
+    core.handle_intent(Intent::Complete);
+
+    let shown = core.render();
+    let panel = shown.panel.expect("the item Layer has a panel");
+    let said: Vec<(String, String)> = panel
+        .spec
+        .fields
+        .iter()
+        .map(|field| (field.label.clone(), field.value.value.clone()))
+        .collect();
+    let has = |label: &str| said.iter().any(|(shown, _)| shown == label);
+    // The editor's own.
+    assert!(has("In Emacs"), "{said:?}");
+    assert!(has("Recent"), "{said:?}");
+    // The file's, said by the files Provider about an item it did not emit.
+    for label in ["Path", "Size", "Lines", "Modified", "Permissions"] {
+        assert!(has(label), "{label} in {said:?}");
+    }
+    assert!(
+        said.contains(&("Lines".to_string(), "2".to_string())),
+        "{said:?}"
+    );
+    // The editor's come first: it is what listed the file.
+    let at = |label: &str| said.iter().position(|(shown, _)| shown == label).unwrap();
+    assert!(at("In Emacs") < at("Path"), "{said:?}");
+
+    let labels: Vec<String> = shown.cards.iter().map(|c| c.spec.primary.clone()).collect();
+    for action in ["Edit", "Copy", "Delete"] {
+        assert!(
+            labels.iter().any(|label| label == action),
+            "{action} in {labels:?}"
+        );
+    }
+    // Related: the folder it is in, offered by the files Provider.
+    let headings: Vec<_> = shown
+        .sections
+        .iter()
+        .filter_map(|section| section.heading.as_deref())
+        .collect();
+    assert_eq!(headings, ["Actions", "Related"]);
+    fs::remove_dir_all(root).unwrap();
+}
