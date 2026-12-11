@@ -1190,11 +1190,12 @@ impl Core {
     /// Modifier Layer push (§10.1, §12.3). Both Tab and activation reach
     /// here so the card's activation cannot diverge from completion.
     fn commit_modifier(&mut self, modifier: Modifier) -> IntentOutcome {
-        self.interaction
-            .layers
-            .top_mut()
-            .tail_mut()
-            .commit_pending_completion();
+        // The chip stands for what was committed; the text is what was typed.
+        // Completing the tail before the push would leave the completed word
+        // behind it, so going back would show `#history` where `#h` was typed.
+        // Popping must return the Layer exactly as it was left (§12), so the
+        // typed text is kept and put back beneath the new Layer.
+        let typed = self.interaction.layers.top().tail().buffer().to_string();
         let pending = self.interaction.layers.top().pending_argument().cloned();
         // A scope is its domain's own glyph and name, as its card shows it,
         // not the `@` it is typed with; anything else says what it declared.
@@ -1219,6 +1220,12 @@ impl Core {
             },
             pending,
         );
+        self.interaction
+            .layers
+            .beneath_top_mut()
+            .expect("a push leaves the Layer it came from beneath the top")
+            .tail_mut()
+            .set_buffer(&typed);
         IntentOutcome::Continue
     }
 
@@ -6248,13 +6255,18 @@ mod tests {
         assert_eq!(core.committed_tokens().len(), 1);
         assert_eq!(core.interaction.layers.depth(), 2);
 
+        // Back returns what was typed, not what Tab completed it to.
         core.handle_intent(Intent::Back);
-        assert_eq!(core.entry().buffer(), "#hidden");
+        assert_eq!(core.entry().buffer(), "#");
 
+        core.set_buffer("#hid");
         core.handle_intent(Intent::Complete);
         assert_eq!(core.top_layer().tail().buffer(), "");
         assert_eq!(core.committed_tokens().len(), 1);
         assert_eq!(core.interaction.layers.depth(), 2);
+
+        core.handle_intent(Intent::DeleteBackward);
+        assert_eq!(core.entry().buffer(), "#hid");
         let _ = std::fs::remove_dir_all(directory);
     }
 
