@@ -95,7 +95,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool, width: u
 
     // Sized from what is declared, never from the values (§10.5).
     let panel = frame.panel.as_ref().map(|panel| {
-        let lines = 1 + panel.spec.fields.len() as u32;
+        let lines = 1 + field_grid(panel).1 as u32;
         let text = lines * LINE_HEIGHT as u32;
         let visual = if has_visual_well(panel) {
             PANEL_VISUAL
@@ -196,6 +196,23 @@ fn scrollbar(visible: &[CardLayout], first: usize, total: usize, width: u32) -> 
         width: 3,
         height: thumb,
     })
+}
+
+/// The most rows a panel's fields take. A panel is a glance, not a document
+/// (§13: that is what Inspection is for), so past this they flow into a second
+/// column, and past two full columns the rest are not shown.
+pub(crate) const PANEL_MAX_ROWS: usize = 8;
+
+/// How a panel's fields are set out: `(columns, rows)`. One column up to the
+/// cap; beyond it two, balanced, so a long panel is wide and not tall. Sized
+/// from the declaration alone, never from the values (§10.5).
+pub(crate) fn field_grid(panel: &PresentedPanel) -> (usize, usize) {
+    let shown = panel.spec.fields.len().min(2 * PANEL_MAX_ROWS);
+    if shown <= PANEL_MAX_ROWS {
+        (1, shown)
+    } else {
+        (2, shown.div_ceil(2))
+    }
 }
 
 /// A panel that is its heading and nothing else: no fields and no picture
@@ -609,5 +626,24 @@ mod tests {
         heading.panel = Some(panel(0));
         let laid = layout(&heading, 0, true, DEFAULT_WIDTH);
         assert!(laid.height <= SURFACE_HEIGHT);
+    }
+
+    #[test]
+    fn fields_flow_into_two_columns_past_the_cap_and_are_cut_after_two() {
+        assert_eq!(field_grid(&panel(0)), (1, 0));
+        assert_eq!(field_grid(&panel(PANEL_MAX_ROWS)), (1, PANEL_MAX_ROWS));
+        assert_eq!(field_grid(&panel(PANEL_MAX_ROWS + 1)), (2, 5));
+        assert_eq!(field_grid(&panel(100)), (2, PANEL_MAX_ROWS));
+    }
+
+    #[test]
+    fn a_long_panel_is_no_taller_than_the_cap() {
+        let height = |fields| {
+            let mut frame = frame(0);
+            frame.panel = Some(panel(fields));
+            layout(&frame, 0, true, DEFAULT_WIDTH).panel.unwrap().height
+        };
+        assert_eq!(height(100), height(2 * PANEL_MAX_ROWS));
+        assert!(height(PANEL_MAX_ROWS + 1) < height(PANEL_MAX_ROWS));
     }
 }

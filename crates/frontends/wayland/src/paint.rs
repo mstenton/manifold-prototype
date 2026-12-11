@@ -15,7 +15,7 @@ use tiny_skia::{
 use crate::{
     Frame,
     fonts::Fonts,
-    layout::{CardLayout, Layout, Rect, card_shape, has_visual_well, is_heading_only},
+    layout::{CardLayout, Layout, Rect, card_shape, field_grid, has_visual_well, is_heading_only},
     motion::Pose,
     preview::{Previews, Thumbnail},
     pulse::Pulse,
@@ -27,6 +27,8 @@ const GLYPH_WIDTH: i32 = 24;
 const PRIMARY_COLUMN: i32 = 48;
 const INSET: i32 = 14;
 const PANEL_LABEL_WIDTH: i32 = 160;
+/// The label column when two columns share the width.
+const PANEL_LABEL_WIDTH_NARROW: i32 = 96;
 
 pub(crate) struct Painter<'a> {
     pub canvas: &'a mut [u8],
@@ -751,42 +753,57 @@ impl Painter<'_> {
             None => {}
         }
         self.line(line, INSET, &heading, Style::new(TEXT.faded(appear)));
-        // Beside a picture the values speak for themselves, so the labels are
-        // left to Frontends that have no picture to show (§10.3).
-        if has_visual_well(panel) {
-            for (index, field) in panel.spec.fields.iter().enumerate() {
-                line.y += LINE_HEIGHT as i32;
-                let style = match index {
-                    0 => Style::new(PANEL_TEXT.faded(appear)),
-                    _ => Style::small(MUTED.faded(appear)),
-                };
-                match &field.progress {
-                    Some(progress) => {
-                        self.progress(line, &progress.value, &field.value.value, appear);
-                    }
-                    None => self.line(line, INSET, &field.value.value, style),
-                }
-            }
-            return;
-        }
-        for field in &panel.spec.fields {
-            line.y += LINE_HEIGHT as i32;
-            let label = Rect {
-                width: (PANEL_LABEL_WIDTH + INSET) as u32,
-                ..line
+        // Every field says what it is, picture or not: a value alone ("2 KB",
+        // "1920 × 1080") is not a fact until its name is beside it.
+        let (columns, rows) = field_grid(panel);
+        let label_width = if columns == 2 {
+            PANEL_LABEL_WIDTH_NARROW
+        } else {
+            PANEL_LABEL_WIDTH
+        };
+        let cell_width = line.width / columns as u32;
+        for (index, field) in panel.spec.fields.iter().take(columns * rows).enumerate() {
+            let cell = Rect {
+                x: line.x + (index / rows) as i32 * cell_width as i32,
+                y: line.y + ((index % rows) as i32 + 1) * LINE_HEIGHT as i32,
+                width: cell_width,
+                height: LINE_HEIGHT as u32,
             };
-            self.line(
-                label,
-                INSET,
-                &field.label,
-                Style::small(MUTED.faded(appear)),
-            );
-            self.line(
-                line,
-                INSET + PANEL_LABEL_WIDTH + INSET,
-                &field.value.value,
-                Style::new(PANEL_TEXT.faded(appear)),
-            );
+            // A field with no name (a Provider's bare supporting line) uses
+            // the whole cell for its value.
+            let taken = if field.label.is_empty() {
+                0
+            } else {
+                label_width + INSET
+            };
+            if taken > 0 {
+                let label = Rect {
+                    width: taken as u32,
+                    ..cell
+                };
+                self.line(
+                    label,
+                    INSET,
+                    &field.label,
+                    Style::small(MUTED.faded(appear)),
+                );
+            }
+            match &field.progress {
+                Some(progress) => {
+                    let bar = Rect {
+                        x: cell.x + taken,
+                        width: cell.width.saturating_sub(taken as u32),
+                        ..cell
+                    };
+                    self.progress(bar, &progress.value, &field.value.value, appear);
+                }
+                None => self.line(
+                    cell,
+                    INSET + taken,
+                    &field.value.value,
+                    Style::new(PANEL_TEXT.faded(appear)),
+                ),
+            }
         }
     }
 
