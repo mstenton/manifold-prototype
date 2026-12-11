@@ -15,7 +15,7 @@ use manifold_provider::{
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId,
+    Attribute, AttributeName, AttributeShape, Detail, Facet, FacetContract, Item, ItemId,
     PresentationHints, Registrations, RelationName, RelationOffer, RequestKind, ScopeName,
     SourceRequest, Unavailable,
 };
@@ -147,6 +147,21 @@ impl Provider for RepositoryProvider {
             .kind(30)
             .recent(touched)
             .total()
+    }
+
+    /// What the repository itself says; the folder it is, and what is in it,
+    /// is the files Provider's to say, since a repository has a path (§13.1).
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
+        if !item.facets.contains(&Facet(REPOSITORY_FACET.to_string())) {
+            return Vec::new();
+        }
+        match item.attributes.get(&AttributeName::new(BRANCH_ATTRIBUTE)) {
+            Some(Attribute::Text(branch)) => vec![Detail {
+                label: "Branch".to_string(),
+                value: branch.clone(),
+            }],
+            _ => Vec::new(),
+        }
     }
 
     fn registrations(&self) -> Registrations {
@@ -528,6 +543,21 @@ mod tests {
         assert_eq!(
             source.described.lock().unwrap().as_slice(),
             &[PathBuf::from("/projects/manifold/src/lib.rs")]
+        );
+    }
+
+    #[test]
+    fn a_repository_states_its_branch() {
+        let item = item_from_description(RepositoryDescription {
+            worktree: "/work/manifold".into(),
+            branch: Some("main".to_string()),
+        });
+        let said =
+            RepositoryProvider::from_root("/projects").details(&item, &manifold_provider::NoSource);
+        assert_eq!(said.len(), 1);
+        assert_eq!(
+            (said[0].label.as_str(), said[0].value.as_str()),
+            ("Branch", "main")
         );
     }
 }

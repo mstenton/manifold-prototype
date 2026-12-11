@@ -8,9 +8,9 @@ use manifold_provider::{
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, CardVisual, Facet, FacetContract, Item, ItemId,
-    Modifier, ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
-    Unavailable, VisualProminence,
+    Attribute, AttributeName, AttributeShape, CardVisual, Detail, Facet, FacetContract, Item,
+    ItemId, Modifier, ModifierId, PresentationHints, Registrations, RequestKind, ScopeName,
+    SourceRequest, Unavailable, VisualProminence,
 };
 
 const PROVENANCE: &str = "clipboard";
@@ -100,6 +100,28 @@ impl Provider for ClipboardProvider {
     /// What passed through the clipboard is never written down (§10.6).
     fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
         None
+    }
+
+    /// What a clipping is, said without repeating it: its content is private
+    /// (§10.6) and is already the card.
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
+        if !item.facets.contains(&Facet(CLIPPING_FACET.to_string())) {
+            return Vec::new();
+        }
+        let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
+        let kind = if item.presentation_hints.visual.is_some() {
+            "Picture"
+        } else if has(URL) {
+            "Web address"
+        } else if has(TYPABLE_FACET) {
+            "Text"
+        } else {
+            "Binary data"
+        };
+        vec![Detail {
+            label: "Kind".to_string(),
+            value: kind.to_string(),
+        }]
     }
 
     fn registrations(&self) -> Registrations {
@@ -267,5 +289,28 @@ mod tests {
             picture: None,
         });
         assert!(bare.presentation_hints.visual.is_none());
+    }
+
+    #[test]
+    fn a_clipping_says_what_kind_it_is_and_never_what_it_holds() {
+        let clip = |preview: &str, content| {
+            item(Clipping {
+                id: "1".to_string(),
+                preview: preview.to_string(),
+                content,
+                picture: None,
+            })
+        };
+        let kind = |item: &Item| {
+            ClipboardProvider.details(item, &manifold_provider::NoSource)[0]
+                .value
+                .clone()
+        };
+        assert_eq!(kind(&clip("hello there", ClippingContent::Text)), "Text");
+        assert_eq!(
+            kind(&clip("https://a.org/x", ClippingContent::Text)),
+            "Web address"
+        );
+        assert_eq!(kind(&clip("1 KB", ClippingContent::Binary)), "Binary data");
     }
 }

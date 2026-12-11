@@ -13,9 +13,9 @@ use manifold_provider::{
     score::{Score, Used, matched},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, CardVisual, Facet, FacetContract, IdentityKey, Item,
-    ItemId, Modifier, ModifierId, PresentationHints, Registrations, RequestKind, ScopeName,
-    Sighting, SourceRequest, Unavailable, VisualProminence,
+    Attribute, AttributeName, AttributeShape, CardVisual, Detail, Facet, FacetContract,
+    IdentityKey, Item, ItemId, Modifier, ModifierId, PresentationHints, Registrations, RequestKind,
+    ScopeName, Sighting, SourceRequest, Unavailable, VisualProminence,
 };
 
 const PROVENANCE: &str = "applications";
@@ -28,6 +28,9 @@ const RUNNING_MODIFIER: &str = "apps:running";
 const ENTRY_ATTRIBUTE: &str = "desktop-entry";
 const LINK_ATTRIBUTE: &str = "launch-link";
 const ID_ATTRIBUTE: &str = "window-id";
+const TITLE_ATTRIBUTE: &str = "window-title";
+const CLASS_ATTRIBUTE: &str = "window-application";
+const WORKSPACE_ATTRIBUTE: &str = "window-workspace";
 const SEPARATOR: &str = " · ";
 
 pub struct ApplicationsProvider {
@@ -126,17 +129,28 @@ fn icon_visual(icon: Option<&PathBuf>) -> Option<CardVisual> {
 fn window_item(window: Window, icon: Option<&PathBuf>) -> Item {
     let primary = match (window.title.is_empty(), window.application.is_empty()) {
         (false, false) => format!("{}{SEPARATOR}{}", window.title, window.application),
-        (false, true) => window.title,
-        _ => window.application,
+        (false, true) => window.title.clone(),
+        _ => window.application.clone(),
     };
     Item {
         identity: ItemId::from_str(&format!("window:{}", window.id)),
         kind: WINDOW.to_string(),
         facets: BTreeSet::from([Facet(WINDOW_FACET.to_string())]),
-        attributes: BTreeMap::from([(
-            AttributeName::new(ID_ATTRIBUTE),
-            Attribute::Text(window.id),
-        )]),
+        attributes: BTreeMap::from([
+            (AttributeName::new(ID_ATTRIBUTE), Attribute::Text(window.id)),
+            (
+                AttributeName::new(TITLE_ATTRIBUTE),
+                Attribute::Text(window.title.clone()),
+            ),
+            (
+                AttributeName::new(CLASS_ATTRIBUTE),
+                Attribute::Text(window.application.clone()),
+            ),
+            (
+                AttributeName::new(WORKSPACE_ATTRIBUTE),
+                Attribute::Text(window.workspace.clone()),
+            ),
+        ]),
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             found_in: None,
@@ -192,6 +206,64 @@ fn application_item(application: &Application) -> Item {
 }
 
 impl Provider for ApplicationsProvider {
+    /// What a desktop entry says of an application, and where a window is.
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
+        let detail = |label: &str, value: String| Detail {
+            label: label.to_string(),
+            value,
+        };
+        let text = |name: &str| match item.attributes.get(&AttributeName::new(name)) {
+            Some(Attribute::Text(value)) if !value.is_empty() => Some(value.clone()),
+            _ => None,
+        };
+        if item.facets.contains(&Facet(WINDOW_FACET.to_string())) {
+            return [
+                ("Application", CLASS_ATTRIBUTE),
+                ("Title", TITLE_ATTRIBUTE),
+                ("Workspace", WORKSPACE_ATTRIBUTE),
+            ]
+            .into_iter()
+            .filter_map(|(label, name)| text(name).map(|value| detail(label, value)))
+            .collect();
+        }
+        let Some(Attribute::Path(path)) = item.attributes.get(&AttributeName::new(ENTRY_ATTRIBUTE))
+        else {
+            return Vec::new();
+        };
+        let Some(application) = self
+            .entries
+            .get()
+            .and_then(|entries| entries.iter().find(|a| &a.entry.path == path))
+        else {
+            return Vec::new();
+        };
+        let entry = &application.entry;
+        let mut said = Vec::new();
+        if let Some(generic) = &entry.generic_name {
+            said.push(detail("Kind", generic.clone()));
+        }
+        if !entry.command.is_empty() {
+            said.push(detail("Command", entry.command.join(" ")));
+        }
+        if entry.terminal {
+            said.push(detail("Runs in", "A terminal".to_string()));
+        }
+        if let Some(directory) = &entry.directory {
+            said.push(detail(
+                "Starts in",
+                directory.to_string_lossy().into_owned(),
+            ));
+        }
+        if let Some(class) = &entry.window_class {
+            said.push(detail("Window class", class.clone()));
+        }
+        if !entry.keywords.is_empty() {
+            said.push(detail("Keywords", entry.keywords.join(", ")));
+        }
+        said.push(detail("Entry", entry.path.to_string_lossy().into_owned()));
+        said
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: vec![
@@ -201,6 +273,12 @@ impl Provider for ApplicationsProvider {
             attribute_names: vec![
                 (AttributeName::new(ENTRY_ATTRIBUTE), AttributeShape::Path),
                 (AttributeName::new(ID_ATTRIBUTE), AttributeShape::Text),
+                (AttributeName::new(TITLE_ATTRIBUTE), AttributeShape::Text),
+                (AttributeName::new(CLASS_ATTRIBUTE), AttributeShape::Text),
+                (
+                    AttributeName::new(WORKSPACE_ATTRIBUTE),
+                    AttributeShape::Text,
+                ),
                 (AttributeName::new(LINK_ATTRIBUTE), AttributeShape::Text),
             ],
             scope: Some(ScopeName("apps".to_string())),
@@ -445,5 +523,32 @@ mod tests {
             &NoWindows,
         );
         assert!(result.items.is_empty());
+    }
+
+    #[test]
+    fn a_window_states_its_application_title_and_workspace() {
+        let window = window_item(
+            Window {
+                id: "7".to_string(),
+                title: "notes".to_string(),
+                application: "kitty".to_string(),
+                workspace: "3".to_string(),
+            },
+            None,
+        );
+        let said: Vec<(String, String)> =
+            ApplicationsProvider::new(Vec::new(), Icons::new(Vec::new(), None, Vec::new()))
+                .details(&window, &manifold_provider::NoSource)
+                .into_iter()
+                .map(|d| (d.label, d.value))
+                .collect();
+        assert_eq!(
+            said,
+            [
+                ("Application".to_string(), "kitty".to_string()),
+                ("Title".to_string(), "notes".to_string()),
+                ("Workspace".to_string(), "3".to_string()),
+            ]
+        );
     }
 }

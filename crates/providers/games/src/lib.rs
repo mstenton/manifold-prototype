@@ -18,7 +18,7 @@ use manifold_provider::{
 };
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
-    CommittedTokenKind, Facet, FacetContract, Gauges, IdentityKey, Item, ItemId, Modifier,
+    CommittedTokenKind, Detail, Facet, FacetContract, Gauges, IdentityKey, Item, ItemId, Modifier,
     ModifierId, PanelField, PanelSpec, PanelValue, PanelVisual, PresentationHints, Registrations,
     RequestKind, ScopeName, Section, SectionId, Sighting, SourceRequest, Status, StatusLevel,
     Unavailable, Unit, VisualProminence,
@@ -32,6 +32,8 @@ const SOURCE_ATTRIBUTE: &str = "game-source";
 const ID_ATTRIBUTE: &str = "game-id";
 const DIRECTORY_ATTRIBUTE: &str = "game-directory";
 const PLAYED_ATTRIBUTE: &str = "game-last-played";
+const PLAYTIME_ATTRIBUTE: &str = "game-playtime";
+const SIZE_ATTRIBUTE: &str = "game-size";
 const LINK_ATTRIBUTE: &str = "game-link";
 /// Marks a game that is running now.
 const RUNNING_FACET: &str = "running";
@@ -290,6 +292,7 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
     });
     let running = game.running;
     let installed = game.installed;
+    let (playtime_minutes, size_bytes) = (game.playtime_minutes, game.size_bytes);
     let mut item = Item {
         identity: ItemId::from_str(&format!("game:{}:{}", game.source, game.id)),
         // What a game affords differs: one here is played, one only owned
@@ -331,6 +334,20 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
     };
     item.attributes.extend(link);
     item.attributes.extend(played);
+    for (name, value, unit) in [
+        (PLAYTIME_ATTRIBUTE, playtime_minutes, "minutes"),
+        (SIZE_ATTRIBUTE, size_bytes, "bytes"),
+    ] {
+        if let Some(value) = value {
+            item.attributes.insert(
+                AttributeName::new(name),
+                Attribute::Integer {
+                    value: value as i64,
+                    unit: Unit::new(unit),
+                },
+            );
+        }
+    }
     if installed {
         item.attributes.insert(
             AttributeName::new(DIRECTORY_ATTRIBUTE),
@@ -614,6 +631,88 @@ impl Provider for GamesProvider {
         let _ = self.source.set(source);
     }
 
+    /// What the library says of a game: where it is from, whether it is
+    /// here, how long it has been played and how big it is, and its genres and
+    /// collections from the catalog (§13.1).
+    fn details(&self, item: &Item, source: &dyn SourceAccess) -> Vec<Detail> {
+        if !item.facets.contains(&Facet(GAME_FACET.to_string())) {
+            return Vec::new();
+        }
+        let detail = |label: &str, value: String| Detail {
+            label: label.to_string(),
+            value,
+        };
+        let text = |name: &str| match item.attributes.get(&AttributeName::new(name)) {
+            Some(Attribute::Text(value)) => Some(value.clone()),
+            _ => None,
+        };
+        let integer = |name: &str| match item.attributes.get(&AttributeName::new(name)) {
+            Some(Attribute::Integer { value, .. }) => Some(*value),
+            _ => None,
+        };
+        let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
+        let mut said = Vec::new();
+        if let Some(source_name) = text(SOURCE_ATTRIBUTE) {
+            let mut letters = source_name.chars();
+            let shown: String = letters
+                .next()
+                .map(|first| first.to_uppercase().chain(letters).collect())
+                .unwrap_or_default();
+            said.push(detail("Library", shown));
+        }
+        let status = if has(RUNNING_FACET) {
+            "Running"
+        } else if has(UNINSTALLED_FACET) {
+            "Not installed"
+        } else {
+            "Installed"
+        };
+        said.push(detail("Status", status.to_string()));
+        if let Some(minutes) = integer(PLAYTIME_ATTRIBUTE).and_then(|m| u64::try_from(m).ok()) {
+            said.push(detail(
+                "Playtime",
+                if minutes < 60 {
+                    format!("{minutes} min")
+                } else {
+                    format!("{:.1} h", minutes as f64 / 60.0)
+                },
+            ));
+        }
+        if let Some(when) =
+            integer(PLAYED_ATTRIBUTE).and_then(|seconds| age(seconds, SystemTime::now()))
+        {
+            said.push(detail("Last played", when));
+        }
+        if let Some(bytes) = integer(SIZE_ATTRIBUTE).and_then(|b| u64::try_from(b).ok()) {
+            said.push(detail("Size", size(bytes)));
+        }
+        if let Some(Attribute::Path(directory)) = item
+            .attributes
+            .get(&AttributeName::new(DIRECTORY_ATTRIBUTE))
+        {
+            said.push(detail(
+                "Installed at",
+                directory.to_string_lossy().into_owned(),
+            ));
+        }
+        // The catalog costs more than the list, so it is asked only here.
+        if let (Some(id), Ok(catalog)) = (text(ID_ATTRIBUTE), catalog(source)) {
+            if let Some(genres) = catalog.genres.get(&id).filter(|genres| !genres.is_empty()) {
+                said.push(detail("Genres", genres.join(", ")));
+            }
+            let held: Vec<&str> = catalog
+                .collections
+                .iter()
+                .filter(|collection| collection.ids.contains(&id))
+                .map(|collection| collection.name.as_str())
+                .collect();
+            if !held.is_empty() {
+                said.push(detail("Collections", held.join(", ")));
+            }
+        }
+        said
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: [
@@ -646,6 +745,11 @@ impl Provider for GamesProvider {
                     AttributeName::new(PLAYED_ATTRIBUTE),
                     AttributeShape::Integer,
                 ),
+                (
+                    AttributeName::new(PLAYTIME_ATTRIBUTE),
+                    AttributeShape::Integer,
+                ),
+                (AttributeName::new(SIZE_ATTRIBUTE), AttributeShape::Integer),
                 (
                     AttributeName::new(DIRECTORY_ATTRIBUTE),
                     AttributeShape::Path,
@@ -1457,5 +1561,60 @@ mod catalog_tests {
         // Empty groups are nothing to open.
         let empty = [group("Favourites", true, &[]), group("Co-op", false, &[])];
         assert_eq!(labels(&empty), ["Installed"]);
+    }
+
+    struct Library;
+    impl SourceAccess for Library {
+        fn source(&self, _: &SourceRequest) -> Result<manifold_vocab::SourceResponse, Unavailable> {
+            Ok(manifold_vocab::SourceResponse {
+                payload: Box::new(GameCatalog {
+                    uninstalled: Vec::new(),
+                    genres: BTreeMap::from([(
+                        "Hades".to_string(),
+                        vec!["Action".to_string(), "Roguelike".to_string()],
+                    )]),
+                    collections: vec![manifold_protocols::GameCollection {
+                        name: "Favourites".to_string(),
+                        favourite: true,
+                        ids: vec!["Hades".to_string()],
+                    }],
+                }),
+            })
+        }
+    }
+
+    #[test]
+    fn a_game_states_its_history_size_and_catalog_entries() {
+        let mut played = game("Hades", "Hades", true, Some(0));
+        played.directory = "/games".into();
+        played.playtime_minutes = Some(150);
+        played.size_bytes = Some(15_000_000_000);
+        let said: Vec<(String, String)> = GamesProvider::default()
+            .details(&item(played, false, SystemTime::now()), &Library)
+            .into_iter()
+            .map(|d| (d.label, d.value))
+            .collect();
+        let value = |label: &str| {
+            said.iter()
+                .find(|(l, _)| l == label)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(value("Library"), Some("Test"));
+        assert_eq!(value("Status"), Some("Installed"));
+        assert_eq!(value("Playtime"), Some("2.5 h"));
+        assert_eq!(value("Size"), Some("15.0 GB"));
+        assert_eq!(value("Installed at"), Some("/games"));
+        assert_eq!(value("Genres"), Some("Action, Roguelike"));
+        assert_eq!(value("Collections"), Some("Favourites"));
+    }
+
+    #[test]
+    fn a_game_still_states_what_it_knows_when_the_catalog_will_not_answer() {
+        let said = GamesProvider::default().details(
+            &item(game("Hades", "Hades", true, None), false, SystemTime::now()),
+            &manifold_provider::NoSource,
+        );
+        assert!(said.iter().any(|d| d.label == "Status"));
+        assert!(!said.iter().any(|d| d.label == "Genres"));
     }
 }

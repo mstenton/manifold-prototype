@@ -9,7 +9,7 @@ use manifold_provider::{
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, Modifier,
+    Attribute, AttributeName, AttributeShape, Detail, Facet, FacetContract, Item, ItemId, Modifier,
     ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, SourceRequest,
     Unavailable,
 };
@@ -127,6 +127,29 @@ impl Provider for PassProvider {
     /// Which secrets are used, and when, is never written down (§10.6).
     fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
         None
+    }
+
+    /// Where an entry sits in the store. Never anything it holds.
+    fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
+        if !item.facets.contains(&Facet(SECRET_FACET.to_string())) {
+            return Vec::new();
+        }
+        let Some(Attribute::Text(name)) = item.attributes.get(&AttributeName::new(NAME_ATTRIBUTE))
+        else {
+            return Vec::new();
+        };
+        let (folder, entry) = name.rsplit_once('/').unwrap_or(("", name.as_str()));
+        let mut said = vec![Detail {
+            label: "Entry".to_string(),
+            value: entry.to_string(),
+        }];
+        if !folder.is_empty() {
+            said.push(Detail {
+                label: "Folder".to_string(),
+                value: folder.to_string(),
+            });
+        }
+        said
     }
 
     fn registrations(&self) -> Registrations {
@@ -300,5 +323,22 @@ mod tests {
         assert_eq!(primaries("", &[folder_modifier("work")], 10), ["vpn"]);
         assert_eq!(primaries("", &[], 2), ["example.org", ADD_LABEL]);
         assert!(primaries("", &[ModifierId::from_str("files:lua")], 10).is_empty());
+    }
+
+    #[test]
+    fn an_entry_states_where_it_sits_and_never_what_it_holds() {
+        let secret = item("mail/work/imap", "Secret", "secret", "g", "imap");
+        let said: Vec<(String, String)> = PassProvider::default()
+            .details(&secret, &manifold_provider::NoSource)
+            .into_iter()
+            .map(|d| (d.label, d.value))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("Entry".to_string(), "imap".to_string()),
+                ("Folder".to_string(), "mail/work".to_string())
+            ]
+        );
     }
 }
