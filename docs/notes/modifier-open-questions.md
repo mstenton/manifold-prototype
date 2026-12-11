@@ -10,4 +10,4 @@
 - What syntax expresses negation?
 - How does a relational Modifier derive its anchor?
 - What argument types can a Modifier have?
-- Is the `!` sigil final?
+- Is the `#` sigil final? (§12 assigns `!` to user-vocabulary aliases, so the two must not be confused.)
