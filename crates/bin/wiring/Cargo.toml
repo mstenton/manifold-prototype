@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 manifold-adapter-editor = { path = "../../adapters/editor" }
+manifold-integrator-stdin = { path = "../../integrators/stdin" }
 manifold-integrator-stdout = { path = "../../integrators/stdout" }
 manifold-integrator-emacs = { path = "../../integrators/emacs" }
 manifold-provider-editor = { path = "../../providers/editor" }

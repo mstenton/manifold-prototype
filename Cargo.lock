@@ -2115,6 +2115,7 @@ dependencies = [
  "manifold-integrator-pass",
  "manifold-integrator-process",
  "manifold-integrator-qutebrowser",
+ "manifold-integrator-stdin",
  "manifold-integrator-stdout",
  "manifold-integrator-steam",
  "manifold-integrator-system",

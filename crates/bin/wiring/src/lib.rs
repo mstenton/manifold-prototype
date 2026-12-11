@@ -32,6 +32,7 @@ use manifold_integrator_mpv::MpvIntegrator;
 use manifold_integrator_pass::PassIntegrator;
 use manifold_integrator_process::ProcessIntegrator;
 use manifold_integrator_qutebrowser::QutebrowserIntegrator;
+use manifold_integrator_stdin::StdinIntegrator;
 use manifold_integrator_stdout::StdoutIntegrator;
 use manifold_integrator_steam::SteamIntegrator;
 use manifold_integrator_system::SystemIntegrator;
@@ -50,6 +51,11 @@ use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
 use manifold_provider_system::SystemProvider;
 use manifold_provider_web::SearchProvider;
+
+/// How long the first frame waits for piped input to finish. The first
+/// hundred milliseconds are the budget (§1.2); the Wayland first frame costs
+/// about ten empty and fifty-odd with a query, so this stays well inside it.
+const FIRST_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// The global session. Order only breaks ties between equal weights (§10.6).
 /// Domains that must be addressed are here so that `@` can reach them (§8.5).
@@ -158,6 +164,9 @@ fn usage_record() -> Option<PathBuf> {
 /// comma separated; otherwise piped content is chosen from, and failing that
 /// the session is global. Exits with a message if any of it cannot be built.
 pub fn core() -> Core {
+    // Piped content is read from the first moment, on a thread of its own, so
+    // that the rest of construction overlaps with the read (§1.2).
+    let stdin = requested().is_none().then(StdinIntegrator::from_stdin);
     let providers: Vec<Box<dyn Provider>> = match requested() {
         Some(names) => names
             .split(',')
@@ -186,10 +195,7 @@ pub fn core() -> Core {
             })
             .collect(),
         None => {
-            let lines = StdinProvider::from_stdin().unwrap_or_else(|err| {
-                eprintln!("failed to read standard input: {err}");
-                std::process::exit(1);
-            });
+            let lines = StdinProvider::streaming();
             // What was typed is an answer unless the script says it must be
             // given one of its own lines (§7.2).
             let lines = match std::env::var("MANIFOLD_FORMAT").as_deref() {
@@ -231,7 +237,7 @@ pub fn core() -> Core {
         Box::new(EditorAdapter),
         Box::new(ChoiceAdapter),
     ];
-    let integrators: Vec<Box<dyn Integrator>> = vec![
+    let mut integrators: Vec<Box<dyn Integrator>> = vec![
         Box::new(GitIntegrator),
         Box::new(FilesystemIntegrator::default()),
         Box::new(CounterIntegrator::new()),
@@ -248,6 +254,14 @@ pub fn core() -> Core {
         Box::new(DuckDuckGoIntegrator::default()),
         Box::new(StdoutIntegrator::new(chosen())),
     ];
+    if let Some(stdin) = stdin {
+        // A fast producer, or a file, has finished well inside this, so the
+        // first listing is whole. A slow one costs the first frame this much
+        // and no more: what has arrived is shown and the rest follows live
+        // (§1.2, §7.1).
+        stdin.wait_for_end(FIRST_FRAME_GRACE);
+        integrators.push(Box::new(stdin));
+    }
     let mut core = Core::new(providers, adapters, integrators).unwrap_or_else(|conflict| {
         eprintln!("registration conflict at startup: {conflict:?}");
         std::process::exit(1);

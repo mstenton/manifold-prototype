@@ -199,3 +199,70 @@ fn index_format_answers_minus_one_for_what_was_typed() {
     core.handle_intent(Intent::Activate);
     assert_eq!(*written.0.lock().unwrap(), b"-1\n");
 }
+
+/// A reader the test feeds from outside, as a slow producer would.
+struct Producer(std::sync::mpsc::Receiver<Vec<u8>>, Vec<u8>);
+
+impl io::Read for Producer {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.1.is_empty() {
+            match self.0.recv() {
+                Ok(more) => self.1 = more,
+                Err(_) => return Ok(0),
+            }
+        }
+        let n = out.len().min(self.1.len());
+        out[..n].copy_from_slice(&self.1[..n]);
+        self.1.drain(..n);
+        Ok(n)
+    }
+}
+
+#[test]
+fn a_session_that_starts_empty_shows_lines_as_the_producer_writes_them() {
+    use manifold_core::VisibilityReport;
+    use manifold_integrator_stdin::StdinIntegrator;
+
+    let (feed, pipe) = std::sync::mpsc::channel();
+    let written = Shared::default();
+    let chosen = Arc::new(AtomicBool::new(false));
+    let providers: Vec<Box<dyn Provider>> = vec![Box::new(StdinProvider::streaming())];
+    let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(ChoiceAdapter)];
+    let integrators: Vec<Box<dyn Integrator>> = vec![
+        Box::new(StdinIntegrator::from_reader(Producer(pipe, Vec::new()))),
+        Box::new(StdoutIntegrator::to_writer(written.clone(), chosen)),
+    ];
+    let mut core = Core::new(providers, adapters, integrators).unwrap();
+    let events = core.take_event_receiver().unwrap();
+
+    // The first frame: the producer has written nothing, and the listing is
+    // empty, yet it holds the lease that will wake it (§7.1).
+    assert!(core.set_buffer("").cards.is_empty());
+    core.report_visibility(VisibilityReport::default());
+
+    feed.send(b"first\nsecond\n".to_vec()).unwrap();
+    let woken = events
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("the listing is told that lines arrived");
+    assert!(core.handle_event(woken));
+    std::thread::sleep(std::time::Duration::from_millis(110));
+    let shown: Vec<String> = core
+        .render()
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.clone())
+        .collect();
+    assert_eq!(shown, ["first", "second"]);
+
+    // A line that arrives later joins the end; the Cursor stays where it was.
+    core.handle_intent(Intent::CursorDown);
+    feed.send(b"third\n".to_vec()).unwrap();
+    let woken = events
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("a later line wakes it again");
+    assert!(core.handle_event(woken));
+    std::thread::sleep(std::time::Duration::from_millis(110));
+    let _ = core.render();
+    assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
+    assert_eq!(*written.0.lock().unwrap(), b"second\n");
+}
