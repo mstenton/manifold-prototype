@@ -194,25 +194,58 @@ PanelWindow {
 
     // The bar is the time and the notifications that are waiting: the prompt's
     // session on the notifications Provider, with nothing committed.
+    // Super going down is not yet a tap: it may be the start of a chord. But
+    // a tap is the commonest thing it is, and the bar's sessions take longer to
+    // answer than a tap does to finish, so they are brought up on the press,
+    // out of sight, and the release only has to show them. A press that turns
+    // out to be a chord, or to go nowhere, lets them go again.
+    property bool warm: false
+    function prewarm() {
+        // A press begins a new gesture: whatever chord the last one was is over.
+        chording = false;
+        if (typing) return;
+        warm = true;
+        warmth.restart();
+        if (!prompt.wanted) {
+            prompt.providers = "notifications";
+            prompt.start = null;
+            prompt.environment = session.environmentOf();
+            prompt.wanted = true;
+        }
+    }
+    Timer {
+        id: warmth
+        interval: 1500
+        onTriggered: { window.warm = false; if (!window.typing) prompt.wanted = false; }
+    }
+
     function openBar() {
-        waited = false;
-        patience.restart();
-        quiet.restart();
         snapshot = null;
         fromBar = false;
         armed = false;
         lowered = false;
         settle.stop();
-        prompt.wanted = false;
-        prompt.frame = null;
         barStart = 0;
         barCursor = 0;
         expanded = false;
-        prompt.providers = "notifications";
-        prompt.start = null;
-        prompt.environment = session.environmentOf();
-        prompt.wanted = true;
+        // Already up from the press: keep it, and open at once if it has answered.
+        const kept = warm && !typing && prompt.wanted && prompt.providers === "notifications";
+        if (!kept) {
+            prompt.wanted = false;
+            prompt.frame = null;
+            prompt.providers = "notifications";
+            prompt.start = null;
+            prompt.environment = session.environmentOf();
+            prompt.wanted = true;
+        }
+        waited = kept && pinned.ready && prompt.ready;
+        patience.restart();
+        quiet.restart();
+        // The mode first: the pinned session is wanted while warm or barring,
+        // and must not be let go between the two.
         window.mode = "bar";
+        warm = false;
+        warmth.stop();
     }
 
     // Tab on the bar's notification: the same session becomes the prompt, with
@@ -322,6 +355,8 @@ PanelWindow {
     property bool chording: false
 
     function close() {
+        warm = false;
+        warmth.stop();
         snapshot = null;
         cycling = false;
         fromBar = false;
@@ -405,7 +440,7 @@ PanelWindow {
         id: pinned
         role: "Pinned"
         providers: "pins"
-        wanted: window.barring
+        wanted: window.barring || window.warm
         onFramed: { window.followBar(); window.reportBars(); }
     }
 
@@ -422,6 +457,7 @@ PanelWindow {
         target: "manifold"
         function cycle(providers: string, start: string, forward: bool): void { window.chording = true; window.cycle(providers, start, forward); }
         function released(): void { window.released(); }
+        function pressed(): void { window.prewarm(); }
         function bar(): void { window.typing ? window.close() : window.openBar(); }
         function open(providers: string, start: string): void { window.chording = true; window.openPrompt(providers, start); }
         function close(): void { window.close(); }
