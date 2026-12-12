@@ -729,6 +729,15 @@ pub trait Presents {
         let _ = (item, source);
         Ok(None)
     }
+    /// The panel of the Layer that opens on `item`, when this Provider says the
+    /// Item is more than facts and a picture: a player, whose panel is the
+    /// player, live. Whoever authors a Layer authors its panel (§5.5), and a
+    /// Provider that answers authors this one; otherwise Core's is the Item's
+    /// facts (§13.1). Answers only for Items it recognises. The default has none.
+    fn item_panel(&self, item: &Item) -> Option<manifold_vocab::PanelSpec> {
+        let _ = item;
+        None
+    }
     /// Items that exist while something is happening, and are gone when it
     /// stops: a track that is playing, a download that is running. A listing
     /// that shows standing things (`Registrations::lists_standing`) asks every

@@ -573,6 +573,13 @@ impl manifold_provider::Browses for MusicProvider {
 }
 
 impl Presents for MusicProvider {
+    /// The player's panel is the player: what the music scope shows, live.
+    fn item_panel(&self, item: &Item) -> Option<PanelSpec> {
+        (item.provenance == PROVENANCE && item.kind == "Player")
+            .then(|| self.context_panel(None))
+            .flatten()
+    }
+
     /// The player, while it has a song on: its title and artist as they change
     /// (bound to the player's own subscription, so a track that ends is seen to
     /// change under the line) and the transport an item of the player has. Gone

@@ -40,18 +40,23 @@ PanelWindow {
     // one that shows is this, so the entries carry it in place of theirs.
     property int barCursor: 0
     property bool expanded: false
+    // What the bar listed when an item was opened from it. Coming back shows this
+    // at once, so the bar is there as the item closes and not after, and the line
+    // is where it was; it gives way to the sessions' own once both have answered.
+    property var snapshot: null
+    readonly property bool liveReady: pinned.frame !== null && prompt.frame !== null && barring
+    readonly property var liveEntries: pinnedCards.filter(e => e.card).map(e => ({ card: e.card, from: "pinned" }))
+        .concat(promptCards.filter(e => e.card).map(e => ({ card: e.card, from: "prompt" })))
+    onLiveReadyChanged: if (liveReady) snapshot = null
     readonly property var barEntries: {
-        const all = pinnedCards.filter(e => e.card).map(e => ({ card: e.card, from: "pinned" }))
-            .concat(promptCards.filter(e => e.card).map(e => ({ card: e.card, from: "prompt" })));
+        const all = snapshot !== null ? snapshot : liveEntries;
         return all.map((e, i) => ({
             card: Object.assign({}, e.card, { cursor: i === barCursor }),
             from: e.from,
             note: "",
-            heading: i === 0 || all[i - 1].from !== e.from ? (e.from === "pinned" ? "Pinned" : "Waiting") : ""
+            heading: ""
         }));
     }
-    // Rows that have the Cursor's highlight: the prompt's and the opened-out bar's.
-    readonly property bool listing: prompting || (barring && expanded)
     readonly property var glance: barring ? barEntries : ambientCards
     // The bar shows the first few cards of its session as lines: what is
     // pinned, which Core lists first, and then what is waiting. The window of
@@ -70,24 +75,21 @@ PanelWindow {
     property int scrollStart: 0
     readonly property var shown: prompting ? promptCards.slice(scrollStart, scrollStart + Theme.mostCards) : current
     // In the bar the waiting notification is a line, not a card.
-    readonly property var listed: barring ? (expanded ? current : []) : shown
+    // Three lists, each its own so that one closes while another opens.
+    readonly property var promptList: prompting ? shown : []
+    readonly property var barList: barring && expanded ? current : []
+    readonly property var toastList: typing ? [] : current
+    property var heldPromptList: []
+    onPromptListChanged: if (promptList.length > 0) heldPromptList = promptList
+    property var heldBarList: []
+    onBarListChanged: if (barList.length > 0) heldBarList = barList
+    property var heldToastList: []
+    onToastListChanged: if (toastList.length > 0) heldToastList = toastList
     // Nothing is drawn until there is something to show: a notification, or the
     // bar or prompt having been asked for.
     readonly property bool open: typing || current.length > 0
     readonly property bool wide: open
     readonly property int targetWidth: prompting || (barring && expanded) ? Theme.width : (current.length > 0 ? 400 : 240)
-
-    // Where the Cursor's row is, as its rows report it.
-    property real cursorY: 0
-    property real cursorH: 0
-    // Only the prompt's rows move the highlight: a toast that was showing
-    // before the prompt opened must not leave it somewhere.
-    function place(y, h) { if (!listing) return; cursorY = y; cursorH = h; }
-    // Whether any row now shown has the Cursor; with none there is nothing to
-    // highlight, however the list got to be empty.
-    readonly property bool cursorRow: listed.some(entry => entry.card && entry.card.cursor)
-    // A highlight belongs to the prompt's list; none is left over from one.
-    onListingChanged: if (!listing) cursorH = 0
 
     function followBar() {
         barCursor = Math.max(0, Math.min(barCursor, barEntries.length - 1));
@@ -165,6 +167,7 @@ PanelWindow {
         // From the bar's own item it opens where the bar is; as a launcher it
         // moves down to where the eye is.
         lowered = !inPlace;
+        if (!inPlace) heldFrame = null;
         fromBar = false;
         armed = false;
         settle.stop();
@@ -181,6 +184,7 @@ PanelWindow {
     // The bar is the time and the notifications that are waiting: the prompt's
     // session on the notifications Provider, with nothing committed.
     function openBar() {
+        snapshot = null;
         fromBar = false;
         armed = false;
         lowered = false;
@@ -203,6 +207,8 @@ PanelWindow {
         if (!barring || barEntries.length === 0) return;
         // A line that was tapped is the one committed, wherever the keys were.
         const chosen = entry || barEntries[Math.min(barCursor, barEntries.length - 1)];
+        snapshot = barEntries.map(e => ({ card: e.card, from: e.from }));
+        heldFrame = null;
         const tab = { code: { Named: "Tab" }, modifiers: { control: false } };
         if (chosen.from === "pinned") {
             // A pin lives in another session, so the prompt is opened on it, with
@@ -226,6 +232,23 @@ PanelWindow {
     // only a launcher when nothing was committed from the bar.
     property bool fromBar: false
     property bool armed: false
+    // What the item showed, kept while it closes, so its sections shrink with
+    // what they showed in them instead of emptying first.
+    property var heldFrame: null
+    // Escape, or Backspace over its chip, on an item that came from the bar.
+    function interceptBack(key) {
+        if (!fromBar || !prompting || !prompt.frame) return false;
+        const committed = prompt.frame.tokens.length - prompt.frame.pinned;
+        const named = key.code.Named;
+        if (committed === 1 && (named === "Escape" || (named === "Backspace" && prompt.frame.tail === ""))) {
+            backToBar();
+            return true;
+        }
+        return false;
+    }
+    // What the bar showed, kept while it closes.
+    property var heldGlance: []
+    onCurrentChanged: if (barring) heldGlance = current
     function checkReturn() {
         if (!fromBar || !prompting || !prompt.frame) return;
         const committed = prompt.frame.tokens.length - prompt.frame.pinned;
@@ -233,8 +256,9 @@ PanelWindow {
         else if (armed) backToBar();
     }
     function backToBar() {
-        const line = barCursor, open = expanded;
+        const line = barCursor, open = expanded, kept = snapshot;
         openBar();
+        snapshot = kept;
         barCursor = line;
         expanded = open;
     }
@@ -284,6 +308,7 @@ PanelWindow {
     property bool chording: false
 
     function close() {
+        snapshot = null;
         cycling = false;
         fromBar = false;
         expanded = false;
@@ -373,7 +398,7 @@ PanelWindow {
     Session {
         id: prompt
         role: "Launcher"
-        onFramed: { window.follow(); window.followBar(); window.reportBars(); window.checkReturn(); }
+        onFramed: { if (window.prompting && prompt.frame) window.heldFrame = prompt.frame; window.follow(); window.followBar(); window.reportBars(); window.checkReturn(); }
         onGone: window.close()
     }
 
@@ -402,7 +427,9 @@ PanelWindow {
         // directions at once from its top centre, round until it has room to be
         // less so.
         Behavior on goalWidth { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
-        Behavior on goalHeight { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
+        // It grows from nothing and shrinks to nothing itself; between those its
+        // sections open and close by their own heights, and it follows them.
+        Behavior on goalHeight { enabled: pill.height < 40 || !window.open; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
         // It travels only when it is already there; opening, it appears in place.
         Behavior on goalTop { enabled: pill.height > 24; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
         width: Math.round(goalWidth)
@@ -428,24 +455,6 @@ PanelWindow {
             // plain greyscale throughout.
             layer.enabled: true
             layer.effect: MultiEffect { maskEnabled: true; maskSource: shape }
-            // One highlight that slides to the Cursor's row, so moving is seen.
-            Rectangle {
-                id: highlight
-                x: column.x
-                width: column.width
-                y: window.cursorY
-                height: window.cursorH
-                radius: Theme.radius - 2
-                color: Theme.cursor
-                opacity: window.listing && window.cursorRow && window.cursorH > 0 ? 1 : 0
-                // It slides between rows, and is simply there when the pill opens.
-                Behavior on y { enabled: highlight.opacity === 1; NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
-                Behavior on height { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
-                // It fades in with its row, and goes the moment the row does,
-                // or it would hang in the air where the list was.
-                Behavior on opacity { enabled: window.cursorRow; NumberAnimation { duration: Theme.animate } }
-            }
-
             Column {
                 id: column
                 // Laid out at its final width and centred, so the pill grows around
@@ -453,7 +462,7 @@ PanelWindow {
                 x: Math.round((window.width - window.targetWidth) / 2) + Theme.padding - pill.x
                 y: Theme.padding
                 width: window.targetWidth - 2 * Theme.padding
-                spacing: 8
+                spacing: 0
                 opacity: window.open ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: window.open ? Theme.grow : Theme.animate; easing.type: Easing.InQuad } }
 
@@ -479,63 +488,96 @@ PanelWindow {
                     }
                 }
 
-                // What the prompt adds to the bar arrives as it grows: the Entry,
-                // panel, list and hints fade in as the pill opens beneath the time.
-                Entry {
-                    visible: opacity > 0
-                    opacity: window.prompting ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: Theme.grow } }
-                    width: parent.width
-                    frame: prompt.frame
-                }
-
-                Panel {
-                    visible: window.prompting && panel !== null
-                    width: parent.width
-                    height: visible ? implicitHeight : 0
-                    panel: window.prompting && prompt.frame ? prompt.frame.panel : null
-                }
-
-                // The bar's notification: one line, and Tab commits it.
-                Repeater {
-                    model: window.barring && !window.expanded ? window.current : []
-                    delegate: Glance {
-                        required property var modelData
-                        required property int index
-                        width: column.width
-                        card: modelData.card
-                        // The count of what is not shown goes on the last line.
-                        others: index === window.current.length - 1 ? window.others : 0
-                        dim: window.current.length > 1 && !modelData.card.cursor
-                        onPicked: window.commitGlance(modelData)
+                // What the prompt adds to the bar arrives as it grows, and goes
+                // as it shrinks: each section opens and closes by its height.
+                Reveal {
+                    shown: window.prompting
+                    gap: window.typing ? 8 : 0
+                    Entry {
+                        width: parent.width
+                        frame: window.heldFrame
                     }
                 }
 
-                Repeater {
-                    id: cards
-                    model: window.listed
-                    delegate: CardRow {
-                        required property var modelData
-                        width: column.width
-                        card: modelData.card
-                        note: modelData.note
-                        heading: modelData.heading
-                        onCursorAt: (y, h) => window.place(y + column.y, h)
-                        enabled: modelData.card !== null
-                        onPicked: {
-                            const sess = modelData.from === "pinned" ? pinned : (window.typing ? prompt : ambient);
-                            sess.intent({ PointAt: modelData.card.key });
+                Reveal {
+                    shown: window.prompting && window.heldFrame !== null && window.heldFrame.panel !== null
+                    gap: 8
+                    Panel {
+                        width: parent.width
+                        height: implicitHeight
+                        panel: window.heldFrame ? window.heldFrame.panel : null
+                    }
+                }
+
+                // The bar's lines: what is pinned and standing, then what is
+                // waiting. Tab takes the one the keys are on.
+                Reveal {
+                    shown: window.barring && !window.expanded
+                    gap: window.typing ? 8 : 0
+                    Column {
+                        width: parent.width
+                        spacing: 8
+                        Repeater {
+                            model: window.heldGlance
+                            delegate: Glance {
+                                required property var modelData
+                                required property int index
+                                width: parent.width
+                                card: modelData.card
+                                // The count of what is not shown goes on the last line.
+                                others: index === window.heldGlance.length - 1 ? window.others : 0
+                                dim: window.heldGlance.length > 1 && !modelData.card.cursor
+                                onPicked: window.commitGlance(modelData)
+                            }
+                        }
+                    }
+                }
+
+                Reveal {
+                    shown: window.promptList.length > 0
+                    gap: window.typing ? 8 : 0
+                    Cards {
+                        entries: window.heldPromptList
+                        onPicked: entry => {
+                            prompt.intent({ PointAt: entry.card.key });
+                            prompt.intent("Activate");
+                        }
+                    }
+                }
+
+                Reveal {
+                    shown: window.barList.length > 0
+                    gap: 8
+                    Cards {
+                        entries: window.heldBarList
+                        onPicked: entry => {
+                            const sess = entry.from === "pinned" ? pinned : prompt;
+                            sess.intent({ PointAt: entry.card.key });
                             sess.intent("Activate");
                         }
                     }
                 }
 
-                Hints {
-                    visible: window.prompting && hints.length > 0
-                    width: parent.width
-                    hints: prompt.frame && prompt.frame.hints ? prompt.frame.hints : []
-                    opacity: window.prompting ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: Theme.grow } }
+                Reveal {
+                    shown: window.toastList.length > 0
+                    gap: 0
+                    Cards {
+                        entries: window.heldToastList
+                        highlighted: false
+                        onPicked: entry => {
+                            ambient.intent({ PointAt: entry.card.key });
+                            ambient.intent("Activate");
+                        }
+                    }
+                }
+
+                Reveal {
+                    shown: window.prompting && window.heldFrame !== null && window.heldFrame.hints && window.heldFrame.hints.length > 0
+                    gap: 8
+                    Hints {
+                        width: parent.width
+                        hints: window.heldFrame && window.heldFrame.hints ? window.heldFrame.hints : []
+                    }
                 }
             }
 
@@ -573,6 +615,7 @@ PanelWindow {
                 if (!key) return;
                 idle.restart();
                 event.accepted = true;
+                if (window.interceptBack(key)) return;
                 if (window.prompting) prompt.press(key);
                 else chord(key);
             }

@@ -98,12 +98,19 @@ impl Core {
                 .find_map(|provider| provider.presents()?.window_view(item)),
             _ => None,
         };
+        let authored = match subject_items {
+            [item] => self
+                .providers
+                .iter()
+                .find_map(|provider| provider.presents()?.item_panel(item)),
+            _ => None,
+        };
         self.interaction.layers.push_item_layer_with_relations(
             subject_ids,
             actions,
             action_authors,
             related,
-            action_panel(subject_items, details, picture, lead, window),
+            authored.unwrap_or_else(|| action_panel(subject_items, details, picture, lead, window)),
             item_token(subject_items),
         );
     }

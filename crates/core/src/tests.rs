@@ -2285,3 +2285,66 @@ fn what_is_standing_is_not_in_a_search() {
     }
     assert!(core.render().cards.is_empty());
 }
+
+struct Authoring;
+
+impl Provider for Authoring {
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
+    }
+
+    fn search(
+        &self,
+        _: &str,
+        _: &[manifold_vocab::ModifierId],
+        _: &dyn SourceAccess,
+    ) -> SearchResult {
+        SearchResult {
+            items: vec![Item {
+                identity: ItemId::from_str("p"),
+                kind: "Player".to_string(),
+                facets: BTreeSet::new(),
+                attributes: BTreeMap::new(),
+                provenance: "authoring".to_string(),
+                presentation_hints: PresentationHints {
+                    primary: "plain".to_string(),
+                    ..PresentationHints::default()
+                },
+            }],
+            reason: None,
+        }
+    }
+
+    fn registrations(&self) -> manifold_vocab::Registrations {
+        manifold_vocab::Registrations {
+            scope: Some(manifold_vocab::ScopeName("authoring".to_string())),
+            ..Default::default()
+        }
+    }
+}
+
+impl manifold_provider::Presents for Authoring {
+    fn item_panel(&self, _: &Item) -> Option<manifold_vocab::PanelSpec> {
+        Some(manifold_vocab::PanelSpec {
+            heading: manifold_vocab::PanelValue {
+                value: "authored".to_string(),
+                binding: None,
+            },
+            visual: None,
+            fields: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn a_provider_that_authors_an_items_panel_gives_the_layer_that_panel() {
+    let mut core = Core::new(vec![Box::new(Authoring)], Vec::new(), Vec::new()).unwrap();
+    core.begin("");
+    core.render();
+    core.handle_intent(Intent::Complete);
+    let panel = core
+        .render()
+        .panel
+        .map(|panel| panel.spec.heading.value.clone());
+    assert_eq!(panel.as_deref(), Some("authored"));
+}

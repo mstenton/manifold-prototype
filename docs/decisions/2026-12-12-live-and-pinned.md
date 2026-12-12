@@ -56,6 +56,12 @@ Not in a search (only an empty listing of the pins scope), and not pinnable
 itself. Cost: one status read of the player each time the bar opens, and none
 when it is not there.
 
+**An Item's Layer can be the Item.** A Provider can author the panel of the Layer
+that opens on its own Item (`Presents::item_panel`), where Core's default is the
+Item's facts and picture. The player does: committing the playing song opens the
+music panel (artwork, artist, album, progress) live, with pause and skip beneath.
+Whoever authors a Layer authors its panel (§5.5).
+
 ## Why this does not contradict §16 or §6.2
 
 - **No dashboard.** A pin is an ordinary card in the ordinary card form in the

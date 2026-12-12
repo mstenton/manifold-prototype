@@ -48,6 +48,13 @@ fn run(core: &mut Core, label: &str) -> bool {
 
 #[test]
 fn a_live_reading_pinned_in_one_session_is_shown_by_another_and_let_go() {
+    // The pins session also asks the player what is standing. This must never
+    // read the user's own player, so it is pointed at a port nothing serves.
+    // SAFETY: the only test in this binary, and no thread has started yet.
+    unsafe {
+        std::env::set_var("MPD_HOST", "127.0.0.1");
+        std::env::set_var("MPD_PORT", "9");
+    }
     let mut finding = manifold_wiring::core_for("system");
     manifold_wiring::begin_with(&mut finding, Some("system"), None);
     type_text(&mut finding, "#cpu");
