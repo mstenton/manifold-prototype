@@ -75,7 +75,12 @@ results through their proxies, and `yt-dlp` runs to completion confined (the
 - The proxy runs in the daemon, unconfined. It is small and holds no secrets, but
   a flaw in it is a flaw in the daemon.
 - A worker's own address space is as strong as its code: the filter is a deny list.
-- Needs Landlock ABI 4 (kernel 6.7). On an older kernel `yt` and suggestions are
-  unavailable, by design.
+- Needs Landlock ABI 9 (Unix socket and scope rights; the kernel here reports 11).
+  On an older kernel the workers do not start and the Integrators they host are
+  unavailable, by design. Below ABI 9 a confined worker could still connect to the
+  session bus, which can start programs.
 - One worker for each Core, started with it.
-- The other sixteen Integrators still run in the daemon's process.
+- Hyprland is the third worker (given the session environment, because which
+  compositor it talks to is the session's to say). The other fifteen Integrators
+  run in the daemon's process; `docs/notes/integrator-classification.md` says,
+  for each, whether it can be confined and why not where it cannot.
