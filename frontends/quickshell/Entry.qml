@@ -44,6 +44,7 @@ Rectangle {
         Item {
             height: Theme.entryHeight
             width: Math.max(40, typed.implicitWidth + 4)
+            // What is being waited for, when something is.
             Text {
                 id: typed
                 anchors.verticalCenter: parent.verticalCenter
@@ -81,6 +82,24 @@ Rectangle {
                 color: Theme.muted
                 font: typed.font
             }
+        }
+    }
+
+    Text {
+        visible: root.frame !== null && root.frame.busy !== null && root.frame.busy !== undefined
+        anchors.right: parent.right
+        anchors.rightMargin: Theme.padding
+        anchors.verticalCenter: parent.verticalCenter
+        text: root.frame && root.frame.busy ? root.frame.busy : ""
+        textFormat: Text.PlainText
+        color: Theme.muted
+        font.family: Theme.family
+        font.pixelSize: Theme.smallSize
+        SequentialAnimation on opacity {
+            running: parent.visible
+            loops: Animation.Infinite
+            NumberAnimation { to: 0.35; duration: 700; easing.type: Easing.InOutSine }
+            NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }
         }
     }
 }

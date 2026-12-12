@@ -24,4 +24,16 @@ QtObject {
     readonly property string timeFormat: "HH:mm"
     readonly property int mostCards: 6
     readonly property int animate: 160
+    // The bar growing into a prompt is the largest movement there is.
+    readonly property int grow: 260
+    function status(level) {
+        switch (level) {
+        case "Good": return "#8cc890";
+        case "Active": return "#80b4e8";
+        case "Warning": return "#e8c064";
+        case "Critical": return "#ec7266";
+        default: return muted;
+        }
+    }
+    readonly property color matchText: "#e8ce76"
 }

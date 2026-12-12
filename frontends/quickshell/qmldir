@@ -5,3 +5,5 @@ Entry 1.0 Entry.qml
 CardRow 1.0 CardRow.qml
 singleton Chords 1.0 Chords.qml
 Panel 1.0 Panel.qml
+Spark 1.0 Spark.qml
+Hints 1.0 Hints.qml

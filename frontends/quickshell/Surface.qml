@@ -36,7 +36,7 @@ PanelWindow {
         if (list.length === 0) return [];
         // Ambient it is the newest, so a new one shows at once; in the bar it
         // is where the Cursor is, so the arrows page through them.
-        const at = barring ? list.findIndex(entry => entry.card.cursor) : 0;
+        const at = barring ? list.findIndex(entry => entry.card && entry.card.cursor) : 0;
         return [list[at < 0 ? 0 : at]];
     }
     readonly property int others: Math.max(0, ambientCards.length - 1)
@@ -55,7 +55,7 @@ PanelWindow {
 
     // Moves the window the least that keeps the Cursor in it.
     function follow() {
-        const at = promptCards.findIndex(entry => entry.card.cursor);
+        const at = promptCards.findIndex(entry => entry.card && entry.card.cursor);
         if (at >= 0) {
             if (at < scrollStart) scrollStart = at;
             else if (at >= scrollStart + Theme.mostCards) scrollStart = at - Theme.mostCards + 1;
@@ -81,10 +81,14 @@ PanelWindow {
     // order, and its heading before the first.
     function cardsOf(frame) {
         if (!frame) return [];
-        if (!frame.sections || frame.sections.length === 0) return frame.cards.map(c => ({ card: c, heading: "" }));
+        if (!frame.sections || frame.sections.length === 0) return frame.cards.map(c => ({ card: c, heading: "", note: "" }));
         const out = [];
-        for (const section of frame.sections)
-            section.cards.forEach((c, i) => out.push({ card: c, heading: i === 0 && section.heading ? section.heading : "" }));
+        const why = { NotInstalled: "not installed", NotRunning: "not running", Disabled: "disabled", TimedOut: "timed out", Failed: "failed", NotApplicable: "not applicable" };
+        for (const section of frame.sections) {
+            if (section.cards.length === 0 && section.unavailable)
+                out.push({ card: null, heading: section.heading || "", note: "unavailable: " + (why[section.unavailable] || "") });
+            section.cards.forEach((c, i) => out.push({ card: c, heading: i === 0 && section.heading ? section.heading : "", note: "" }));
+        }
         return out;
     }
 
@@ -113,7 +117,7 @@ PanelWindow {
     // What leases are held is what is on screen, so a card that is not shown is
     // not being kept live (§6.2).
     function reportVisible(sess, list) {
-        sess.report(list.map(entry => entry.card.key));
+        sess.report(list.filter(entry => entry.card).map(entry => entry.card.key));
     }
 
     QtObject {
@@ -196,12 +200,13 @@ PanelWindow {
         opacity: window.open ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Theme.animate } }
 
-        Behavior on width { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
-        Behavior on height { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
-        Behavior on radius { NumberAnimation { duration: Theme.animate } }
+        Behavior on width { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
+        Behavior on height { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
+        Behavior on radius { NumberAnimation { duration: Theme.grow } }
 
         // One highlight that slides to the Cursor's row, so moving is seen.
         Rectangle {
+            id: highlight
             x: Theme.padding
             width: pill.width - 2 * Theme.padding
             y: window.cursorY
@@ -209,7 +214,8 @@ PanelWindow {
             radius: Theme.radius - 2
             color: Theme.cursor
             opacity: window.typing && window.cursorH > 0 ? 1 : 0
-            Behavior on y { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
+            // It slides between rows, and is simply there when the pill opens.
+            Behavior on y { enabled: highlight.opacity === 1; NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
             Behavior on height { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
             Behavior on opacity { NumberAnimation { duration: Theme.animate } }
         }
@@ -224,7 +230,9 @@ PanelWindow {
             // The bar: the time, and the few things worth a glance.
             Item {
                 id: clockRow
-                visible: window.barring
+                // The bar is the root everything grows from: it stays the top
+                // row when the prompt opens beneath it.
+                visible: window.typing
                 width: parent.width
                 height: visible ? 28 : 0
                 SystemClock { id: clock; precision: SystemClock.Minutes }
@@ -253,8 +261,12 @@ PanelWindow {
                 }
             }
 
+            // What the prompt adds to the bar arrives as it grows: the Entry,
+            // panel, list and hints fade in as the pill opens beneath the time.
             Entry {
-                visible: window.prompting
+                visible: opacity > 0
+                opacity: window.prompting ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Theme.grow } }
                 width: parent.width
                 frame: prompt.frame
             }
@@ -273,14 +285,24 @@ PanelWindow {
                     required property var modelData
                     width: column.width
                     card: modelData.card
+                    note: modelData.note
                     heading: modelData.heading
                     onCursorAt: (y, h) => window.place(y + column.y, h)
+                    enabled: modelData.card !== null
                     onPicked: {
                         const sess = window.prompting ? prompt : ambient;
                         sess.intent({ PointAt: modelData.card.key });
                         sess.intent("Activate");
                     }
                 }
+            }
+
+            Hints {
+                visible: window.prompting && hints.length > 0
+                width: parent.width
+                hints: prompt.frame && prompt.frame.hints ? prompt.frame.hints : []
+                opacity: window.prompting ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Theme.grow } }
             }
         }
 

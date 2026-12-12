@@ -21,12 +21,11 @@ Item {
     readonly property int rows: columns === 2 ? Math.ceil(shownFields / 2) : shownFields
     readonly property int line: 22
     readonly property int pad: 8
-    readonly property int well: 110
-    readonly property int boxHeight: Math.max((1 + rows) * line, wellShown ? well : 0) + 2 * pad
+    readonly property int wellSide: 110
+    readonly property int boxHeight: Math.max((1 + rows) * line, wellShown ? wellSide : 0) + 2 * pad
 
     visible: panel !== null
     implicitHeight: panel === null ? 0 : (headingOnly ? 26 : boxHeight)
-    Behavior on implicitHeight { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
 
     // A panel that has changed into another fades in rather than switching.
     property string identity: spec ? spec.heading.value : ""
@@ -65,8 +64,8 @@ Item {
                 visible: root.wellShown
                 x: root.pad
                 y: root.pad
-                width: root.well
-                height: root.well
+                width: root.wellSide
+                height: root.wellSide
                 readonly property string file: root.visual && root.visual.image ? root.visual.image.value : ""
                 Rectangle { anchors.fill: parent; radius: 8; color: Theme.raised }
                 Image {
@@ -76,8 +75,8 @@ Item {
                     asynchronous: true
                     cache: true
                     fillMode: Image.PreserveAspectCrop
-                    sourceSize.width: root.well * 2
-                    sourceSize.height: root.well * 2
+                    sourceSize.width: root.wellSide * 2
+                    sourceSize.height: root.wellSide * 2
                     source: well.file !== "" ? "file://" + well.file : ""
                 }
                 Rectangle { id: round; anchors.fill: parent; radius: 8; visible: false; layer.enabled: true }
@@ -102,7 +101,7 @@ Item {
 
             Item {
                 id: body
-                x: root.pad + (root.wellShown ? root.well + root.pad : 0)
+                x: root.pad + (root.wellShown ? root.wellSide + root.pad : 0)
                 y: root.pad
                 width: parent.width - x - root.pad
                 height: parent.height - 2 * root.pad

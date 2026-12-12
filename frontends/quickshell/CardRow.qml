@@ -1,14 +1,18 @@
 import QtQuick
 import QtQuick.Effects
 
-// One card, drawn from what it declares: a glyph, the primary line and the
-// supporting lines, and its markers. Never from what its values are (§10.5), so
-// nothing that arrives late can move it. All text is plain: a card's words are
-// data, and a notification's are written by whoever sent it (§10.4).
+// One card, drawn from what it declares: a glyph or picture or graph, the
+// primary line and the supporting lines, its markers and gauges. Never from what
+// its values are (§10.5), so nothing that arrives late can move it. Where the
+// typed text was found it is picked out; everything else is plain, since a
+// card's words are data and a notification's are written by whoever sent it
+// (§10.4).
 Item {
     id: root
     property var card: null
     property string heading: ""
+    // A line that is not a card: why a section has none.
+    property string note: ""
     signal picked()
     // Where this row's body is, said whenever the Cursor is on it, so the one
     // highlight can slide there.
@@ -20,13 +24,62 @@ Item {
 
     readonly property var spec: card ? card.spec : null
     readonly property var supporting: spec && spec.supporting ? spec.supporting : []
+    readonly property var gauges: spec && spec.gauges ? spec.gauges : ({})
+    readonly property var status: gauges.status ? gauges.status : null
+    readonly property var series: gauges.series ? gauges.series : null
+    readonly property var meter: gauges.meter ? gauges.meter : null
     readonly property bool tall: supporting.length > 0
-    // A picture the card declares: where it is, and how much of the card it is.
+    readonly property bool unavailable: card !== null && card.unavailable !== null && card.unavailable !== undefined
+    // A picture the card declares, or else a graph that is its subject: where
+    // it is, and how much of the card it is.
     readonly property var visual: spec && spec.visual ? spec.visual : null
-    readonly property bool large: visual !== null && visual.prominence !== "Accessory"
-    readonly property int bodyHeight: large ? 72 : (tall || visual !== null ? Theme.tallRowHeight : Theme.rowHeight)
-    readonly property int leading: visual === null ? 44 : (large ? 118 : 62)
+    readonly property bool graphWell: visual === null && series !== null && series.prominence !== "Accessory"
+    readonly property bool hasWell: visual !== null || graphWell
+    readonly property string wellSize: visual !== null ? visual.prominence : (graphWell ? series.prominence : "Accessory")
+    readonly property bool large: hasWell && wellSize !== "Accessory"
+    readonly property int bodyHeight: note !== "" ? 30 : (large ? 72 : (tall || hasWell ? Theme.tallRowHeight : Theme.rowHeight))
+    readonly property int leading: hasWell ? (large ? 118 : 62) : 44
+    readonly property bool sparkTrailing: series !== null && series.prominence === "Accessory"
+    readonly property int gaugeWidth: meter !== null ? 56 : (sparkTrailing ? 64 : 0)
     implicitHeight: (heading !== "" ? 22 : 0) + bodyHeight
+
+    function utf8(text) {
+        // Bytes a JavaScript string takes in UTF-8, one code point at a time.
+        const lengths = [];
+        for (const ch of text) { const c = ch.codePointAt(0); lengths.push(c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4); }
+        return lengths;
+    }
+    function safe(text) { return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+    // The text with the byte ranges Core says matched picked out. The text is
+    // escaped first, so it can only ever be text.
+    function marked(text, ranges) {
+        if (!ranges || ranges.length === 0) return safe(text);
+        const chars = Array.from(text), lengths = utf8(text);
+        let out = "", byte = 0, i = 0;
+        const inside = at => ranges.some(r => at >= r.start && at < r.end);
+        let open = false;
+        for (; i < chars.length; i++) {
+            const hit = inside(byte);
+            if (hit && !open) { out += "<font color=\"" + Theme.matchText + "\">"; open = true; }
+            if (!hit && open) { out += "</font>"; open = false; }
+            out += safe(chars[i]);
+            byte += lengths[i];
+        }
+        return out + (open ? "</font>" : "");
+    }
+    function linesRanges(index) {
+        const found = spec && spec.supporting_matches ? spec.supporting_matches.filter(m => m[0] === index).map(m => m[1]) : [];
+        return found;
+    }
+    function reason(name) {
+        const words = { NotInstalled: "not installed", NotRunning: "not running", Disabled: "disabled", TimedOut: "timed out", Failed: "failed", NotApplicable: "not applicable" };
+        return words[name] || "";
+    }
+    readonly property string markerText: {
+        const list = spec && spec.markers ? spec.markers.slice() : [];
+        if (unavailable) list.push("unavailable: " + reason(card.unavailable));
+        return list.join(" ");
+    }
 
     // The JSON for a path is its bytes; they are UTF-8.
     function pathOf(bytes) {
@@ -62,86 +115,166 @@ Item {
         width: parent.width
         height: root.bodyHeight
         radius: Theme.radius - 2
-        color: hover.hovered ? Theme.raised : "transparent"
+        color: hover.hovered && root.note === "" ? Theme.raised : "transparent"
         Behavior on color { ColorAnimation { duration: 120 } }
 
+        // Only the content of an unavailable card is dimmed, not the row.
         Item {
-            id: picture
-            visible: root.visual !== null
-            x: 10
-            anchors.verticalCenter: parent.verticalCenter
-            width: root.large ? 96 : 40
-            height: root.large ? 54 : 40
-            Image {
-                id: art
-                anchors.fill: parent
-                visible: false
-                asynchronous: true
-                cache: true
-                fillMode: Image.PreserveAspectCrop
-                // Decoded no larger than it is shown, whatever the file is.
-                sourceSize.width: width * 2
-                sourceSize.height: height * 2
-                source: root.visual ? "file://" + root.pathOf(root.visual.image) : ""
+            anchors.fill: parent
+            opacity: root.unavailable ? 0.5 : 1
+            Behavior on opacity { NumberAnimation { duration: Theme.animate } }
+
+            // In the Selection.
+            Rectangle {
+                visible: root.card !== null && root.card.selected
+                x: 2
+                anchors.verticalCenter: parent.verticalCenter
+                width: 3
+                height: parent.height - 16
+                radius: 1.5
+                color: Theme.accent
             }
-            Rectangle { id: round; anchors.fill: parent; radius: 8; visible: false; layer.enabled: true }
-            MultiEffect {
-                anchors.fill: parent
-                source: art
-                maskEnabled: true
-                maskSource: round
-                opacity: art.status === Image.Ready ? 1 : 0
-            }
-        }
-        Text {
-            id: glyph
-            visible: root.visual === null
-            x: 10
-            anchors.verticalCenter: parent.verticalCenter
-            text: root.spec ? root.spec.glyph : ""
-            textFormat: Text.PlainText
-            color: Theme.accent
-            font.family: Theme.family
-            font.pixelSize: 20
-        }
-        Column {
-            anchors.verticalCenter: parent.verticalCenter
-            x: root.leading
-            width: parent.width - root.leading - markers.width - 16
+
             Text {
-                width: parent.width
-                text: root.spec ? root.spec.primary : ""
+                visible: root.note !== ""
+                x: 10
+                width: parent.width - 20
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.note
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                maximumLineCount: 1
-                color: Theme.text
+                color: Theme.muted
                 font.family: Theme.family
-                font.pixelSize: Theme.textSize
+                font.pixelSize: Theme.smallSize
+            }
+
+            Item {
+                id: picture
+                visible: root.hasWell
+                x: 10
+                anchors.verticalCenter: parent.verticalCenter
+                width: root.large ? 96 : 40
+                height: root.large ? 54 : 40
+                Image {
+                    id: art
+                    anchors.fill: parent
+                    visible: false
+                    asynchronous: true
+                    cache: true
+                    fillMode: Image.PreserveAspectCrop
+                    // Decoded no larger than it is shown, whatever the file is.
+                    sourceSize.width: width * 2
+                    sourceSize.height: height * 2
+                    source: root.visual ? "file://" + root.pathOf(root.visual.image) : ""
+                }
+                Rectangle { id: round; anchors.fill: parent; radius: 8; visible: false; layer.enabled: true }
+                MultiEffect {
+                    visible: root.visual !== null
+                    anchors.fill: parent
+                    source: art
+                    maskEnabled: true
+                    maskSource: round
+                    opacity: art.status === Image.Ready ? 1 : 0
+                }
+                Rectangle {
+                    visible: root.graphWell
+                    anchors.fill: parent
+                    radius: 8
+                    color: Theme.raised
+                    Spark {
+                        anchors.fill: parent
+                        samples: root.series ? root.series.samples : []
+                        tint: Theme.status(root.status ? root.status.level : "")
+                    }
+                }
             }
             Text {
-                visible: root.supporting.length > 0
-                width: parent.width
-                text: root.supporting.join("  ·  ")
+                id: glyph
+                visible: !root.hasWell && root.note === ""
+                x: 10
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.spec ? root.spec.glyph : ""
                 textFormat: Text.PlainText
-                elide: Text.ElideRight
-                maximumLineCount: 1
+                // A status is a second cue beside its words (§10.4).
+                color: root.status ? Theme.status(root.status.level) : Theme.accent
+                font.family: Theme.family
+                font.pixelSize: 20
+            }
+            Column {
+                visible: root.note === ""
+                anchors.verticalCenter: parent.verticalCenter
+                x: root.leading
+                width: parent.width - root.leading - markers.width - root.gaugeWidth - 16
+                Text {
+                    width: parent.width
+                    text: root.spec ? root.marked(root.spec.primary, root.spec.primary_matches) : ""
+                    textFormat: root.spec && root.spec.primary_matches && root.spec.primary_matches.length > 0 ? Text.StyledText : Text.PlainText
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    color: Theme.text
+                    font.family: Theme.family
+                    font.pixelSize: Theme.textSize
+                }
+                Repeater {
+                    model: root.supporting.slice(0, 2)
+                    delegate: Text {
+                        required property string modelData
+                        required property int index
+                        readonly property var found: root.linesRanges(index)
+                        width: parent.width
+                        text: found.length > 0 ? root.marked(modelData, found) : modelData
+                        textFormat: found.length > 0 ? Text.StyledText : Text.PlainText
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                        color: Theme.muted
+                        font.family: Theme.family
+                        font.pixelSize: Theme.smallSize
+                    }
+                }
+            }
+            // A bar filled to a fraction, or a small graph, before the markers.
+            Item {
+                visible: root.gaugeWidth > 0
+                anchors.right: markers.left
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                width: root.gaugeWidth - 8
+                height: 18
+                Rectangle {
+                    visible: root.meter !== null
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width
+                    height: 4
+                    radius: 2
+                    color: Theme.cursor
+                    Rectangle {
+                        width: parent.width * (root.meter ? root.meter.permille / 1000 : 0)
+                        height: parent.height
+                        radius: 2
+                        color: Theme.status(root.status ? root.status.level : "Active")
+                        Behavior on width { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
+                    }
+                }
+                Spark {
+                    visible: root.sparkTrailing
+                    anchors.fill: parent
+                    samples: root.series ? root.series.samples : []
+                    tint: Theme.status(root.status ? root.status.level : "")
+                }
+            }
+            Text {
+                id: markers
+                anchors.right: parent.right
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.markerText
+                textFormat: Text.PlainText
                 color: Theme.muted
                 font.family: Theme.family
                 font.pixelSize: Theme.smallSize
             }
         }
-        Text {
-            id: markers
-            anchors.right: parent.right
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            text: root.spec && root.spec.markers ? root.spec.markers.join(" ") : ""
-            textFormat: Text.PlainText
-            color: Theme.muted
-            font.family: Theme.family
-            font.pixelSize: Theme.smallSize
-        }
         HoverHandler { id: hover }
-        TapHandler { onTapped: root.picked() }
+        TapHandler { enabled: root.note === ""; onTapped: root.picked() }
     }
 }
