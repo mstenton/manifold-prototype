@@ -19,6 +19,9 @@ mod pointer;
 mod preview;
 mod pulse;
 mod theme;
+mod trace;
+
+pub use trace::mark;
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -228,6 +231,7 @@ pub fn run_composed(core: &mut Core, composition: Composition) -> Result<(), Box
         layout::limit_lines(lines);
     }
     let conn = Connection::connect_to_env()?;
+    trace::mark("wl_connect");
     let (globals, event_queue) = registry_queue_init(&conn)?;
     let qh = event_queue.handle();
     let compositor = CompositorState::bind(&globals, &qh)?;
@@ -264,6 +268,7 @@ pub fn run_composed(core: &mut Core, composition: Composition) -> Result<(), Box
     frontend.queue = Some(qh);
     frontend.backdrop = backdrop;
     present_and_report(core, &mut frontend);
+    trace::mark("frontend_ready");
 
     WaylandSource::new(conn.clone(), event_queue)
         .insert(event_loop.handle())
@@ -669,6 +674,7 @@ impl WaylandFrontend {
             swash: &mut self.swash_cache,
         }
         .paint(layout, &self.frame);
+        trace::mark("painted");
         let surface = self.layer.wl_surface();
         // Rows the window has left need repainting as transparent too.
         let changed = height.max(self.shown_height);
@@ -997,6 +1003,7 @@ impl CompositorHandler for WaylandFrontend {
         if self.exit_after_first_frame {
             self.closed = true;
         }
+        trace::mark("frame_callback");
         self.frame_pending = false;
         if self.animating {
             self.draw();
@@ -1033,6 +1040,7 @@ impl LayerShellHandler for WaylandFrontend {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
+        trace::mark("configure");
         if let Some(backdrop) = &self.backdrop
             && backdrop.layer.wl_surface() == layer.wl_surface()
         {

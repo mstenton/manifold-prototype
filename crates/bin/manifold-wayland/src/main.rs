@@ -31,8 +31,10 @@ fn composition() -> manifold_frontend_wayland::Composition {
 
 fn main() {
     // Before Core, so closing costs nothing. Held until the process exits.
+    manifold_frontend_wayland::mark("main");
     let _lock = only_instance();
     let mut core = manifold_wiring::core();
+    manifold_frontend_wayland::mark("core");
     // A key binding that means "about the window I am in" says so (§8.3).
     if std::env::var_os("MANIFOLD_ATTACH").is_some() {
         core.attach();
@@ -45,6 +47,7 @@ fn main() {
         let _ = core.set_buffer(&query.to_string_lossy());
     }
 
+    manifold_frontend_wayland::mark("begin");
     if let Err(err) = manifold_frontend_wayland::run_composed(&mut core, composition()) {
         eprintln!("Wayland frontend exited with an error: {err}");
         std::process::exit(1);
