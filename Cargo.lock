@@ -1785,6 +1785,7 @@ dependencies = [
  "manifold-core",
  "manifold-frontend",
  "manifold-provider",
+ "manifold-session",
  "manifold-vocab",
  "resvg",
  "smithay-client-toolkit",
@@ -2159,6 +2160,7 @@ name = "manifold-wayland"
 version = "0.1.0"
 dependencies = [
  "manifold-frontend-wayland",
+ "manifold-session",
  "manifold-wiring",
  "rustix",
 ]

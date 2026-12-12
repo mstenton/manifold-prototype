@@ -48,7 +48,10 @@ fn main() {
     }
 
     manifold_frontend_wayland::mark("begin");
-    if let Err(err) = manifold_frontend_wayland::run_composed(&mut core, composition()) {
+    if let Err(err) = manifold_frontend_wayland::run_composed(
+        &mut manifold_session::LocalSession::new(&mut core),
+        composition(),
+    ) {
         eprintln!("Wayland frontend exited with an error: {err}");
         std::process::exit(1);
     }

@@ -77,17 +77,70 @@ pub enum Request {
 pub enum Reply {
     /// The session has begun, and this is its first frame.
     Welcome(Frame),
-    /// The answer to an `Intent` or a `Render`.
-    Frame { frame: Frame, exited: bool },
+    /// An `Intent` was applied. No frame: a Frontend applies the keys that are
+    /// waiting and then asks for one, so that edits behind a slow frame are not
+    /// each searched for. What the loop reads between those keys comes back
+    /// here instead: whether the session ended, whether the text is now empty
+    /// (a held Backspace must stop at a chip, so it needs the answer after each
+    /// key, not after the last frame), and where the Cursor is.
+    Ack {
+        exited: bool,
+        buffer_empty: bool,
+        cursor: Option<CardKey>,
+    },
+    /// The answer to a `Render`.
+    Frame(Frame),
     /// Sent unasked, because something live changed.
     Pushed(Frame),
     /// The request was not honoured, and why.
     Refused(String),
 }
 
-/// Whether an intent ended the session, as a Frontend needs it.
-pub fn exited(outcome: IntentOutcome) -> bool {
-    outcome == IntentOutcome::Exited
+mod local;
+pub use local::LocalSession;
+
+/// What a Frontend's loop needs of a Core, wherever it is. Two answers: a
+/// `LocalSession` is a Core in this process, as every test has; a remote one is
+/// a Core in the daemon, reached over a socket.
+///
+/// The shape follows the loop and not Core: the loop applies the keys that are
+/// waiting and then draws once, so applying and showing are separate calls; and
+/// it must learn of changes nobody asked for (a player's value, a picture that
+/// landed) without polling a Core it may not hold, so those arrive as a wake-up
+/// and `changed`.
+pub trait Session {
+    /// What a key means. The binding table is data (§9.5) and not state, so a
+    /// remote session holds its own copy and no key crosses the wire to be read.
+    fn resolve_key(&self, key: manifold_core::Key) -> Option<Intent>;
+
+    /// Applies one intent and says whether it ended the session. Nothing is
+    /// shown yet.
+    fn handle_intent(&mut self, intent: Intent) -> IntentOutcome;
+
+    /// What to show now.
+    fn frame(&mut self) -> &Frame;
+
+    /// Whether the text being typed is empty *now*, counting every intent
+    /// applied since the last frame.
+    fn buffer_is_empty(&self) -> bool;
+
+    /// The card the Cursor is on *now*, on the same terms.
+    fn cursor(&self) -> Option<&CardKey>;
+
+    /// Tells Core which cards are on screen. It never renders (§9.1).
+    fn report_visibility(&mut self, report: VisibilityReport);
+
+    /// Whether something changed that nobody asked for, so a frame is owed:
+    /// a live re-run came due, or an Integrator said a value moved.
+    fn changed(&mut self) -> bool;
+
+    /// When this session next needs the loop to wake on its own account, if it
+    /// runs timers itself. A remote one does not: it is woken by what arrives.
+    fn next_wakeup(&self) -> Option<std::time::Instant>;
+
+    /// A signal that something has arrived and `changed` should be asked. Taken
+    /// once, to be forwarded into the loop's own sources.
+    fn waker(&mut self) -> Option<std::sync::mpsc::Receiver<()>>;
 }
 
 #[cfg(test)]
@@ -198,9 +251,11 @@ mod tests {
         );
         round_trip(&shown);
         round_trip(&Reply::Welcome(shown.clone()));
-        round_trip(&Reply::Frame {
-            frame: shown.clone(),
+        round_trip(&Reply::Frame(shown.clone()));
+        round_trip(&Reply::Ack {
             exited: true,
+            buffer_empty: false,
+            cursor: Some(CardKey::Item(ItemId::from_str("x"))),
         });
         round_trip(&Reply::Pushed(shown));
     }
@@ -227,7 +282,7 @@ mod tests {
 
     #[test]
     fn what_is_said_to_core_survives_the_wire() {
-        use manifold_vocab::{CardKey, ItemId, Key, KeyCode, Modifiers};
+        use manifold_vocab::{ItemId, Key, KeyCode, Modifiers};
         round_trip(&Request::Hello(Hello {
             version: 1,
             providers: Some("apps,files".into()),

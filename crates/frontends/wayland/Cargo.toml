@@ -9,6 +9,7 @@ calloop-wayland-source = "0.4"
 cosmic-text = { version = "0.19.0", features = ["swash"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 manifold-core = { path = "../../core" }
+manifold-session = { path = "../../session" }
 manifold-frontend = { path = "../../frontend" }
 manifold-vocab = { path = "../../vocab" }
 resvg = { version = "0.51.0", default-features = false }

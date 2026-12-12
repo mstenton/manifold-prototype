@@ -37,7 +37,7 @@ use manifold_core::{Core, Intent, IntentOutcome, Key, NamedKey, VisibilityReport
 use manifold_frontend::{
     EntryView, Frontend, PresentedCard, PresentedHint, PresentedPanel, PresentedSection,
 };
-use manifold_vocab::IntegratorEvent;
+use manifold_session::{LocalSession, Session};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_registry,
@@ -201,7 +201,6 @@ pub struct WaylandFrontend {
     /// again. Everything that animates feeds this one flag.
     animating: bool,
     keys: VecDeque<Press>,
-    events: VecDeque<IntegratorEvent>,
     fonts: Fonts,
     swash_cache: SwashCache,
     exit_after_first_frame: bool,
@@ -222,11 +221,15 @@ pub struct Composition {
     pub lines: Option<usize>,
 }
 
+/// Runs against a Core in this process.
 pub fn run(core: &mut Core) -> Result<(), Box<dyn Error>> {
-    run_composed(core, Composition::default())
+    run_composed(&mut LocalSession::new(core), Composition::default())
 }
 
-pub fn run_composed(core: &mut Core, composition: Composition) -> Result<(), Box<dyn Error>> {
+pub fn run_composed<S: Session>(
+    core: &mut S,
+    composition: Composition,
+) -> Result<(), Box<dyn Error>> {
     if let Some(lines) = composition.lines {
         layout::limit_lines(lines);
     }
@@ -273,23 +276,23 @@ pub fn run_composed(core: &mut Core, composition: Composition) -> Result<(), Box
     WaylandSource::new(conn.clone(), event_queue)
         .insert(event_loop.handle())
         .map_err(|_| "insert Wayland source")?;
-    let receiver = core
-        .take_event_receiver()
-        .expect("Core installs exactly one IntegratorEvent receiver");
-    let (sender, channel) = calloop::channel::channel();
-    std::thread::spawn(move || {
-        for event in receiver {
-            let _ = sender.send(event);
-        }
-    });
-    event_loop
-        .handle()
-        .insert_source(channel, |event, _, frontend| {
-            if let calloop::channel::Event::Msg(event) = event {
-                frontend.events.push_back(event);
+    // Whatever the session learns without being asked (a player's value, a
+    // live re-run, a frame pushed by the daemon) arrives as a wake-up, so the
+    // loop sleeps until a key, a frame callback, a timer or this.
+    if let Some(wake) = core.waker() {
+        let (sender, channel) = calloop::channel::channel();
+        std::thread::spawn(move || {
+            for () in wake {
+                if sender.send(()).is_err() {
+                    break;
+                }
             }
-        })
-        .map_err(|_| "insert BindValue source")?;
+        });
+        event_loop
+            .handle()
+            .insert_source(channel, |_, _, _| {})
+            .map_err(|_| "insert wake source")?;
+    }
 
     let (decoded, pictures) = calloop::channel::channel();
     frontend.previews = Previews::new(decoded);
@@ -322,7 +325,7 @@ pub fn run_composed(core: &mut Core, composition: Composition) -> Result<(), Box
             .busy_since
             .map_or(blink, |since| motion::next_breath(since, now));
         let deadline = core
-            .next_live_rerun()
+            .next_wakeup()
             .map_or(blink, |live| live.min(blink))
             .min(breath);
         event_loop.dispatch(deadline.saturating_duration_since(now), &mut frontend)?;
@@ -334,16 +337,8 @@ pub fn run_composed(core: &mut Core, composition: Composition) -> Result<(), Box
                 frontend.report_due = true;
             }
         }
-        if core.run_due_live_reruns() {
-            present_and_report(core, &mut frontend);
-        }
-        // A player sends several values at once; they make one frame.
-        let mut changed = false;
-        while let Some(event) = frontend.events.pop_front() {
-            changed |= core.handle_event(event);
-        }
-        changed |= core.run_due_live_reruns();
-        if changed {
+        // A re-run came due, or a player sent several values at once: one frame.
+        if core.changed() {
             present_and_report(core, &mut frontend);
         }
         let exited = handle_keys(
@@ -444,7 +439,6 @@ impl WaylandFrontend {
             pulses: BTreeMap::new(),
             animating: false,
             keys: VecDeque::new(),
-            events: VecDeque::new(),
             fonts: Fonts::named()?,
             swash_cache: SwashCache::new(),
             exit_after_first_frame: std::env::var_os("MANIFOLD_WAYLAND_ONESHOT").is_some(),
@@ -792,10 +786,10 @@ fn panel_shape(panel: &PresentedPanel) -> Vec<String> {
     shape
 }
 
-fn stops_at_commitment(core: &Core, press: Press, intent: &Intent) -> bool {
+fn stops_at_commitment(core: &impl Session, press: Press, intent: &Intent) -> bool {
     press.held
         && match intent {
-            Intent::DeleteBackward => core.entry().buffer().is_empty(),
+            Intent::DeleteBackward => core.buffer_is_empty(),
             Intent::Shortcut(_) => true,
             _ => false,
         }
@@ -803,11 +797,11 @@ fn stops_at_commitment(core: &Core, press: Press, intent: &Intent) -> bool {
 
 /// Applies the queued keys, calling `present` wherever a frame is owed.
 /// Returns whether one of them ended the session.
-fn handle_keys<S>(
-    core: &mut Core,
+fn handle_keys<C: Session, S>(
+    core: &mut C,
     state: &mut S,
     queue: impl Fn(&mut S) -> &mut VecDeque<Press>,
-    mut present: impl FnMut(&mut Core, &mut S),
+    mut present: impl FnMut(&mut C, &mut S),
 ) -> bool {
     while let Some(press) = queue(state).pop_front() {
         let Some(intent) = core.resolve_key(press.key) else {
@@ -842,10 +836,10 @@ fn handle_keys<S>(
 /// Returns whether the click ended the session. What follows the pointing
 /// happens only if the Cursor got there: keys handled first may have replaced
 /// the card, and acting on whatever took its place would be a misfire.
-fn handle_click(core: &mut Core, click: Click) -> bool {
+fn handle_click(core: &mut impl Session, click: Click) -> bool {
     if let Some(card) = click.card {
         let _ = core.handle_intent(Intent::PointAt(card.clone()));
-        if core.cursor().current() != Some(&card) {
+        if core.cursor() != Some(&card) {
             return false;
         }
     }
@@ -856,19 +850,27 @@ fn handle_click(core: &mut Core, click: Click) -> bool {
 
 /// The report follows `present`: Wayland's layout has selected the exact
 /// viewport it will paint, including the cursor-preserving scroll position.
-fn present_and_report(core: &mut Core, frontend: &mut WaylandFrontend) {
-    let presentation = core.render();
+fn present_and_report(core: &mut impl Session, frontend: &mut WaylandFrontend) {
+    let shown = core.frame();
     frontend.present(
-        presentation.entry,
-        presentation.panel,
-        presentation.cards,
-        presentation.sections,
-        presentation.hints,
+        EntryView {
+            tokens: &shown.tokens,
+            pinned: shown.pinned,
+            tail: &shown.tail,
+            text_cursor: shown.text_cursor,
+            ghost: shown.ghost.as_deref(),
+            placeholder: shown.placeholder.as_deref(),
+            busy: shown.busy.as_deref(),
+        },
+        shown.panel.as_ref(),
+        &shown.cards,
+        &shown.sections,
+        &shown.hints,
     );
     report(core, frontend);
 }
 
-fn report(core: &mut Core, frontend: &mut WaylandFrontend) {
+fn report(core: &mut impl Session, frontend: &mut WaylandFrontend) {
     if !frontend.visible_cards.is_subset(&frontend.reported) {
         frontend.details_due = true;
     }
@@ -1374,14 +1376,12 @@ mod tests {
             })
             .collect();
         let mut frames = Vec::new();
+        let mut session = LocalSession::new(core);
         handle_keys(
-            core,
+            &mut session,
             &mut (&mut keys, &mut frames),
             |state| state.0,
-            |core, state| {
-                core.render();
-                state.1.push(core.entry().buffer().to_string());
-            },
+            |session, state| state.1.push(session.frame().tail.clone()),
         );
         frames
     }
