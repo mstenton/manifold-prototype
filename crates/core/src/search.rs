@@ -1,0 +1,359 @@
+//! Search: asking every Provider, joining what they return, and the offers a search ends with (§7, §8, §13.3).
+
+use super::*;
+
+impl Core {
+    /// The offers a global search ends with, each with the scope Modifier it
+    /// commits. Core authors these cards; they are never ranked against
+    /// results and never cut by the result budget.
+    pub(crate) fn fallback_cards(&self) -> Vec<(Modifier, Modifier)> {
+        let layers = &self.interaction.layers;
+        let query = layers.top().tail().buffer().trim();
+        if layers.depth() > 1
+            || self.providers.len() < 2
+            || self.rooted.is_some()
+            || query.is_empty()
+            || !matches!(layers.top().kind(), LayerKind::Scope { .. })
+            || layers.top().pending_argument().is_some()
+            || self.suggestions().is_some()
+            || self.sigil_controls().is_some()
+        {
+            return Vec::new();
+        }
+        self.fallbacks
+            .iter()
+            .filter_map(|(scope, label, glyph)| {
+                let card = Modifier::new(
+                    ModifierId::from_str(&format!("core:fallback:{scope}")),
+                    &format!("{label} for {query}"),
+                    glyph,
+                );
+                Some((card, self.scope_modifier(scope)?))
+            })
+            .collect()
+    }
+
+    pub(crate) fn fallback_keys(&self) -> Vec<CardKey> {
+        self.fallback_cards()
+            .into_iter()
+            .map(|(card, _)| CardKey::Modifier(card.id))
+            .collect()
+    }
+
+    /// Carries the typed text into the scope of the offer under the Cursor, as
+    /// typing that scope's name and the text would (§12.3).
+    pub(crate) fn commit_fallback(&mut self) -> bool {
+        let Some(CardKey::Modifier(id)) = self.interaction.layers.top().cursor().current() else {
+            return false;
+        };
+        let Some((_, scope)) = self
+            .fallback_cards()
+            .into_iter()
+            .find(|(card, _)| card.id == *id)
+        else {
+            return false;
+        };
+        let query = self
+            .interaction
+            .layers
+            .top()
+            .tail()
+            .buffer()
+            .trim()
+            .to_string();
+        self.commit_modifier(scope);
+        self.interaction
+            .layers
+            .top_mut()
+            .tail_mut()
+            .set_buffer(&query);
+        true
+    }
+
+    /// Asks whoever authors a scope Layer for what it declares about it
+    /// (§9.4, §9.5): inside a container, the Provider that answers for it; at
+    /// the root, the sole author, and nobody where several contribute.
+    pub(crate) fn ask_author<T>(
+        &self,
+        container: Option<&Item>,
+        ask: impl Fn(&dyn Provider, Option<&Item>) -> Option<T>,
+    ) -> Option<T> {
+        match container {
+            Some(container) => self
+                .providers
+                .iter()
+                .find_map(|provider| ask(provider.as_ref(), Some(container))),
+            None => {
+                let scope_authors =
+                    self.scope_authors(&self.interaction.layers.committed_modifiers());
+                let mut authors = (0..self.providers.len()).filter(|author| {
+                    Self::scope_allows(&self.addressed_only, *author, &scope_authors)
+                });
+                match (authors.next(), authors.next()) {
+                    (Some(only), None) => ask(self.providers[only].as_ref(), None),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    pub(crate) fn search_all(
+        &mut self,
+        query: &str,
+        modifiers: &[ModifierId],
+        scope_authors: &[usize],
+    ) -> Vec<Found> {
+        let source = SourceRouter {
+            integrators: Arc::clone(&self.integrators),
+        };
+        self.search_unavailable.clear();
+        if !query.is_empty() {
+            self.remind_providers();
+        }
+        let typed = query.trim().to_lowercase();
+        let (conditions, _) = self.conditions_for(modifiers);
+        let mut searched_unavailable = Vec::new();
+        let mut awaited: BTreeMap<usize, String> = BTreeMap::new();
+        let mut items: Vec<_> = self
+            .providers
+            .iter()
+            .enumerate()
+            .filter(|(author, _)| Self::scope_allows(&self.addressed_only, *author, scope_authors))
+            .filter_map(|(author, provider)| {
+                Some((author, provider, self.modifiers_for(author, modifiers)?))
+            })
+            .flat_map(|(author, provider, own)| {
+                let mut result =
+                    provider.search_under(query, &own, &conditions, &source, RESULT_BUDGET);
+                result.items = self.within_conditions(result.items, &conditions);
+                // A Provider whose answer is still on its way says so, unless
+                // its search has already failed: that is not also waiting.
+                if result.reason.is_none()
+                    && let Some(waiting) = provider.awaiting(query, &source)
+                {
+                    awaited.insert(author, waiting);
+                }
+                if let Some(reason) = result.reason {
+                    searched_unavailable.push((
+                        provider
+                            .sections()
+                            .first()
+                            .map(|section| section.id.clone()),
+                        reason,
+                    ));
+                }
+                result
+                    .items
+                    .into_iter()
+                    .map(|item| {
+                        let used = self.used(author, &item, &typed);
+                        Found {
+                            author,
+                            base: provider.weight(&item, query, used),
+                            sources: provider.sources(&item),
+                            item,
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        self.search_unavailable = searched_unavailable;
+        self.awaiting = awaited;
+        self.refresh_busy();
+        // Stable sorting keeps a Provider's deterministic fallback intact when
+        // weights tie, while Core remains the owner of the final sequence.
+        let refining = !typed.is_empty();
+        items.sort_by_key(|found| std::cmp::Reverse(found.weight(refining)));
+        // An order the request asked for outranks relevance, and the stable
+        // sort leaves relevance as the tie-break.
+        if let Some(order) = conditions.order() {
+            items.sort_by(|a, b| order.compare(&a.item, &b.item));
+        }
+        items.truncate(RESULT_BUDGET);
+        items
+    }
+
+    /// `busy` from `awaiting`: the names of what is still coming, once each.
+    pub(crate) fn refresh_busy(&mut self) {
+        let mut names: Vec<&str> = Vec::new();
+        for name in self.awaiting.values() {
+            if !names.contains(&name.as_str()) {
+                names.push(name);
+            }
+        }
+        self.busy = (!names.is_empty()).then(|| format!("searching {}…", names.join(", ")));
+    }
+
+    /// Removes what the request's conditions show to be out, from whatever a
+    /// Provider returned (§4.2). A Provider that pruned while it searched has
+    /// nothing removed here; one that ignored them is still held to them. What
+    /// cannot be read without forcing a lazy attribute is kept.
+    pub(crate) fn within_conditions(&self, items: Vec<Item>, conditions: &Conditions) -> Vec<Item> {
+        if conditions.is_empty() {
+            return items;
+        }
+        let lazy: BTreeSet<&AttributeName> = self.registry.lazy_attribute_names().collect();
+        items
+            .into_iter()
+            .filter(|item| !conditions.refutes(item, |attribute| lazy.contains(attribute)))
+            .collect()
+    }
+
+    /// One card per thing: where exactly one result recognises a key, the raw
+    /// sightings of that key fold into it. The card takes the best weight any
+    /// of them had, and more for being found in more than one place (§10.6),
+    /// which Core can count without knowing what the thing is. Two
+    /// recognitions are left alone rather than guessed between.
+    pub(crate) fn join_sightings(
+        &mut self,
+        found: Vec<Found>,
+        refining: bool,
+    ) -> Vec<(usize, Item)> {
+        self.folded.clear();
+        let seen: Vec<Option<Sighting>> = found
+            .iter()
+            .map(|found| self.providers[found.author].sighting(&found.item))
+            .collect();
+        let mut recognised = BTreeMap::<&IdentityKey, Vec<usize>>::new();
+        for (index, sighting) in seen.iter().enumerate() {
+            if let Some(Sighting::Recognised(key)) = sighting {
+                recognised.entry(key).or_default().push(index);
+            }
+        }
+        // Where each result goes: itself, or into the card that leads it.
+        let leads: Vec<Option<usize>> = seen
+            .iter()
+            .map(|sighting| match sighting {
+                Some(Sighting::Raw(key)) => match recognised.get(key)?.as_slice() {
+                    [leader] => Some(*leader),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let mut shown = Vec::new();
+        for (index, own) in found.iter().enumerate() {
+            if let Some(leader) = leads[index] {
+                self.folded
+                    .entry(found[leader].item.identity.clone())
+                    .or_default()
+                    .push(own.item.clone());
+                continue;
+            }
+            let mut joined = Found {
+                base: own.base,
+                sources: own.sources,
+                ..own.clone()
+            };
+            for (other, lead) in leads.iter().enumerate() {
+                if *lead == Some(index) {
+                    joined.base = joined.base.max(found[other].base);
+                    joined.sources += found[other].sources;
+                }
+            }
+            shown.push((index, joined));
+        }
+        // Stable on where each began, as the Provider's order is the tie-break.
+        shown.sort_by_key(|(index, joined)| (std::cmp::Reverse(joined.weight(refining)), *index));
+        shown
+            .into_iter()
+            .map(
+                |(
+                    _,
+                    Found {
+                        author, mut item, ..
+                    },
+                )| {
+                    // What a folded sighting matched on is why the card is here,
+                    // so the card says so (§10.2).
+                    let matched = AttributeName::new("matched-text");
+                    if let Some(Attribute::Text(line)) = self
+                        .folded
+                        .get(&item.identity)
+                        .and_then(|folded| folded.iter().find_map(|s| s.attributes.get(&matched)))
+                    {
+                        item.presentation_hints.supporting.insert(0, line.clone());
+                    }
+                    (author, item)
+                },
+            )
+            .collect()
+    }
+
+    /// Lists `container`'s children (§8.2), routed by asking every
+    /// Provider in turn and taking the first `Some` — the same shape as
+    /// `search_all`'s fan-out, except a container query has exactly one
+    /// right answer rather than a set to concatenate, because
+    /// `container.provenance` names the one Provider that could possibly
+    /// recognise it (§4.2). `Provider::children`'s own doc comment is
+    /// where that recognition actually happens; Core does not duplicate
+    /// it here, and does not construct or interpret `container` itself.
+    ///
+    /// No Provider claiming `container` (today: unreachable, since a
+    /// container binding is only ever built from an Item a Provider just
+    /// emitted) falls back to an empty, unavailable-free listing rather
+    /// than surfacing unavailability — nothing in this slice exercises
+    /// that path, and inventing a reason for it would be guessing ahead
+    /// of a real case.
+    pub(crate) fn children_of(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[ModifierId],
+    ) -> Vec<(usize, Item)> {
+        let source = SourceRouter {
+            integrators: Arc::clone(&self.integrators),
+        };
+        let (conditions, _) = self.conditions_for(modifiers);
+        let found = self
+            .providers
+            .iter()
+            .enumerate()
+            .find_map(|(author, provider)| {
+                let own = self.modifiers_for(author, modifiers)?;
+                // Typing looks beneath the container, not only at its
+                // direct children, where the Provider can.
+                provider
+                    .search_within_under(
+                        container,
+                        query,
+                        &own,
+                        &conditions,
+                        &source,
+                        RESULT_BUDGET,
+                    )
+                    .or_else(|| {
+                        provider.children_under(container, query, &own, &conditions, RESULT_BUDGET)
+                    })
+                    .map(|result| (author, self.within_conditions(result.items, &conditions)))
+            });
+        let Some((author, items)) = found else {
+            return Vec::new();
+        };
+        let typed = query.trim().to_lowercase();
+        let mut weighed: Vec<(i64, Item)> = items
+            .into_iter()
+            .take(RESULT_BUDGET)
+            .map(|item| {
+                // A listing keeps its own order. Typing asks for the best
+                // match, which is worth ranking like any other (§10.6).
+                let weight = match typed.is_empty() {
+                    true => 0,
+                    false => {
+                        let used = self.used(author, &item, &typed);
+                        self.providers[author].weight(&item, query, used)
+                    }
+                };
+                (weight, item)
+            })
+            .collect();
+        weighed.sort_by_key(|(weight, _)| std::cmp::Reverse(*weight));
+        if let Some(order) = conditions.order() {
+            weighed.sort_by(|(_, a), (_, b)| order.compare(a, b));
+        }
+        weighed
+            .into_iter()
+            .map(|(_, item)| (author, item))
+            .collect()
+    }
+}
