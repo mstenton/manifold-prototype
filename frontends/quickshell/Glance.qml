@@ -8,6 +8,11 @@ Item {
     id: root
     property var card: null
     property int others: 0
+    // Not the line the Cursor is on, when there are several: quieter, so which
+    // line Tab takes is clear without a background behind it.
+    property bool dim: false
+    opacity: dim ? 0.55 : 1
+    Behavior on opacity { NumberAnimation { duration: Theme.animate } }
     signal picked()
     implicitHeight: 28
 

@@ -33,15 +33,19 @@ PanelWindow {
     // as a toast, or, in the bar, the notifications that are waiting (the
     // prompt's session on that Provider). A count says there are more.
     readonly property var glance: barring ? promptCards : ambientCards
+    // The bar shows the first few cards of its session as lines: what is
+    // pinned, which Core lists first, and then what is waiting. The window of
+    // lines follows the Cursor, as the prompt's does.
+    property int barStart: 0
+    readonly property int barLines: 4
     readonly property var current: {
         const list = glance;
         if (list.length === 0) return [];
-        // Ambient it is the newest, so a new one shows at once; in the bar it
-        // is where the Cursor is, so the arrows page through them.
-        const at = barring ? list.findIndex(entry => entry.card && entry.card.cursor) : 0;
-        return [list[at < 0 ? 0 : at]];
+        // Ambient it is the newest, so a new one shows at once.
+        if (!barring) return [list[0]];
+        return list.slice(barStart, barStart + barLines);
     }
-    readonly property int others: Math.max(0, glance.length - 1)
+    readonly property int others: Math.max(0, glance.length - current.length)
     // The prompt shows a window of its cards that follows the Cursor.
     property int scrollStart: 0
     readonly property var shown: prompting ? promptCards.slice(scrollStart, scrollStart + Theme.mostCards) : current
@@ -64,6 +68,15 @@ PanelWindow {
     readonly property bool cursorRow: listed.some(entry => entry.card && entry.card.cursor)
     // A highlight belongs to the prompt's list; none is left over from one.
     onPromptingChanged: if (!prompting) cursorH = 0
+
+    function followBar() {
+        const at = promptCards.findIndex(entry => entry.card && entry.card.cursor);
+        if (at >= 0) {
+            if (at < barStart) barStart = at;
+            else if (at >= barStart + barLines) barStart = at - barLines + 1;
+        }
+        barStart = Math.max(0, Math.min(barStart, Math.max(0, promptCards.length - barLines)));
+    }
 
     // Moves the window the least that keeps the Cursor in it.
     function follow() {
@@ -134,7 +147,8 @@ PanelWindow {
         settle.stop();
         prompt.wanted = false;
         prompt.frame = null;
-        prompt.providers = "notifications";
+        barStart = 0;
+        prompt.providers = "pins,notifications";
         prompt.start = null;
         prompt.environment = session.environmentOf();
         prompt.wanted = true;
@@ -143,8 +157,10 @@ PanelWindow {
 
     // Tab on the bar's notification: the same session becomes the prompt, with
     // that notification committed, so its actions open beneath the time.
-    function commitGlance() {
+    function commitGlance(entry) {
         if (!barring || current.length === 0) return;
+        // A line that was tapped is the one committed, wherever the Cursor was.
+        if (entry && entry.card && !entry.card.cursor) prompt.intent({ PointAt: entry.card.key });
         lowered = true;
         mode = "prompt";
         prompt.press({ code: { Named: "Tab" }, modifiers: { control: false } });
@@ -262,7 +278,7 @@ PanelWindow {
     Session {
         id: prompt
         role: "Launcher"
-        onFramed: { window.follow(); window.reportVisible(prompt, window.shown); }
+        onFramed: { window.follow(); window.followBar(); window.reportVisible(prompt, window.shown); }
         onGone: window.close()
     }
 
@@ -386,12 +402,18 @@ PanelWindow {
                 }
 
                 // The bar's notification: one line, and Tab commits it.
-                Glance {
-                    visible: window.barring && window.current.length > 0
-                    width: parent.width
-                    card: window.current.length > 0 ? window.current[0].card : null
-                    others: window.others
-                    onPicked: window.commitGlance()
+                Repeater {
+                    model: window.barring ? window.current : []
+                    delegate: Glance {
+                        required property var modelData
+                        required property int index
+                        width: column.width
+                        card: modelData.card
+                        // The count of what is not shown goes on the last line.
+                        others: index === window.current.length - 1 ? window.others : 0
+                        dim: window.current.length > 1 && modelData.card !== null && !modelData.card.cursor
+                        onPicked: window.commitGlance(modelData)
+                    }
                 }
 
                 Repeater {
@@ -465,7 +487,7 @@ PanelWindow {
             function chord(key) {
                 const code = key.code;
                 if (code.Named === "Escape") { window.close(); return; }
-                if (code.Named === "Tab") { window.commitGlance(); return; }
+                if (code.Named === "Tab") { window.commitGlance(null); return; }
                 if (code.Named !== undefined) {
                     prompt.press(key);
                     return;
