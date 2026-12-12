@@ -15,6 +15,10 @@ struct Running {
 
 impl Running {
     fn start(name: &str) -> Self {
+        Self::start_with(name, &[])
+    }
+
+    fn start_with(name: &str, extra: &[(&str, &std::ffi::OsStr)]) -> Self {
         let runtime =
             std::env::temp_dir().join(format!("manifold-bin-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&runtime);
@@ -23,6 +27,7 @@ impl Running {
             .env("XDG_RUNTIME_DIR", &runtime)
             // The config is the user's, and this test is not about it.
             .env("XDG_CONFIG_HOME", runtime.join("config"))
+            .envs(extra.iter().copied())
             .env_remove("LISTEN_FDS")
             .env_remove("LISTEN_PID")
             .stdin(Stdio::null())
@@ -285,4 +290,193 @@ fn a_program_is_started_in_the_launchers_environment_and_not_the_daemons() {
         std::fs::read_to_string(&out).unwrap().trim(),
         "[from-the-launcher][]"
     );
+}
+
+/// A private session bus, so this never touches the user's own, and its notifications.
+struct Bus {
+    child: Child,
+    address: String,
+}
+
+impl Bus {
+    fn start() -> Self {
+        use std::io::BufRead;
+        let mut child = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("dbus-daemon");
+        let mut address = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        Self {
+            child,
+            address: address.trim().to_string(),
+        }
+    }
+
+    fn busctl(&self, args: &[&str]) -> Option<String> {
+        let out = Command::new("busctl")
+            .arg("--user")
+            .args(args)
+            .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn notify(&self, summary: &str, body: &str) -> bool {
+        self.busctl(&[
+            "call",
+            "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+            "Notify",
+            "susssasa{sv}i",
+            "mail",
+            "0",
+            "",
+            summary,
+            body,
+            "2",
+            "reply",
+            "Reply",
+            "0",
+            "5000",
+        ])
+        .is_some()
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn find(session: &mut RemoteSession, text: &str, name: &str) -> bool {
+    for _ in 0..text.len() {
+        session.handle_intent(Intent::DeleteBackward);
+    }
+    for character in text.chars() {
+        session.handle_intent(Intent::Insert(character));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    session
+        .frame()
+        .cards
+        .iter()
+        .any(|card| card.spec.primary == name)
+}
+
+#[test]
+fn a_notification_sent_on_the_bus_is_kept_sealed_and_found_in_the_launcher() {
+    let bus = Bus::start();
+    let state = std::env::temp_dir().join(format!("manifold-state-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&state);
+    let daemon = Running::start_with(
+        "notifications",
+        &[
+            ("DBUS_SESSION_BUS_ADDRESS", bus.address.as_ref()),
+            ("XDG_STATE_HOME", state.as_ref()),
+        ],
+    );
+
+    // The daemon takes the name shortly after it starts; nothing is waited on
+    // but the name itself.
+    let began = Instant::now();
+    while !bus.notify("Your code is 481516", "do not share") {
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "no notification server on the bus"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let mut session = daemon.connect("notifications").unwrap();
+    assert!(
+        find(&mut session, "481516", "Your code is 481516"),
+        "it is in the history"
+    );
+    // Not offered to a search that did not address it (§8.5).
+    let mut global = daemon.connect("notifications,system").unwrap();
+    assert!(
+        !find(&mut global, "481516", "Your code is 481516"),
+        "addressed only"
+    );
+
+    // On disk it is sealed.
+    let file = state.join("manifold/notifications");
+    let began = Instant::now();
+    while !file.exists() {
+        assert!(began.elapsed() < Duration::from_secs(5), "never saved");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let bytes = std::fs::read(&file).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(
+        !text.contains("481516") && !text.contains("do not share"),
+        "readable on disk"
+    );
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+fn the_history_survives_a_restart_and_a_dismissed_notification_does_not() {
+    let bus = Bus::start();
+    let state = std::env::temp_dir().join(format!("manifold-state-r-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&state);
+    let extra: [(&str, &std::ffi::OsStr); 2] = [
+        ("DBUS_SESSION_BUS_ADDRESS", bus.address.as_ref()),
+        ("XDG_STATE_HOME", state.as_ref()),
+    ];
+    {
+        let daemon = Running::start_with("restart-a", &extra);
+        let began = Instant::now();
+        while !bus.notify("First thing", "") {
+            assert!(began.elapsed() < Duration::from_secs(10), "no server");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(bus.notify("Second thing", ""));
+        let mut session = daemon.connect("notifications").unwrap();
+        assert!(find(&mut session, "thing", "Second thing"));
+        // Dismiss the Second (it is first in the list: newest).
+        session.handle_intent(Intent::ShowActions);
+        let offered: Vec<_> = session
+            .frame()
+            .cards
+            .iter()
+            .map(|c| c.spec.primary.clone())
+            .collect();
+        for _ in 0..offered
+            .iter()
+            .position(|name| name == "Dismiss")
+            .expect("dismiss offered")
+        {
+            session.handle_intent(Intent::CursorDown);
+        }
+        session.frame();
+        session.handle_intent(Intent::Activate);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // A new daemon, the same login: what was kept is there, what was dismissed is not.
+    let daemon = Running::start_with("restart-b", &extra);
+    let mut session = daemon.connect("notifications").unwrap();
+    let began = Instant::now();
+    while !find(&mut session, "thing", "First thing") {
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "the history did not come back"
+        );
+    }
+    assert!(
+        !find(&mut session, "thing", "Second thing"),
+        "a dismissed one came back"
+    );
+    let _ = std::fs::remove_dir_all(&state);
 }

@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 manifold-core = { path = "../../core" }
 manifold-integrator = { path = "../../integrator" }
+manifold-integrator-notifications = { path = "../../integrators/notifications" }
 manifold-session = { path = "../../session" }
 manifold-wiring = { path = "../wiring" }
 rustix = { version = "1.1", features = ["net", "process"] }

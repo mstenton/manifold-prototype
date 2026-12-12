@@ -1,0 +1,6 @@
+[D-BUS Service]
+Name=org.freedesktop.Notifications
+# Starting the daemon is what makes it the notification server; Exec is required
+# by the format and never used while SystemdService is understood.
+Exec=/usr/bin/false
+SystemdService=manifold-daemon.service

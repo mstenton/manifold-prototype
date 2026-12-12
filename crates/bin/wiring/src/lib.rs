@@ -14,6 +14,7 @@ use manifold_adapter_editor::EditorAdapter;
 use manifold_adapter_file::FileAdapter;
 use manifold_adapter_game::{ContactAdapter, GameAdapter, GamePlaceAdapter};
 use manifold_adapter_media::{MediaAdapter, MusicLibraryAdapter};
+use manifold_adapter_notification::NotificationAdapter;
 use manifold_adapter_query::QueryAdapter;
 use manifold_adapter_repository::RepositoryAdapter;
 use manifold_adapter_secret::SecretAdapter;
@@ -32,6 +33,7 @@ use manifold_integrator_git::GitIntegrator;
 use manifold_integrator_hyprland::HyprlandIntegrator;
 use manifold_integrator_mpd::MpdIntegrator;
 use manifold_integrator_mpv::MpvIntegrator;
+use manifold_integrator_notifications::NotificationsIntegrator;
 use manifold_integrator_pass::PassIntegrator;
 use manifold_integrator_process::ProcessIntegrator;
 use manifold_integrator_qutebrowser::QutebrowserIntegrator;
@@ -50,6 +52,7 @@ use manifold_provider_emoji::EmojiProvider;
 use manifold_provider_files::FilesProvider;
 use manifold_provider_games::GamesProvider;
 use manifold_provider_music::MusicProvider;
+use manifold_provider_notifications::NotificationsProvider;
 use manifold_provider_pass::PassProvider;
 use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
@@ -64,8 +67,7 @@ const FIRST_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(
 
 /// The global session. Order only breaks ties between equal weights (§10.6).
 /// Domains that must be addressed are here so that `@` can reach them (§8.5).
-const GLOBAL: &str =
-    "apps,games,editor,repository,browser,files,music,emoji,clipboard,pass,system,web,yt";
+const GLOBAL: &str = "apps,games,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,system,web,yt";
 
 /// A pipe or redirected file is content to choose from (§7.2). A terminal, or
 /// the `/dev/null` a key binding supplies, is not.
@@ -332,6 +334,11 @@ pub fn begin_with(core: &mut Core, names: Option<&str>, start: Option<&str>) {
     }
 }
 
+/// Where the notification history is sealed: state, like the usage record.
+pub fn notifications_file() -> Option<PathBuf> {
+    usage_record().and_then(|record| Some(record.parent()?.join("notifications")))
+}
+
 /// Where the usage record lives (§10.6): state worth keeping, but not config.
 fn usage_record() -> Option<PathBuf> {
     std::env::var_os("XDG_STATE_HOME")
@@ -360,6 +367,7 @@ pub const PROVIDERS: &[&str] = &[
     "music",
     "emoji",
     "clipboard",
+    "notifications",
     "browser",
     "pass",
     "web",
@@ -403,6 +411,7 @@ fn build(names: Option<&str>) -> Core {
                 "music" => Box::new(MusicProvider::new()),
                 "emoji" => Box::new(EmojiProvider::from_environment()),
                 "clipboard" => Box::new(ClipboardProvider),
+                "notifications" => Box::new(NotificationsProvider),
                 "browser" => Box::new(BrowserProvider::from_environment()),
                 "pass" => Box::new(PassProvider::default()),
                 "web" => Box::new(SearchProvider::web()),
@@ -457,6 +466,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(ApplicationAdapter),
         Box::new(TextAdapter),
         Box::new(ClippingAdapter),
+        Box::new(NotificationAdapter),
         Box::new(SecretAdapter),
         Box::new(UrlAdapter),
         Box::new(TabAdapter),
@@ -489,6 +499,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(ProcessIntegrator),
         Box::new(HyprlandIntegrator::default()),
         Box::new(ClipboardIntegrator::default()),
+        Box::new(NotificationsIntegrator::default()),
         Box::new(PassIntegrator::from_environment()),
         Box::new(QutebrowserIntegrator::from_environment()),
         Box::new(SteamIntegrator::from_environment()),
@@ -563,7 +574,7 @@ mod config_tests {
         assert!(problems.is_empty());
         assert_eq!(
             session,
-            "apps,editor,repository,browser,files,music,emoji,clipboard,pass,system,web"
+            "apps,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,system,web"
         );
     }
 

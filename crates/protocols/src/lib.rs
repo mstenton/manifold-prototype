@@ -17,6 +17,7 @@ pub use editor::{
 mod filesystem_enumeration;
 mod game;
 mod music;
+mod notification;
 mod paths_exist;
 mod playback;
 mod repository_description;
@@ -64,6 +65,10 @@ pub use music::{
     MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicArtwork, MusicArtworkRequest, MusicLibraryRequest,
     MusicLibraryResult, MusicPlaybackOperation, MusicPlaybackRequest, MusicPlaybackTarget,
     MusicQueue, MusicQueueRequest, MusicTrack,
+};
+pub use notification::{
+    ClearNotificationsRequest, DismissNotificationRequest, InvokeNotificationActionRequest,
+    NOTIFICATIONS_CHANGED, Notification, NotificationListRequest, Urgency,
 };
 pub use paths_exist::PathsExistRequest;
 pub use playback::{

@@ -15,3 +15,8 @@ ExecStart=%h/.cargo/bin/manifold-daemon
 KillMode=process
 # Started by the socket, and again by the next connection if it ends.
 Restart=no
+
+[Install]
+# Also started at login: it is the notification server, and a notification
+# arrives whether or not a launcher has been opened.
+WantedBy=default.target

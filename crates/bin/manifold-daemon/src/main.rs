@@ -102,6 +102,17 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // The notification server is up whether or not anyone has a window open: a
+    // notification arrives when it arrives. If the bus or the keyring is not
+    // there, the daemon still serves everything else, and says why.
+    match manifold_wiring::notifications_file() {
+        Some(file) => {
+            if let Err(error) = manifold_integrator_notifications::start(file) {
+                eprintln!("manifold-daemon: no notification server: {error}");
+            }
+        }
+        None => eprintln!("manifold-daemon: no state directory, so no notification server"),
+    }
     let (_stop, stopped) = channel();
     let mut cores = Cores::default();
     if let Err(error) = serve(listener, &mut cores, &stopped) {
