@@ -15,11 +15,8 @@ is sent to Core (`Resolve`), and the Intent Core answers with is applied (§9.5)
 All text is drawn as plain text, since card words are data and a notification's
 are written by whoever sent it (§10.4).
 
-Run: `quickshell -p frontends/quickshell`. Open the prompt:
-`quickshell ipc -p frontends/quickshell call manifold open` (also `close`, `toggle`).
-
-The Rust toast service (`manifold-toasts.service`) uses the same session role, so
-run one or the other: a newer session of a role replaces the older.
-
-Not built yet: the Super tap, chaining, glance (compact) card shapes, a
-standing "home" set, hardening the unit.
+Install and start: `./scripts/install-daemon` (copies the shell to
+`~/.local/share/manifold/shell` and starts it hardened). The compositor reaches it
+with `quickshell ipc -p ~/.local/share/manifold/shell call manifold <function>`:
+`bar` (the Super tap, toggles), `open <providers> <start>` (empty is the default
+session), `close`, `toggle`. See `docs/decisions/2026-12-12-shell-is-the-frontend.md`.

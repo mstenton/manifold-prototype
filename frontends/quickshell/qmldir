@@ -3,3 +3,5 @@ Session 1.0 Session.qml
 Surface 1.0 Surface.qml
 Entry 1.0 Entry.qml
 CardRow 1.0 CardRow.qml
+singleton Chords 1.0 Chords.qml
+Hints 1.0 Hints.qml

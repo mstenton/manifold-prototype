@@ -12,7 +12,7 @@ cargo install --path crates/bin/manifold-duckduckgo-worker --locked
 cargo install --path crates/bin/manifold-hyprland-worker --locked
 unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$unit_dir"
-install -m 0644 packaging/systemd/manifold-daemon.socket packaging/systemd/manifold-daemon.service packaging/systemd/manifold-toasts.service "$unit_dir/"
+install -m 0644 packaging/systemd/manifold-daemon.socket packaging/systemd/manifold-daemon.service "$unit_dir/"
 # Lets any program that sends a notification find the daemon, if nothing else
 # has the name. An existing notification server keeps it until it exits.
 dbus_dir="${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services"
@@ -21,7 +21,18 @@ install -m 0644 packaging/dbus/org.freedesktop.Notifications.service "$dbus_dir/
 systemctl --user daemon-reload
 systemctl --user enable --now manifold-daemon.socket
 systemctl --user enable manifold-daemon.service
-systemctl --user enable --now manifold-toasts.service
 # Stop the running daemon (if any); the socket starts the new one on demand.
 systemctl --user stop manifold-daemon.service
 systemctl --user is-active manifold-daemon.socket
+
+# The shell is the frontend. The toast service it replaced is removed.
+systemctl --user disable --now manifold-toasts.service 2>/dev/null || true
+command rm -f "$unit_dir/manifold-toasts.service"
+shell_dir="${XDG_DATA_HOME:-$HOME/.local/share}/manifold/shell"
+mkdir -p "$shell_dir"
+command rm -f "$shell_dir"/*.qml "$shell_dir"/qmldir
+install -m 0644 frontends/quickshell/*.qml frontends/quickshell/qmldir "$shell_dir/"
+install -m 0755 scripts/manifold-shell "$HOME/.local/bin/manifold-shell"
+# A running shell has the old files; start it again on the new ones.
+systemctl --user stop manifold-shell.service 2>/dev/null || true
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then "$HOME/.local/bin/manifold-shell"; fi

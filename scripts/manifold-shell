@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Starts Manifold's shell (Quickshell) as a hardened user service. Run once per
+# session, from the compositor's autostart, so that it has the compositor's
+# environment: the programs the prompt starts run in it (§15).
+#
+# The shell draws what the daemon says and holds no secret, so it is confined
+# like the workers are, by systemd: no network at all (it reaches the daemon over
+# a Unix socket), no new privileges, no capabilities, a read-only system and
+# home, and a private /tmp. It does not forbid writable-executable memory, which
+# QML's JIT needs.
+set -euo pipefail
+
+dir="${XDG_DATA_HOME:-$HOME/.local/share}/manifold/shell"
+[ -f "$dir/shell.qml" ] || { echo "manifold-shell: nothing installed at $dir" >&2; exit 1; }
+
+# Already running: nothing to do.
+if systemctl --user is-active --quiet manifold-shell.service; then
+    exit 0
+fi
+
+# The whole environment of this process goes to the unit, so that what it starts
+# is started as the compositor would have started it.
+envargs=()
+while IFS= read -r -d '' pair; do
+    name="${pair%%=*}"
+    [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && envargs+=("--setenv=$name")
+done < <(env -0)
+
+exec systemd-run --user --quiet --collect \
+    --unit=manifold-shell --description="Manifold shell" \
+    -p Restart=on-failure -p RestartSec=2 \
+    -p PrivateNetwork=yes -p RestrictAddressFamilies=AF_UNIX \
+    -p NoNewPrivileges=yes -p CapabilityBoundingSet= \
+    -p ProtectSystem=strict -p ProtectHome=read-only -p PrivateTmp=yes \
+    -p ReadWritePaths="${XDG_RUNTIME_DIR:-/run/user/$UID}" \
+    -p ProtectKernelModules=yes -p ProtectKernelTunables=yes -p ProtectControlGroups=yes \
+    -p LockPersonality=yes -p RestrictNamespaces=yes -p RestrictSUIDSGID=yes \
+    "${envargs[@]}" \
+    -- quickshell -p "$dir" --no-duplicate

@@ -1,6 +1,6 @@
 # A surface that stays up is the same Frontend with a different composition
 
-Date: 2026-12-12 · Sections: §9.1, §10, §15 · Reverses: none
+Date: 2026-12-12 · Sections: §9.1, §10, §15 · Reverses: none · **Superseded** by `2026-12-12-shell-is-the-frontend.md`: the Rust toast surface is gone; the Roles remain (the shell's ambient session is the `Toasts` role).
 
 ## Rule
 
