@@ -9,7 +9,7 @@ use std::{
     env, fs,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::OnceLock,
 };
 
@@ -125,7 +125,7 @@ impl SteamIntegrator {
     /// Hands Steam one of its own links. It starts itself if need be.
     fn open(&self, link: &str) -> Result<Outcome, Unavailable> {
         let (program, arguments) = self.program.split_first().ok_or(Unavailable::Failed)?;
-        Command::new(program)
+        manifold_integrator::environment::command(program)
             .args(arguments)
             .arg(link)
             .stdin(Stdio::null())

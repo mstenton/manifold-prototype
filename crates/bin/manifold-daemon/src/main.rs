@@ -40,6 +40,8 @@ impl Host for Cores {
         let Some(core) = self.by_key.get_mut(&hello.providers) else {
             return;
         };
+        // Programs started for this session start in the launcher's environment.
+        manifold_integrator::environment::set(hello.environment.clone().map(|e| e.into_os()));
         // About the window the person was in when they asked (§8.3).
         if hello.attach {
             core.attach();

@@ -211,3 +211,78 @@ fn editing_the_config_applies_on_the_next_launch_with_nothing_to_restart() {
         "and the old one is gone"
     );
 }
+
+#[test]
+fn a_program_is_started_in_the_launchers_environment_and_not_the_daemons() {
+    use std::os::unix::fs::PermissionsExt;
+    let daemon = Running::start("environment");
+    let ran = daemon.runtime.join("ran");
+    std::fs::create_dir_all(&ran).unwrap();
+    let file = daemon.runtime.join("config/manifold/config.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        format!(
+            "[[command]]\nname = \"Show env\"\nfor = {{ kind = \"Counter\" }}\n\
+             argv = [\"sh\", \"-c\", \"echo [$MANIFOLD_MARK][$XDG_CONFIG_HOME] > {}/out\"]\n",
+            ran.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    // What the launcher had: its own variables and none of the daemon's
+    // (XDG_CONFIG_HOME is set for the daemon above, and not here).
+    let mut variables = vec![
+        (b"MANIFOLD_MARK".to_vec(), b"from-the-launcher".to_vec()),
+        (
+            b"PATH".to_vec(),
+            std::env::var_os("PATH")
+                .unwrap()
+                .as_encoded_bytes()
+                .to_vec(),
+        ),
+    ];
+    variables.sort();
+    let mut session = RemoteSession::connect(
+        &daemon.socket(),
+        Hello {
+            version: VERSION,
+            providers: Some("counter".into()),
+            environment: Some(manifold_session::Environment(variables)),
+            ..Hello::default()
+        },
+    )
+    .unwrap();
+    session.frame();
+    session.handle_intent(Intent::ShowActions);
+    let offered: Vec<_> = session
+        .frame()
+        .cards
+        .iter()
+        .map(|c| c.spec.primary.clone())
+        .collect();
+    for _ in 0..offered
+        .iter()
+        .position(|name| name == "Show env")
+        .expect("offered")
+    {
+        session.handle_intent(Intent::CursorDown);
+    }
+    session.frame();
+    session.handle_intent(Intent::Activate);
+
+    let out = ran.join("out");
+    let began = Instant::now();
+    while !out.exists() || std::fs::metadata(&out).unwrap().len() == 0 {
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "the program never ran"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&out).unwrap().trim(),
+        "[from-the-launcher][]"
+    );
+}

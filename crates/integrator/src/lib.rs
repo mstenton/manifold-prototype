@@ -120,3 +120,117 @@ pub trait Integrator: Send + Sync {
         let _ = lease;
     }
 }
+
+/// The environment programs are started in (§15).
+///
+/// A daemon's own environment is the user manager's, not the one a key binding
+/// gave the launcher: it has no `XDG_DATA_DIRS`, and whatever the compositor
+/// exported is not in it. So each session carries the launcher's environment
+/// (`Hello`), and every program an Integrator starts for that session is
+/// started in it, with the daemon's own variables *replaced* and not merged: a
+/// stale variable of the daemon's must not survive into a program the user
+/// started from a different environment.
+///
+/// It is one cell for the process and not a field of each Integrator because
+/// exactly one session has the screen at a time (a newer one takes it), and
+/// because eighteen spawn sites, several of them free functions, would
+/// otherwise each need it threaded through. With no session environment (the
+/// in-process launcher, tests) programs inherit the process's own, as before.
+pub mod environment {
+    use std::ffi::{OsStr, OsString};
+    use std::process::Command;
+    use std::sync::{Arc, RwLock};
+
+    type Variables = Arc<Vec<(OsString, OsString)>>;
+
+    static SESSION: RwLock<Option<Variables>> = RwLock::new(None);
+
+    /// Replaces the session's environment. `None` returns to the process's own.
+    pub fn set(variables: Option<Vec<(OsString, OsString)>>) {
+        *SESSION.write().expect("environment lock") = variables.map(Arc::new);
+    }
+
+    /// A variable as the session sees it.
+    pub fn var(name: &str) -> Option<OsString> {
+        match SESSION.read().expect("environment lock").as_ref() {
+            Some(variables) => variables
+                .iter()
+                .find(|(key, _)| key == OsStr::new(name))
+                .map(|(_, value)| value.clone()),
+            None => std::env::var_os(name),
+        }
+    }
+
+    /// A command for `program`, in the session's environment. Use this and not
+    /// `Command::new`, so a program is never started in the daemon's.
+    pub fn command(program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
+        if let Some(variables) = SESSION.read().expect("environment lock").as_ref() {
+            command
+                .env_clear()
+                .envs(variables.iter().map(|(k, v)| (k, v)));
+        }
+        command
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::Mutex;
+
+        // The cell is the process's, so these tests take turns.
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+        fn pairs(of: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+            of.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect()
+        }
+
+        #[test]
+        fn a_program_is_started_in_the_session_environment_and_not_the_daemons() {
+            let _turn = ONE_AT_A_TIME.lock().unwrap();
+            // SAFETY: this module's tests are serialised by the lock above and no
+            // other test in this crate reads the environment.
+            unsafe { std::env::set_var("MANIFOLD_DAEMONS_OWN", "stale") };
+            set(Some(pairs(&[
+                ("MANIFOLD_FROM_LAUNCHER", "yes"),
+                ("PATH", "/usr/bin:/bin"),
+            ])));
+            let out = command("sh")
+                .args([
+                    "-c",
+                    "echo ${MANIFOLD_FROM_LAUNCHER:-missing} ${MANIFOLD_DAEMONS_OWN:-gone}",
+                ])
+                .output()
+                .unwrap();
+            set(None);
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "yes gone");
+        }
+
+        #[test]
+        fn with_no_session_a_program_inherits_the_process_as_before() {
+            let _turn = ONE_AT_A_TIME.lock().unwrap();
+            set(None);
+            unsafe { std::env::set_var("MANIFOLD_INHERITED", "kept") };
+            let out = command("sh")
+                .args(["-c", "echo ${MANIFOLD_INHERITED:-missing}"])
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "kept");
+            assert_eq!(
+                var("MANIFOLD_INHERITED").as_deref(),
+                Some(OsStr::new("kept"))
+            );
+        }
+
+        #[test]
+        fn a_variable_is_read_from_the_session_when_there_is_one() {
+            let _turn = ONE_AT_A_TIME.lock().unwrap();
+            set(Some(pairs(&[("TERMINAL", "foot")])));
+            let got = var("TERMINAL");
+            let missing = var("HOME");
+            set(None);
+            assert_eq!(got.as_deref(), Some(OsStr::new("foot")));
+            assert_eq!(missing, None, "not borrowed from the daemon");
+        }
+    }
+}

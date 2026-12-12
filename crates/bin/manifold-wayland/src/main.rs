@@ -45,6 +45,9 @@ fn run_remote(providers: String) -> ! {
         // Benchmark-only prefill: process startup remains in the measured
         // interval, while the first visible frame exercises an actual query.
         initial_query: std::env::var("MANIFOLD_INITIAL_QUERY").ok(),
+        // Programs the daemon starts for this session run as this launcher did,
+        // not in the daemon's own environment (§15).
+        environment: Some(manifold_session::Environment::of_this_process()),
         ..manifold_session::Hello::default()
     };
     let mut session = match manifold_session::RemoteSession::connect(&socket, hello) {

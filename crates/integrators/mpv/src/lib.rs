@@ -2,11 +2,7 @@
 //! knowledge about this program and what it hands off to, so it lives here and
 //! is asked as a premise (§6.1) rather than guessed by whoever lists the item.
 
-use std::{
-    io::ErrorKind,
-    os::unix::process::CommandExt,
-    process::{Command, Stdio},
-};
+use std::{io::ErrorKind, os::unix::process::CommandExt, process::Stdio};
 
 use manifold_integrator::Integrator;
 use manifold_protocols::{PlayUrlRequest, PlayableUrlRequest};
@@ -80,7 +76,7 @@ impl Integrator for MpvIntegrator {
         // Resolving a stream takes seconds; the window says it is coming.
         // Its own process group, so it outlives the launcher. `--` keeps an
         // address from ever being read as an option.
-        Command::new(&self.program)
+        manifold_integrator::environment::command(&self.program)
             .args(["--force-window=immediate", "--", &request.url])
             .stdin(Stdio::null())
             .stdout(Stdio::null())

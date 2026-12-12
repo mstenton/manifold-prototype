@@ -7,10 +7,7 @@
 //! and by the Adapter that filled in the placeholders; this crate cannot choose
 //! a program, only start the one named.
 
-use std::{
-    os::unix::process::CommandExt,
-    process::{Command, Stdio},
-};
+use std::{os::unix::process::CommandExt, process::Stdio};
 
 use manifold_integrator::Integrator;
 use manifold_protocols::RunCommandRequest;
@@ -30,7 +27,7 @@ impl Integrator for CommandIntegrator {
         let Some((program, arguments)) = request.argv.split_first() else {
             return Err(Unavailable::Failed);
         };
-        Command::new(program)
+        manifold_integrator::environment::command(program)
             .args(arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

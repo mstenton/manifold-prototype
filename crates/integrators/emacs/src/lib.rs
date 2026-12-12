@@ -7,7 +7,7 @@
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::Mutex,
 };
 
@@ -86,7 +86,7 @@ impl EmacsIntegrator {
 
     fn run(&self, arguments: &[&str]) -> Result<String, Unavailable> {
         let (program, before) = self.client.split_first().ok_or(Unavailable::NotInstalled)?;
-        let output = Command::new(program)
+        let output = manifold_integrator::environment::command(program)
             .args(before)
             .args(arguments)
             .stdin(Stdio::null())
@@ -439,6 +439,7 @@ impl Integrator for EmacsIntegrator {
 mod tests {
     use super::*;
     use std::fs;
+    use std::process::Command;
 
     #[test]
     fn printed_strings_read_back() {

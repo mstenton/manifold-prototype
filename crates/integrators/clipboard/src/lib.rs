@@ -95,7 +95,7 @@ fn feed(child: &mut Child, bytes: &[u8]) -> Result<(), Unavailable> {
 
 fn command(words: &[String]) -> Result<Command, Unavailable> {
     let (program, arguments) = words.split_first().ok_or(Unavailable::Failed)?;
-    let mut command = Command::new(program);
+    let mut command = manifold_integrator::environment::command(program);
     command.args(arguments);
     Ok(command)
 }
@@ -242,7 +242,7 @@ impl ClipboardIntegrator {
         if bytes.len() > MOST_TYPED_BYTES {
             return Err(Unavailable::NotApplicable);
         }
-        let found = Command::new("sh")
+        let found = manifold_integrator::environment::command("sh")
             .args(["-c", "command -v \"$1\"", "sh", &self.typist])
             .stdout(Stdio::null())
             .status()
@@ -250,7 +250,7 @@ impl ClipboardIntegrator {
         if !found.success() {
             return Err(Unavailable::NotInstalled);
         }
-        let mut child = Command::new("sh")
+        let mut child = manifold_integrator::environment::command("sh")
             .args([
                 "-c",
                 "sleep \"$1\"; exec \"$2\" -",

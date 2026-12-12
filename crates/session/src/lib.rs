@@ -48,6 +48,43 @@ impl Frame {
     }
 }
 
+/// The environment a launcher was started in, as bytes: a Linux variable is not
+/// text. Its `Debug` says how many there are and nothing else, because values
+/// are where tokens live and a `{:?}` of a `Hello` in a log must not carry them.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Environment(pub Vec<(Vec<u8>, Vec<u8>)>);
+
+impl std::fmt::Debug for Environment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Environment({} variables)", self.0.len())
+    }
+}
+
+impl Environment {
+    /// This process's own environment.
+    pub fn of_this_process() -> Self {
+        use std::os::unix::ffi::OsStrExt;
+        Self(
+            std::env::vars_os()
+                .map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec()))
+                .collect(),
+        )
+    }
+
+    pub fn into_os(self) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+        use std::os::unix::ffi::OsStringExt;
+        self.0
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    std::ffi::OsString::from_vec(k),
+                    std::ffi::OsString::from_vec(v),
+                )
+            })
+            .collect()
+    }
+}
+
 /// How a session is to begin. Everything a launcher's environment used to say.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
@@ -60,6 +97,10 @@ pub struct Hello {
     pub attach: bool,
     /// Benchmark-only text to have typed already.
     pub initial_query: Option<String>,
+    /// What programs started for this session are started in (§15). None means
+    /// the daemon's own, which is only right for something that is not a person
+    /// at a key binding.
+    pub environment: Option<Environment>,
 }
 
 /// What a Frontend says.
@@ -311,7 +352,15 @@ mod tests {
             start: Some("#running".into()),
             attach: true,
             initial_query: None,
+            environment: Some(Environment(vec![(b"A".to_vec(), vec![0xff, b'z'])])),
         }));
+        assert_eq!(
+            format!(
+                "{:?}",
+                Environment(vec![(b"TOKEN".to_vec(), b"hunter2".to_vec())])
+            ),
+            "Environment(1 variables)"
+        );
         round_trip(&Request::Render);
         for intent in [
             Intent::Insert('é'),

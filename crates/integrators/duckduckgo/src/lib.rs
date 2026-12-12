@@ -8,7 +8,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{ErrorKind, Write},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{Arc, Condvar, Mutex, mpsc::Sender},
     time::Duration,
 };
@@ -58,7 +58,7 @@ impl Default for DuckDuckGoIntegrator {
 /// The text goes in on standard input, not the argument list other users can
 /// read.
 fn fetch(text: &str) -> Answer {
-    let mut child = Command::new("curl")
+    let mut child = manifold_integrator::environment::command("curl")
         .args(["-q", "--silent", "--fail", "--max-time", TIME_LIMIT_SECONDS])
         .args(["--get", "--data", "type=list", "--data-urlencode", "q@-"])
         .arg("https://duckduckgo.com/ac/")

@@ -11,7 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -150,7 +150,7 @@ fn search(text: &str) -> Answer {
 /// read. A line of that form is how `yt-dlp` is told to search.
 fn ytdlp(text: &str) -> Answer {
     let line = format!("ytsearch{RESULTS}:{}\n", text.replace(['\n', '\r'], " "));
-    let mut child = Command::new("yt-dlp")
+    let mut child = manifold_integrator::environment::command("yt-dlp")
         .args(["--flat-playlist", "--no-warnings", "-J", "-a", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -259,7 +259,7 @@ fn parse(body: &[u8]) -> Answer {
 /// with the data inside it, so it can change without notice; a page that
 /// cannot be read is `None`, and the caller has another way.
 fn page(text: &str) -> Option<Vec<Video>> {
-    let mut child = Command::new("curl")
+    let mut child = manifold_integrator::environment::command("curl")
         .args(["-q", "--silent", "--fail", "--max-time", "8"])
         .args(["-A", "Mozilla/5.0", "-H", "Accept-Language: en"])
         // The text is read from standard input, off the argument list.
@@ -408,7 +408,7 @@ fn fetch(download: &Download, directory: &Path, id: &str, url: &str) -> Option<P
 }
 
 fn download(url: &str, to: &Path) -> bool {
-    Command::new("curl")
+    manifold_integrator::environment::command("curl")
         .args([
             "-q",
             "--silent",

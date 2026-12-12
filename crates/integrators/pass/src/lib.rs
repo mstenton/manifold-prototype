@@ -56,7 +56,9 @@ impl PassIntegrator {
         Self {
             store,
             clip_seconds,
-            editor: std::env::var("EDITOR")
+            editor: manifold_integrator::environment::var("EDITOR")
+                .map(|v| v.to_string_lossy().into_owned())
+                .ok_or(std::env::VarError::NotPresent)
                 .ok()
                 .filter(|editor| !editor.trim().is_empty()),
             tools: None,
@@ -81,9 +83,12 @@ impl PassIntegrator {
     }
 
     fn command(&self, program: &str) -> Command {
-        let mut command = Command::new(program);
+        let mut command = manifold_integrator::environment::command(program);
         if let Some(tools) = &self.tools {
-            let path = std::env::var("PATH").unwrap_or_default();
+            let path = manifold_integrator::environment::var("PATH")
+                .map(|v| v.to_string_lossy().into_owned())
+                .ok_or(std::env::VarError::NotPresent)
+                .unwrap_or_default();
             command.env("PATH", format!("{}:{path}", tools.display()));
         }
         command
@@ -157,7 +162,11 @@ impl PassIntegrator {
 
     fn in_terminal(&self, words: &[&str]) -> Result<Outcome, Unavailable> {
         let prefix = manifold_desktop_entry::terminal_prefix(
-            std::env::var("TERMINAL").ok().as_deref(),
+            manifold_integrator::environment::var("TERMINAL")
+                .map(|v| v.to_string_lossy().into_owned())
+                .ok_or(std::env::VarError::NotPresent)
+                .ok()
+                .as_deref(),
             manifold_desktop_entry::installed,
         )
         .ok_or(Unavailable::NotInstalled)?;

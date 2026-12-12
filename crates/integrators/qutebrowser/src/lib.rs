@@ -5,7 +5,7 @@ use std::{
     io::{ErrorKind, Write},
     os::unix::{net::UnixStream, process::CommandExt},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
@@ -218,7 +218,7 @@ impl QutebrowserIntegrator {
     }
 
     fn start(&self, arguments: &[&str]) -> Result<Outcome, Unavailable> {
-        Command::new(&self.program)
+        manifold_integrator::environment::command(&self.program)
             .args(arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

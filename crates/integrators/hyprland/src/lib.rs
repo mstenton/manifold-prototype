@@ -18,29 +18,36 @@ use manifold_vocab::{
 /// The window list is read on the keystroke path (§1.2).
 const TIMEOUT: Duration = Duration::from_millis(50);
 
+#[derive(Default)]
 pub struct HyprlandIntegrator {
-    /// Absent when this session is not running under Hyprland.
+    /// A socket fixed by whoever built this (a test). Normally absent, and the
+    /// socket is found from the session's environment at each request: a daemon
+    /// outlives the compositor it was started under, and the signature in the
+    /// path changes with each one (§15).
     socket: Option<PathBuf>,
 }
 
-impl Default for HyprlandIntegrator {
-    fn default() -> Self {
-        let socket = std::env::var_os("XDG_RUNTIME_DIR")
-            .zip(std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE"))
-            .map(|(runtime, signature)| {
-                PathBuf::from(runtime)
-                    .join("hypr")
-                    .join(signature)
-                    .join(".socket.sock")
-            });
-        Self { socket }
-    }
+/// `$XDG_RUNTIME_DIR/hypr/<signature>/.socket.sock`, as this session sees it;
+/// none when it is not running under Hyprland.
+fn session_socket() -> Option<PathBuf> {
+    let runtime = manifold_integrator::environment::var("XDG_RUNTIME_DIR")?;
+    let signature = manifold_integrator::environment::var("HYPRLAND_INSTANCE_SIGNATURE")?;
+    Some(
+        PathBuf::from(runtime)
+            .join("hypr")
+            .join(signature)
+            .join(".socket.sock"),
+    )
 }
 
 impl HyprlandIntegrator {
     fn request(&self, command: &str) -> Result<String, Unavailable> {
-        let path = self.socket.as_ref().ok_or(Unavailable::NotRunning)?;
-        let mut stream = UnixStream::connect(path).map_err(|_| Unavailable::NotRunning)?;
+        let path = self
+            .socket
+            .clone()
+            .or_else(session_socket)
+            .ok_or(Unavailable::NotRunning)?;
+        let mut stream = UnixStream::connect(&path).map_err(|_| Unavailable::NotRunning)?;
         let reason = |error: std::io::Error| match error.kind() {
             ErrorKind::WouldBlock | ErrorKind::TimedOut => Unavailable::TimedOut,
             _ => Unavailable::Failed,
@@ -273,11 +280,12 @@ mod tests {
 
     #[test]
     fn outside_hyprland_the_reason_is_not_running() {
-        let integrator = HyprlandIntegrator { socket: None };
-        assert_eq!(
-            integrator.request("j/clients"),
-            Err(Unavailable::NotRunning)
-        );
+        // A session whose environment names no compositor, whatever this
+        // process was started under.
+        manifold_integrator::environment::set(Some(Vec::new()));
+        let asked = HyprlandIntegrator::default().request("j/clients");
+        manifold_integrator::environment::set(None);
+        assert_eq!(asked, Err(Unavailable::NotRunning));
     }
 
     /// Read-only. Run by hand inside a Hyprland session.

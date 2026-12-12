@@ -1,10 +1,7 @@
 //! Starting programs (§4, §5.1): applications, terminals, and whatever the
 //! desktop opens a file with.
 
-use std::{
-    os::unix::process::CommandExt,
-    process::{Command, Stdio},
-};
+use std::{os::unix::process::CommandExt, process::Stdio};
 
 use manifold_desktop_entry::DesktopEntry;
 use manifold_integrator::Integrator;
@@ -28,7 +25,11 @@ impl Integrator for ProcessIntegrator {
         }
         if let Some(request) = request.payload.downcast_ref::<OpenTerminalRequest>() {
             let words = manifold_desktop_entry::terminal(
-                std::env::var("TERMINAL").ok().as_deref(),
+                manifold_integrator::environment::var("TERMINAL")
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .ok_or(std::env::VarError::NotPresent)
+                    .ok()
+                    .as_deref(),
                 manifold_desktop_entry::installed,
             )
             .ok_or(Unavailable::NotInstalled)?;
@@ -38,12 +39,19 @@ impl Integrator for ProcessIntegrator {
             return Err(Unavailable::Failed);
         };
         // Re-read now rather than trusting what was listed (§6.1).
-        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let desktop = manifold_integrator::environment::var("XDG_CURRENT_DESKTOP")
+            .map(|v| v.to_string_lossy().into_owned())
+            .ok_or(std::env::VarError::NotPresent)
+            .unwrap_or_default();
         let entry = manifold_desktop_entry::load(&request.entry, &desktop)
             .ok_or(Unavailable::NotInstalled)?;
         let argv = argv(
             &entry,
-            std::env::var("TERMINAL").ok().as_deref(),
+            manifold_integrator::environment::var("TERMINAL")
+                .map(|v| v.to_string_lossy().into_owned())
+                .ok_or(std::env::VarError::NotPresent)
+                .ok()
+                .as_deref(),
             manifold_desktop_entry::installed,
         )?;
         start(&argv, entry.directory.as_deref().filter(|dir| dir.is_dir()))
@@ -54,7 +62,7 @@ fn open(path: &std::path::Path) -> Result<Outcome, Unavailable> {
     if !path.exists() {
         return Err(Unavailable::NotApplicable);
     }
-    Command::new("xdg-open")
+    manifold_integrator::environment::command("xdg-open")
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -86,7 +94,7 @@ fn argv(
 /// outlives the launcher and anything that signals the launcher's group.
 fn start(argv: &[String], directory: Option<&std::path::Path>) -> Result<Outcome, Unavailable> {
     let (program, arguments) = argv.split_first().ok_or(Unavailable::Failed)?;
-    let mut command = Command::new(program);
+    let mut command = manifold_integrator::environment::command(program);
     command
         .args(arguments)
         .stdin(Stdio::null())
