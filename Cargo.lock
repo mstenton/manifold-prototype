@@ -1734,6 +1734,7 @@ dependencies = [
  "manifold-provider-values",
  "manifold-provider-web",
  "manifold-vocab",
+ "serde",
 ]
 
 [[package]]
@@ -2136,8 +2137,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-session"
+version = "0.1.0"
+dependencies = [
+ "manifold-core",
+ "manifold-provider",
+ "manifold-vocab",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "manifold-vocab"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "manifold-wayland"

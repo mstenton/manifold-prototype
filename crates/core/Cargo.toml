@@ -8,6 +8,7 @@ manifold-vocab = { path = "../vocab" }
 manifold-provider = { path = "../provider" }
 manifold-adapter = { path = "../adapter" }
 manifold-integrator = { path = "../integrator" }
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 manifold-adapter-file = { path = "../adapters/file" }

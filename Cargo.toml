@@ -42,6 +42,7 @@ members = [
     "crates/integrators/duckduckgo",
     "crates/integrators/youtube",
     "crates/core",
+    "crates/session",
     "crates/bin/manifold",
     "crates/frontend",
     "crates/frontends/cli",

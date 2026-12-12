@@ -1,0 +1,267 @@
+//! The conversation between a Frontend and a Core that is not in its process
+//! (§4, §9.1). A Frontend sends what the user did and what is visible; Core
+//! answers with what to show. Nothing else crosses.
+
+use manifold_core::{Intent, IntentOutcome, Presentation, VisibilityReport};
+use manifold_vocab::{
+    CardKey, CommittedToken, PresentedCard, PresentedHint, PresentedPanel, PresentedSection,
+};
+use serde::{Deserialize, Serialize};
+
+/// What a Frontend is shown, owned, so it can cross a socket and be kept. It is
+/// `Presentation` with the borrows taken, and the Cursor beside it: the loop
+/// reads that between frames and must not have to ask for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    pub tokens: Vec<CommittedToken>,
+    pub pinned: usize,
+    pub tail: String,
+    pub text_cursor: usize,
+    pub ghost: Option<String>,
+    pub placeholder: Option<String>,
+    pub busy: Option<String>,
+    pub panel: Option<PresentedPanel>,
+    pub cards: Vec<PresentedCard>,
+    pub sections: Vec<PresentedSection>,
+    pub hints: Vec<PresentedHint>,
+    pub cursor: Option<CardKey>,
+}
+
+impl Frame {
+    /// Takes `presentation` and where the Cursor is.
+    pub fn of(presentation: &Presentation<'_>, cursor: Option<&CardKey>) -> Self {
+        let entry = &presentation.entry;
+        Self {
+            tokens: entry.tokens.to_vec(),
+            pinned: entry.pinned,
+            tail: entry.tail.to_string(),
+            text_cursor: entry.text_cursor,
+            ghost: entry.ghost.map(str::to_string),
+            placeholder: entry.placeholder.map(str::to_string),
+            busy: entry.busy.map(str::to_string),
+            panel: presentation.panel.cloned(),
+            cards: presentation.cards.to_vec(),
+            sections: presentation.sections.to_vec(),
+            hints: presentation.hints.to_vec(),
+            cursor: cursor.cloned(),
+        }
+    }
+}
+
+/// How a session is to begin. Everything a launcher's environment used to say.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub version: u32,
+    /// The Providers asked for, comma separated; none is the default session.
+    pub providers: Option<String>,
+    /// An expression committed before the first frame (`#running`).
+    pub start: Option<String>,
+    /// Whether the session is about the window it was invoked from (§8.3).
+    pub attach: bool,
+    /// Benchmark-only text to have typed already.
+    pub initial_query: Option<String>,
+}
+
+/// What a Frontend says.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Request {
+    Hello(Hello),
+    Intent(Intent),
+    /// The current frame, without changing anything.
+    Render,
+    Visibility(VisibilityReport),
+}
+
+/// What Core says back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Reply {
+    /// The session has begun, and this is its first frame.
+    Welcome(Frame),
+    /// The answer to an `Intent` or a `Render`.
+    Frame { frame: Frame, exited: bool },
+    /// Sent unasked, because something live changed.
+    Pushed(Frame),
+    /// The request was not honoured, and why.
+    Refused(String),
+}
+
+/// Whether an intent ended the session, as a Frontend needs it.
+pub fn exited(outcome: IntentOutcome) -> bool {
+    outcome == IntentOutcome::Exited
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_core::Core;
+    use manifold_provider::{Provider, SearchResult, SigilCandidate, SourceAccess};
+    use manifold_vocab::{
+        CardVisual, Facet, FacetContract, Item, ItemId, Meaning, Modifier, ModifierId,
+        PresentationHints, Registrations, ScopeName, VisualProminence,
+    };
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+
+    /// Items with everything a card can hold: a picture at a path that is not
+    /// text, details, a trailing note, and a Modifier to commit.
+    struct Gallery;
+
+    impl Provider for Gallery {
+        fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+            Some(self)
+        }
+        fn registrations(&self) -> Registrations {
+            Registrations {
+                facets: vec![(Facet("pic".into()), FacetContract::None)],
+                scope: Some(ScopeName("gallery".into())),
+                ..Registrations::default()
+            }
+        }
+        fn search(&self, query: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+            SearchResult {
+                items: ["één", "tvåhundra", "三"]
+                    .into_iter()
+                    .filter(|name| name.contains(query))
+                    .map(|name| Item {
+                        identity: ItemId::from_str(name),
+                        kind: "Picture".into(),
+                        facets: [Facet("pic".into())].into(),
+                        attributes: Default::default(),
+                        provenance: "gallery".into(),
+                        presentation_hints: PresentationHints {
+                            primary: name.into(),
+                            glyph: "\u{f03e}".into(),
+                            trailing: vec!["2y ago".into()],
+                            supporting: vec!["a line".into(), "another".into()],
+                            visual: Some(CardVisual {
+                                // Not UTF-8: 0xff can never begin a character.
+                                image: PathBuf::from(std::ffi::OsStr::from_bytes(
+                                    b"/p/\xff\xfe.png",
+                                )),
+                                prominence: VisualProminence::Prominent,
+                            }),
+                            ..Default::default()
+                        },
+                    })
+                    .collect(),
+                reason: None,
+            }
+        }
+    }
+
+    impl manifold_provider::Completes for Gallery {
+        fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+            let pic = Modifier::new(ModifierId::from_str("gallery:pic"), "#pic", "#").meaning(
+                Meaning::Facet {
+                    facet: Facet("pic".into()),
+                    present: true,
+                },
+            );
+            "pic"
+                .starts_with(partial)
+                .then_some(SigilCandidate::Modifier(pic))
+                .into_iter()
+                .collect()
+        }
+    }
+
+    fn core() -> Core {
+        Core::new(vec![Box::new(Gallery)], Vec::new(), Vec::new()).unwrap()
+    }
+
+    fn frame(core: &mut Core) -> Frame {
+        let presentation = core.render();
+        let cursor = None;
+        Frame::of(&presentation, cursor)
+    }
+
+    fn round_trip<T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug>(
+        value: &T,
+    ) {
+        let text = serde_json::to_string(value).expect("it serialises");
+        assert!(!text.contains('\n'), "a message is one line");
+        let back: T = serde_json::from_str(&text).expect("it reads back");
+        assert_eq!(&back, value);
+    }
+
+    #[test]
+    fn a_real_frame_survives_the_wire_unchanged() {
+        let mut core = core();
+        for character in "#pic ".chars() {
+            core.handle_intent(Intent::Insert(character));
+            core.render();
+        }
+        let shown = frame(&mut core);
+        assert!(
+            !shown.cards.is_empty() && !shown.tokens.is_empty(),
+            "the frame has something"
+        );
+        round_trip(&shown);
+        round_trip(&Reply::Welcome(shown.clone()));
+        round_trip(&Reply::Frame {
+            frame: shown.clone(),
+            exited: true,
+        });
+        round_trip(&Reply::Pushed(shown));
+    }
+
+    #[test]
+    fn a_picture_at_a_path_that_is_not_text_arrives_as_the_same_bytes() {
+        let mut core = core();
+        let shown = frame(&mut core);
+        let sent = &shown.cards[0].spec.visual.as_ref().unwrap().image;
+        assert_eq!(sent.as_os_str().as_bytes(), b"/p/\xff\xfe.png");
+        let back: Frame = serde_json::from_str(&serde_json::to_string(&shown).unwrap()).unwrap();
+        assert_eq!(
+            back.cards[0]
+                .spec
+                .visual
+                .as_ref()
+                .unwrap()
+                .image
+                .as_os_str()
+                .as_bytes(),
+            b"/p/\xff\xfe.png"
+        );
+    }
+
+    #[test]
+    fn what_is_said_to_core_survives_the_wire() {
+        use manifold_vocab::{CardKey, ItemId, Key, KeyCode, Modifiers};
+        round_trip(&Request::Hello(Hello {
+            version: 1,
+            providers: Some("apps,files".into()),
+            start: Some("#running".into()),
+            attach: true,
+            initial_query: None,
+        }));
+        round_trip(&Request::Render);
+        for intent in [
+            Intent::Insert('é'),
+            Intent::Insert('三'),
+            Intent::DeleteBackward,
+            Intent::Activate,
+            Intent::CursorDown,
+            Intent::Complete,
+            Intent::PointAt(CardKey::Item(ItemId::from_str("één"))),
+        ] {
+            round_trip(&Request::Intent(intent));
+        }
+        let _ = (Key {
+            code: KeyCode::Char('a'),
+            modifiers: Modifiers::default(),
+        },);
+        round_trip(&Request::Visibility(VisibilityReport {
+            cards: [CardKey::Item(ItemId::from_str("x"))].into(),
+            context_panel: true,
+        }));
+        round_trip(&Reply::Refused("version 2 is not version 1".into()));
+    }
+
+    #[test]
+    fn a_frame_for_an_empty_session_is_small() {
+        let mut core = core();
+        let empty = Frame::of(&core.render(), None);
+        assert!(serde_json::to_string(&empty).unwrap().len() < 4_000);
+    }
+}

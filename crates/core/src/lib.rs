@@ -269,7 +269,7 @@ struct Borrowed {
 
 /// The loop owner's advisory report of what it presented (§9.1). It carries
 /// no semantic action and therefore cannot cause a render.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VisibilityReport {
     pub cards: BTreeSet<CardKey>,
     pub context_panel: bool,

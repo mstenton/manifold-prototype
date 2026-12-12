@@ -1,0 +1,13 @@
+[package]
+name = "manifold-session"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-core = { path = "../core" }
+manifold-vocab = { path = "../vocab" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+manifold-provider = { path = "../provider" }

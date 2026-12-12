@@ -8,7 +8,7 @@ use std::fmt;
 /// general "any terminal key" enum — function keys, media keys and
 /// anything else without a current consumer are left out (task
 /// constraints), and adding one is adding a binding, not just a variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum NamedKey {
     Up,
     Down,
@@ -23,7 +23,7 @@ pub enum NamedKey {
 /// What was pressed, before modifiers: one of the named keys above, or a
 /// character (`Insert`'s payload and everything else typed into the
 /// Entry).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum KeyCode {
     Named(NamedKey),
     Char(char),
@@ -32,7 +32,9 @@ pub enum KeyCode {
 /// Only Control exists because only one binding (`ToggleSelection`,
 /// below) currently reads a modifier. Shift and Alt are not represented —
 /// there is nothing yet for either to mean.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
 pub struct Modifiers {
     pub control: bool,
 }
@@ -41,7 +43,7 @@ pub struct Modifiers {
 /// Frontend builds one of these from whatever event type its own input
 /// library hands it, and asks Core what it means — Core never learns
 /// what that library was.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Key {
     pub code: KeyCode,
     pub modifiers: Modifiers,

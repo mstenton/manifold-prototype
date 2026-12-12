@@ -24,7 +24,7 @@ use manifold_vocab::CardKey;
 /// Deliberately does not include scrolling: §1.1 makes scrolling a
 /// gesture that changes what is visible, not what is selected. It is
 /// Frontend-local and never reaches Core.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Intent {
     /// Puts the Cursor on a presented card, for a Frontend that can point at
     /// one (§4). What happens to it next is a separate Intent, so pointing

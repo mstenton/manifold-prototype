@@ -3,6 +3,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+/// A path as the bytes it is. A Linux file name is not text, and JSON, like
+/// `serde`'s own `PathBuf`, would refuse one that is not valid UTF-8: a file
+/// called anything at all must still be able to have its picture shown.
+mod path_bytes {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Path, PathBuf};
+
+    pub fn serialize<S: serde::Serializer>(path: &Path, s: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(path.as_os_str().as_bytes(), s)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+        let bytes: Vec<u8> = serde::Deserialize::deserialize(d)?;
+        Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+    }
+}
+
 mod conditions;
 pub use conditions::{Conditions, Integers, Order, Predicate, Subject, Superseded, Words};
 mod key;
@@ -34,7 +51,7 @@ pub struct RequestKind(pub String);
 /// what Integrators declared when it loaded, and a member name by asking the
 /// Integrator that owns the family, since which members exist is not known at
 /// load and changes while it runs (a device is plugged in).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct SubscriptionName(pub String);
 
 impl SubscriptionName {
@@ -133,7 +150,7 @@ pub struct Section {
 }
 
 /// A Card slot whose static fallback is live-bound (§10.5).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum CardSlot {
     Glyph,
     Primary,
@@ -154,7 +171,7 @@ pub enum CardSlot {
 ///
 /// Values are fixed point, in thousandths (0 to 1000), so cards stay
 /// comparable and nothing here is a float.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Gauges {
     /// A bar filled to a fraction (§10.2's progress accessory).
     pub meter: Option<Meter>,
@@ -164,7 +181,7 @@ pub struct Gauges {
     pub status: Option<Status>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Meter {
     /// How full, in thousandths. Bound as a decimal integer: `370`.
     pub permille: u16,
@@ -172,7 +189,7 @@ pub struct Meter {
     pub text: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Series {
     /// Recent values in thousandths, oldest first. Bound as comma-separated
     /// decimal integers: `100,400,370`. Their count never sets the card's
@@ -182,7 +199,7 @@ pub struct Series {
     pub text: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Status {
     /// Bound as the level's name: `warning`.
     pub level: StatusLevel,
@@ -192,7 +209,7 @@ pub struct Status {
 /// How a thing is doing, in a closed set the theme gives one tint each. The
 /// meaning is the author's: a stopped game is `Inactive`, a hot chip
 /// `Critical`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StatusLevel {
     Good,
     Active,
@@ -266,7 +283,7 @@ impl Gauges {
 
 /// Declares that `slot` is updated by `subscription`; its CardSpec field
 /// remains the static fallback required by §10.5.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct BoundSlot {
     pub slot: CardSlot,
     pub subscription: SubscriptionName,
@@ -277,7 +294,7 @@ pub struct BoundSlot {
 
 /// A named prominence for a panel visual (§10.3). The Frontend decides the
 /// actual geometry; authors never provide a size or fraction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VisualProminence {
     Accessory,
     Prominent,
@@ -287,21 +304,21 @@ pub enum VisualProminence {
 /// One display value in a context panel. `value` is always the text-safe
 /// fallback; the optional binding may replace it while its region holds a
 /// lease (§6.2, §10.4, §10.5).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PanelValue {
     pub value: String,
     pub binding: Option<PanelBinding>,
 }
 
 /// An Integrator-owned live value used by a panel field.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct PanelBinding {
     pub subscription: SubscriptionName,
     pub field: String,
 }
 
 /// Optional text-safe visual enrichment for a context panel.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PanelVisual {
     /// The text form, and what stands in while there is no picture (§10.4).
     pub glyph: String,
@@ -313,7 +330,7 @@ pub struct PanelVisual {
 
 /// One labeled context-panel field. There is no panel layout or subdivision;
 /// fields are an ordered semantic list (§9.4).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PanelField {
     pub label: String,
     pub value: PanelValue,
@@ -333,7 +350,7 @@ pub struct Detail {
 
 /// A context panel declaration (§9.4). Its heading is the complete required
 /// floor; visual and fields are optional enrichment.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PanelSpec {
     pub heading: PanelValue,
     pub visual: Option<PanelVisual>,
@@ -341,7 +358,7 @@ pub struct PanelSpec {
 }
 
 /// A context panel after Core has applied any visible live values.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PresentedPanel {
     pub spec: PanelSpec,
     pub bound_unavailable: BTreeMap<String, Unavailable>,
@@ -371,8 +388,9 @@ pub enum IntegratorEvent {
 /// being fetched declares it anyway, is shown at once in its final shape, and
 /// the Frontend fills the well when the file lands (§10.5). The Provider's
 /// Integrator says when, through a lease the listing holds (§6.2).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CardVisual {
+    #[serde(with = "path_bytes")]
     pub image: std::path::PathBuf,
     pub prominence: VisualProminence,
 }
@@ -408,7 +426,7 @@ pub struct FoundIn {
 /// Glyph and Primary satisfy §10.2's required floor. Supporting is already
 /// formatted text supplied by the card author; Frontends decide whether and
 /// how their medium renders it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CardSpec {
     pub glyph: String,
     pub primary: String,
@@ -436,7 +454,7 @@ pub struct CardSpec {
 /// plus whether Core's Cursor is on it and whether Core's Selection
 /// contains it. Core resolves both flags rather than requiring the
 /// Frontend to derive state it does not own.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PresentedCard {
     /// The surface element that owns any lease this card declares (§6.2).
     pub key: CardKey,
@@ -453,7 +471,7 @@ pub struct PresentedCard {
 
 /// One section after Core has placed it (§9.2, §10.6). `heading: None` is
 /// the implicit default section for cards no Provider assigned.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PresentedSection {
     pub heading: Option<String>,
     pub cards: Vec<PresentedCard>,
@@ -502,7 +520,7 @@ pub struct EntryView<'a> {
 /// is not for display, but a debugger or a panic message showing
 /// `ItemId("/home/marcus/notes.md")` is still legible, where a raw
 /// `Vec<u8>` dump would not be.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct ItemId(Vec<u8>);
 
 impl ItemId {
@@ -539,7 +557,7 @@ impl std::fmt::Debug for ItemId {
 /// §3.3 names directly). Same shape as `ItemId` for the same reason: a
 /// newtype over bytes, compared for equality only, with no method that
 /// hands the bytes back out as text.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct ActionId(Vec<u8>);
 
 impl ActionId {
@@ -565,7 +583,7 @@ impl std::fmt::Debug for ActionId {
 /// space. Same shape as both, for the same reason: a newtype over bytes,
 /// compared for equality only, with no method that hands the bytes back
 /// out as text.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct ControlId(Vec<u8>);
 
 impl ControlId {
@@ -585,7 +603,7 @@ impl std::fmt::Debug for ControlId {
 
 /// A Modifier's stable id (§4.2). Core carries this opaque identity between
 /// the Entry grammar and Providers; only the declaring Provider interprets it.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct ModifierId(Vec<u8>);
 
 impl ModifierId {
@@ -857,7 +875,7 @@ impl std::fmt::Debug for ModifierId {
 /// the three is another with a special kind, and representing one as
 /// another is the false equivalence this type exists to rule out). The
 /// variant tag is what makes that hold.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum CardKey {
     Item(ItemId),
     Action(ActionId),
@@ -1040,7 +1058,7 @@ pub enum Attribute {
 /// will not load, a search that exhausted its time budget, a reference
 /// that cannot resolve, a plugin that stopped responding all carry this
 /// same type.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Unavailable {
     NotInstalled,
     NotRunning,
@@ -1604,7 +1622,7 @@ pub enum ControlEmphasis {
 /// theme, and a terminal and a graphical surface will render the same
 /// token differently. Core stores and forwards this unexamined — it does
 /// not construct a separator, read `label`, or branch on `kind`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommittedToken {
     /// What was committed (§3.3): an Item's key today (drilling into a
     /// container); an Action's key once an action can commit (not built).
@@ -1626,7 +1644,7 @@ pub struct CommittedToken {
 /// fixed grammar can introduce a new position a token might occupy, so
 /// this vocabulary lives here rather than open to whatever a Provider or
 /// Adapter feels like naming.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CommittedTokenKind {
     /// A scope position committed by drilling into a container (§8.2,
     /// §9.1's `CoreEffect::EnterContainer`).
@@ -1666,7 +1684,7 @@ pub enum Sighting {
 }
 
 /// A binding Core has resolved, for a Frontend's hint bar (§9.5).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PresentedHint {
     pub key: Key,
     pub label: String,
