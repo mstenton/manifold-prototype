@@ -14,6 +14,7 @@ manifold-adapter-application = { path = "../../adapters/application" }
 manifold-adapter-clipping = { path = "../../adapters/clipping" }
 manifold-adapter-choice = { path = "../../adapters/choice" }
 manifold-adapter-container = { path = "../../adapters/container" }
+manifold-adapter-command = { path = "../../adapters/command" }
 manifold-adapter-query = { path = "../../adapters/query" }
 manifold-adapter-file = { path = "../../adapters/file" }
 manifold-adapter-game = { path = "../../adapters/game" }
@@ -27,6 +28,7 @@ manifold-config = { path = "../../config" }
 manifold-core = { path = "../../core" }
 manifold-integrator = { path = "../../integrator" }
 manifold-integrator-clipboard = { path = "../../integrators/clipboard" }
+manifold-integrator-command = { path = "../../integrators/command" }
 manifold-integrator-duckduckgo = { path = "../../integrators/duckduckgo" }
 manifold-integrator-youtube = { path = "../../integrators/youtube" }
 manifold-integrator-counter = { path = "../../integrators/counter" }

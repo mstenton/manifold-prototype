@@ -4,6 +4,7 @@ mod application;
 mod browser;
 mod choose;
 mod clipboard;
+mod command;
 mod content_search;
 mod copy_file;
 mod delete_file;
@@ -43,6 +44,7 @@ pub use clipboard::{
     Clipping, ClippingContent, ClippingListRequest, DeleteClippingRequest, InsertClippingRequest,
     RestoreClippingRequest,
 };
+pub use command::RunCommandRequest;
 pub use content_search::{
     ContentMatch, ContentMatches, ContentSearchRequest, EditPathRequest, ReadsAsText,
 };

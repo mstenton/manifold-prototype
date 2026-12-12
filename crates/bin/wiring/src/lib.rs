@@ -8,6 +8,7 @@ use manifold_adapter::Adapter;
 use manifold_adapter_application::ApplicationAdapter;
 use manifold_adapter_choice::ChoiceAdapter;
 use manifold_adapter_clipping::ClippingAdapter;
+use manifold_adapter_command::{CommandAdapter, Spec as CommandSpec};
 use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_editor::EditorAdapter;
 use manifold_adapter_file::FileAdapter;
@@ -22,6 +23,7 @@ use manifold_adapter_window::WindowAdapter;
 use manifold_core::{Core, Intent};
 use manifold_integrator::Integrator;
 use manifold_integrator_clipboard::ClipboardIntegrator;
+use manifold_integrator_command::CommandIntegrator;
 use manifold_integrator_counter::CounterIntegrator;
 use manifold_integrator_duckduckgo::DuckDuckGoIntegrator;
 use manifold_integrator_emacs::EmacsIntegrator;
@@ -116,6 +118,20 @@ fn config() -> &'static manifold_config::Config {
         let mut config = manifold_config::Config::load();
         let (_, problems) = global_without(&config.disabled);
         config.problems.extend(problems);
+        // `copy` and `show` need a way for a command's output to reach the
+        // clipboard or the screen, which does not exist yet. Say so and leave
+        // the command out; running it for its effect instead would do something
+        // the file did not ask for.
+        let (runnable, later): (Vec<_>, Vec<_>) = std::mem::take(&mut config.commands)
+            .into_iter()
+            .partition(|command| command.outcome == manifold_config::Outcome::Run);
+        config.commands = runnable;
+        for command in later {
+            config.problems.push(manifold_config::Problem {
+                at: format!("command \"{}\"", command.name),
+                message: "copy and show are not available yet, so it is not offered".to_string(),
+            });
+        }
         // Also said where a terminal can see it: a launcher started by a key
         // binding has nowhere to print, and the card is only found by typing
         // `config` or listing `@searches`.
@@ -331,7 +347,18 @@ pub fn core() -> Core {
         }
     };
 
-    let adapters: Vec<Box<dyn Adapter>> = vec![
+    let commands = CommandAdapter::new(
+        config()
+            .commands
+            .iter()
+            .map(|command| CommandSpec {
+                name: command.name.clone(),
+                kind: command.kind.clone(),
+                argv: command.argv.clone(),
+            })
+            .collect(),
+    );
+    let mut adapters: Vec<Box<dyn Adapter>> = vec![
         Box::new(ApplicationAdapter),
         Box::new(TextAdapter),
         Box::new(ClippingAdapter),
@@ -351,6 +378,12 @@ pub fn core() -> Core {
         Box::new(EditorAdapter),
         Box::new(ChoiceAdapter),
     ];
+    // Only when the user has written one: with no commands the session has
+    // neither the Adapter nor the Integrator, as it did not before.
+    let has_commands = !commands.is_empty();
+    if has_commands {
+        adapters.push(Box::new(commands));
+    }
     let mut integrators: Vec<Box<dyn Integrator>> = vec![
         Box::new(GitIntegrator),
         Box::new(FilesystemIntegrator::default()),
@@ -369,6 +402,9 @@ pub fn core() -> Core {
         Box::new(YoutubeIntegrator::default()),
         Box::new(StdoutIntegrator::new(chosen())),
     ];
+    if has_commands {
+        integrators.push(Box::new(CommandIntegrator));
+    }
     if let Some(stdin) = stdin {
         // A fast producer, or a file, has finished well inside this, so the
         // first listing is whole. A slow one costs the first frame this much

@@ -1,0 +1,9 @@
+[package]
+name = "manifold-adapter-command"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-vocab = { path = "../../vocab" }
+manifold-adapter = { path = "../../adapter" }
+manifold-protocols = { path = "../../protocols" }

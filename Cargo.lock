@@ -1560,6 +1560,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-adapter-command"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-adapter-container"
 version = "0.1.0"
 dependencies = [
@@ -1792,6 +1801,15 @@ dependencies = [
 
 [[package]]
 name = "manifold-integrator-clipboard"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-integrator-command"
 version = "0.1.0"
 dependencies = [
  "manifold-integrator",
@@ -2138,6 +2156,7 @@ dependencies = [
  "manifold-adapter-application",
  "manifold-adapter-choice",
  "manifold-adapter-clipping",
+ "manifold-adapter-command",
  "manifold-adapter-container",
  "manifold-adapter-editor",
  "manifold-adapter-file",
@@ -2154,6 +2173,7 @@ dependencies = [
  "manifold-desktop-entry",
  "manifold-integrator",
  "manifold-integrator-clipboard",
+ "manifold-integrator-command",
  "manifold-integrator-counter",
  "manifold-integrator-duckduckgo",
  "manifold-integrator-emacs",

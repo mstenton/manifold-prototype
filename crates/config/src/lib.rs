@@ -21,6 +21,12 @@ use std::path::PathBuf;
 
 use toml::{Table, Value};
 
+/// The placeholders a command's arguments may hold, and nothing else: each is
+/// filled from the item the command is run on (`manifold-adapter-command`). A
+/// closed list so that a typo is caught when the file is read and not when a
+/// program is started with a literal `{pth}` in its arguments.
+pub const PLACEHOLDERS: [&str; 2] = ["path", "name"];
+
 /// The most a config file may be. A real one is a few hundred bytes; a
 /// megabyte of "config" is a mistake, or an attempt to make the launcher slow.
 const LARGEST: u64 = 256 * 1024;
@@ -113,7 +119,17 @@ impl Config {
     }
 
     pub fn load_from(path: &std::path::Path) -> Self {
+        use std::os::unix::fs::PermissionsExt;
         let size = match std::fs::metadata(path) {
+            // A file others can write is a way to make this launcher start a
+            // program of theirs, since a command is just a program named here.
+            // So it is not read at all, and the reason says how to fix it.
+            Ok(meta) if meta.permissions().mode() & 0o022 != 0 => {
+                return Self::unreadable(
+                    path,
+                    "other users can write to it, so it is not read (chmod go-w)",
+                );
+            }
             Ok(meta) => meta.len(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Self::default();
@@ -337,8 +353,11 @@ fn placeholders_ok(argument: &str) -> Result<(), String> {
                 return Err(format!("`{argument}` has a brace that does not pair up"));
             }
             ('}', true) => {
-                if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
-                    return Err(format!("`{{{name}}}` is not a placeholder name"));
+                if !PLACEHOLDERS.contains(&name.as_str()) {
+                    return Err(format!(
+                        "`{{{name}}}` is not a placeholder (there are {})",
+                        PLACEHOLDERS.join(", ")
+                    ));
                 }
                 open = false;
             }
@@ -467,6 +486,44 @@ mod tests {
         }
         let text = COMMAND.replace("argv", "outcome = \"cards\"\nargv");
         assert_eq!(Config::parse(&text).commands.len(), 0);
+    }
+
+    #[test]
+    fn a_placeholder_must_be_one_of_the_known_ones() {
+        for good in ["{path}", "{name}", "--at={path}", "{name}:{path}"] {
+            let text = COMMAND.replace("{path}", good);
+            assert_eq!(Config::parse(&text).commands.len(), 1, "{good}");
+        }
+        let unknown = COMMAND.replace("{path}", "{pth}");
+        let config = Config::parse(&unknown);
+        assert!(config.commands.is_empty());
+        assert!(config.problems[0].message.contains("path, name"));
+    }
+
+    #[test]
+    fn a_file_other_users_can_write_is_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("manifold-config-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, COMMAND).unwrap();
+
+        for mode in [0o666, 0o662, 0o626] {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            let config = Config::load_from(&file);
+            assert!(config.commands.is_empty(), "{mode:o} must not be read");
+            assert!(config.problems[0].message.contains("chmod"));
+        }
+        for mode in [0o600, 0o644, 0o640] {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                Config::load_from(&file).commands.len(),
+                1,
+                "{mode:o} is fine"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
