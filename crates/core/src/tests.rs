@@ -607,10 +607,7 @@ fn the_placeholder_follows_what_the_layer_is_answering_from() {
         vec![Box::new(integrator)],
     )
     .unwrap();
-    assert_eq!(
-        core.render().entry.placeholder,
-        Some("files, music   @ narrows")
-    );
+    assert_eq!(core.render().entry.placeholder, Some("Search"));
 
     core.interaction.layers.push_scope(
         Item {

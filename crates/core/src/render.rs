@@ -111,7 +111,6 @@ impl Core {
 
     /// Names the domains an unbound Scope Layer is answering from.
     pub(crate) fn domain_placeholder(&self) -> Option<String> {
-        const NAMED: usize = 3;
         let addressed = self.scope_authors(&self.interaction.layers.committed_modifiers());
         let domains: Vec<&str> = self
             .scope_modifiers
@@ -119,14 +118,13 @@ impl Core {
             .filter(|(author, _)| Self::scope_allows(&self.addressed_only, *author, &addressed))
             .map(|(_, modifier)| &modifier.label[1..])
             .collect();
+        // Several domains answer at once, so the Entry says only what it does.
+        // Which they are is for the user to find out by searching, and a hint
+        // about how to narrow is a key hint, which the Entry does not carry.
         match domains[..] {
             [] => None,
-            [only] => Some(format!("Filter {only}")),
-            _ => {
-                let more = if domains.len() > NAMED { "…" } else { "" };
-                let named = domains[..domains.len().min(NAMED)].join(", ");
-                Some(format!("{named}{more}   @ narrows"))
-            }
+            [only] => Some(format!("Search {only}")),
+            _ => Some("Search".to_string()),
         }
     }
 
