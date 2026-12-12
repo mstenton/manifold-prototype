@@ -22,6 +22,7 @@ manifold-adapter-secret = { path = "../../adapters/secret" }
 manifold-adapter-text = { path = "../../adapters/text" }
 manifold-adapter-web = { path = "../../adapters/web" }
 manifold-adapter-window = { path = "../../adapters/window" }
+manifold-config = { path = "../../config" }
 manifold-core = { path = "../../core" }
 manifold-integrator = { path = "../../integrator" }
 manifold-integrator-clipboard = { path = "../../integrators/clipboard" }

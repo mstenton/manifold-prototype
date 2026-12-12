@@ -107,11 +107,64 @@ pub fn invocation() -> Option<String> {
     })
 }
 
-/// The Providers asked for, comma separated.
+/// The user's configuration, read once. Absent is the complete default, so
+/// nothing here is needed for a working session (`manifold-config`).
+fn config() -> &'static manifold_config::Config {
+    static CONFIG: std::sync::OnceLock<manifold_config::Config> = std::sync::OnceLock::new();
+    CONFIG.get_or_init(|| {
+        let mut config = manifold_config::Config::load();
+        let (_, problems) = global_without(&config.disabled);
+        config.problems.extend(problems);
+        config
+    })
+}
+
+/// What was skipped or ignored in the configuration, one line each, for a
+/// card to show (a file nobody is watching must not fail silently).
+pub fn config_problems() -> Vec<String> {
+    config()
+        .problems
+        .iter()
+        .map(manifold_config::Problem::say)
+        .collect()
+}
+
+/// The global session less what the user turned off. Turning off is all the
+/// configuration can do to the set (it can add nothing), and the Providers
+/// named must be ones the global session has. If everything were turned off the
+/// session would be a launcher with nothing in it, so that is ignored, loudly.
+fn global_without(disabled: &[String]) -> (String, Vec<manifold_config::Problem>) {
+    let mut problems = Vec::new();
+    let known: Vec<_> = GLOBAL.split(',').collect();
+    for name in disabled {
+        if !known.contains(&name.as_str()) {
+            problems.push(manifold_config::Problem {
+                at: "[providers] disable".to_string(),
+                message: format!("`{name}` is not in the default session"),
+            });
+        }
+    }
+    let kept: Vec<_> = known
+        .iter()
+        .copied()
+        .filter(|name| !disabled.iter().any(|off| off == name))
+        .collect();
+    if kept.is_empty() {
+        problems.push(manifold_config::Problem {
+            at: "[providers] disable".to_string(),
+            message: "that would leave no Providers, so it is ignored".to_string(),
+        });
+        return (GLOBAL.to_string(), problems);
+    }
+    (kept.join(","), problems)
+}
+
+/// The Providers asked for, comma separated. Asking for them by name with
+/// `MANIFOLD_PROVIDER` is explicit and is never second-guessed by the config.
 fn requested() -> Option<String> {
     std::env::var("MANIFOLD_PROVIDER")
         .ok()
-        .or_else(|| (!stdin_is_content()).then(|| GLOBAL.to_string()))
+        .or_else(|| (!stdin_is_content()).then(|| global_without(&config().disabled).0))
 }
 
 /// Which tab-separated fields of each piped line to show, from
@@ -301,4 +354,46 @@ pub fn core() -> Core {
     core.add_fallback("web", "Search the web", "\u{f0ac}");
     core.add_fallback("yt", "Search YouTube", "\u{f167}");
     core
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    fn off(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn nothing_turned_off_is_the_global_session() {
+        let (session, problems) = global_without(&[]);
+        assert_eq!(session, GLOBAL);
+        assert!(problems.is_empty());
+    }
+
+    #[test]
+    fn a_provider_turned_off_is_gone_and_the_order_of_the_rest_is_kept() {
+        let (session, problems) = global_without(&off(&["games", "yt"]));
+        assert!(problems.is_empty());
+        assert_eq!(
+            session,
+            "apps,editor,repository,browser,files,music,emoji,clipboard,pass,system,web"
+        );
+    }
+
+    #[test]
+    fn a_name_the_session_does_not_have_is_reported_and_changes_nothing() {
+        let (session, problems) = global_without(&off(&["nonesuch"]));
+        assert_eq!(session, GLOBAL);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].message.contains("nonesuch"));
+    }
+
+    #[test]
+    fn turning_everything_off_is_ignored_and_says_so() {
+        let all: Vec<String> = GLOBAL.split(',').map(str::to_string).collect();
+        let (session, problems) = global_without(&all);
+        assert_eq!(session, GLOBAL);
+        assert_eq!(problems.len(), 1);
+    }
 }
