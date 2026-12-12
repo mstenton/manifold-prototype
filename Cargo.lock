@@ -1604,6 +1604,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-adapter-query"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-adapter-repository"
 version = "0.1.0"
 dependencies = [
@@ -2059,6 +2067,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-provider-saved"
+version = "0.1.0"
+dependencies = [
+ "manifold-provider",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-provider-stdin"
 version = "0.1.0"
 dependencies = [
@@ -2127,6 +2143,7 @@ dependencies = [
  "manifold-adapter-file",
  "manifold-adapter-game",
  "manifold-adapter-media",
+ "manifold-adapter-query",
  "manifold-adapter-repository",
  "manifold-adapter-secret",
  "manifold-adapter-text",
@@ -2166,6 +2183,7 @@ dependencies = [
  "manifold-provider-music",
  "manifold-provider-pass",
  "manifold-provider-repository",
+ "manifold-provider-saved",
  "manifold-provider-stdin",
  "manifold-provider-system",
  "manifold-provider-values",

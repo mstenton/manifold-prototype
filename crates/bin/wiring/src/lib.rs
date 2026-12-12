@@ -13,6 +13,7 @@ use manifold_adapter_editor::EditorAdapter;
 use manifold_adapter_file::FileAdapter;
 use manifold_adapter_game::{ContactAdapter, GameAdapter, GamePlaceAdapter};
 use manifold_adapter_media::{MediaAdapter, MusicLibraryAdapter};
+use manifold_adapter_query::QueryAdapter;
 use manifold_adapter_repository::RepositoryAdapter;
 use manifold_adapter_secret::SecretAdapter;
 use manifold_adapter_text::TextAdapter;
@@ -115,6 +116,12 @@ fn config() -> &'static manifold_config::Config {
         let mut config = manifold_config::Config::load();
         let (_, problems) = global_without(&config.disabled);
         config.problems.extend(problems);
+        // Also said where a terminal can see it: a launcher started by a key
+        // binding has nowhere to print, and the card is only found by typing
+        // `config` or listing `@searches`.
+        for problem in &config.problems {
+            eprintln!("manifold config: {}", problem.say());
+        }
         config
     })
 }
@@ -159,12 +166,40 @@ fn global_without(disabled: &[String]) -> (String, Vec<manifold_config::Problem>
     (kept.join(","), problems)
 }
 
+/// The saved searches and config problems, as the Provider that shows them.
+fn saved() -> manifold_provider_saved::SavedProvider {
+    let config = config();
+    manifold_provider_saved::SavedProvider::new(
+        config
+            .searches
+            .iter()
+            .map(|search| (search.name.clone(), search.query.clone()))
+            .collect(),
+        config_problems(),
+    )
+}
+
+/// The default session: the global one less what the user turned off, and the
+/// saved searches only if there is something to show. A user with no config
+/// gets exactly the session there was before there was a config.
+fn default_session() -> String {
+    session_with(&config().disabled, !saved().is_empty())
+}
+
+fn session_with(disabled: &[String], has_saved: bool) -> String {
+    let mut session = global_without(disabled).0;
+    if has_saved {
+        session.push_str(",saved");
+    }
+    session
+}
+
 /// The Providers asked for, comma separated. Asking for them by name with
 /// `MANIFOLD_PROVIDER` is explicit and is never second-guessed by the config.
 fn requested() -> Option<String> {
     std::env::var("MANIFOLD_PROVIDER")
         .ok()
-        .or_else(|| (!stdin_is_content()).then(|| global_without(&config().disabled).0))
+        .or_else(|| (!stdin_is_content()).then(default_session))
 }
 
 /// Which tab-separated fields of each piped line to show, from
@@ -261,6 +296,7 @@ pub fn core() -> Core {
                 "pass" => Box::new(PassProvider::default()),
                 "web" => Box::new(SearchProvider::web()),
                 "yt" => Box::new(SearchProvider::youtube()),
+                "saved" => Box::new(saved()),
                 _ => {
                     eprintln!("unrecognised provider: {name}");
                     std::process::exit(1);
@@ -305,6 +341,7 @@ pub fn core() -> Core {
         Box::new(WindowAdapter),
         Box::new(FileAdapter),
         Box::new(ContainerAdapter),
+        Box::new(QueryAdapter),
         Box::new(RepositoryAdapter),
         Box::new(MediaAdapter),
         Box::new(MusicLibraryAdapter),
@@ -362,6 +399,17 @@ mod config_tests {
 
     fn off(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn with_no_config_the_default_session_is_exactly_the_global_one() {
+        assert_eq!(session_with(&[], false), GLOBAL);
+    }
+
+    #[test]
+    fn saved_searches_join_the_session_only_when_there_is_something_to_show() {
+        assert_eq!(session_with(&[], true), format!("{GLOBAL},saved"));
+        assert!(session_with(&off(&["games"]), true).ends_with(",saved"));
     }
 
     #[test]

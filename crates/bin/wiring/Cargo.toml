@@ -14,6 +14,7 @@ manifold-adapter-application = { path = "../../adapters/application" }
 manifold-adapter-clipping = { path = "../../adapters/clipping" }
 manifold-adapter-choice = { path = "../../adapters/choice" }
 manifold-adapter-container = { path = "../../adapters/container" }
+manifold-adapter-query = { path = "../../adapters/query" }
 manifold-adapter-file = { path = "../../adapters/file" }
 manifold-adapter-game = { path = "../../adapters/game" }
 manifold-adapter-media = { path = "../../adapters/media" }
@@ -54,6 +55,7 @@ manifold-provider-pass = { path = "../../providers/pass" }
 manifold-provider-repository = { path = "../../providers/repository" }
 manifold-provider-stdin = { path = "../../providers/stdin" }
 manifold-provider-web = { path = "../../providers/web" }
+manifold-provider-saved = { path = "../../providers/saved" }
 
 [dev-dependencies]
 manifold-desktop-entry = { path = "../../desktop-entry" }
