@@ -20,7 +20,7 @@ QtObject {
     readonly property int rowHeight: 40
     readonly property int tallRowHeight: 56
     readonly property int entryHeight: 44
-    readonly property int width: 560
+    readonly property int width: 600
     readonly property string timeFormat: "HH:mm"
     readonly property int mostCards: 6
     readonly property int animate: 130

@@ -3,7 +3,6 @@ import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
-import Quickshell.Services.Pipewire
 
 // The one surface. It is not a toast corner and a bar and a launcher: it is a
 // single control surface reflecting Manifold, and it changes shape as what
@@ -52,7 +51,7 @@ PanelWindow {
     // bar or prompt having been asked for.
     readonly property bool open: typing || current.length > 0
     readonly property bool wide: open
-    readonly property int targetWidth: prompting || (!barring && current.length > 0) ? Theme.width : (barring && current.length > 0 ? 400 : 240)
+    readonly property int targetWidth: prompting ? Theme.width : (current.length > 0 ? 400 : 240)
 
     // Where the Cursor's row is, as its rows report it.
     property real cursorY: 0
@@ -341,7 +340,6 @@ PanelWindow {
                     width: parent.width
                     height: visible ? 28 : 0
                     SystemClock { id: clock; precision: SystemClock.Minutes }
-                    PwObjectTracker { objects: [Pipewire.defaultAudioSink] }
                     Text {
                         renderType: Text.NativeRendering
                         font.hintingPreference: Font.PreferFullHinting
@@ -352,21 +350,6 @@ PanelWindow {
                         font.family: Theme.family
                         font.pixelSize: 18
                         font.bold: true
-                    }
-                    // Volume, as the default output has it.
-                    Text {
-                        renderType: Text.NativeRendering
-                        font.hintingPreference: Font.PreferFullHinting
-                        readonly property var audio: Pipewire.defaultAudioSink ? Pipewire.defaultAudioSink.audio : null
-                        anchors.right: parent.right
-                        anchors.rightMargin: 6
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: audio !== null
-                        text: audio === null ? "" : (audio.muted || audio.volume === 0 ? "\udb81\udd81" : "\udb81\udd7e") + " " + Math.round(audio.volume * 100)
-                        textFormat: Text.PlainText
-                        color: Theme.muted
-                        font.family: Theme.family
-                        font.pixelSize: Theme.smallSize
                     }
                 }
 
