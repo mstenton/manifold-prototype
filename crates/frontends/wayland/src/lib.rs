@@ -147,8 +147,6 @@ pub struct WaylandFrontend {
     metrics: Metrics,
     /// Whether `metrics` has been fitted to the output yet.
     sized: bool,
-    /// Whether this is the toast surface rather than the launcher.
-    toasts: bool,
     /// The newest layout, drawn once the surface is configured.
     layout: Option<Layout>,
     /// The height the compositor gave the surface; none until it has.
@@ -217,28 +215,10 @@ pub struct WaylandFrontend {
 /// with its own parameters, never a different Provider selection or theme.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Composition {
-    /// Which surface this is.
-    pub surface: Surface,
     /// Show at most this many cards (`dmenu -l`). It can only shorten the
     /// list: the window's height is fixed, so asking for more than it holds
     /// changes nothing.
     pub lines: Option<usize>,
-}
-
-/// The most toasts shown together.
-const TOAST_LINES: usize = 5;
-
-/// What the window is for.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Surface {
-    /// The launcher: an Entry, a list, a panel; takes the keyboard.
-    #[default]
-    Launcher,
-    /// Cards in a corner and nothing else: no Entry, no keyboard, and clicks
-    /// pass through to what is beneath. For what arrives while nothing else is
-    /// open (a notification). It is the same painting as the launcher's cards,
-    /// not a second renderer.
-    Toasts,
 }
 
 /// Runs against a Core in this process.
@@ -250,13 +230,8 @@ pub fn run_composed<S: Session>(
     core: &mut S,
     composition: Composition,
 ) -> Result<(), Box<dyn Error>> {
-    let toasts = composition.surface == Surface::Toasts;
-    // A few at a time: more than that is a wall, and the rest are in the history.
-    if let Some(lines) = composition.lines.or(toasts.then_some(TOAST_LINES)) {
+    if let Some(lines) = composition.lines {
         layout::limit_lines(lines);
-    }
-    if toasts {
-        layout::toasts_only();
     }
     let conn = Connection::connect_to_env()?;
     trace::mark("wl_connect");
@@ -266,18 +241,8 @@ pub fn run_composed<S: Session>(
     let layer_shell = LayerShell::bind(&globals, &qh)?;
     let shm = Shm::bind(&globals, &qh)?;
     // First, so the window stacks above it.
-    // A surface that stays up dims nothing and closes on nothing.
-    let backdrop = if toasts {
-        None
-    } else {
-        Backdrop::new(&globals, &qh, &compositor, &layer_shell, &shm)?
-    };
+    let backdrop = Backdrop::new(&globals, &qh, &compositor, &layer_shell, &shm)?;
     let surface = compositor.create_surface(&qh);
-    if toasts {
-        // Clicks belong to what is beneath, from the first commit: an empty
-        // region, and it is never given an area.
-        surface.set_input_region(Some(Region::new(&compositor)?.wl_region()));
-    }
     let layer =
         layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("manifold"), None);
     // Anchored to every edge with no size, so the first configure reports the
@@ -286,11 +251,7 @@ pub fn run_composed<S: Session>(
     // is drawn at this stage.
     layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
     layer.set_exclusive_zone(-1);
-    layer.set_keyboard_interactivity(if toasts {
-        KeyboardInteractivity::None
-    } else {
-        KeyboardInteractivity::Exclusive
-    });
+    layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
     layer.set_size(0, 0);
     layer.commit();
 
@@ -309,7 +270,6 @@ pub fn run_composed<S: Session>(
     )?;
     frontend.queue = Some(qh);
     frontend.backdrop = backdrop;
-    frontend.toasts = toasts;
     present_and_report(core, &mut frontend);
     trace::mark("frontend_ready");
 
@@ -457,7 +417,6 @@ impl WaylandFrontend {
             compositor,
             metrics: Metrics::DEFAULT,
             sized: false,
-            toasts: false,
             layout: None,
             surface_height: None,
             shown_height: 0,
@@ -717,8 +676,7 @@ impl WaylandFrontend {
         let changed = height.max(self.shown_height);
         surface.damage_buffer(0, 0, self.metrics.width as i32, changed as i32);
         // Clicks on the transparent remainder belong to whatever is under it.
-        if !self.toasts
-            && target.height != self.input_height
+        if target.height != self.input_height
             && let Ok(region) = Region::new(&self.compositor)
         {
             region.add(0, 0, self.metrics.width as i32, target.height as i32);
@@ -1097,15 +1055,9 @@ impl LayerShellHandler for WaylandFrontend {
         // the surface to fit it. The one after that is the surface's own.
         if !self.sized {
             self.sized = true;
-            if self.toasts {
-                self.metrics = Metrics::toasts(configure.new_size);
-                layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
-                layer.set_margin(self.metrics.margin(), theme::TOAST_MARGIN as i32, 0, 0);
-            } else {
-                self.metrics = Metrics::for_output(configure.new_size);
-                layer.set_anchor(Anchor::TOP);
-                layer.set_margin(self.metrics.margin(), 0, 0, 0);
-            }
+            self.metrics = Metrics::for_output(configure.new_size);
+            layer.set_anchor(Anchor::TOP);
+            layer.set_margin(self.metrics.margin(), 0, 0, 0);
             layer.set_size(self.metrics.width, self.metrics.surface_height);
             layer.commit();
             // The layout so far was made at the default width.

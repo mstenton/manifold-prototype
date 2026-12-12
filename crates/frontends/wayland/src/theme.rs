@@ -62,25 +62,6 @@ impl Metrics {
         }
     }
 
-    /// For the toast surface: narrow, in the corner, and tall enough that it
-    /// never needs resizing (the same reason as the launcher's).
-    pub(crate) fn toasts((width, height): (u32, u32)) -> Self {
-        let entry_y = (TOAST_MARGIN + PADDING) as i32;
-        Self {
-            width: if width == 0 {
-                TOAST_WIDTH
-            } else {
-                TOAST_WIDTH.min(width)
-            },
-            entry_y,
-            surface_height: if height == 0 {
-                SURFACE_HEIGHT
-            } else {
-                SURFACE_HEIGHT.min(height.saturating_sub(TOAST_MARGIN))
-            },
-        }
-    }
-
     /// The surface's distance from the top of the output.
     pub(crate) fn margin(self) -> i32 {
         self.entry_y - PADDING as i32
@@ -92,9 +73,6 @@ impl Metrics {
 /// surface lets the compositor stretch the previous buffer for a refresh,
 /// which shows as the window bouncing.
 pub(crate) const SURFACE_HEIGHT: u32 = 900;
-/// The toast surface: how wide, and how far from the corner it is.
-pub(crate) const TOAST_WIDTH: u32 = 380;
-pub(crate) const TOAST_MARGIN: u32 = 16;
 
 pub(crate) const ENTRY_HEIGHT: u32 = 40;
 /// Between the window's blocks: the Entry, the context panel and the list.

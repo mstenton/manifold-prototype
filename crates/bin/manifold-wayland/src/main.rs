@@ -23,7 +23,6 @@ fn only_instance() -> Option<File> {
 /// `MANIFOLD_LINES`: the most cards to show, as `dmenu -l` (§9.3).
 fn composition() -> manifold_frontend_wayland::Composition {
     manifold_frontend_wayland::Composition {
-        surface: manifold_frontend_wayland::Surface::Launcher,
         lines: std::env::var("MANIFOLD_LINES")
             .ok()
             .and_then(|lines| lines.trim().parse().ok()),
@@ -62,37 +61,6 @@ fn run_remote(providers: String) -> ! {
     std::process::exit(0);
 }
 
-/// The toast surface (`MANIFOLD_SURFACE=toasts`): what notifications are showing
-/// now, in a corner, until the daemon goes away. It is not the launcher, so it
-/// takes no instance lock: opening the launcher must not close it.
-fn run_toasts() -> ! {
-    let socket = match manifold_session::socket::path() {
-        Ok(socket) => socket,
-        Err(error) => fail(&error),
-    };
-    let hello = manifold_session::Hello {
-        role: manifold_session::Role::Toasts,
-        providers: Some("notifications".to_string()),
-        // Only what is still being shown.
-        start: Some("#toast".to_string()),
-        ..manifold_session::Hello::default()
-    };
-    let mut session = match manifold_session::RemoteSession::connect(&socket, hello) {
-        Ok(session) => session,
-        Err(error) => fail(&error),
-    };
-    let composition = manifold_frontend_wayland::Composition {
-        surface: manifold_frontend_wayland::Surface::Toasts,
-        ..Default::default()
-    };
-    if let Err(err) = manifold_frontend_wayland::run_composed(&mut session, composition) {
-        fail(&format!("Wayland frontend exited with an error: {err}"));
-    }
-    // The session ended: the daemon went away, or this was replaced. Exiting
-    // non-zero lets the unit start it again against the next daemon.
-    std::process::exit(1);
-}
-
 fn fail(error: &dyn std::fmt::Display) -> ! {
     eprintln!("manifold: {error}");
     std::process::exit(1);
@@ -101,9 +69,6 @@ fn fail(error: &dyn std::fmt::Display) -> ! {
 fn main() {
     // Before Core, so closing costs nothing. Held until the process exits.
     manifold_frontend_wayland::mark("main");
-    if std::env::var("MANIFOLD_SURFACE").as_deref() == Ok("toasts") {
-        run_toasts();
-    }
     let _lock = only_instance();
     // Anything that names its Providers is served by the daemon. Piped content
     // is the one thing that is not: it belongs to this process (§7.2).
