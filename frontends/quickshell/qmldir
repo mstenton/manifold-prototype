@@ -7,3 +7,4 @@ singleton Chords 1.0 Chords.qml
 Panel 1.0 Panel.qml
 Spark 1.0 Spark.qml
 Hints 1.0 Hints.qml
+Glance 1.0 Glance.qml

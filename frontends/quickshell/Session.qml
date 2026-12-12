@@ -56,21 +56,35 @@ Scope {
         }
     }
 
+    // The connection in use. Each one is a new Socket, never the old one asked
+    // to disconnect and connect again in the same turn (which does nothing: it
+    // never goes down, so no new Hello is sent and the session stays whatever it
+    // was). A socket that has been dropped is ignored from then on.
+    property var socket: null
+
     function connect() {
-        socket.path = path;
+        drop();
+        socket = connection.createObject(root, { path: path });
         socket.connected = true;
     }
 
     function drop() {
         retry.stop();
         keys = [];
+        pending = [];
         working = false;
         wantFrame = false;
         frame = null;
-        socket.connected = false;
+        if (socket !== null) {
+            const old = socket;
+            socket = null;
+            old.connected = false;
+            old.destroy();
+        }
     }
 
     function send(message) {
+        if (socket === null) return;
         socket.write(JSON.stringify(message) + "\n");
         socket.flush();
     }
@@ -164,39 +178,46 @@ Scope {
         }
     }
 
-    Socket {
-        id: socket
-        parser: SplitParser {
-            splitMarker: "\n"
-            onRead: line => {
-                let message;
-                try {
-                    message = JSON.parse(line);
-                } catch (error) {
-                    root.failure = "the daemon sent something that is not JSON";
-                    return;
+    Component {
+        id: connection
+        Socket {
+            id: link
+            parser: SplitParser {
+                splitMarker: "\n"
+                onRead: line => {
+                    if (root.socket !== link) return;
+                    let message;
+                    try {
+                        message = JSON.parse(line);
+                    } catch (error) {
+                        root.failure = "the daemon sent something that is not JSON";
+                        return;
+                    }
+                    root.accept(message);
                 }
-                root.accept(message);
             }
-        }
-        onConnectedChanged: {
-            if (connected) {
-                root.hello();
-            } else {
-                const lost = root.ready;
-                root.working = false;
-                root.frame = null;
-                if (!root.wanted || root.ended) return;
-                if (lost) {
-                    // A session that had begun and was cut off was replaced by a
-                    // newer one of its role, or the daemon went away. Retrying
-                    // here would take the screen back from whoever has it, so
-                    // this says so and the shell decides.
-                    root.ended = true;
-                    root.gone();
+            onConnectedChanged: {
+                // Only the connection in use speaks for the session.
+                if (root.socket !== link) return;
+                if (connected) {
+                    root.hello();
                 } else {
-                    // Never began: the daemon is not up yet.
-                    retry.restart();
+                    const lost = root.ready;
+                    root.working = false;
+                    root.frame = null;
+                    root.socket = null;
+                    if (!root.wanted || root.ended) return;
+                    if (lost) {
+                        // A session that had begun and was cut off was replaced by a
+                        // newer one of its role, or the daemon went away. Retrying
+                        // here would take the screen back from whoever has it, so
+                        // this says so and the shell decides.
+                        root.ended = true;
+                        root.gone();
+                    } else {
+                        // Never began: the daemon is not up yet.
+                        retry.restart();
+                    }
                 }
             }
         }

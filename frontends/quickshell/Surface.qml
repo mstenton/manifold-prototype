@@ -46,11 +46,13 @@ PanelWindow {
     // The prompt shows a window of its cards that follows the Cursor.
     property int scrollStart: 0
     readonly property var shown: prompting ? promptCards.slice(scrollStart, scrollStart + Theme.mostCards) : current
+    // In the bar the waiting notification is a line, not a card.
+    readonly property var listed: barring ? [] : shown
     // Nothing is drawn until there is something to show: a notification, or the
     // bar or prompt having been asked for.
     readonly property bool open: typing || current.length > 0
     readonly property bool wide: open
-    readonly property int targetWidth: prompting || current.length > 0 ? Theme.width : 240
+    readonly property int targetWidth: prompting || (!barring && current.length > 0) ? Theme.width : (barring && current.length > 0 ? 400 : 240)
 
     // Where the Cursor's row is, as its rows report it.
     property real cursorY: 0
@@ -72,7 +74,7 @@ PanelWindow {
     // screen, where the eye is, and opens from there.
     property bool lowered: false
     readonly property real restingTop: 14
-    readonly property real focusTop: Math.max(restingTop, Math.min(height / 3, height - 720))
+    readonly property real focusTop: Math.max(restingTop, Math.min(height * 0.17, height - 720))
 
     visible: open || pill.height > 1
     color: "transparent"
@@ -131,6 +133,15 @@ PanelWindow {
         prompt.environment = session.environmentOf();
         prompt.wanted = true;
         window.mode = "bar";
+    }
+
+    // Tab on the bar's notification: the same session becomes the prompt, with
+    // that notification committed, so its actions open beneath the time.
+    function commitGlance() {
+        if (!barring || current.length === 0) return;
+        lowered = true;
+        mode = "prompt";
+        prompt.press({ code: { Named: "Tab" }, modifiers: { control: false } });
     }
 
     function close() {
@@ -335,9 +346,18 @@ PanelWindow {
                     panel: window.prompting && prompt.frame ? prompt.frame.panel : null
                 }
 
+                // The bar's notification: one line, and Tab commits it.
+                Glance {
+                    visible: window.barring && window.current.length > 0
+                    width: parent.width
+                    card: window.current.length > 0 ? window.current[0].card : null
+                    others: window.others
+                    onPicked: window.commitGlance()
+                }
+
                 Repeater {
                     id: cards
-                    model: window.shown
+                    model: window.listed
                     delegate: CardRow {
                         required property var modelData
                         width: column.width
@@ -367,7 +387,7 @@ PanelWindow {
             Text {
                 renderType: Text.NativeRendering
                 font.hintingPreference: Font.PreferFullHinting
-                visible: window.others > 0 && !window.prompting
+                visible: window.others > 0 && !window.prompting && !window.barring
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.margins: 8
@@ -406,6 +426,7 @@ PanelWindow {
             function chord(key) {
                 const code = key.code;
                 if (code.Named === "Escape") { window.close(); return; }
+                if (code.Named === "Tab") { window.commitGlance(); return; }
                 if (code.Named !== undefined) {
                     prompt.press(key);
                     return;
