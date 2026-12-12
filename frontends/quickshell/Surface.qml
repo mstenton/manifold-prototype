@@ -58,6 +58,8 @@ PanelWindow {
     property real cursorY: 0
     property real cursorH: 0
     function place(y, h) { cursorY = y; cursorH = h; }
+    // A highlight belongs to the prompt's list; none is left over from one.
+    onPromptingChanged: if (!prompting) cursorH = 0
 
     // Moves the window the least that keeps the Cursor in it.
     function follow() {
@@ -273,7 +275,7 @@ PanelWindow {
                 height: window.cursorH
                 radius: Theme.radius - 2
                 color: Theme.cursor
-                opacity: window.typing && window.cursorH > 0 ? 1 : 0
+                opacity: window.prompting && window.cursorH > 0 ? 1 : 0
                 // It slides between rows, and is simply there when the pill opens.
                 Behavior on y { enabled: highlight.opacity === 1; NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
                 Behavior on height { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
