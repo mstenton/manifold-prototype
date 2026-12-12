@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use manifold_core::{Core, IntentOutcome};
 use manifold_vocab::IntegratorEvent;
 
-use crate::{Frame, Hello, Reply, Request, VERSION, socket, wire};
+use crate::{Frame, Hello, Reply, Request, Role, SessionKey, VERSION, socket, wire};
 
 /// How long a client may take to accept a reply before it is dropped.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -38,20 +38,20 @@ pub trait Host {
     fn begin(&mut self, hello: &Hello);
 
     /// The Core that session key `key` has, if it has one.
-    fn core(&mut self, key: &Option<String>) -> Option<&mut Core>;
+    fn core(&mut self, key: &SessionKey) -> Option<&mut Core>;
 }
 
 enum Message {
     Connected(u64, UnixStream),
     Request(u64, Request),
     Gone(u64),
-    Event(Option<String>, IntegratorEvent),
+    Event(SessionKey, IntegratorEvent),
 }
 
 struct Connection {
     stream: UnixStream,
     /// The session key once it has said Hello.
-    session: Option<Option<String>>,
+    session: Option<SessionKey>,
 }
 
 /// Serves until `stop` says so (or the listener fails). Blocks, owning the
@@ -67,16 +67,18 @@ pub fn serve(
     std::thread::spawn(move || accept_loop(accept, accepting));
 
     let mut connections: HashMap<u64, Connection> = HashMap::new();
-    // The connection that has the Core now; a new Hello takes it over.
-    let mut active: Option<u64> = None;
+    // The connection that has each role's screen; a new Hello of that role takes it over.
+    let mut active = Active::default();
 
     loop {
         if stop.try_recv().is_ok() {
             return Ok(());
         }
         let wait = active
-            .and_then(|id| connections.get(&id)?.session.as_ref())
-            .and_then(|key| host.core(key)?.next_live_rerun())
+            .ids()
+            .filter_map(|id| connections.get(&id)?.session.clone())
+            .filter_map(|key| host.core(&key)?.next_live_rerun())
+            .min()
             .map_or(Duration::from_millis(200), |due| {
                 due.saturating_duration_since(Instant::now())
                     .min(Duration::from_millis(200))
@@ -86,7 +88,6 @@ pub fn serve(
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
-        let mut changed = false;
         match message {
             None => {}
             Some(Message::Connected(id, stream)) => {
@@ -100,30 +101,29 @@ pub fn serve(
             }
             Some(Message::Gone(id)) => {
                 connections.remove(&id);
-                if active == Some(id) {
-                    active = None;
-                }
+                active.clear(id);
             }
             Some(Message::Event(key, event)) => {
-                if let Some(core) = host.core(&key) {
-                    changed |= core.handle_event(event);
+                let moved = host.core(&key).is_some_and(|core| core.handle_event(event));
+                // Only the session on that Core is owed a frame.
+                if moved
+                    && let Some(id) = active.of(key.role)
+                    && connections.get(&id).and_then(|c| c.session.as_ref()) == Some(&key)
+                {
+                    send(&mut connections, id, &Reply::Changed, &mut active);
                 }
-                changed &= active
-                    .and_then(|id| connections.get(&id)?.session.as_ref())
-                    .is_some_and(|session| *session == key);
             }
             Some(Message::Request(id, request)) => {
                 handle(id, request, host, &mut connections, &mut active, &messages);
             }
         }
-        // Live re-runs of the session that has the screen.
-        if let Some(id) = active {
+        // Live re-runs of every session that has a screen.
+        let ids: Vec<u64> = active.ids().collect();
+        for id in ids {
             if let Some(key) = connections.get(&id).and_then(|c| c.session.clone())
                 && let Some(core) = host.core(&key)
+                && core.run_due_live_reruns()
             {
-                changed |= core.run_due_live_reruns();
-            }
-            if changed {
                 send(&mut connections, id, &Reply::Changed, &mut active);
             }
         }
@@ -177,21 +177,41 @@ fn read_loop(id: u64, stream: UnixStream, messages: Sender<Message>) {
     }
 }
 
-fn send(
-    connections: &mut HashMap<u64, Connection>,
-    id: u64,
-    reply: &Reply,
-    active: &mut Option<u64>,
-) {
+fn send(connections: &mut HashMap<u64, Connection>, id: u64, reply: &Reply, active: &mut Active) {
     let Some(connection) = connections.get_mut(&id) else {
         return;
     };
     if wire::write(&mut connection.stream, reply).is_err() {
         let _ = connection.stream.shutdown(std::net::Shutdown::Both);
         connections.remove(&id);
-        if *active == Some(id) {
-            *active = None;
-        }
+        active.clear(id);
+    }
+}
+
+/// Which connection has the screen, for each role.
+#[derive(Default)]
+struct Active(HashMap<Role, u64>);
+
+impl Active {
+    fn of(&self, role: Role) -> Option<u64> {
+        self.0.get(&role).copied()
+    }
+
+    fn ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.0.values().copied()
+    }
+
+    fn is(&self, role: Role, id: u64) -> bool {
+        self.of(role) == Some(id)
+    }
+
+    /// Takes the screen for `role`, returning the connection that had it.
+    fn take(&mut self, role: Role, id: u64) -> Option<u64> {
+        self.0.insert(role, id)
+    }
+
+    fn clear(&mut self, id: u64) {
+        self.0.retain(|_, held| *held != id);
     }
 }
 
@@ -206,7 +226,7 @@ fn handle(
     request: Request,
     host: &mut dyn Host,
     connections: &mut HashMap<u64, Connection>,
-    active: &mut Option<u64>,
+    active: &mut Active,
     messages: &Sender<Message>,
 ) {
     let session = connections.get(&id).and_then(|c| c.session.clone());
@@ -228,11 +248,17 @@ fn handle(
                 host.begin(&hello);
             }
             match opened.and_then(|()| {
-                host.core(&hello.providers)
-                    .ok_or_else(|| "the session has no Core".to_string())
+                host.core(&SessionKey {
+                    providers: hello.providers.clone(),
+                    role: hello.role,
+                })
+                .ok_or_else(|| "the session has no Core".to_string())
             }) {
                 Ok(core) => {
-                    let key = hello.providers.clone();
+                    let key = SessionKey {
+                        providers: hello.providers.clone(),
+                        role: hello.role,
+                    };
                     // Only a Core never seen before has its receiver still to
                     // take, so this finds each Core exactly once, including one
                     // built again after the config changed.
@@ -248,9 +274,10 @@ fn handle(
                         });
                     }
                     let welcome = Reply::Welcome(frame_of(core));
-                    // The newest session has the screen: a second press of the
-                    // key replaces the first, as the launcher always did.
-                    if let Some(previous) = active.replace(id)
+                    // The newest session of a role has that role's screen: a
+                    // second press of the key replaces the first, as the
+                    // launcher always did.
+                    if let Some(previous) = active.take(hello.role, id)
                         && previous != id
                         && let Some(old) = connections.remove(&previous)
                     {
@@ -267,7 +294,7 @@ fn handle(
         (Request::Hello(_), Some(_)) => Reply::Refused("already begun".into()),
         (_, None) => Reply::Refused("say Hello first".into()),
         (request, Some(key)) => {
-            if *active != Some(id) {
+            if !active.is(key.role, id) {
                 Reply::Refused("this session was replaced by a newer one".into())
             } else if let Some(core) = host.core(&key) {
                 match request {

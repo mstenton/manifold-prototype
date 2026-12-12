@@ -104,7 +104,7 @@ impl Host for One {
         }))
     }
     fn begin(&mut self, _: &Hello) {}
-    fn core(&mut self, _: &Option<String>) -> Option<&mut Core> {
+    fn core(&mut self, _: &manifold_session::SessionKey) -> Option<&mut Core> {
         self.0.as_mut()
     }
 }

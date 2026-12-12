@@ -8,12 +8,20 @@ use std::sync::mpsc::channel;
 
 use manifold_core::Core;
 use manifold_session::server::{Host, serve};
-use manifold_session::{Hello, socket};
+use manifold_session::{Hello, SessionKey, socket};
+
+/// The Core a session is on: its Providers and its role.
+fn key_of(hello: &Hello) -> SessionKey {
+    SessionKey {
+        providers: hello.providers.clone(),
+        role: hello.role,
+    }
+}
 
 /// One Core per session key, built the first time it is asked for and kept.
 #[derive(Default)]
 struct Cores {
-    by_key: HashMap<Option<String>, Core>,
+    by_key: HashMap<SessionKey, Core>,
 }
 
 impl Host for Cores {
@@ -28,20 +36,25 @@ impl Host for Cores {
         if manifold_wiring::reload_config() {
             self.by_key.clear();
         }
-        if !self.by_key.contains_key(&hello.providers) {
+        let key = key_of(hello);
+        if !self.by_key.contains_key(&key) {
             manifold_wiring::check_providers(names)?;
             self.by_key
-                .insert(hello.providers.clone(), manifold_wiring::core_for(names));
+                .insert(key.clone(), manifold_wiring::core_for(names));
         }
-        Ok(self.by_key.get_mut(&hello.providers).expect("just built"))
+        Ok(self.by_key.get_mut(&key).expect("just built"))
     }
 
     fn begin(&mut self, hello: &Hello) {
-        let Some(core) = self.by_key.get_mut(&hello.providers) else {
+        let Some(core) = self.by_key.get_mut(&key_of(hello)) else {
             return;
         };
         // Programs started for this session start in the launcher's environment.
-        manifold_integrator::environment::set(hello.environment.clone().map(|e| e.into_os()));
+        // Only a surface the user types into starts programs; one that stays up
+        // since login would otherwise leave its stale environment for the next.
+        if hello.role == manifold_session::Role::Launcher {
+            manifold_integrator::environment::set(hello.environment.clone().map(|e| e.into_os()));
+        }
         // About the window the person was in when they asked (§8.3).
         if hello.attach {
             core.attach();
@@ -52,7 +65,7 @@ impl Host for Cores {
         }
     }
 
-    fn core(&mut self, key: &Option<String>) -> Option<&mut Core> {
+    fn core(&mut self, key: &SessionKey) -> Option<&mut Core> {
         self.by_key.get_mut(key)
     }
 }

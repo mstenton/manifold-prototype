@@ -85,10 +85,32 @@ impl Environment {
     }
 }
 
+/// What a surface is for, which decides what it may take the place of. A newer
+/// session replaces an older one of the same role and no other: pressing the
+/// launcher key again closes the launcher, and does not close the toasts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Role {
+    /// A window the user asked for and types into.
+    #[default]
+    Launcher,
+    /// A surface that stays up, takes no input, and shows what arrives.
+    Toasts,
+}
+
+/// Which Core a session is on: the Providers it asked for, and its role. A
+/// surface that stays up does not share a Core with one the user types into,
+/// since they would share an Entry and a Cursor.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SessionKey {
+    pub providers: Option<String>,
+    pub role: Role,
+}
+
 /// How a session is to begin. Everything a launcher's environment used to say.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     pub version: u32,
+    pub role: Role,
     /// The Providers asked for, comma separated; none is the default session.
     pub providers: Option<String>,
     /// An expression committed before the first frame (`#running`).
@@ -348,6 +370,7 @@ mod tests {
         use manifold_vocab::{ItemId, Key, KeyCode, Modifiers};
         round_trip(&Request::Hello(Hello {
             version: 1,
+            role: Role::Toasts,
             providers: Some("apps,files".into()),
             start: Some("#running".into()),
             attach: true,

@@ -9,7 +9,9 @@ use std::thread::JoinHandle;
 use manifold_core::{Core, Intent};
 use manifold_provider::{Completes, Provider, SearchResult, SigilCandidate, SourceAccess};
 use manifold_session::server::{Host, serve};
-use manifold_session::{Connect, Hello, LocalSession, RemoteSession, Session, VERSION, socket};
+use manifold_session::{
+    Connect, Hello, LocalSession, RemoteSession, Role, Session, SessionKey, VERSION, socket,
+};
 use manifold_vocab::{
     Facet, FacetContract, Item, ItemId, Meaning, Modifier, ModifierId, PresentationHints,
     Registrations, ScopeName,
@@ -74,9 +76,16 @@ fn new_core() -> Core {
     Core::new(vec![Box::new(Letters)], Vec::new(), Vec::new()).unwrap()
 }
 
+fn key_of(hello: &Hello) -> SessionKey {
+    SessionKey {
+        providers: hello.providers.clone(),
+        role: hello.role,
+    }
+}
+
 #[derive(Default)]
 struct Cores {
-    by_key: HashMap<Option<String>, Core>,
+    by_key: HashMap<SessionKey, Core>,
     built: usize,
 }
 
@@ -85,18 +94,19 @@ impl Host for Cores {
         if hello.providers.as_deref() == Some("nonesuch") {
             return Err("no such Provider".into());
         }
-        if !self.by_key.contains_key(&hello.providers) {
+        let key = key_of(hello);
+        if !self.by_key.contains_key(&key) {
             self.built += 1;
-            self.by_key.insert(hello.providers.clone(), new_core());
+            self.by_key.insert(key.clone(), new_core());
         }
-        Ok(self.by_key.get_mut(&hello.providers).unwrap())
+        Ok(self.by_key.get_mut(&key).unwrap())
     }
     fn begin(&mut self, hello: &Hello) {
         if let Some(start) = &hello.start {
-            self.by_key.get_mut(&hello.providers).unwrap().begin(start);
+            self.by_key.get_mut(&key_of(hello)).unwrap().begin(start);
         }
     }
-    fn core(&mut self, key: &Option<String>) -> Option<&mut Core> {
+    fn core(&mut self, key: &SessionKey) -> Option<&mut Core> {
         self.by_key.get_mut(key)
     }
 }
@@ -336,4 +346,31 @@ fn a_daemon_that_goes_away_ends_the_session_and_does_not_hang_it() {
     std::thread::sleep(std::time::Duration::from_millis(100));
     remote.handle_intent(Intent::Insert('x'));
     assert!(remote.ended());
+}
+
+#[test]
+fn a_surface_that_stays_up_is_not_replaced_by_the_launcher_or_the_reverse() {
+    let daemon = Daemon::start("roles");
+    let mut toasts = daemon
+        .connect(Hello {
+            role: Role::Toasts,
+            ..hello()
+        })
+        .unwrap();
+    let mut launcher = daemon.connect(hello()).unwrap();
+    type_in(&mut launcher, "a");
+    type_in(&mut toasts, "z");
+    // Each has its own Core, so neither sees the other's typing.
+    assert_eq!(launcher.frame().tail, "a");
+    assert_eq!(toasts.frame().tail, "z");
+    assert!(!toasts.ended() && !launcher.ended());
+
+    // A second launcher replaces the first launcher, and only that.
+    let mut second = daemon.connect(hello()).unwrap();
+    launcher.frame();
+    assert!(launcher.ended());
+    assert_eq!(second.frame().tail, "");
+    assert_eq!(toasts.frame().tail, "z");
+    assert!(!toasts.ended());
+    assert_eq!(daemon.finish(), 2, "one Core for each role");
 }
