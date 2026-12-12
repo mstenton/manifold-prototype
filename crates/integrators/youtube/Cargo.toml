@@ -8,3 +8,4 @@ manifold-integrator = { path = "../../integrator" }
 manifold-protocols = { path = "../../protocols" }
 manifold-vocab = { path = "../../vocab" }
 serde_json = "1"
+manifold-integrator-sandbox = { path = "../sandbox" }

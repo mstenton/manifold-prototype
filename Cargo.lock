@@ -1799,6 +1799,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.189"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2313,6 +2324,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-sandbox"
+version = "0.1.0"
+dependencies = [
+ "landlock",
+ "manifold-integrator",
+ "manifold-vocab",
+ "rustix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "manifold-integrator-stdin"
 version = "0.1.0"
 dependencies = [
@@ -2354,6 +2377,7 @@ name = "manifold-integrator-youtube"
 version = "0.1.0"
 dependencies = [
  "manifold-integrator",
+ "manifold-integrator-sandbox",
  "manifold-protocols",
  "manifold-vocab",
  "serde_json",
@@ -2362,6 +2386,9 @@ dependencies = [
 [[package]]
 name = "manifold-protocols"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "manifold-provider"
@@ -2600,6 +2627,7 @@ dependencies = [
  "manifold-integrator-pass",
  "manifold-integrator-process",
  "manifold-integrator-qutebrowser",
+ "manifold-integrator-sandbox",
  "manifold-integrator-stdin",
  "manifold-integrator-stdout",
  "manifold-integrator-steam",
@@ -2625,6 +2653,14 @@ dependencies = [
  "manifold-provider-values",
  "manifold-provider-web",
  "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-youtube-worker"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator-sandbox",
+ "manifold-integrator-youtube",
 ]
 
 [[package]]

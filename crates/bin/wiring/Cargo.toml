@@ -33,6 +33,7 @@ manifold-integrator-notifications = { path = "../../integrators/notifications" }
 manifold-integrator-command = { path = "../../integrators/command" }
 manifold-integrator-duckduckgo = { path = "../../integrators/duckduckgo" }
 manifold-integrator-youtube = { path = "../../integrators/youtube" }
+manifold-integrator-sandbox = { path = "../../integrators/sandbox" }
 manifold-integrator-counter = { path = "../../integrators/counter" }
 manifold-integrator-system = { path = "../../integrators/system" }
 manifold-integrator-filesystem = { path = "../../integrators/filesystem" }

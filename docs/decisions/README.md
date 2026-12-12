@@ -23,3 +23,4 @@ Decisions moved out of the foundation on 2026-12-12 carry the date they first ap
 | 2026-12-12 | [The foundation is a spec with a decision log beside it](2026-12-12-spec-and-decision-log.md) | `docs/foundation/`, `docs/decisions/`, CLAUDE.md |
 | 2026-12-12 | [A subscription name is a family and members](2026-12-12-subscription-families.md) | §6 |
 | 2026-12-12 | [A surface that stays up is the same Frontend with a different composition](2026-12-12-pinned-surface.md) | §9.1, §10 |
+| 2026-12-12 | [An Integrator may run in a confined worker process](2026-12-12-integrators-out-of-process.md) | §4.2, §5.1, §15 |

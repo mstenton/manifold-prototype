@@ -1,0 +1,16 @@
+[package]
+name = "manifold-integrator-sandbox"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-integrator = { path = "../../integrator" }
+manifold-vocab = { path = "../../vocab" }
+landlock = "0.4"
+rustix = { version = "1", features = ["process", "thread"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "sandbox-test-worker"
+path = "src/bin/test_worker.rs"

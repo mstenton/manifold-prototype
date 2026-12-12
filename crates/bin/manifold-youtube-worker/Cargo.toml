@@ -1,0 +1,8 @@
+[package]
+name = "manifold-youtube-worker"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-integrator-sandbox = { path = "../../integrators/sandbox" }
+manifold-integrator-youtube = { path = "../../integrators/youtube" }

@@ -47,3 +47,10 @@ becomes an enum or a registry keyed by kind. That is a boundary change (§4.2,
 
 Step 3 should not ship with an unsandboxed path for any Integrator, per
 `2026-12-12-security-is-structural.md`.
+
+## Update: first slice built
+
+YouTube went first and its payloads were already typed protocol structs, so the
+blocker above did not apply to it: only `serde` derives were needed. See
+`docs/decisions/2026-12-12-integrators-out-of-process.md`. The blocker stands for
+the other Integrators whose requests are not yet typed protocol values.

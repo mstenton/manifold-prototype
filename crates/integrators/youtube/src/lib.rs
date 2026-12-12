@@ -128,7 +128,7 @@ impl Default for YoutubeIntegrator {
 }
 
 /// Where pictures are kept: runtime files, gone with the session.
-fn picture_directory() -> PathBuf {
+pub fn picture_directory() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
@@ -611,6 +611,42 @@ impl Integrator for YoutubeIntegrator {
         if let Ok(mut state) = self.shared.state.lock() {
             state.leases.remove(lease);
         }
+    }
+}
+
+/// What crosses to the worker (§4.2): the two kinds this Integrator serves.
+pub fn codecs() -> Vec<manifold_integrator_sandbox::Codec> {
+    use manifold_integrator_sandbox::Codec;
+    vec![
+        Codec::new::<VideoSearchRequest, VideoSearch>("video-search"),
+        Codec::new::<VideoThumbnailRequest, VideoThumbnail>("video-thumbnail"),
+    ]
+}
+
+/// Everything the worker may touch (§15). It runs `yt-dlp` and `curl`, so it may
+/// read and run what the system provides, write only where pictures are kept,
+/// and connect only to web ports. Not the home directory, not the runtime
+/// directory beyond its own, not any other port.
+///
+/// A host cannot be named here: Landlock restricts ports, not addresses, and
+/// name resolution is UDP, which it does not cover. Both remain until network
+/// access goes through one daemon-owned service with a host list.
+pub fn manifest() -> manifold_integrator_sandbox::Manifest {
+    let list = |paths: &[&str]| paths.iter().map(PathBuf::from).collect();
+    manifold_integrator_sandbox::Manifest {
+        read: list(&[
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib64",
+            "/etc",
+            "/proc",
+            "/dev",
+            "/run/systemd/resolve",
+        ]),
+        write: vec![picture_directory(), PathBuf::from("/dev/null")],
+        connect: vec![80, 443],
     }
 }
 

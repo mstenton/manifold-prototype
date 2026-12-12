@@ -44,6 +44,8 @@ members = [
     "crates/integrators/mpv",
     "crates/integrators/duckduckgo",
     "crates/integrators/youtube",
+    "crates/integrators/sandbox",
+    "crates/bin/manifold-youtube-worker",
     "crates/core",
     "crates/session",
     "crates/bin/manifold",
