@@ -95,6 +95,27 @@ impl Core {
                 }
                 IntentOutcome::Continue
             }
+            Intent::CursorNext | Intent::CursorPrevious => {
+                let delta = if intent == Intent::CursorNext { 1 } else { -1 };
+                match self.suggestion_keys() {
+                    Some(keys) => {
+                        let cursor = self.interaction.layers.top_mut().cursor_mut();
+                        if delta > 0 {
+                            cursor.cycle_down(&keys);
+                        } else {
+                            cursor.cycle_up(&keys);
+                        }
+                    }
+                    None => {
+                        let leading = self.control_keys();
+                        let trailing = self.fallback_keys();
+                        self.interaction
+                            .layers
+                            .cycle_between(&leading, &trailing, delta);
+                    }
+                }
+                IntentOutcome::Continue
+            }
             Intent::TextCursorRight => self.advance(),
             Intent::TextCursorLeft => self.retreat(),
             Intent::Complete => self.complete(),

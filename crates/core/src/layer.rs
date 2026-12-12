@@ -830,6 +830,23 @@ impl Layer {
         self.cursor_mut().move_up(&keys);
     }
 
+    /// `move_down_between` / `move_up_between`, wrapping at either end.
+    pub(crate) fn cycle_between(
+        &mut self,
+        leading: &[CardKey],
+        trailing: &[CardKey],
+        delta: isize,
+    ) {
+        let mut keys = leading.to_vec();
+        keys.extend(self.own_keys());
+        keys.extend_from_slice(trailing);
+        if delta >= 0 {
+            self.cursor_mut().cycle_down(&keys);
+        } else {
+            self.cursor_mut().cycle_up(&keys);
+        }
+    }
+
     /// Toggles the Cursor's card into or out of the Selection — but only
     /// when it is an Item. §4.4 makes the Subject the Selection-or-Cursor,
     /// and the Subject is items (`Layer::item_subject`); a Selection
@@ -1119,6 +1136,11 @@ impl LayerStack {
         self.top_mut().move_up();
     }
 
+    /// A move that wraps, over the top Layer's own cards.
+    pub fn cycle(&mut self, delta: isize) {
+        self.top_mut().cycle_between(&[], &[], delta);
+    }
+
     /// Same as `move_down`/`move_up`, but with Core's own Controls
     /// prepended ahead of the top Layer's own cards (§4.2, §9.1) — see
     /// `Layer::move_down_between`. Only Core calls these: computing
@@ -1130,6 +1152,15 @@ impl LayerStack {
 
     pub(crate) fn move_up_between(&mut self, leading: &[CardKey], trailing: &[CardKey]) {
         self.top_mut().move_up_between(leading, trailing);
+    }
+
+    pub(crate) fn cycle_between(
+        &mut self,
+        leading: &[CardKey],
+        trailing: &[CardKey],
+        delta: isize,
+    ) {
+        self.top_mut().cycle_between(leading, trailing, delta);
     }
 
     /// The Layer beneath the top (§9.1) — the destination a Back Control

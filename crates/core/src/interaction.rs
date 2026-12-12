@@ -33,6 +33,13 @@ pub enum Intent {
     PointAt(CardKey),
     CursorDown,
     CursorUp,
+    /// The next card, and from the last the first: a gesture made by holding a
+    /// modifier and pressing a key again and again (a window switcher), where
+    /// stopping at the end would make the user count presses. Plain
+    /// `CursorDown` stops (§1.1); these are for a Frontend that cycles, and no
+    /// key resolves to them.
+    CursorNext,
+    CursorPrevious,
     Activate,
     /// Shows the actions available on the current Subject (§4.4, §9.1,
     /// §11.2) — the same action Layer `Activate` falls back to when a
@@ -118,15 +125,25 @@ impl Cursor {
     /// in the crate's explanation for why stopping was chosen over
     /// wrapping. A no-op on an empty set.
     pub fn move_down(&mut self, results: &[CardKey]) {
-        self.move_by(results, 1);
+        self.move_by(results, 1, false);
+    }
+
+    /// Like `move_down`, and from the last row to the first.
+    pub fn cycle_down(&mut self, results: &[CardKey]) {
+        self.move_by(results, 1, true);
+    }
+
+    /// Like `move_up`, and from the first row to the last.
+    pub fn cycle_up(&mut self, results: &[CardKey]) {
+        self.move_by(results, -1, true);
     }
 
     /// Moves one row up through `results`. Stops at the first row.
     pub fn move_up(&mut self, results: &[CardKey]) {
-        self.move_by(results, -1);
+        self.move_by(results, -1, false);
     }
 
-    fn move_by(&mut self, results: &[CardKey], delta: isize) {
+    fn move_by(&mut self, results: &[CardKey], delta: isize, wrap: bool) {
         if results.is_empty() {
             self.current = None;
             return;
@@ -147,8 +164,10 @@ impl Cursor {
         // Cursor already has a position and `found` is `Some`. Plain
         // index 0 is a safe fallback for the case that invariant does not
         // hold, not a second place the default-cursor rule is decided.
+        let last = results.len() as isize - 1;
         let clamped = match found {
-            Some(index) => (index as isize + delta).clamp(0, results.len() as isize - 1) as usize,
+            Some(index) if wrap => (index as isize + delta).rem_euclid(last + 1) as usize,
+            Some(index) => (index as isize + delta).clamp(0, last) as usize,
             None => 0,
         };
         self.current = Some(results[clamped].clone());
@@ -534,6 +553,8 @@ impl Interaction {
         match intent {
             Intent::CursorDown => self.layers.move_down(),
             Intent::CursorUp => self.layers.move_up(),
+            Intent::CursorNext => self.layers.cycle(1),
+            Intent::CursorPrevious => self.layers.cycle(-1),
             Intent::ToggleSelection => self.layers.toggle_selection(),
             Intent::Insert(c) => self.layers.top_mut().tail_mut().insert(c),
             Intent::DeleteBackward => self.layers.top_mut().tail_mut().delete_backward(),
@@ -565,6 +586,28 @@ mod tests {
             .iter()
             .map(|v| CardKey::Item(ItemId::from_str(v)))
             .collect()
+    }
+
+    #[test]
+    fn a_cycle_wraps_at_both_ends_and_a_plain_move_does_not() {
+        let results = ids(&["a", "b", "c"]);
+        let mut cursor = Cursor::new();
+        cursor.move_down(&results);
+        cursor.move_down(&results);
+        cursor.move_down(&results);
+        assert_eq!(cursor.current(), Some(&results[2]));
+        // Plain movement stops at the last row.
+        cursor.move_down(&results);
+        assert_eq!(cursor.current(), Some(&results[2]));
+        // A cycle goes on to the first, and back from it to the last.
+        cursor.cycle_down(&results);
+        assert_eq!(cursor.current(), Some(&results[0]));
+        cursor.cycle_up(&results);
+        assert_eq!(cursor.current(), Some(&results[2]));
+        // And plain movement up from the first stops there.
+        cursor.cycle_down(&results);
+        cursor.move_up(&results);
+        assert_eq!(cursor.current(), Some(&results[0]));
     }
 
     #[test]

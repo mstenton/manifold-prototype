@@ -121,9 +121,9 @@ Scope {
         send({ Resolve: keys.shift() });
     }
 
+    // An Intent made without a key (pointing, cycling). It waits for the
+    // session if it is not up yet, so a gesture made as it opens is not lost.
     function intent(i) {
-        if (!ready) return;
-        // An intent made by pointing goes ahead of nothing: it is not a key.
         pending.push(i);
         flush();
     }
@@ -148,7 +148,7 @@ Scope {
         if (message.Welcome !== undefined) {
             frame = message.Welcome;
             framed();
-            pump();
+            flush();
         } else if (message.Resolved !== undefined) {
             const intent = message.Resolved;
             if (intent === null) {

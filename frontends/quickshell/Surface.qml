@@ -146,30 +146,33 @@ PanelWindow {
         prompt.press({ code: { Named: "Tab" }, modifiers: { control: false } });
     }
 
-    // The window switcher: Super+Tab opens the running windows with the next one
-    // chosen, each further press moves on, and letting go of Super takes the
-    // chosen one. It is the ordinary prompt on `#running`; the Super release is
-    // what is new, and it comes from the compositor.
-    property bool switching: false
-    function switchWindows(forward) {
-        const key = name => ({ code: { Named: name }, modifiers: { control: false } });
-        if (!switching) {
-            // Core starts `#running` with the Cursor on the previous window, so
-            // the first press needs no move of its own.
-            switching = true;
-            openPrompt("apps", "#running");
+    // Held cycling: any binding that holds a modifier and presses a key again
+    // and again to go round a list, and lets go to take what it is on. The shell
+    // knows nothing of what the list is. It opens a prompt on `providers`,
+    // committing `start` (Core says where the Cursor begins: for the running
+    // windows, on the one before this), goes to the next card for each further
+    // press (and from the last to the first), and on release activates the one
+    // it is on. Which keys, which list and which modifier are the compositor's
+    // binds; Super+Tab on `apps #running` is one of them.
+    property bool cycling: false
+    function cycle(providers, start, forward) {
+        if (!cycling) {
+            cycling = true;
+            openPrompt(providers, start);
+            // The first press shows where it begins; backwards, from the end.
+            if (!forward) prompt.intent("CursorPrevious");
             return;
         }
-        prompt.press(key(forward ? "Down" : "Up"));
+        prompt.intent(forward ? "CursorNext" : "CursorPrevious");
     }
 
-    // Super let go. After Super+Tab that takes the chosen window. A lone tap
+    // The modifier let go. A cycle takes the card it is on. Otherwise a lone tap
     // of Super opens the bar, and another closes it; after a prompt was opened
     // by a chord it does nothing, so letting go of Super+P does not close it.
     function released() {
-        if (switching) {
-            switching = false;
-            prompt.press({ code: { Named: "Enter" }, modifiers: { control: false } });
+        if (cycling) {
+            cycling = false;
+            prompt.intent("Activate");
         } else if (prompting) {
             return;
         } else if (barring) {
@@ -180,7 +183,7 @@ PanelWindow {
     }
 
     function close() {
-        switching = false;
+        cycling = false;
         window.mode = "ambient";
         prompt.wanted = false;
         // It closes where it is, and goes back up once it has gone.
@@ -255,7 +258,7 @@ PanelWindow {
     // bar, and a second tap closes it. The others are the old bindings.
     IpcHandler {
         target: "manifold"
-        function switchWindows(forward: bool): void { window.switchWindows(forward); }
+        function cycle(providers: string, start: string, forward: bool): void { window.cycle(providers, start, forward); }
         function released(): void { window.released(); }
         function bar(): void { window.typing ? window.close() : window.openBar(); }
         function open(providers: string, start: string): void { window.openPrompt(providers, start); }
