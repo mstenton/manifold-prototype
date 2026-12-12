@@ -1006,6 +1006,36 @@ fn a_sigil_offers_the_typed_form_of_the_scope_under_the_cursor_as_ghost_text() {
 }
 
 #[test]
+fn a_second_scope_is_not_offered_once_one_is_chosen() {
+    let mut core = Core::new(
+        vec![
+            Box::new(PanelProvider {
+                name: "music",
+                container: false,
+            }),
+            Box::new(PanelProvider {
+                name: "files",
+                container: false,
+            }),
+        ],
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
+
+    core.set_buffer("@music");
+    core.handle_intent(Intent::Complete);
+    // Two domains would narrow to the Providers both name, which is none.
+    let ghost = core.set_buffer("@fi").entry.ghost;
+    assert_eq!(ghost, None, "no second scope is completed");
+    assert_eq!(
+        core.render().entry.tokens.len(),
+        1,
+        "the chosen scope stays"
+    );
+}
+
+#[test]
 fn drilling_into_a_container_under_an_active_scope_keeps_the_panel() {
     let mut core = Core::new(
         vec![

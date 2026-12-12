@@ -280,6 +280,18 @@ impl Core {
         &self,
         partial: &str,
     ) -> Vec<manifold_provider::SigilCandidate> {
+        // One domain at a time. A second `@` would narrow to the Providers both
+        // name, and no Provider is two domains, so it could only ever show
+        // nothing (§10.1: a contradiction is not an empty screen with no
+        // reason). To change domain, take the chip off.
+        let committed = self.interaction.layers.committed_modifiers();
+        if self
+            .scope_modifiers
+            .iter()
+            .any(|(_, modifier)| committed.contains(&modifier.id))
+        {
+            return Vec::new();
+        }
         self.scope_modifiers
             .iter()
             .filter(|(_, modifier)| modifier.label[1..].starts_with(partial))
