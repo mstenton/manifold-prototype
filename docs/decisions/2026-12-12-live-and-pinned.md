@@ -15,10 +15,21 @@ apply (a pinned Item is offered Unpin only). At most `MAX_PINS` (6); a full book
 refuses, and says so as unavailability, instead of dropping an older pin.
 
 The `pins` Provider lists the book, oldest first, addressed only (§8.5). The
-shell's bar is the session on `pins,notifications`: the first four cards as
-one-line glances (the form a notification already has), the Cursor's line in
-full and the others quieter, `+N` for the rest. Tab commits the Cursor's line as
-it does for a notification, so a pinned reading opens its Layer with Unpin.
+session role `Pinned` is its own, so it neither replaces the toasts nor the
+launcher. The shell's bar is two sessions: `Pinned` on `pins`, then the
+launcher's on `notifications`. It shows the first four lines of the two together
+as one-line glances (the form a notification already has), the line the keys are
+on in full and the others quieter, `+N` for the rest. Up and Down go line to line
+across both; Tab commits the line, so a pinned reading opens its Layer with Unpin.
+Doing Pin or Unpin offers the Layer again at once, so what was done is seen: Pin
+is replaced by Unpin.
+
+**Why two sessions and not `pins,notifications`.** In a session of several
+Providers an empty query lists nothing (the global prompt is not a landing page),
+and naming two addressed-only Providers does not make the session one that is not
+global without letting a notification surface to a search that did not ask for
+it (§8.5; tested in the daemon). So the bar is two sessions and the shell merges
+them by line.
 
 ## Why this does not contradict §16 or §6.2
 

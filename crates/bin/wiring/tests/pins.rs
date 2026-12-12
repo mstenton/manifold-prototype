@@ -13,6 +13,13 @@ fn cards(core: &mut Core) -> Vec<(manifold_vocab::CardKey, String)> {
         .collect()
 }
 
+/// What the bar's pinned lines are: the session on the pins Provider alone.
+fn bar_core() -> Core {
+    let mut bar = manifold_wiring::core_for("pins");
+    manifold_wiring::begin_with(&mut bar, Some("pins"), None);
+    bar
+}
+
 fn type_text(core: &mut Core, text: &str) {
     for character in text.chars() {
         core.handle_intent(Intent::Insert(character));
@@ -55,15 +62,17 @@ fn a_live_reading_pinned_in_one_session_is_shown_by_another_and_let_go() {
     finding.handle_intent(Intent::PointAt(key));
     finding.render();
 
-    let mut bar = manifold_wiring::core_for("pins");
-    manifold_wiring::begin_with(&mut bar, Some("pins"), None);
+    let mut bar = bar_core();
     assert!(cards(&mut bar).is_empty(), "nothing is pinned yet");
 
     assert!(run(&mut finding, "Pin"), "a reading offers Pin");
+    // What was done is seen: the action that did it is replaced by its opposite.
+    let offered: Vec<String> = cards(&mut finding).into_iter().map(|(_, l)| l).collect();
+    assert!(offered.iter().any(|label| label == "Unpin"), "Unpin now");
+    assert!(!offered.iter().any(|label| label == "Pin"), "Pin gone");
 
     // Another session, a fresh one, as the bar opens on each Super tap.
-    let mut bar = manifold_wiring::core_for("pins");
-    manifold_wiring::begin_with(&mut bar, Some("pins"), None);
+    let mut bar = bar_core();
     let pinned = cards(&mut bar);
     assert_eq!(pinned.len(), 1, "one pin is shown");
     assert_eq!(pinned[0].1, name);
@@ -84,8 +93,7 @@ fn a_live_reading_pinned_in_one_session_is_shown_by_another_and_let_go() {
     );
 
     assert!(run_on_layer(&mut bar, "Unpin"));
-    let mut bar = manifold_wiring::core_for("pins");
-    manifold_wiring::begin_with(&mut bar, Some("pins"), None);
+    let mut bar = bar_core();
     assert!(cards(&mut bar).is_empty(), "unpinned, it is gone");
 }
 

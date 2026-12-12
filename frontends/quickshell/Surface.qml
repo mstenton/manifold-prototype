@@ -32,7 +32,14 @@ PanelWindow {
     // There is room for one notification outside the prompt: what is showing
     // as a toast, or, in the bar, the notifications that are waiting (the
     // prompt's session on that Provider). A count says there are more.
-    readonly property var glance: barring ? promptCards : ambientCards
+    // The bar's lines: what is pinned (its own session), then what is waiting.
+    // Each says which session it came from, since a key on it goes there.
+    readonly property var pinnedCards: cardsOf(pinned.frame)
+    readonly property var barEntries: pinnedCards.filter(e => e.card).map(e => ({ card: e.card, heading: "", note: "", from: "pinned" }))
+        .concat(promptCards.filter(e => e.card).map(e => ({ card: e.card, heading: "", note: "", from: "prompt" })))
+    // The line the keys are on in the bar.
+    property int barCursor: 0
+    readonly property var glance: barring ? barEntries : ambientCards
     // The bar shows the first few cards of its session as lines: what is
     // pinned, which Core lists first, and then what is waiting. The window of
     // lines follows the Cursor, as the prompt's does.
@@ -70,12 +77,20 @@ PanelWindow {
     onPromptingChanged: if (!prompting) cursorH = 0
 
     function followBar() {
-        const at = promptCards.findIndex(entry => entry.card && entry.card.cursor);
-        if (at >= 0) {
-            if (at < barStart) barStart = at;
-            else if (at >= barStart + barLines) barStart = at - barLines + 1;
-        }
-        barStart = Math.max(0, Math.min(barStart, Math.max(0, promptCards.length - barLines)));
+        barCursor = Math.max(0, Math.min(barCursor, barEntries.length - 1));
+        if (barCursor < barStart) barStart = barCursor;
+        else if (barCursor >= barStart + barLines) barStart = barCursor - barLines + 1;
+        barStart = Math.max(0, Math.min(barStart, Math.max(0, barEntries.length - barLines)));
+    }
+
+    // Up and Down in the bar go from line to line, across both sessions. A
+    // waiting notification is also where that session's Cursor goes.
+    function moveBar(delta) {
+        if (barEntries.length === 0) return;
+        barCursor = Math.max(0, Math.min(barCursor + delta, barEntries.length - 1));
+        const entry = barEntries[barCursor];
+        if (entry.from === "prompt") prompt.intent({ PointAt: entry.card.key });
+        followBar();
     }
 
     // Moves the window the least that keeps the Cursor in it.
@@ -148,7 +163,8 @@ PanelWindow {
         prompt.wanted = false;
         prompt.frame = null;
         barStart = 0;
-        prompt.providers = "pins,notifications";
+        barCursor = 0;
+        prompt.providers = "notifications";
         prompt.start = null;
         prompt.environment = session.environmentOf();
         prompt.wanted = true;
@@ -158,12 +174,22 @@ PanelWindow {
     // Tab on the bar's notification: the same session becomes the prompt, with
     // that notification committed, so its actions open beneath the time.
     function commitGlance(entry) {
-        if (!barring || current.length === 0) return;
-        // A line that was tapped is the one committed, wherever the Cursor was.
-        if (entry && entry.card && !entry.card.cursor) prompt.intent({ PointAt: entry.card.key });
+        if (!barring || barEntries.length === 0) return;
+        // A line that was tapped is the one committed, wherever the keys were.
+        const chosen = entry || barEntries[Math.min(barCursor, barEntries.length - 1)];
+        const tab = { code: { Named: "Tab" }, modifiers: { control: false } };
+        if (chosen.from === "pinned") {
+            // A pin lives in another session, so the prompt is opened on it, with
+            // the line pointed at and then committed.
+            openPrompt("pins", "");
+            prompt.intent({ PointAt: chosen.card.key });
+            prompt.press(tab);
+            return;
+        }
+        if (!chosen.card.cursor) prompt.intent({ PointAt: chosen.card.key });
         lowered = true;
         mode = "prompt";
-        prompt.press({ code: { Named: "Tab" }, modifiers: { control: false } });
+        prompt.press(tab);
     }
 
     // Held cycling: any binding that holds a modifier and presses a key again
@@ -221,6 +247,17 @@ PanelWindow {
 
     // What leases are held is what is on screen, so a card that is not shown is
     // not being kept live (§6.2).
+    // What each session is told is on screen: in the prompt its window of
+    // cards, in the bar the lines that came from it.
+    function reportBars() {
+        if (barring) {
+            reportVisible(prompt, current.filter(e => e.from === "prompt"));
+            reportVisible(pinned, current.filter(e => e.from === "pinned"));
+        } else {
+            reportVisible(prompt, shown);
+        }
+    }
+
     function reportVisible(sess, list) {
         sess.report(list.filter(entry => entry.card).map(entry => entry.card.key));
     }
@@ -265,7 +302,7 @@ PanelWindow {
         providers: "notifications"
         start: "#toast"
         wanted: true
-        onFramed: window.reportVisible(ambient, window.current)
+        onFramed: window.reportVisible(ambient, window.barring ? [] : window.current)
         onGone: reconnect.restart()
     }
 
@@ -275,10 +312,19 @@ PanelWindow {
         onTriggered: { ambient.wanted = false; ambient.wanted = true; }
     }
 
+    // What is pinned, listed while the bar is up and no longer.
+    Session {
+        id: pinned
+        role: "Pinned"
+        providers: "pins"
+        wanted: window.barring
+        onFramed: { window.followBar(); window.reportBars(); }
+    }
+
     Session {
         id: prompt
         role: "Launcher"
-        onFramed: { window.follow(); window.followBar(); window.reportVisible(prompt, window.shown); }
+        onFramed: { window.follow(); window.followBar(); window.reportBars(); }
         onGone: window.close()
     }
 
@@ -411,7 +457,7 @@ PanelWindow {
                         card: modelData.card
                         // The count of what is not shown goes on the last line.
                         others: index === window.current.length - 1 ? window.others : 0
-                        dim: window.current.length > 1 && modelData.card !== null && !modelData.card.cursor
+                        dim: window.current.length > 1 && window.barStart + index !== window.barCursor
                         onPicked: window.commitGlance(modelData)
                     }
                 }
@@ -488,6 +534,8 @@ PanelWindow {
                 const code = key.code;
                 if (code.Named === "Escape") { window.close(); return; }
                 if (code.Named === "Tab") { window.commitGlance(null); return; }
+                if (code.Named === "Down") { window.moveBar(1); return; }
+                if (code.Named === "Up") { window.moveBar(-1); return; }
                 if (code.Named !== undefined) {
                     prompt.press(key);
                     return;

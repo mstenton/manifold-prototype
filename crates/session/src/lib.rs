@@ -95,6 +95,10 @@ pub enum Role {
     Launcher,
     /// A surface that stays up, takes no input, and shows what arrives.
     Toasts,
+    /// A surface that stays up, takes no input, and shows what the user has
+    /// pinned (§9.1). Its own role, so it neither replaces the toasts nor is
+    /// replaced by the launcher.
+    Pinned,
 }
 
 /// Which Core a session is on: the Providers it asked for, and its role. A

@@ -244,6 +244,7 @@ impl Core {
                         Ok(manifold_vocab::Outcome::Succeeded)
                     },
                 );
+                self.offer_again(items);
                 IntentOutcome::Continue
             }
             (CoreEffect::Unpin, items) => {
@@ -251,6 +252,7 @@ impl Core {
                     .iter()
                     .for_each(|item| self.pins.unpin(&item.identity));
                 self.last_outcome = Some(Ok(manifold_vocab::Outcome::Succeeded));
+                self.offer_again(items);
                 IntentOutcome::Continue
             }
             (CoreEffect::InvokePending, _) => {
@@ -916,6 +918,21 @@ impl Core {
             .into_iter()
             .map(|(_, action)| action)
             .collect()
+    }
+
+    /// Opens the subject's action Layer afresh, in place of the one it was
+    /// invoked from, so that what changed is seen: an action that has just been
+    /// done is no longer offered, and its opposite is. An action that stays and
+    /// shows nothing looks like a key that did nothing.
+    fn offer_again(&mut self, subject: &[Item]) {
+        if matches!(
+            self.interaction.layers.top().kind(),
+            crate::LayerKind::Item { .. }
+        ) {
+            self.interaction.layers.pop();
+        }
+        let ids = subject.iter().map(|item| item.identity.clone()).collect();
+        self.push_item_layer_for(ids, subject);
     }
 
     pub(crate) fn offered_actions_for(&mut self, subject: &[Item]) -> Vec<(usize, Action)> {
