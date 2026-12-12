@@ -83,6 +83,44 @@ Item {
         return list.join(" ");
     }
 
+    // Colour. A picture tints its row; a row with no picture is tinted by its
+    // glyph's kind, more faintly, and one whose picture has not come yet is
+    // left plain so its colour does not change when it arrives.
+    readonly property string imagePath: visual ? pathOf(visual.image) : ""
+    property var pictureTint: imagePath !== "" && Theme.tints[imagePath] ? Theme.tints[imagePath] : null
+    readonly property var kindHue: !hasWell ? Theme.kindOf(spec ? spec.glyph : "") : null
+    readonly property var washColor: pictureTint !== null ? Theme.calmed(pictureTint) : (visual === null ? kindHue : null)
+    readonly property int washAlpha: pictureTint !== null ? 72 : 44
+
+    // The average colour of the picture, read once from a small copy of it.
+    Canvas {
+        id: sampler
+        visible: false
+        width: 8
+        height: 8
+        readonly property string url: root.imagePath !== "" && root.pictureTint === null ? "file://" + root.imagePath : ""
+        onUrlChanged: if (url !== "") loadImage(url)
+        Component.onCompleted: if (url !== "") loadImage(url)
+        onImageLoaded: requestPaint()
+        onPaint: {
+            if (url === "" || !isImageLoaded(url)) return;
+            const ctx = getContext("2d");
+            ctx.clearRect(0, 0, 8, 8);
+            ctx.drawImage(url, 0, 0, 8, 8);
+            const data = ctx.getImageData(0, 0, 8, 8).data;
+            let r = 0, g = 0, b = 0, n = 0;
+            for (let i = 0; i < data.length; i += 4) {
+                if (data[i + 3] < 128) continue;
+                r += data[i]; g += data[i + 1]; b += data[i + 2]; n++;
+            }
+            if (n === 0) return;
+            const tints = Theme.tints;
+            tints[root.imagePath] = [r / n, g / n, b / n];
+            Theme.tints = tints;
+            root.pictureTint = tints[root.imagePath];
+        }
+    }
+
     // The JSON for a path is its bytes; they are UTF-8.
     function pathOf(bytes) {
         let out = "";
@@ -123,6 +161,21 @@ Item {
         radius: Theme.radius - 2
         color: hover.hovered && root.note === "" ? Theme.raised : "transparent"
         Behavior on color { ColorAnimation { duration: 120 } }
+
+        // A wash of colour from the left edge: the picture's own colour, calmed,
+        // or for a row with only a glyph that glyph's kind, more faintly.
+        Rectangle {
+            anchors.fill: parent
+            radius: body.radius
+            visible: root.note === "" && root.washColor !== null
+            opacity: root.unavailable ? 0.5 : 1
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0; color: root.washColor ? Theme.rgba(root.washColor, root.washAlpha) : "transparent" }
+                GradientStop { position: 0.55; color: root.washColor ? Theme.rgba(root.washColor, 0) : "transparent" }
+                GradientStop { position: 1; color: root.washColor ? Theme.rgba(root.washColor, 0) : "transparent" }
+            }
+        }
 
         // Only the content of an unavailable card is dimmed, not the row.
         Item {
@@ -208,7 +261,7 @@ Item {
                 text: root.spec ? root.spec.glyph : ""
                 textFormat: Text.PlainText
                 // A status is a second cue beside its words (§10.4).
-                color: root.status ? Theme.status(root.status.level) : Theme.accent
+                color: root.status ? Theme.status(root.status.level) : Theme.kindGlyph(root.spec ? root.spec.glyph : "")
                 font.family: Theme.family
                 font.pixelSize: 20
             }

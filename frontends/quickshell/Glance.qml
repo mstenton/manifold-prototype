@@ -23,7 +23,7 @@ Item {
         text: root.spec ? root.spec.glyph : ""
         textFormat: Text.PlainText
         renderType: Text.NativeRendering
-        color: Theme.accent
+        color: Theme.kindGlyph(root.spec ? root.spec.glyph : "")
         font.family: Theme.family
         font.pixelSize: 15
     }

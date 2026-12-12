@@ -21,24 +21,40 @@ Rectangle {
         Repeater {
             model: root.tokens
             delegate: Rectangle {
+                id: token
                 required property var modelData
                 required property int index
+                readonly property var look: Theme.chip(modelData.kind, index < (root.frame ? root.frame.pinned : 0))
                 height: 26
-                width: chip.implicitWidth + 16
+                width: row.implicitWidth + 20
                 radius: 13
-                color: Theme.accent
                 anchors.verticalCenter: parent.verticalCenter
-                Text {
-                    renderType: Text.NativeRendering
-                    font.hintingPreference: Font.PreferFullHinting
-                    id: chip
+                gradient: Gradient {
+                    GradientStop { position: 0; color: token.look.top }
+                    GradientStop { position: 1; color: token.look.bottom }
+                }
+                Row {
+                    id: row
                     anchors.centerIn: parent
+                    spacing: 5
+                    Text {
+                        text: token.modelData.glyph
+                        textFormat: Text.PlainText
+                        renderType: Text.NativeRendering
+                        color: token.look.glyph
+                        font.family: Theme.family
+                        font.pixelSize: Theme.smallSize
+                    }
                     // The label of the newest chip only; the rest are their glyph.
-                    text: modelData.glyph + (index === root.tokens.length - 1 ? " " + modelData.label : "")
-                    textFormat: Text.PlainText
-                    color: Theme.text
-                    font.family: Theme.family
-                    font.pixelSize: Theme.smallSize
+                    Text {
+                        visible: token.index === root.tokens.length - 1
+                        text: token.modelData.label
+                        textFormat: Text.PlainText
+                        renderType: Text.NativeRendering
+                        color: token.look.text
+                        font.family: Theme.family
+                        font.pixelSize: Theme.smallSize
+                    }
                 }
             }
         }
