@@ -12,3 +12,5 @@ rustix = { version = "1.1", features = ["net", "process", "fs"] }
 
 [dev-dependencies]
 manifold-provider = { path = "../provider" }
+manifold-adapter = { path = "../adapter" }
+manifold-integrator = { path = "../integrator" }

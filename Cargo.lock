@@ -2151,7 +2151,9 @@ dependencies = [
 name = "manifold-session"
 version = "0.1.0"
 dependencies = [
+ "manifold-adapter",
  "manifold-core",
+ "manifold-integrator",
  "manifold-provider",
  "manifold-vocab",
  "rustix",

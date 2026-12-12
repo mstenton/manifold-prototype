@@ -59,6 +59,10 @@ fn listener() -> std::io::Result<UnixListener> {
     let fds = std::env::var("LISTEN_FDS").ok();
     let mine = pid.as_deref() == Some(&std::process::id().to_string());
     if mine && fds.as_deref() == Some("1") {
+        // systemd creates the directory 0700 only if it makes it; one that was
+        // there already keeps whatever it had. Refuse that, rather than serve
+        // from a directory others can enter.
+        socket::prepare(&socket::path()?)?;
         // SAFETY: systemd's contract is that, when LISTEN_PID is this process,
         // descriptor 3 is open, ours alone, and the one socket it was asked to
         // pass. Nothing else in this process has taken it, and it is wrapped
@@ -76,6 +80,15 @@ fn listener() -> std::io::Result<UnixListener> {
 }
 
 fn main() {
+    // What this process holds (clipboard history, tabs, what was typed) is not
+    // readable by another process of the same user through ptrace or /proc/mem,
+    // and a crash leaves no core file of it. Not a setting.
+    if let Err(error) =
+        rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+    {
+        eprintln!("manifold-daemon: cannot make itself undumpable: {error}");
+        std::process::exit(1);
+    }
     let listener = match listener() {
         Ok(listener) => listener,
         Err(error) => {

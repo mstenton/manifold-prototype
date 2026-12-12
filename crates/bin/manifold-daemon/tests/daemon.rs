@@ -15,7 +15,8 @@ struct Running {
 
 impl Running {
     fn start(name: &str) -> Self {
-        let runtime = std::env::temp_dir().join(format!("manifold-bin-{name}-{}", std::process::id()));
+        let runtime =
+            std::env::temp_dir().join(format!("manifold-bin-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&runtime);
         std::fs::create_dir_all(&runtime).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_manifold-daemon"))
@@ -33,7 +34,10 @@ impl Running {
         let socket = running.socket();
         let began = Instant::now();
         while !socket.exists() {
-            assert!(began.elapsed() < Duration::from_secs(10), "the daemon never listened");
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "the daemon never listened"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         running
@@ -97,7 +101,8 @@ fn the_socket_and_its_directory_are_closed_to_everyone_else() {
     use std::os::unix::fs::PermissionsExt;
     let daemon = Running::start("modes");
     let socket = daemon.socket();
-    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&socket), 0o600);
     assert_eq!(mode(socket.parent().unwrap()), 0o700);
 }
@@ -112,4 +117,16 @@ fn two_kinds_of_session_are_two_cores() {
     assert!(counter.ended());
     system.handle_intent(Intent::Insert('x'));
     assert_eq!(system.frame().tail, "x");
+}
+
+#[test]
+fn the_daemon_cannot_be_read_by_another_process_of_the_same_user() {
+    use std::os::unix::fs::MetadataExt;
+    let daemon = Running::start("dumpable");
+    // A process that is not dumpable has its private /proc entries (environ, mem) owned by root, which
+    // is what stops ptrace and /proc/<pid>/mem from another process of ours.
+    let owner = std::fs::metadata(format!("/proc/{}/environ", daemon.child.id()))
+        .unwrap()
+        .uid();
+    assert_eq!(owner, 0, "the daemon is dumpable");
 }
