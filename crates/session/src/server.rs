@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::io::BufReader;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -61,6 +62,60 @@ struct Connection {
     session: Option<SessionKey>,
 }
 
+/// What the Core thread is doing, for the watchdog: a number into `STAGES`,
+/// written at each step and read by another thread. Core thread work is meant
+/// to take milliseconds; one that does not is a bug, and this says where.
+static STAGE: AtomicUsize = AtomicUsize::new(0);
+/// Turns of the Core thread's loop, so the watchdog can tell that it is turning.
+static TURNS: AtomicU64 = AtomicU64::new(0);
+const STAGES: [&str; 9] = [
+    "waiting",
+    "an event",
+    "hello: opening the Core",
+    "hello: beginning the session",
+    "hello: the first frame",
+    "a request",
+    "live re-runs",
+    "sending",
+    "config reload",
+];
+fn stage(at: usize) {
+    STAGE.store(at, Ordering::Relaxed);
+}
+
+/// A Core thread that does not come back is not left to eat the machine: after
+/// `STALLED` it says where it is (a name from `STAGES`, nothing of what was in
+/// it) and the process ends, to be started again by its socket unit. What it
+/// held is lost; a daemon that spins without end holds nothing worth keeping.
+fn watch_the_core_thread() {
+    const CHECK: Duration = Duration::from_millis(500);
+    const STALLED: u32 = 20;
+    std::thread::spawn(move || {
+        let mut last = u64::MAX;
+        let mut still = 0;
+        loop {
+            std::thread::sleep(CHECK);
+            let now = TURNS.load(Ordering::Relaxed);
+            if now != last {
+                last = now;
+                still = 0;
+                continue;
+            }
+            still += 1;
+            let at = STAGES[STAGE.load(Ordering::Relaxed).min(STAGES.len() - 1)];
+            if still == 4 {
+                eprintln!("manifold-daemon: the Core thread has been in `{at}` for 2 s");
+            }
+            if still >= STALLED {
+                eprintln!(
+                    "manifold-daemon: the Core thread is stuck in `{at}`; ending, to be started again"
+                );
+                std::process::exit(70);
+            }
+        }
+    });
+}
+
 /// Serves until `stop` says so (or the listener fails). Blocks, owning the
 /// calling thread as the Core thread.
 pub fn serve(
@@ -76,8 +131,11 @@ pub fn serve(
     let mut connections: HashMap<u64, Connection> = HashMap::new();
     // The connection that has each role's screen; a new Hello of that role takes it over.
     let mut active = Active::default();
+    watch_the_core_thread();
 
     loop {
+        TURNS.fetch_add(1, Ordering::Relaxed);
+        stage(0);
         if stop.try_recv().is_ok() {
             return Ok(());
         }
@@ -111,6 +169,7 @@ pub fn serve(
                 active.clear(id);
             }
             Some(Message::Event(key, event)) => {
+                stage(1);
                 let moved = host.core(&key).is_some_and(|core| core.handle_event(event));
                 // Only the session on that Core is owed a frame.
                 if moved
@@ -121,10 +180,12 @@ pub fn serve(
                 }
             }
             Some(Message::Request(id, request)) => {
+                stage(5);
                 handle(id, request, host, &mut connections, &mut active, &messages);
             }
         }
         // Live re-runs of every session that has a screen.
+        stage(6);
         let ids: Vec<u64> = active.ids().collect();
         for id in ids {
             if let Some(key) = connections.get(&id).and_then(|c| c.session.clone())
@@ -251,10 +312,13 @@ fn handle(
                 }
                 return;
             }
+            stage(2);
             let opened = host.open(&hello).map(Core::reset_session);
             if opened.is_ok() {
+                stage(3);
                 host.begin(&hello);
             }
+            stage(4);
             match opened.and_then(|()| {
                 host.core(&SessionKey {
                     providers: hello.providers.clone(),
