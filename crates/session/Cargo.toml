@@ -8,6 +8,7 @@ manifold-core = { path = "../core" }
 manifold-vocab = { path = "../vocab" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rustix = { version = "1.1", features = ["net", "process", "fs"] }
 
 [dev-dependencies]
 manifold-provider = { path = "../provider" }

@@ -2144,6 +2144,7 @@ dependencies = [
  "manifold-core",
  "manifold-provider",
  "manifold-vocab",
+ "rustix",
  "serde",
  "serde_json",
 ]

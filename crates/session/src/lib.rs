@@ -67,6 +67,10 @@ pub struct Hello {
 pub enum Request {
     Hello(Hello),
     Intent(Intent),
+    /// What a key means now. It is a question and not a table the Frontend
+    /// holds, because suggested bindings are assigned per Layer (§9.5): the
+    /// same key means different things on different screens.
+    Resolve(manifold_vocab::Key),
     /// The current frame, without changing anything.
     Render,
     Visibility(VisibilityReport),
@@ -75,6 +79,8 @@ pub enum Request {
 /// What Core says back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Reply {
+    /// The answer to a `Resolve`.
+    Resolved(Option<Intent>),
     /// The session has begun, and this is its first frame.
     Welcome(Frame),
     /// An `Intent` was applied. No frame: a Frontend applies the keys that are
@@ -90,14 +96,24 @@ pub enum Reply {
     },
     /// The answer to a `Render`.
     Frame(Frame),
-    /// Sent unasked, because something live changed.
-    Pushed(Frame),
+    /// Sent unasked: something live changed, so a frame is owed. It carries no
+    /// frame, so the one asked for is never older than the change.
+    Changed,
     /// The request was not honoured, and why.
     Refused(String),
 }
 
+mod client;
 mod local;
+pub mod server;
+pub mod socket;
+pub mod wire;
+pub use client::{Connect, RemoteSession};
 pub use local::LocalSession;
+
+/// The protocol's version. A client and a daemon of different versions do not
+/// talk: they are refused with that said, never guessed at.
+pub const VERSION: u32 = 1;
 
 /// What a Frontend's loop needs of a Core, wherever it is. Two answers: a
 /// `LocalSession` is a Core in this process, as every test has; a remote one is
@@ -109,9 +125,9 @@ pub use local::LocalSession;
 /// landed) without polling a Core it may not hold, so those arrive as a wake-up
 /// and `changed`.
 pub trait Session {
-    /// What a key means. The binding table is data (§9.5) and not state, so a
-    /// remote session holds its own copy and no key crosses the wire to be read.
-    fn resolve_key(&self, key: manifold_core::Key) -> Option<Intent>;
+    /// What a key means now (§9.5). Not a fixed table: suggested bindings
+    /// follow the Layer, so a remote session asks.
+    fn resolve_key(&mut self, key: manifold_core::Key) -> Option<Intent>;
 
     /// Applies one intent and says whether it ended the session. Nothing is
     /// shown yet.
@@ -137,6 +153,12 @@ pub trait Session {
     /// When this session next needs the loop to wake on its own account, if it
     /// runs timers itself. A remote one does not: it is woken by what arrives.
     fn next_wakeup(&self) -> Option<std::time::Instant>;
+
+    /// Whether the session is over because the Core cannot be reached, as
+    /// distinct from the person leaving. A Frontend closes when it is.
+    fn ended(&self) -> bool {
+        false
+    }
 
     /// A signal that something has arrived and `changed` should be asked. Taken
     /// once, to be forwarded into the loop's own sources.
@@ -257,7 +279,7 @@ mod tests {
             buffer_empty: false,
             cursor: Some(CardKey::Item(ItemId::from_str("x"))),
         });
-        round_trip(&Reply::Pushed(shown));
+        round_trip(&Reply::Changed);
     }
 
     #[test]

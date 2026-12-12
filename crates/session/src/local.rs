@@ -45,7 +45,7 @@ impl<'a> LocalSession<'a> {
 }
 
 impl Session for LocalSession<'_> {
-    fn resolve_key(&self, key: Key) -> Option<Intent> {
+    fn resolve_key(&mut self, key: Key) -> Option<Intent> {
         self.core.resolve_key(key)
     }
 

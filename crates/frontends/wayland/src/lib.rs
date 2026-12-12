@@ -348,6 +348,8 @@ pub fn run_composed<S: Session>(
             present_and_report,
         );
         frontend.closed |= exited;
+        // A Core that cannot be reached is the end of the session, not a hang.
+        frontend.closed |= core.ended();
         while let Some(click) = frontend.clicks.pop_front() {
             if frontend.closed {
                 break;
