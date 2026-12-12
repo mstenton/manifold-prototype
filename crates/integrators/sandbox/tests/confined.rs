@@ -123,6 +123,42 @@ fn a_subscription_reaches_the_lease_holder_once_per_lease() {
 }
 
 #[test]
+fn holders_of_one_worker_each_hear_only_their_own_leases() {
+    let dirs = dirs("holders");
+    let first = worker(&dirs, 1).unwrap();
+    let second = first.another();
+    let (to_first, first_hears) = channel();
+    let (to_second, second_hears) = channel();
+    first.set_event_sender(to_first);
+    second.set_event_sender(to_second);
+    let lease = |card: &str| Lease {
+        element: LeaseElement::Section(manifold_vocab::SectionId(card.into())),
+        subscription: SubscriptionName("echo.changed".into()),
+    };
+    let (mine, yours) = (lease("mine"), lease("yours"));
+    first.grant_lease(&mine);
+    second.grant_lease(&yours);
+    let heard = |events: &std::sync::mpsc::Receiver<IntegratorEvent>| {
+        let mut told = Vec::new();
+        while let Ok(IntegratorEvent::Invalidate(lease)) =
+            events.recv_timeout(Duration::from_millis(700))
+        {
+            told.push(lease);
+        }
+        told
+    };
+    let (first_told, second_told) = (heard(&first_hears), heard(&second_hears));
+    assert!(first_told.contains(&mine) && !first_told.contains(&yours));
+    assert!(second_told.contains(&yours) && !second_told.contains(&mine));
+    // One going away leaves the worker serving the other: the answer still comes.
+    drop(first);
+    assert_eq!(
+        ask(&second, "hi").map(|text| text.starts_with("hi!")),
+        Ok(true)
+    );
+}
+
+#[test]
 fn a_program_that_never_says_hello_is_not_an_integrator() {
     // A worker that cannot confine itself exits before saying anything (see
     // `serve`), which from here looks like any program that is not a worker.

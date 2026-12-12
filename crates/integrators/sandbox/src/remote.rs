@@ -44,12 +44,13 @@ struct Hello {
     subscriptions: Vec<String>,
 }
 
-/// What outlives any one worker process.
+/// What one holder of the worker has asked of it: the leases it holds and where
+/// it hears events. Outlives any one worker process, and is one per Core, since
+/// each Core is told only of its own leases.
 #[derive(Default)]
 struct Shared {
     leases: Mutex<BTreeSet<Lease>>,
     sender: Mutex<Option<Sender<IntegratorEvent>>>,
-    next: AtomicU64,
 }
 
 /// One worker process.
@@ -77,7 +78,10 @@ struct Inner {
     spec: Box<Spec>,
     codecs: Vec<Codec>,
     hello: Hello,
-    shared: Shared,
+    /// Every holder of this worker. One process serves all the Cores that use
+    /// it; each has its own leases and its own channel for events.
+    holders: Mutex<Vec<Weak<Shared>>>,
+    next: AtomicU64,
     live: Mutex<Arc<Live>>,
     restarting: AtomicBool,
     home: Home,
@@ -89,6 +93,7 @@ struct Inner {
 
 pub struct Remote {
     inner: Arc<Inner>,
+    mine: Arc<Shared>,
 }
 
 /// Starts one worker and waits for it to say what it serves. A worker that
@@ -142,7 +147,7 @@ fn spawn(spec: &Spec, home: Home) -> Result<(Arc<Live>, Hello), String> {
                 }
                 FromWorker::Announce(name) => {
                     if let Some(inner) = home.get().and_then(Weak::upgrade) {
-                        announce(&inner.shared, &name);
+                        announce_to_all(&inner, &name);
                     }
                 }
                 FromWorker::Hello { .. } => break,
@@ -186,12 +191,7 @@ impl Inner {
                     Ok((live, _)) => {
                         // It has to hear what is wanted again, and everyone
                         // holding it has to look again: what it knew is gone.
-                        let held: BTreeSet<String> = inner
-                            .shared
-                            .leases
-                            .lock()
-                            .map(|l| l.iter().map(|l| l.subscription.0.clone()).collect())
-                            .unwrap_or_default();
+                        let held: BTreeSet<String> = inner.held_subscriptions();
                         for name in &held {
                             Inner::say(&live, &ToWorker::Grant(name.clone()));
                         }
@@ -200,7 +200,7 @@ impl Inner {
                         }
                         inner.restarting.store(false, Ordering::SeqCst);
                         for name in &held {
-                            announce(&inner.shared, name);
+                            announce_to_all(&inner, name);
                         }
                         return;
                     }
@@ -225,7 +225,7 @@ impl Inner {
             return Err(Unavailable::Failed);
         }
         self.send_environment(&live);
-        let id = self.shared.next.fetch_add(1, Ordering::Relaxed);
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (answer, waiting) = sync_channel(1);
         live.pending
             .lock()
@@ -275,6 +275,29 @@ impl Inner {
         Inner::say(live, &ToWorker::Environment(variables));
     }
 
+    /// The holders still there, dropping those that are not.
+    fn holders(&self) -> Vec<Arc<Shared>> {
+        let Ok(mut holders) = self.holders.lock() else {
+            return Vec::new();
+        };
+        holders.retain(|holder| holder.strong_count() > 0);
+        holders.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// The subscriptions any holder has a lease on.
+    fn held_subscriptions(&self) -> BTreeSet<String> {
+        self.holders()
+            .iter()
+            .filter_map(|holder| holder.leases.lock().ok())
+            .flat_map(|leases| {
+                leases
+                    .iter()
+                    .map(|lease| lease.subscription.0.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     fn codec(&self, op: Op, kind: &RequestKind) -> Result<&Codec, Unavailable> {
         self.codecs
             .iter()
@@ -292,18 +315,35 @@ impl Remote {
     ) -> Result<Self, String> {
         let home = Home::default();
         let (live, hello) = spawn(&spec, Arc::clone(&home))?;
+        let mine = Arc::new(Shared::default());
         let inner = Arc::new(Inner {
             spec: Box::new(spec),
             codecs,
             hello,
-            shared: Shared::default(),
+            holders: Mutex::new(vec![Arc::downgrade(&mine)]),
+            next: AtomicU64::new(0),
             live: Mutex::new(live),
             restarting: AtomicBool::new(false),
             home: Arc::clone(&home),
             forward_environment: AtomicBool::new(false),
         });
         let _ = home.set(Arc::downgrade(&inner));
-        Ok(Self { inner })
+        Ok(Self { inner, mine })
+    }
+
+    /// Another holder of this same worker process: its own leases and its own
+    /// events, none of the cost of starting one. One worker serves every Core
+    /// that asks, which is what a daemon with a Core per kind of session needs;
+    /// a worker per Core is a process (and a confinement, and a handshake) each.
+    pub fn another(&self) -> Self {
+        let mine = Arc::new(Shared::default());
+        if let Ok(mut holders) = self.inner.holders.lock() {
+            holders.push(Arc::downgrade(&mine));
+        }
+        Self {
+            inner: Arc::clone(&self.inner),
+            mine,
+        }
     }
 
     /// Gives the worker the session's environment (`environment::set`) before
@@ -312,6 +352,34 @@ impl Remote {
     pub fn forwarding_the_session_environment(self) -> Self {
         self.inner.forward_environment.store(true, Ordering::SeqCst);
         self
+    }
+}
+
+impl Drop for Remote {
+    /// A holder that goes (its Core was rebuilt) lets go of what only it held, so
+    /// the worker is not left producing for no one.
+    fn drop(&mut self) {
+        let mine: BTreeSet<String> = self
+            .mine
+            .leases
+            .lock()
+            .map(|leases| leases.iter().map(|l| l.subscription.0.clone()).collect())
+            .unwrap_or_default();
+        if let Ok(mut leases) = self.mine.leases.lock() {
+            leases.clear();
+        }
+        let still = self.inner.held_subscriptions();
+        if let Ok(live) = self.inner.live.lock() {
+            for name in mine.difference(&still) {
+                Inner::say(&live, &ToWorker::Release(name.clone()));
+            }
+        }
+    }
+}
+
+fn announce_to_all(inner: &Inner, name: &str) {
+    for holder in inner.holders() {
+        announce(&holder, name);
     }
 }
 
@@ -422,7 +490,7 @@ impl Integrator for Remote {
     }
 
     fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
-        if let Ok(mut slot) = self.inner.shared.sender.lock() {
+        if let Ok(mut slot) = self.mine.sender.lock() {
             *slot = Some(sender);
         }
     }
@@ -431,21 +499,27 @@ impl Integrator for Remote {
         // The worker holds one lease for each subscription, so it is told when
         // the first is wanted and when the last is let go; two cards on one
         // subscription are not two leases there.
-        let first = self.inner.shared.leases.lock().is_ok_and(|mut leases| {
-            let first = !leases.iter().any(|l| l.subscription == lease.subscription);
+        // Across every holder: the worker keeps one lease per subscription.
+        let first = !self
+            .inner
+            .held_subscriptions()
+            .contains(&lease.subscription.0);
+        if let Ok(mut leases) = self.mine.leases.lock() {
             leases.insert(lease.clone());
-            first
-        });
+        }
         if first && let Ok(live) = self.inner.live.lock() {
             Inner::say(&live, &ToWorker::Grant(lease.subscription.0.clone()));
         }
     }
 
     fn release_lease(&self, lease: &Lease) {
-        let last = self.inner.shared.leases.lock().is_ok_and(|mut leases| {
+        if let Ok(mut leases) = self.mine.leases.lock() {
             leases.remove(lease);
-            !leases.iter().any(|l| l.subscription == lease.subscription)
-        });
+        }
+        let last = !self
+            .inner
+            .held_subscriptions()
+            .contains(&lease.subscription.0);
         if last && let Ok(live) = self.inner.live.lock() {
             Inner::say(&live, &ToWorker::Release(lease.subscription.0.clone()));
         }

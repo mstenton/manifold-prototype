@@ -30,33 +30,78 @@ impl Worker {
     /// no in-process copy to fall back to, since that would be the unconfined path
     /// this exists to remove.
     pub fn host(self) -> Box<dyn Integrator> {
-        let absent = |why: String| {
-            eprintln!("manifold: {} is unavailable: {why}", self.binary);
-            Box::new(Absent::new(self.kinds, self.subscriptions)) as Box<dyn Integrator>
-        };
+        let (kinds, subscriptions, binary) = (self.kinds, self.subscriptions, self.binary);
+        match self.start() {
+            Ok(remote) => Box::new(remote),
+            Err(why) => absent(kinds, subscriptions, binary, &why),
+        }
+    }
+
+    /// Starts the worker process and the host's end of it.
+    fn start(self) -> Result<Remote, String> {
         let Some(program) = std::env::current_exe()
             .ok()
             .map(|exe| exe.with_file_name(self.binary))
             .filter(|program| program.is_file())
         else {
-            return absent("not installed beside this program".into());
+            return Err("not installed beside this program".into());
         };
         let proxy = if self.allowed.is_empty() {
             None
         } else {
             match Proxy::start(self.allowed.clone()) {
                 Ok(proxy) => Some(Arc::new(proxy)),
-                Err(error) => return absent(format!("its proxy: {error}")),
+                Err(error) => return Err(format!("its proxy: {error}")),
             }
         };
         let spec = move || worker_command(&program, proxy.as_deref());
-        match Remote::start(spec, self.codecs) {
-            Ok(remote) if self.session_environment => {
-                Box::new(remote.forwarding_the_session_environment())
-            }
-            Ok(remote) => Box::new(remote),
-            Err(error) => absent(error),
+        let remote = Remote::start(spec, self.codecs)?;
+        Ok(if self.session_environment {
+            remote.forwarding_the_session_environment()
+        } else {
+            remote
+        })
+    }
+}
+
+fn absent(
+    kinds: &'static [&'static str],
+    subscriptions: &'static [&'static str],
+    binary: &str,
+    why: &str,
+) -> Box<dyn Integrator> {
+    eprintln!("manifold: {binary} is unavailable: {why}");
+    Box::new(Absent::new(kinds, subscriptions))
+}
+
+/// One worker process for the whole program, started by the first Core that
+/// wants it and held by every Core after, each through a handle of its own
+/// (`Remote::another`). A daemon has a Core per kind of session, and a worker per
+/// Core is a process, a confinement and a handshake each, most of them idle.
+pub struct SharedWorker {
+    started: std::sync::OnceLock<Result<Remote, String>>,
+}
+
+impl SharedWorker {
+    pub const fn new() -> Self {
+        Self {
+            started: std::sync::OnceLock::new(),
         }
+    }
+
+    /// An Integrator on the one worker, starting it if no Core has yet.
+    pub fn integrator(&self, worker: Worker) -> Box<dyn Integrator> {
+        let (kinds, subscriptions, binary) = (worker.kinds, worker.subscriptions, worker.binary);
+        match self.started.get_or_init(|| worker.start()) {
+            Ok(remote) => Box::new(remote.another()),
+            Err(why) => absent(kinds, subscriptions, binary, why),
+        }
+    }
+}
+
+impl Default for SharedWorker {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

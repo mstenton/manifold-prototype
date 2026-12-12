@@ -585,7 +585,9 @@ fn build(names: Option<&str>) -> Core {
 /// It is given the session's environment, since which compositor it talks to is
 /// the session's to say (§15), and nothing else of the user's.
 fn hyprland_worker() -> Box<dyn Integrator> {
-    manifold_integrator_sandbox::Worker {
+    static ONE: manifold_integrator_sandbox::SharedWorker =
+        manifold_integrator_sandbox::SharedWorker::new();
+    ONE.integrator(manifold_integrator_sandbox::Worker {
         binary: "manifold-hyprland-worker",
         codecs: manifold_integrator_hyprland::codecs(),
         allowed: Vec::new(),
@@ -598,34 +600,35 @@ fn hyprland_worker() -> Box<dyn Integrator> {
         ],
         subscriptions: &[],
         session_environment: true,
-    }
-    .host()
+    })
 }
 
 /// The DuckDuckGo Integrator, in its own confined process (§15, `docs/decisions`).
 fn duckduckgo_worker() -> Box<dyn Integrator> {
-    manifold_integrator_sandbox::Worker {
+    static ONE: manifold_integrator_sandbox::SharedWorker =
+        manifold_integrator_sandbox::SharedWorker::new();
+    ONE.integrator(manifold_integrator_sandbox::Worker {
         binary: "manifold-duckduckgo-worker",
         codecs: manifold_integrator_duckduckgo::codecs(),
         allowed: manifold_integrator_duckduckgo::allowed(),
         kinds: &["search-suggest"],
         subscriptions: &["search-suggestions"],
         session_environment: false,
-    }
-    .host()
+    })
 }
 
 /// The YouTube Integrator, in its own confined process (§15, `docs/decisions`).
 fn youtube_worker() -> Box<dyn Integrator> {
-    manifold_integrator_sandbox::Worker {
+    static ONE: manifold_integrator_sandbox::SharedWorker =
+        manifold_integrator_sandbox::SharedWorker::new();
+    ONE.integrator(manifold_integrator_sandbox::Worker {
         binary: "manifold-youtube-worker",
         codecs: manifold_integrator_youtube::codecs(),
         allowed: manifold_integrator_youtube::allowed(),
         kinds: &["video-search", "video-thumbnail"],
         subscriptions: &["video-search", "video-thumbnail"],
         session_environment: false,
-    }
-    .host()
+    })
 }
 
 #[cfg(test)]
