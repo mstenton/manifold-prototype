@@ -17,6 +17,9 @@ pub struct Worker {
     /// What to serve, as unavailable, if the worker cannot be started.
     pub kinds: &'static [&'static str],
     pub subscriptions: &'static [&'static str],
+    /// Whether the worker is given the session's environment. Only for one that
+    /// has to find the user's session; it then has it, for what it starts.
+    pub session_environment: bool,
 }
 
 impl Worker {
@@ -48,6 +51,9 @@ impl Worker {
         };
         let spec = move || worker_command(&program, proxy.as_deref());
         match Remote::start(spec, self.codecs) {
+            Ok(remote) if self.session_environment => {
+                Box::new(remote.forwarding_the_session_environment())
+            }
             Ok(remote) => Box::new(remote),
             Err(error) => absent(error),
         }

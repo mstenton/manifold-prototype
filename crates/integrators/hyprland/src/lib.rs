@@ -127,6 +127,35 @@ impl Integrator for HyprlandIntegrator {
     }
 }
 
+/// What crosses to the worker (§4.2): the two questions and three actions this
+/// Integrator serves.
+pub fn codecs() -> Vec<manifold_integrator_sandbox::Codec> {
+    use manifold_integrator_sandbox::Codec;
+    vec![
+        Codec::new::<WindowListRequest, Vec<Window>>("window-list"),
+        Codec::new::<AttachmentRequest, Option<Attachment>>("attachment"),
+        Codec::invoke::<FocusWindowRequest>("window-focus"),
+        Codec::invoke::<CloseWindowRequest>("window-close"),
+        Codec::invoke::<RaiseApplicationRequest>("application-raise"),
+    ]
+}
+
+/// What the worker may touch (§15): the system to run from, and the compositor's
+/// directory of sockets, to connect to and nothing else. No files are written.
+/// `None` without a runtime directory: with nowhere to look, there is no
+/// compositor to reach.
+pub fn manifest() -> Option<manifold_integrator_sandbox::Manifest> {
+    let runtime = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    Some(manifold_integrator_sandbox::Manifest {
+        read: ["/usr", "/bin", "/lib", "/lib64", "/etc"]
+            .map(std::path::PathBuf::from)
+            .to_vec(),
+        write: Vec::new(),
+        connect: Vec::new(),
+        sockets: vec![runtime.join("hypr")],
+    })
+}
+
 /// The window with the keyboard, placed on its own monitor. An empty
 /// workspace has none, which Hyprland says with an empty object.
 fn focused(window: &str, monitors: &str) -> Result<Option<Attachment>, Unavailable> {

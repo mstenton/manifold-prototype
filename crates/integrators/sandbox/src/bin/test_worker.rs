@@ -59,6 +59,13 @@ impl Integrator for Echo {
             .payload
             .downcast_ref::<String>()
             .ok_or(Unavailable::Failed)?;
+        if text == "env" {
+            let seen = manifold_integrator::environment::var("MANIFOLD_FORWARDED")
+                .map_or("none".to_string(), |v| v.to_string_lossy().into_owned());
+            return Ok(SourceResponse {
+                payload: Box::new(seen),
+            });
+        }
         if text == "die" {
             std::process::exit(7);
         }

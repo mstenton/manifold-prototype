@@ -2186,6 +2186,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-hyprland-worker"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-integrator-hyprland",
+ "manifold-integrator-sandbox",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-integrator"
 version = "0.1.0"
 dependencies = [
@@ -2264,6 +2275,7 @@ name = "manifold-integrator-hyprland"
 version = "0.1.0"
 dependencies = [
  "manifold-integrator",
+ "manifold-integrator-sandbox",
  "manifold-protocols",
  "manifold-vocab",
  "serde_json",

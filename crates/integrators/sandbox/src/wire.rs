@@ -54,6 +54,9 @@ pub enum ToWorker {
         failure: Option<Failure>,
         payload: serde_json::Value,
     },
+    /// The session's environment, for a worker that asked for it: the bytes of
+    /// each name and value, or none to go back to its own.
+    Environment(Option<Vec<(Vec<u8>, Vec<u8>)>>),
     /// Somebody wants to hear about this subscription.
     Grant(String),
     Release(String),

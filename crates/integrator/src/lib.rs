@@ -144,10 +144,28 @@ pub mod environment {
     type Variables = Arc<Vec<(OsString, OsString)>>;
 
     static SESSION: RwLock<Option<Variables>> = RwLock::new(None);
+    /// Bumped by every `set`, so a copy held elsewhere can tell it is stale.
+    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     /// Replaces the session's environment. `None` returns to the process's own.
     pub fn set(variables: Option<Vec<(OsString, OsString)>>) {
         *SESSION.write().expect("environment lock") = variables.map(Arc::new);
+        GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Which `set` this is the result of. Changes whenever the environment does.
+    pub fn generation() -> u64 {
+        GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The session's environment, if there is one. For handing to a worker
+    /// process, which keeps its own cell.
+    pub fn snapshot() -> Option<Vec<(OsString, OsString)>> {
+        SESSION
+            .read()
+            .expect("environment lock")
+            .as_ref()
+            .map(|variables| variables.as_ref().clone())
     }
 
     /// A variable as the session sees it.

@@ -29,7 +29,6 @@ use manifold_integrator_counter::CounterIntegrator;
 use manifold_integrator_emacs::EmacsIntegrator;
 use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
-use manifold_integrator_hyprland::HyprlandIntegrator;
 use manifold_integrator_mpd::MpdIntegrator;
 use manifold_integrator_mpv::MpvIntegrator;
 use manifold_integrator_notifications::NotificationsIntegrator;
@@ -495,7 +494,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(MpdIntegrator::new()),
         Box::new(MpvIntegrator::default()),
         Box::new(ProcessIntegrator),
-        Box::new(HyprlandIntegrator::default()),
+        hyprland_worker(),
         Box::new(ClipboardIntegrator::default()),
         Box::new(NotificationsIntegrator::default()),
         Box::new(PassIntegrator::from_environment()),
@@ -533,6 +532,27 @@ fn build(names: Option<&str>) -> Core {
     core
 }
 
+/// The Hyprland Integrator, in its own confined process (§15, `docs/decisions`).
+/// It is given the session's environment, since which compositor it talks to is
+/// the session's to say (§15), and nothing else of the user's.
+fn hyprland_worker() -> Box<dyn Integrator> {
+    manifold_integrator_sandbox::Worker {
+        binary: "manifold-hyprland-worker",
+        codecs: manifold_integrator_hyprland::codecs(),
+        allowed: Vec::new(),
+        kinds: &[
+            "attachment",
+            "window-list",
+            "window-focus",
+            "window-close",
+            "application-raise",
+        ],
+        subscriptions: &[],
+        session_environment: true,
+    }
+    .host()
+}
+
 /// The DuckDuckGo Integrator, in its own confined process (§15, `docs/decisions`).
 fn duckduckgo_worker() -> Box<dyn Integrator> {
     manifold_integrator_sandbox::Worker {
@@ -541,6 +561,7 @@ fn duckduckgo_worker() -> Box<dyn Integrator> {
         allowed: manifold_integrator_duckduckgo::allowed(),
         kinds: &["search-suggest"],
         subscriptions: &["search-suggestions"],
+        session_environment: false,
     }
     .host()
 }
@@ -553,6 +574,7 @@ fn youtube_worker() -> Box<dyn Integrator> {
         allowed: manifold_integrator_youtube::allowed(),
         kinds: &["video-search", "video-thumbnail"],
         subscriptions: &["video-search", "video-thumbnail"],
+        session_environment: false,
     }
     .host()
 }

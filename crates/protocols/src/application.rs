@@ -12,9 +12,10 @@ pub struct OpenTerminalRequest {
 
 /// Read the open windows, most recently focused first. The answer is a
 /// `Vec<Window>`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WindowListRequest;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Window {
     /// Opaque to everyone but the Integrator that issued it.
     pub id: String,
@@ -24,10 +25,12 @@ pub struct Window {
     pub workspace: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FocusWindowRequest {
     pub id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloseWindowRequest {
     pub id: String,
 }

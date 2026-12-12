@@ -210,3 +210,25 @@ fn a_worker_that_dies_is_started_again_and_told_what_was_wanted() {
     assert!(events.recv_timeout(Duration::from_secs(2)).is_ok());
     assert!(ask(&remote, "back").unwrap().starts_with("back!"));
 }
+
+#[test]
+fn the_session_environment_reaches_only_a_worker_that_was_given_it() {
+    let dirs = dirs("env");
+    manifold_integrator::environment::set(Some(vec![(
+        "MANIFOLD_FORWARDED".into(),
+        "from the session".into(),
+    )]));
+    let plain = worker(&dirs, 1).unwrap();
+    assert_eq!(ask(&plain, "env").unwrap(), "none");
+    let given = worker(&dirs, 1)
+        .unwrap()
+        .forwarding_the_session_environment();
+    assert_eq!(ask(&given, "env").unwrap(), "from the session");
+    // A change reaches it on the next call.
+    manifold_integrator::environment::set(Some(vec![(
+        "MANIFOLD_FORWARDED".into(),
+        "changed".into(),
+    )]));
+    assert_eq!(ask(&given, "env").unwrap(), "changed");
+    manifold_integrator::environment::set(None);
+}

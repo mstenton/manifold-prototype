@@ -1127,12 +1127,13 @@ pub enum Outcome {
 /// What Core asks, of whoever manages windows, after `Outcome::ShownIn`:
 /// focus the most recently used window of any of these applications. It lives
 /// here rather than with other requests because Core is who makes it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RaiseApplicationRequest {
     pub applications: Vec<String>,
 }
 
 /// A rectangle in a compositor's logical pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Area {
     pub x: i32,
     pub y: i32,
@@ -1141,7 +1142,7 @@ pub struct Area {
 }
 
 /// The window the session was invoked from (§8.3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Attachment {
     /// Opaque to everyone but the Integrator that issued it.
     pub window: String,
@@ -1155,6 +1156,7 @@ pub struct Attachment {
 
 /// What Core asks, of whoever manages windows, when an invocation attaches
 /// (§8.3). The answer is an `Option<Attachment>`: there may be no window.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AttachmentRequest;
 
 /// What is being asked for, in the words of the Integrator that is locked

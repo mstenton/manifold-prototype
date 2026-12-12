@@ -1,0 +1,13 @@
+[package]
+name = "manifold-hyprland-worker"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-integrator-sandbox = { path = "../../integrators/sandbox" }
+manifold-integrator-hyprland = { path = "../../integrators/hyprland" }
+
+[dev-dependencies]
+manifold-integrator = { path = "../../integrator" }
+manifold-protocols = { path = "../../protocols" }
+manifold-vocab = { path = "../../vocab" }

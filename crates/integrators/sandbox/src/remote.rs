@@ -58,6 +58,8 @@ struct Live {
     child: Mutex<Child>,
     pending: Pending,
     gone: AtomicBool,
+    /// Which environment this worker has been given.
+    environment_sent: AtomicU64,
 }
 
 impl Drop for Live {
@@ -79,6 +81,10 @@ struct Inner {
     live: Mutex<Arc<Live>>,
     restarting: AtomicBool,
     home: Home,
+    /// Whether this worker is given the session's environment, which a worker
+    /// that reaches the session (a compositor's socket) needs and one that
+    /// reads web pages does not.
+    forward_environment: AtomicBool,
 }
 
 pub struct Remote {
@@ -102,6 +108,7 @@ fn spawn(spec: &Spec, home: Home) -> Result<(Arc<Live>, Hello), String> {
         child: Mutex::new(child),
         pending: Mutex::new(HashMap::new()),
         gone: AtomicBool::new(false),
+        environment_sent: AtomicU64::new(u64::MAX),
     });
 
     let (hello_in, hello_out) = sync_channel(1);
@@ -217,6 +224,7 @@ impl Inner {
         if live.gone.load(Ordering::SeqCst) {
             return Err(Unavailable::Failed);
         }
+        self.send_environment(&live);
         let id = self.shared.next.fetch_add(1, Ordering::Relaxed);
         let (answer, waiting) = sync_channel(1);
         live.pending
@@ -247,6 +255,26 @@ impl Inner {
         result?
     }
 
+    /// Gives the worker the session's environment if it has not had this one. The
+    /// check is a counter, so a call that finds nothing changed costs nothing.
+    fn send_environment(&self, live: &Live) {
+        if !self.forward_environment.load(Ordering::SeqCst) {
+            return;
+        }
+        use manifold_integrator::environment;
+        use std::os::unix::ffi::OsStringExt;
+        let generation = environment::generation();
+        if live.environment_sent.swap(generation, Ordering::SeqCst) == generation {
+            return;
+        }
+        let variables = environment::snapshot().map(|all| {
+            all.into_iter()
+                .map(|(k, v)| (k.into_vec(), v.into_vec()))
+                .collect()
+        });
+        Inner::say(live, &ToWorker::Environment(variables));
+    }
+
     fn codec(&self, op: Op, kind: &RequestKind) -> Result<&Codec, Unavailable> {
         self.codecs
             .iter()
@@ -272,9 +300,18 @@ impl Remote {
             live: Mutex::new(live),
             restarting: AtomicBool::new(false),
             home: Arc::clone(&home),
+            forward_environment: AtomicBool::new(false),
         });
         let _ = home.set(Arc::downgrade(&inner));
         Ok(Self { inner })
+    }
+
+    /// Gives the worker the session's environment (`environment::set`) before
+    /// each call that follows a change to it. For a worker that has to find
+    /// the user's session: the compositor's socket, the display.
+    pub fn forwarding_the_session_environment(self) -> Self {
+        self.inner.forward_environment.store(true, Ordering::SeqCst);
+        self
     }
 }
 

@@ -72,6 +72,19 @@ pub fn serve(
     let mut stdin = BufReader::new(std::io::stdin());
     while let Some(message) = wire::read::<ToWorker>(&mut stdin) {
         match message {
+            ToWorker::Environment(variables) => {
+                use std::os::unix::ffi::OsStringExt;
+                manifold_integrator::environment::set(variables.map(|all| {
+                    all.into_iter()
+                        .map(|(k, v)| {
+                            (
+                                std::ffi::OsString::from_vec(k),
+                                std::ffi::OsString::from_vec(v),
+                            )
+                        })
+                        .collect()
+                }));
+            }
             ToWorker::Grant(name) => integrator.grant_lease(&lease_of(name)),
             ToWorker::Release(name) => integrator.release_lease(&lease_of(name)),
             ToWorker::Call {
