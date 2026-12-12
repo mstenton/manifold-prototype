@@ -56,7 +56,12 @@ PanelWindow {
     // Where the Cursor's row is, as its rows report it.
     property real cursorY: 0
     property real cursorH: 0
-    function place(y, h) { cursorY = y; cursorH = h; }
+    // Only the prompt's rows move the highlight: a toast that was showing
+    // before the prompt opened must not leave it somewhere.
+    function place(y, h) { if (!prompting) return; cursorY = y; cursorH = h; }
+    // Whether any row now shown has the Cursor; with none there is nothing to
+    // highlight, however the list got to be empty.
+    readonly property bool cursorRow: listed.some(entry => entry.card && entry.card.cursor)
     // A highlight belongs to the prompt's list; none is left over from one.
     onPromptingChanged: if (!prompting) cursorH = 0
 
@@ -321,11 +326,13 @@ PanelWindow {
                 height: window.cursorH
                 radius: Theme.radius - 2
                 color: Theme.cursor
-                opacity: window.prompting && window.cursorH > 0 ? 1 : 0
+                opacity: window.prompting && window.cursorRow && window.cursorH > 0 ? 1 : 0
                 // It slides between rows, and is simply there when the pill opens.
                 Behavior on y { enabled: highlight.opacity === 1; NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
                 Behavior on height { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
-                Behavior on opacity { NumberAnimation { duration: Theme.animate } }
+                // It fades in with its row, and goes the moment the row does,
+                // or it would hang in the air where the list was.
+                Behavior on opacity { enabled: window.cursorRow; NumberAnimation { duration: Theme.animate } }
             }
 
             Column {
