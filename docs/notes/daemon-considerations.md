@@ -159,8 +159,3 @@ measurements show it is not needed for speed. Undecided.
 4. The files index and the HTTP service, the two things with measured gains.
 5. Out-of-process Integrators under Landlock, riskiest first.
 6. Only then the capabilities (world model, standing queries, protocols).
-
-## Also noted
-
-Closing the launcher costs up to 30 ms for apps and 18 ms for games (dropping the
-frontend before exit). Independent of this and worth fixing now.

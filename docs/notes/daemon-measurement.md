@@ -131,21 +131,21 @@ held HTTP/2 connection to the image host would take a thumbnail from 0.28 s to
 roughly 0.06 s. (One `curl` for all eight over h2 in parallel: 0.39 s, no better
 than eight processes, so the setup is per host and not per process.)
 
-## 5. A finding unrelated to the daemon
+## 5. Correction: closing is not slow
 
-Closing costs more than the first frame for some Providers: the time from the
-first frame to the process returning, which is the frontend being dropped.
+An earlier version of this note said closing costs up to 30 ms (apps) or 18 ms
+(games) for the frontend being dropped. **That was wrong.** One-shot mode sets
+`closed` at the first frame callback, and the single `dispatch` call then keeps
+running the open-fade chain (draws at about 3 ms each) for ~30 ms before it
+returns. Timed from the last loop iteration to the process returning, the
+teardown is **0.27 ms** for apps, and skipping it entirely (unmap, flush, and
+`mem::forget` the frontend) changed the wall time by nothing (45.5 to 45.0 ms).
+The change was reverted. There is no close latency to fix; the figures in
+section 1 are first frames and are unaffected, because they stop at the first
+`frame_callback`.
 
-| Scenario | first frame to return |
-|---|---:|
-| apps | **30 ms** |
-| games | 18 ms |
-| files, system, pass, emoji | 3 to 4 ms |
-| global | 0.4 ms |
-
-This is visible, because the window stays until the process is gone. Exiting
-without dropping the frontend (as `main` already does for Core) should remove
-it. Worth fixing whatever is decided here.
+The lesson for later measurements: process wall time in one-shot mode includes
+whatever the Frontend does after the first frame. Use the frame callback.
 
 ## What this says
 
