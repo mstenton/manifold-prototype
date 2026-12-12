@@ -1,0 +1,200 @@
+import QtQuick
+import QtQuick.Effects
+
+// The context panel (§9.4): what Core says about the subject the Cursor is on.
+// Sized from what is declared and never from its values (§10.5), so a value
+// that arrives late cannot move anything. A panel that is only a heading is a
+// quiet line, not a box, so it cannot be taken for a card.
+Item {
+    id: root
+    property var panel: null
+
+    readonly property var spec: panel ? panel.spec : null
+    readonly property var fields: spec ? spec.fields : []
+    readonly property var visual: spec && spec.visual ? spec.visual : null
+    readonly property bool wellShown: visual !== null && visual.prominence !== "Accessory"
+    readonly property bool headingOnly: fields.length === 0 && !wellShown
+    // A panel is a glance: at most this many rows, then a second column.
+    readonly property int mostRows: 8
+    readonly property int shownFields: Math.min(fields.length, 2 * mostRows)
+    readonly property int columns: shownFields > mostRows ? 2 : 1
+    readonly property int rows: columns === 2 ? Math.ceil(shownFields / 2) : shownFields
+    readonly property int line: 22
+    readonly property int pad: 8
+    readonly property int well: 110
+    readonly property int boxHeight: Math.max((1 + rows) * line, wellShown ? well : 0) + 2 * pad
+
+    visible: panel !== null
+    implicitHeight: panel === null ? 0 : (headingOnly ? 26 : boxHeight)
+    Behavior on implicitHeight { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
+
+    // A panel that has changed into another fades in rather than switching.
+    property string identity: spec ? spec.heading.value : ""
+    onIdentityChanged: appear.restart()
+    NumberAnimation { id: appear; target: content; property: "opacity"; from: 0.25; to: 1; duration: Theme.animate }
+
+
+    Item {
+        id: content
+        anchors.fill: parent
+
+        // Heading only: said quietly.
+        Text {
+            visible: root.headingOnly
+            x: 4
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - 8
+            text: root.spec ? (root.visual ? root.visual.glyph + " " : "") + root.spec.heading.value : ""
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: Theme.muted
+            font.family: Theme.family
+            font.pixelSize: Theme.smallSize
+        }
+
+        Rectangle {
+            id: box
+            visible: !root.headingOnly
+            anchors.fill: parent
+            radius: Theme.radius - 2
+            color: Theme.raised
+
+            // The picture, or the subject's glyph standing in for it.
+            Item {
+                id: well
+                visible: root.wellShown
+                x: root.pad
+                y: root.pad
+                width: root.well
+                height: root.well
+                readonly property string file: root.visual && root.visual.image ? root.visual.image.value : ""
+                Rectangle { anchors.fill: parent; radius: 8; color: Theme.raised }
+                Image {
+                    id: art
+                    anchors.fill: parent
+                    visible: false
+                    asynchronous: true
+                    cache: true
+                    fillMode: Image.PreserveAspectCrop
+                    sourceSize.width: root.well * 2
+                    sourceSize.height: root.well * 2
+                    source: well.file !== "" ? "file://" + well.file : ""
+                }
+                Rectangle { id: round; anchors.fill: parent; radius: 8; visible: false; layer.enabled: true }
+                MultiEffect {
+                    anchors.fill: parent
+                    source: art
+                    maskEnabled: true
+                    maskSource: round
+                    opacity: art.status === Image.Ready ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Theme.animate } }
+                }
+                Text {
+                    anchors.centerIn: parent
+                    visible: art.status !== Image.Ready
+                    text: root.visual ? root.visual.glyph : ""
+                    textFormat: Text.PlainText
+                    color: root.visual && root.visual.prominence === "Dominant" ? Theme.text : Theme.muted
+                    font.family: Theme.family
+                    font.pixelSize: root.visual && root.visual.prominence === "Dominant" ? 48 : 22
+                }
+            }
+
+            Item {
+                id: body
+                x: root.pad + (root.wellShown ? root.well + root.pad : 0)
+                y: root.pad
+                width: parent.width - x - root.pad
+                height: parent.height - 2 * root.pad
+
+                Text {
+                    width: parent.width
+                    height: root.line
+                    verticalAlignment: Text.AlignVCenter
+                    text: root.spec ? (!root.wellShown && root.visual ? root.visual.glyph + " " : "") + root.spec.heading.value : ""
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: Theme.text
+                    font.family: Theme.family
+                    font.pixelSize: Theme.textSize
+                }
+
+                Repeater {
+                    model: root.fields.slice(0, root.shownFields)
+                    delegate: Item {
+                        id: cell
+                        required property var modelData
+                        required property int index
+                        readonly property real cellWidth: body.width / root.columns
+                        readonly property int labelWidth: modelData.label === "" ? 0 : (root.columns === 2 ? 64 : 92)
+                        x: Math.floor(index / root.rows) * cellWidth
+                        y: (index % root.rows + 1) * root.line
+                        width: cellWidth - (root.columns === 2 ? 8 : 0)
+                        height: root.line
+
+                        Text {
+                            visible: cell.labelWidth > 0
+                            width: cell.labelWidth
+                            height: parent.height
+                            verticalAlignment: Text.AlignVCenter
+                            text: cell.modelData.label
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: Theme.muted
+                            font.family: Theme.family
+                            font.pixelSize: Theme.smallSize
+                        }
+                        Text {
+                            visible: !cell.modelData.progress
+                            x: cell.labelWidth
+                            width: parent.width - x
+                            height: parent.height
+                            verticalAlignment: Text.AlignVCenter
+                            text: cell.modelData.value.value
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: Theme.text
+                            font.family: Theme.family
+                            font.pixelSize: Theme.smallSize + 1
+                        }
+                        // How far along, for a Frontend that can draw it; the
+                        // value stays beside it as text (§10.4).
+                        Item {
+                            visible: !!cell.modelData.progress
+                            x: cell.labelWidth
+                            width: parent.width - x
+                            height: parent.height
+                            readonly property real fraction: cell.modelData.progress ? Math.max(0, Math.min(1, parseFloat(cell.modelData.progress.value) || 0)) : 0
+                            Rectangle {
+                                id: track
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - label.implicitWidth - 8
+                                height: 5
+                                radius: 2.5
+                                color: Theme.cursor
+                                Rectangle {
+                                    width: track.width * parent.parent.fraction
+                                    height: parent.height
+                                    radius: parent.radius
+                                    color: Theme.accent
+                                    Behavior on width { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
+                                }
+                            }
+                            Text {
+                                id: label
+                                anchors.right: parent.right
+                                height: parent.height
+                                verticalAlignment: Text.AlignVCenter
+                                text: cell.modelData.value.value
+                                textFormat: Text.PlainText
+                                color: Theme.muted
+                                font.family: Theme.family
+                                font.pixelSize: Theme.smallSize
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

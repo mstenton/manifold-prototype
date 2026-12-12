@@ -48,6 +48,11 @@ PanelWindow {
     readonly property bool open: typing || current.length > 0
     readonly property bool wide: open
 
+    // Where the Cursor's row is, as its rows report it.
+    property real cursorY: 0
+    property real cursorH: 0
+    function place(y, h) { cursorY = y; cursorH = h; }
+
     // Moves the window the least that keeps the Cursor in it.
     function follow() {
         const at = promptCards.findIndex(entry => entry.card.cursor);
@@ -195,6 +200,20 @@ PanelWindow {
         Behavior on height { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
         Behavior on radius { NumberAnimation { duration: Theme.animate } }
 
+        // One highlight that slides to the Cursor's row, so moving is seen.
+        Rectangle {
+            x: Theme.padding
+            width: pill.width - 2 * Theme.padding
+            y: window.cursorY
+            height: window.cursorH
+            radius: Theme.radius - 2
+            color: Theme.cursor
+            opacity: window.typing && window.cursorH > 0 ? 1 : 0
+            Behavior on y { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
+            Behavior on height { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
+            Behavior on opacity { NumberAnimation { duration: Theme.animate } }
+        }
+
         Column {
             id: column
             x: Theme.padding
@@ -240,14 +259,22 @@ PanelWindow {
                 frame: prompt.frame
             }
 
+            Panel {
+                visible: window.prompting && panel !== null
+                width: parent.width
+                height: visible ? implicitHeight : 0
+                panel: window.prompting && prompt.frame ? prompt.frame.panel : null
+            }
+
             Repeater {
+                id: cards
                 model: window.shown
                 delegate: CardRow {
                     required property var modelData
                     width: column.width
                     card: modelData.card
                     heading: modelData.heading
-                    highlighted: window.typing
+                    onCursorAt: (y, h) => window.place(y + column.y, h)
                     onPicked: {
                         const sess = window.prompting ? prompt : ambient;
                         sess.intent({ PointAt: modelData.card.key });

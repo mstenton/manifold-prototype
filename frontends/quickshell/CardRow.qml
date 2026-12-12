@@ -9,9 +9,14 @@ Item {
     id: root
     property var card: null
     property string heading: ""
-    // Whether the Cursor is drawn: only where there is a Cursor to move.
-    property bool highlighted: true
     signal picked()
+    // Where this row's body is, said whenever the Cursor is on it, so the one
+    // highlight can slide there.
+    signal cursorAt(real y, real h)
+    function announce() { if (card && card.cursor) cursorAt(y + body.y, body.height); }
+    onYChanged: announce()
+    onCardChanged: announce()
+    Component.onCompleted: announce()
 
     readonly property var spec: card ? card.spec : null
     readonly property var supporting: spec && spec.supporting ? spec.supporting : []
@@ -57,7 +62,8 @@ Item {
         width: parent.width
         height: root.bodyHeight
         radius: Theme.radius - 2
-        color: root.highlighted && root.card && root.card.cursor ? Theme.cursor : (hover.hovered ? Theme.raised : "transparent")
+        color: hover.hovered ? Theme.raised : "transparent"
+        Behavior on color { ColorAnimation { duration: 120 } }
 
         Item {
             id: picture
