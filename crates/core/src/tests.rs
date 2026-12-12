@@ -978,6 +978,34 @@ fn a_scoped_provider_shows_its_panel_even_with_others_loaded() {
 }
 
 #[test]
+fn a_sigil_offers_the_typed_form_of_the_scope_under_the_cursor_as_ghost_text() {
+    let mut core = Core::new(
+        vec![
+            Box::new(PanelProvider {
+                name: "music",
+                container: false,
+            }),
+            Box::new(PanelProvider {
+                name: "files",
+                container: false,
+            }),
+        ],
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
+
+    // The card reads as the scope's name; what completes `@` is its `@name`.
+    let ghost = core.set_buffer("@").entry.ghost;
+    assert!(
+        ghost.as_deref().is_some_and(|rest| !rest.is_empty()),
+        "a lone @ completes to the scope under the cursor: {ghost:?}"
+    );
+    let ghost = core.set_buffer("@mu").entry.ghost;
+    assert_eq!(ghost.as_deref(), Some("sic"));
+}
+
+#[test]
 fn drilling_into_a_container_under_an_active_scope_keeps_the_panel() {
     let mut core = Core::new(
         vec![

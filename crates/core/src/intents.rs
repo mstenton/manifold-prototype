@@ -597,15 +597,25 @@ impl Core {
         let cursor = self.interaction.layers.top().tail().text_cursor();
         let range = completion_token_range(&tail, cursor);
         let token = &tail[range.clone()];
-        let pending_completion = self
+        // What the Cursor's card would type. A scope's card reads as its name
+        // ("Applications") and keeps the `@apps` that is typed beneath it, so
+        // for a Modifier the typed form is its label, not its primary.
+        let typed_form = self
             .presented_cards
             .iter()
             .find(|card| card.cursor)
             .filter(|_| !self.awaits_text())
-            .map(|card| &card.spec.primary)
+            .map(|card| match &card.key {
+                CardKey::Modifier(id) => self
+                    .suggestions()
+                    .and_then(|found| found.into_iter().find(|modifier| modifier.id == *id))
+                    .map_or_else(|| card.spec.primary.clone(), |modifier| modifier.label),
+                _ => card.spec.primary.clone(),
+            });
+        let pending_completion = typed_form
             .filter(|primary| completion_candidate_matches(primary, token))
             .map(|primary| PendingCompletion {
-                candidate: primary.clone(),
+                candidate: primary,
                 range,
             });
         self.interaction
