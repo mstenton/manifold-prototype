@@ -18,6 +18,8 @@ pub struct Notification {
     pub received: u64,
     /// Whether it is still being shown as a toast.
     pub toast: bool,
+    /// A picture the Integrator vetted and copied; a path it owns.
+    pub image: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

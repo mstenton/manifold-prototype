@@ -30,6 +30,9 @@ pub struct Record {
     /// `toast` set is sticky: critical, or a sender that asked for no timeout.
     pub toast_until: Option<u64>,
     pub toast: bool,
+    /// A copy of the sender's picture that the Integrator made (image.rs).
+    #[serde(default)]
+    pub image: Option<PathBuf>,
 }
 
 impl Record {
@@ -47,6 +50,7 @@ impl Record {
             actions: self.actions.clone(),
             received: self.received,
             toast: self.toast,
+            image: self.image.clone(),
         }
     }
 }
@@ -61,6 +65,8 @@ pub struct Incoming {
     pub actions: Vec<(String, String)>,
     /// As the sender said: -1 for the server's default, 0 for never.
     pub timeout_ms: i32,
+    /// The Integrator's copy of the picture, if it accepted one.
+    pub image: Option<PathBuf>,
 }
 
 pub struct History {
@@ -104,6 +110,14 @@ impl History {
         history
     }
 
+    /// The pictures the records name.
+    pub fn images(&self) -> Vec<PathBuf> {
+        self.records
+            .iter()
+            .filter_map(|r| r.image.clone())
+            .collect()
+    }
+
     pub fn list(&self) -> Vec<Notification> {
         self.records.iter().map(Record::public).collect()
     }
@@ -137,6 +151,7 @@ impl History {
             received: now_ms / 1000,
             toast_until,
             toast: true,
+            image: incoming.image,
         };
         match replaced.and_then(|id| self.records.iter().position(|r| r.id == id)) {
             Some(place) => self.records[place] = record,
@@ -267,6 +282,7 @@ mod tests {
             urgency: 1,
             actions: Vec::new(),
             timeout_ms: -1,
+            image: None,
         }
     }
 

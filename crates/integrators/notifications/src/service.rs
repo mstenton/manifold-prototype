@@ -42,6 +42,8 @@ pub struct Hub {
     connection: OnceLock<zbus::blocking::Connection>,
     /// Wakes the toast timer when something that changes its deadline happens.
     timer: (Mutex<()>, Condvar),
+    /// Where vetted pictures are kept, if there is a runtime directory.
+    images: OnceLock<std::path::PathBuf>,
 }
 
 static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
@@ -87,6 +89,7 @@ impl Hub {
             subscribers: Mutex::new(Vec::new()),
             connection: OnceLock::new(),
             timer: (Mutex::new(()), Condvar::new()),
+            images: OnceLock::new(),
         })
     }
 
@@ -118,6 +121,10 @@ impl Hub {
                 }
                 true
             });
+        if let Some(dir) = self.images.get() {
+            let keep = self.history.lock().expect("history").images();
+            crate::image::sweep(dir, &keep);
+        }
         // The next deadline may have moved.
         self.timer.1.notify_all();
     }
@@ -224,7 +231,7 @@ impl Server {
         &self,
         app_name: String,
         replaces_id: u32,
-        _app_icon: String,
+        app_icon: String,
         summary: String,
         body: String,
         actions: Vec<String>,
@@ -243,6 +250,15 @@ impl Server {
             .take(ACTIONS_MAX)
             .map(|[key, label]| (plain(key, 64), plain(label, 64)))
             .collect();
+        // The picture: the `image-path` hint, else `app_icon` when it is a file.
+        let named = match hints.get("image-path") {
+            Some(Value::Str(path)) => crate::image::named(path),
+            _ => None,
+        }
+        .or_else(|| crate::image::named(&app_icon));
+        let image = named
+            .zip(self.0.images.get())
+            .and_then(|(source, dir)| crate::image::intake(&source, dir));
         self.0.notify(Incoming {
             app: plain(&app_name, 64),
             replaces: replaces_id,
@@ -251,6 +267,7 @@ impl Server {
             urgency,
             actions,
             timeout_ms: expire_timeout,
+            image,
         })
     }
 
@@ -284,6 +301,11 @@ pub fn start(state_file: std::path::PathBuf) -> zbus::Result<Arc<Hub>> {
         now_ms() / 1000,
     );
     let hub = Hub::new(history);
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+        let _ = hub
+            .images
+            .set(std::path::PathBuf::from(runtime).join("manifold/notification-images"));
+    }
     let connection = zbus::blocking::connection::Builder::session()?
         .serve_at(PATH, Server(Arc::clone(&hub)))?
         .build()?;

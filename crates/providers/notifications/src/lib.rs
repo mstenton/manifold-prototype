@@ -12,9 +12,9 @@ use manifold_provider::{
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, LiveOrdering,
-    LiveResultSet, Meaning, Modifier, ModifierId, PresentationHints, Registrations, RequestKind,
-    ScopeName, SourceRequest, SubscriptionName, Unavailable,
+    Attribute, AttributeName, AttributeShape, CardVisual, Facet, FacetContract, Item, ItemId,
+    LiveOrdering, LiveResultSet, Meaning, Modifier, ModifierId, PresentationHints, Registrations,
+    RequestKind, ScopeName, SourceRequest, SubscriptionName, Unavailable, VisualProminence,
 };
 
 const PROVENANCE: &str = "notifications";
@@ -108,7 +108,12 @@ fn item(notification: Notification, now: u64) -> Item {
             supporting,
             bound_slots: Vec::new(),
             trailing: vec![age(now.saturating_sub(notification.received))],
-            visual: None,
+            // The Integrator's vetted copy, if it kept one. Where the picture
+            // is, so the card has its shape before it is decoded (§10.5).
+            visual: notification.image.map(|image| CardVisual {
+                image,
+                prominence: VisualProminence::Accessory,
+            }),
         },
     }
 }
@@ -259,6 +264,7 @@ mod tests {
             actions: vec![("reply".into(), "Reply".into())],
             received: now(),
             toast,
+            image: None,
         }
     }
 
@@ -347,5 +353,17 @@ mod tests {
             [0, 59, 60, 3599, 3600, 86_399, 86_400, 200_000].map(age),
             ["now", "now", "1m", "59m", "1h", "23h", "1d", "2d"]
         );
+    }
+
+    #[test]
+    fn a_notification_with_a_vetted_picture_declares_it_as_its_visual() {
+        let mut note = sent(1, "Anna", "lunch?", true, Urgency::Normal);
+        note.image = Some("/run/user/1000/manifold/notification-images/a.png".into());
+        let hints = item(note, now()).presentation_hints;
+        let visual = hints.visual.expect("declared");
+        assert_eq!(visual.prominence, VisualProminence::Accessory);
+        assert!(visual.image.ends_with("a.png"));
+        let plain = item(sent(2, "Bob", "", true, Urgency::Normal), now());
+        assert!(plain.presentation_hints.visual.is_none());
     }
 }

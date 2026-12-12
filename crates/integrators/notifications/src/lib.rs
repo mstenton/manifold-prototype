@@ -1,6 +1,7 @@
 //! The notification server (§4.2): `org.freedesktop.Notifications`, and the
 //! history it keeps.
 
+mod image;
 mod service;
 mod store;
 mod vault;
