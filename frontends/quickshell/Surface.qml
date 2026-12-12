@@ -146,7 +146,41 @@ PanelWindow {
         prompt.press({ code: { Named: "Tab" }, modifiers: { control: false } });
     }
 
+    // The window switcher: Super+Tab opens the running windows with the next one
+    // chosen, each further press moves on, and letting go of Super takes the
+    // chosen one. It is the ordinary prompt on `#running`; the Super release is
+    // what is new, and it comes from the compositor.
+    property bool switching: false
+    function switchWindows(forward) {
+        const key = name => ({ code: { Named: name }, modifiers: { control: false } });
+        if (!switching) {
+            // Core starts `#running` with the Cursor on the previous window, so
+            // the first press needs no move of its own.
+            switching = true;
+            openPrompt("apps", "#running");
+            return;
+        }
+        prompt.press(key(forward ? "Down" : "Up"));
+    }
+
+    // Super let go. After Super+Tab that takes the chosen window. A lone tap
+    // of Super opens the bar, and another closes it; after a prompt was opened
+    // by a chord it does nothing, so letting go of Super+P does not close it.
+    function released() {
+        if (switching) {
+            switching = false;
+            prompt.press({ code: { Named: "Enter" }, modifiers: { control: false } });
+        } else if (prompting) {
+            return;
+        } else if (barring) {
+            close();
+        } else {
+            openBar();
+        }
+    }
+
     function close() {
+        switching = false;
         window.mode = "ambient";
         prompt.wanted = false;
         // It closes where it is, and goes back up once it has gone.
@@ -221,6 +255,8 @@ PanelWindow {
     // bar, and a second tap closes it. The others are the old bindings.
     IpcHandler {
         target: "manifold"
+        function switchWindows(forward: bool): void { window.switchWindows(forward); }
+        function released(): void { window.released(); }
         function bar(): void { window.typing ? window.close() : window.openBar(); }
         function open(providers: string, start: string): void { window.openPrompt(providers, start); }
         function close(): void { window.close(); }

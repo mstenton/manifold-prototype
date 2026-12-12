@@ -74,6 +74,15 @@ QtObject {
     // has its colour at once and nothing changes when it comes.
     property var tints: ({})
 
+    // A picture's colour made into a glow: calmed a little, and never so dark
+    // that it does not show against the pill.
+    function glow(c) {
+        const k = calmed(c);
+        const top = Math.max(k[0], k[1], k[2], 1);
+        const lift = top < 150 ? 150 / top : 1;
+        return Qt.rgba(Math.min(255, k[0] * lift) / 255, Math.min(255, k[1] * lift) / 255, Math.min(255, k[2] * lift) / 255, 1);
+    }
+
     // The chips: a body lit from above, the glyph in the kind's brighter colour,
     // and the label beside it.
     function chip(kind, pinned) {

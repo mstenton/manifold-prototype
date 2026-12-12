@@ -87,39 +87,12 @@ Item {
     // glyph's kind, more faintly, and one whose picture has not come yet is
     // left plain so its colour does not change when it arrives.
     readonly property string imagePath: visual ? pathOf(visual.image) : ""
-    property var pictureTint: imagePath !== "" && Theme.tints[imagePath] ? Theme.tints[imagePath] : null
+    readonly property var pictureTint: tinter.rgb
     readonly property var kindHue: !hasWell ? Theme.kindOf(spec ? spec.glyph : "") : null
     readonly property var washColor: pictureTint !== null ? Theme.calmed(pictureTint) : (visual === null ? kindHue : null)
     readonly property int washAlpha: pictureTint !== null ? 72 : 44
 
-    // The average colour of the picture, read once from a small copy of it.
-    Canvas {
-        id: sampler
-        visible: false
-        width: 8
-        height: 8
-        readonly property string url: root.imagePath !== "" && root.pictureTint === null ? "file://" + root.imagePath : ""
-        onUrlChanged: if (url !== "") loadImage(url)
-        Component.onCompleted: if (url !== "") loadImage(url)
-        onImageLoaded: requestPaint()
-        onPaint: {
-            if (url === "" || !isImageLoaded(url)) return;
-            const ctx = getContext("2d");
-            ctx.clearRect(0, 0, 8, 8);
-            ctx.drawImage(url, 0, 0, 8, 8);
-            const data = ctx.getImageData(0, 0, 8, 8).data;
-            let r = 0, g = 0, b = 0, n = 0;
-            for (let i = 0; i < data.length; i += 4) {
-                if (data[i + 3] < 128) continue;
-                r += data[i]; g += data[i + 1]; b += data[i + 2]; n++;
-            }
-            if (n === 0) return;
-            const tints = Theme.tints;
-            tints[root.imagePath] = [r / n, g / n, b / n];
-            Theme.tints = tints;
-            root.pictureTint = tints[root.imagePath];
-        }
-    }
+    Tint { id: tinter; path: root.imagePath }
 
     // The JSON for a path is its bytes; they are UTF-8.
     function pathOf(bytes) {

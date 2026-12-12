@@ -53,12 +53,53 @@ Item {
             font.pixelSize: Theme.smallSize
         }
 
+        // A glow of the picture's colour, when the panel has one: behind the box
+        // and a little beyond it, and through it from the picture's side. It is
+        // read from whatever picture the panel declares, so it is the same for a
+        // track's art, a game's cover, an image or any later panel that has one.
+        Tint { id: tint; path: art.status === Image.Ready ? well.file : "" }
+        property color glowColor: tint.rgb ? Theme.glow(tint.rgb) : "transparent"
+        Behavior on glowColor { ColorAnimation { duration: 450 } }
+        property real glowStrength: tint.rgb && !root.headingOnly ? 1 : 0
+        Behavior on glowStrength { NumberAnimation { duration: 450 } }
+
+        Rectangle {
+            id: halo
+            visible: false
+            anchors.fill: box
+            anchors.margins: 4
+            radius: box.radius
+            color: content.glowColor
+        }
+        MultiEffect {
+            anchors.fill: halo
+            source: halo
+            autoPaddingEnabled: true
+            blurEnabled: true
+            blurMax: 48
+            blur: 1.0
+            opacity: 0.55 * content.glowStrength
+        }
+
         Rectangle {
             id: box
             visible: !root.headingOnly
             anchors.fill: parent
             radius: Theme.radius - 2
             color: Theme.raised
+
+            // The colour reaches in from the picture's side.
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                opacity: content.glowStrength
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: Qt.rgba(content.glowColor.r, content.glowColor.g, content.glowColor.b, 0.34) }
+                    GradientStop { position: 0.7; color: Qt.rgba(content.glowColor.r, content.glowColor.g, content.glowColor.b, 0) }
+                    GradientStop { position: 1; color: Qt.rgba(content.glowColor.r, content.glowColor.g, content.glowColor.b, 0) }
+                }
+            }
 
             // The picture, or the subject's glyph standing in for it.
             Item {
