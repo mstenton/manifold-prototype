@@ -15,6 +15,7 @@ use manifold_adapter_file::FileAdapter;
 use manifold_adapter_game::{ContactAdapter, GameAdapter, GamePlaceAdapter};
 use manifold_adapter_media::{MediaAdapter, MusicLibraryAdapter};
 use manifold_adapter_notification::NotificationAdapter;
+use manifold_adapter_pin::PinAdapter;
 use manifold_adapter_query::QueryAdapter;
 use manifold_adapter_repository::RepositoryAdapter;
 use manifold_adapter_secret::SecretAdapter;
@@ -51,6 +52,7 @@ use manifold_provider_games::GamesProvider;
 use manifold_provider_music::MusicProvider;
 use manifold_provider_notifications::NotificationsProvider;
 use manifold_provider_pass::PassProvider;
+use manifold_provider_pins::PinsProvider;
 use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
 use manifold_provider_system::SystemProvider;
@@ -351,6 +353,15 @@ pub fn core() -> Core {
     build(requested().as_deref())
 }
 
+/// What the user has pinned. One book for the process: the daemon is one
+/// process serving every session, and a pin made in a launcher is shown by the
+/// bar, which is another session (§9.1). A process that is a single session
+/// has its own, which nothing else reads.
+fn pin_book() -> manifold_vocab::PinBook {
+    static BOOK: std::sync::OnceLock<manifold_vocab::PinBook> = std::sync::OnceLock::new();
+    BOOK.get_or_init(Default::default).clone()
+}
+
 /// Every Provider a session can name. Building with a name not in it exits the
 /// process, so whatever takes names from someone else checks them here first.
 pub const PROVIDERS: &[&str] = &[
@@ -365,6 +376,7 @@ pub const PROVIDERS: &[&str] = &[
     "emoji",
     "clipboard",
     "notifications",
+    "pins",
     "browser",
     "pass",
     "web",
@@ -409,6 +421,7 @@ fn build(names: Option<&str>) -> Core {
                 "emoji" => Box::new(EmojiProvider::from_environment()),
                 "clipboard" => Box::new(ClipboardProvider),
                 "notifications" => Box::new(NotificationsProvider),
+                "pins" => Box::new(PinsProvider::new(pin_book())),
                 "browser" => Box::new(BrowserProvider::from_environment()),
                 "pass" => Box::new(PassProvider::default()),
                 "web" => Box::new(SearchProvider::web()),
@@ -464,6 +477,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(TextAdapter),
         Box::new(ClippingAdapter),
         Box::new(NotificationAdapter),
+        Box::new(PinAdapter),
         Box::new(SecretAdapter),
         Box::new(UrlAdapter),
         Box::new(TabAdapter),
@@ -523,6 +537,7 @@ fn build(names: Option<&str>) -> Core {
     if let Some(record) = usage_record() {
         core.record_usage_in(record);
     }
+    core.use_pins(pin_book());
     // A session without one of these scopes simply never offers it.
     core.add_value_provider(Box::new(ValuesProvider));
     core.add_bang("web", "web");

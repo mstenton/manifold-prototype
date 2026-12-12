@@ -214,7 +214,12 @@ fn reading_item(reading: &Reading) -> Item {
     Item {
         identity: ItemId::from_str(&format!("system:{}", reading.subscription)),
         kind: "Reading".to_string(),
-        facets: [Facet(READING_FACET.to_string())].into(),
+        // A reading's numbers keep changing, so it can be kept in view.
+        facets: [
+            Facet(READING_FACET.to_string()),
+            Facet(manifold_vocab::LIVE_FACET.to_string()),
+        ]
+        .into(),
         attributes,
         provenance: PROVENANCE.to_string(),
         presentation_hints: reading_hints(reading),
@@ -304,7 +309,13 @@ impl Provider for SystemProvider {
 
     fn registrations(&self) -> Registrations {
         Registrations {
-            facets: vec![(Facet(READING_FACET.to_string()), FacetContract::None)],
+            facets: vec![
+                (Facet(READING_FACET.to_string()), FacetContract::None),
+                (
+                    Facet(manifold_vocab::LIVE_FACET.to_string()),
+                    FacetContract::None,
+                ),
+            ],
             attribute_names: vec![
                 (AttributeName::new(KEY), AttributeShape::Text),
                 (AttributeName::new(CLASS_ATTRIBUTE), AttributeShape::Text),

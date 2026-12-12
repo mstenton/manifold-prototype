@@ -1480,6 +1480,68 @@ pub enum CoreEffect {
     /// the query grammar, so reading query text is Core's business and no
     /// Provider's; a text that does not resolve is refused as a whole.
     ApplyQuery,
+    /// Keep the subject Items in the daemon's pinned set (§9.1): they stay in
+    /// the bar after the prompt closes, live. Only an Item that says it is live
+    /// is offered this (`LIVE_FACET`).
+    Pin,
+    /// Take the subject Items out of the pinned set.
+    Unpin,
+}
+
+/// The facet an Item carries when its card has bound values that keep changing
+/// (§10.5) and so is worth keeping in view. The Provider declares it; what
+/// carries a secret or a one-time value never does, so it cannot be pinned.
+pub const LIVE_FACET: &str = "live";
+
+/// How many Items may be pinned. The bar is a line of status, not a dashboard
+/// (§16), and each pin holds a lease while the bar is up (§6.2).
+pub const MAX_PINS: usize = 6;
+
+/// The Items the user has pinned. One book is shared by every session of the
+/// daemon: pinning in a launcher shows in the bar, which is another session.
+/// It holds the Items themselves, whose bound values are re-read from their
+/// Integrators while shown, and nothing from a Frontend: a Frontend cannot name
+/// what to pin, only ask Core to pin what Core is showing it. In memory only.
+#[derive(Clone, Default)]
+pub struct PinBook(std::sync::Arc<std::sync::Mutex<Vec<Item>>>);
+
+impl PinBook {
+    fn items_locked(&self) -> std::sync::MutexGuard<'_, Vec<Item>> {
+        // A panic elsewhere must not take the pins with it.
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Pins `item`, newest last. Pinning what is pinned changes nothing, and
+    /// a full book refuses (returns false) rather than dropping an older pin
+    /// the user did not choose to lose.
+    pub fn pin(&self, item: &Item) -> bool {
+        let mut items = self.items_locked();
+        if items.iter().any(|pinned| pinned.identity == item.identity) {
+            return true;
+        }
+        if items.len() >= MAX_PINS {
+            return false;
+        }
+        items.push(item.clone());
+        true
+    }
+
+    pub fn unpin(&self, identity: &ItemId) {
+        self.items_locked()
+            .retain(|pinned| pinned.identity != *identity);
+    }
+
+    pub fn contains(&self, identity: &ItemId) -> bool {
+        self.items_locked()
+            .iter()
+            .any(|pinned| pinned.identity == *identity)
+    }
+
+    pub fn items(&self) -> Vec<Item> {
+        self.items_locked().clone()
+    }
 }
 
 /// The attribute that holds an Item's query text, for [`CoreEffect::ApplyQuery`].
@@ -1888,5 +1950,44 @@ mod subscription_name_tests {
         ] {
             assert!(!SubscriptionName(bad.into()).is_well_formed(), "{bad:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod pin_book_tests {
+    use super::*;
+
+    fn item(name: &str) -> Item {
+        Item {
+            identity: ItemId::from_str(name),
+            kind: "Reading".to_string(),
+            facets: Default::default(),
+            attributes: Default::default(),
+            provenance: "test".to_string(),
+            presentation_hints: PresentationHints::default(),
+        }
+    }
+
+    #[test]
+    fn pinning_twice_keeps_one_and_a_full_book_refuses_instead_of_dropping() {
+        let book = PinBook::default();
+        assert!(book.pin(&item("a")));
+        assert!(book.pin(&item("a")));
+        assert_eq!(book.items().len(), 1);
+        for index in 1..MAX_PINS {
+            assert!(book.pin(&item(&format!("n{index}"))));
+        }
+        assert!(!book.pin(&item("one too many")));
+        assert!(book.contains(&ItemId::from_str("a")), "the oldest is kept");
+        book.unpin(&ItemId::from_str("a"));
+        assert!(book.pin(&item("one too many")));
+    }
+
+    #[test]
+    fn every_handle_sees_the_same_book() {
+        let book = PinBook::default();
+        let other = book.clone();
+        book.pin(&item("x"));
+        assert!(other.contains(&ItemId::from_str("x")));
     }
 }

@@ -50,6 +50,8 @@ pub use manifold_vocab::{Key, KeyCode, Modifiers, NamedKey};
 pub use saved::{SavedProblem, SavedReason, SavedSearch};
 
 pub struct Core {
+    /// What the user has pinned, shared by every session of the daemon (§9.1).
+    pins: manifold_vocab::PinBook,
     /// Where choices are recorded and remembered (§10.6); none records nothing.
     usage: Option<usage::Usage>,
     /// Whether the Providers have been told what was chosen from them.
@@ -416,6 +418,7 @@ impl Core {
             presented_hints: Vec::new(),
             folded: BTreeMap::new(),
             borrowed: BTreeMap::new(),
+            pins: manifold_vocab::PinBook::default(),
             presented_placeholder: None,
             presented_tokens: Vec::new(),
             floor: 1,

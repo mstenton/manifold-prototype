@@ -6,6 +6,10 @@ impl Core {
     /// Attaches the session to the window it was invoked from (§8.3). Called
     /// before the first render by an invocation that asks for it. With no
     /// window, or no window manager to say, the session is unattached.
+    pub fn use_pins(&mut self, book: manifold_vocab::PinBook) {
+        self.pins = book;
+    }
+
     pub fn attach(&mut self) {
         let source = SourceRouter {
             integrators: Arc::clone(&self.integrators),

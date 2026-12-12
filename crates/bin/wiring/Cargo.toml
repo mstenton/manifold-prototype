@@ -13,6 +13,7 @@ manifold-adapter = { path = "../../adapter" }
 manifold-adapter-application = { path = "../../adapters/application" }
 manifold-adapter-clipping = { path = "../../adapters/clipping" }
 manifold-adapter-notification = { path = "../../adapters/notification" }
+manifold-adapter-pin = { path = "../../adapters/pin" }
 manifold-adapter-choice = { path = "../../adapters/choice" }
 manifold-adapter-container = { path = "../../adapters/container" }
 manifold-adapter-command = { path = "../../adapters/command" }
@@ -50,6 +51,7 @@ manifold-provider-applications = { path = "../../providers/applications" }
 manifold-provider-browser = { path = "../../providers/browser" }
 manifold-provider-clipboard = { path = "../../providers/clipboard" }
 manifold-provider-notifications = { path = "../../providers/notifications" }
+manifold-provider-pins = { path = "../../providers/pins" }
 manifold-provider-counter = { path = "../../providers/counter" }
 manifold-provider-system = { path = "../../providers/system" }
 manifold-provider-emoji = { path = "../../providers/emoji" }
@@ -62,8 +64,8 @@ manifold-provider-repository = { path = "../../providers/repository" }
 manifold-provider-stdin = { path = "../../providers/stdin" }
 manifold-provider-web = { path = "../../providers/web" }
 manifold-provider-saved = { path = "../../providers/saved" }
+manifold-vocab = { path = "../../vocab" }
 
 [dev-dependencies]
 manifold-desktop-entry = { path = "../../desktop-entry" }
 manifold-protocols = { path = "../../protocols" }
-manifold-vocab = { path = "../../vocab" }

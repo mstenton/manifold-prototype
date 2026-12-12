@@ -227,6 +227,32 @@ impl Core {
                 IntentOutcome::Continue
             }
             (CoreEffect::ApplyQuery, _) => self.invoke_action(action, adapter, subject, None),
+            (CoreEffect::Pin, items) => {
+                // Refused as a whole when the book cannot hold them all, so a
+                // multiple selection is not half kept.
+                let fresh = items
+                    .iter()
+                    .filter(|item| !self.pins.contains(&item.identity))
+                    .count();
+                self.last_outcome = Some(
+                    if self.pins.items().len() + fresh > manifold_vocab::MAX_PINS {
+                        Err(Unavailable::NotApplicable)
+                    } else {
+                        items.iter().for_each(|item| {
+                            self.pins.pin(item);
+                        });
+                        Ok(manifold_vocab::Outcome::Succeeded)
+                    },
+                );
+                IntentOutcome::Continue
+            }
+            (CoreEffect::Unpin, items) => {
+                items
+                    .iter()
+                    .for_each(|item| self.pins.unpin(&item.identity));
+                self.last_outcome = Some(Ok(manifold_vocab::Outcome::Succeeded));
+                IntentOutcome::Continue
+            }
             (CoreEffect::InvokePending, _) => {
                 let Some((pending, _)) = self.interaction.layers.top().confirmation() else {
                     return self.invoke_action(action, adapter, subject, None);
@@ -896,9 +922,25 @@ impl Core {
         let mut seen_offers = std::collections::BTreeSet::new();
         let mut merged = Vec::new();
 
+        let pinned = subject
+            .iter()
+            .filter(|item| self.pins.contains(&item.identity))
+            .count();
         for (adapter, adapter_impl) in self.adapters.iter().enumerate() {
             for action in adapter_impl.actions(subject) {
-                if seen_offers.insert((adapter, action.id.clone())) {
+                // What is already kept is not offered keeping, and what is not
+                // kept is not offered letting go (§5.10: not declared, since it
+                // does not apply).
+                let applies = match action.performer {
+                    manifold_vocab::Performer::Core(manifold_vocab::CoreEffect::Pin) => {
+                        pinned < subject.len()
+                    }
+                    manifold_vocab::Performer::Core(manifold_vocab::CoreEffect::Unpin) => {
+                        pinned > 0
+                    }
+                    _ => true,
+                };
+                if applies && seen_offers.insert((adapter, action.id.clone())) {
                     merged.push((adapter, action));
                 }
             }

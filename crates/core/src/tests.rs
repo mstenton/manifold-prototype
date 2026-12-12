@@ -998,11 +998,11 @@ fn a_sigil_offers_the_typed_form_of_the_scope_under_the_cursor_as_ghost_text() {
     // The card reads as the scope's name; what completes `@` is its `@name`.
     let ghost = core.set_buffer("@").entry.ghost;
     assert!(
-        ghost.as_deref().is_some_and(|rest| !rest.is_empty()),
+        ghost.is_some_and(|rest| !rest.is_empty()),
         "a lone @ completes to the scope under the cursor: {ghost:?}"
     );
     let ghost = core.set_buffer("@mu").entry.ghost;
-    assert_eq!(ghost.as_deref(), Some("sic"));
+    assert_eq!(ghost, Some("sic"));
 }
 
 #[test]

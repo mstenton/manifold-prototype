@@ -8,6 +8,8 @@ members = [
     "crates/provider",
     "crates/adapter",
     "crates/adapters/file",
+    "crates/adapters/pin",
+    "crates/providers/pins",
     "crates/adapters/container",
     "crates/adapters/repository",
     "crates/adapters/media",
