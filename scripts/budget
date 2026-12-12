@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""The §1.2 latency budget, measured, and failed when it is broken.
+
+    scripts/budget            # the in-process launch, global and each Provider
+    scripts/budget --window   # and the first frame of the real window
+
+§1.2 says the budget is "measured continuously, not audited afterwards". Nothing
+runs by itself here, so this is the thing to run before a commit that touches
+Core, a Provider or the Frontend. It exits non-zero if any median is over.
+
+The limits are set at about three to four times what a quiet machine measured on
+2026-12-12 (see docs/notes/daemon-measurement.md), so they catch a real
+regression, not noise, and stay well under the 100 ms the foundation sets for a
+first frame. When a limit is raised, say why in the commit: a limit that moves to
+fit the code is the budget being assumed again.
+"""
+import json, os, re, statistics, subprocess, sys, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LAUNCHES = 11  # one process each: Files starts a walk, so launches must not share one
+
+# microseconds, medians of LAUNCHES. None means not limited.
+GLOBAL = {"construct": 12_000, "first_frame": 5_000, "cold_a": 80_000, "warm_fire": 5_000, "warm_sys": 6_000}
+PROVIDER = {"construct": 25_000, "first_frame": 30_000, "cold_a": 80_000, "warm_fire": 5_000}
+PROVIDERS = ["apps", "files", "repository", "counter", "system", "games", "editor",
+             "music", "emoji", "clipboard", "browser", "pass", "web"]
+# milliseconds, exec to the first frame callback, global session, empty query.
+WINDOW_FIRST_FRAME_MS = 40.0
+
+
+def run(*cmd, **kw):
+    return subprocess.run(cmd, cwd=ROOT, **kw)
+
+
+def latency_binary():
+    out = run("cargo", "test", "--release", "-p", "manifold-wiring", "--test", "latency",
+              "--no-run", "--message-format=json", capture_output=True, text=True, check=True).stdout
+    for line in out.splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if message.get("executable") and message.get("target", {}).get("name") == "latency":
+            return message["executable"]
+    sys.exit("could not find the latency test binary")
+
+
+def launches(binary, provider):
+    env = {k: v for k, v in os.environ.items() if k != "MANIFOLD_PROVIDER"}
+    if provider:
+        env["MANIFOLD_PROVIDER"] = provider
+    rows = []
+    for _ in range(LAUNCHES):
+        out = run(binary, "--ignored", "--nocapture", env=env, stdin=subprocess.DEVNULL,
+                  capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            if line.startswith("SAMPLE"):
+                rows.append({k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)})
+    if not rows:
+        sys.exit(f"no sample from {provider or 'global'}")
+    return {k: statistics.median(r[k] for r in rows) for k in rows[0]}
+
+
+def window_first_frame():
+    run("cargo", "build", "--release", "-p", "manifold-wayland", check=True, capture_output=True)
+    binary = os.path.join(ROOT, "target/release/manifold-wayland")
+    env = {k: v for k, v in os.environ.items() if k != "MANIFOLD_PROVIDER"}
+    env.update(MANIFOLD_WAYLAND_ONESHOT="1", MANIFOLD_TRACE="1")
+    times = []
+    for i in range(15):
+        before = time.time()
+        err = run(binary, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                  stderr=subprocess.PIPE, text=True).stderr
+        epoch = re.search(r"TRACE epoch_us (\d+)", err)
+        frame = re.search(r"TRACE\s+([\d.]+) frame_callback", err)
+        if i >= 2 and epoch and frame:  # the first two are cold caches
+            exec_ms = (int(epoch.group(1)) / 1e6 - before) * 1000
+            times.append(exec_ms + float(frame.group(1)))
+    if not times:
+        sys.exit("no first frame measured: is a Wayland session running?")
+    return statistics.median(times)
+
+
+def main():
+    failed = []
+    binary = latency_binary()
+    print(f"{'':12}" + "".join(f"{k:>14}" for k in ("construct", "first_frame", "cold_a", "warm_fire")) + "   (µs, median)")
+    for name, limits in [("global", GLOBAL)] + [(p, PROVIDER) for p in PROVIDERS]:
+        got = launches(binary, None if name == "global" else name)
+        cells = []
+        for key in ("construct", "first_frame", "cold_a", "warm_fire"):
+            value, limit = got.get(key, 0), limits.get(key)
+            over = limit is not None and value > limit
+            if over:
+                failed.append(f"{name} {key}: {value:.0f} µs over {limit} µs")
+            cells.append(f"{value:>11.0f}{'!' if over else ' '}  ")
+        print(f"{name:12}" + "".join(f"{c:>14}" for c in cells))
+    if "--window" in sys.argv:
+        ms = window_first_frame()
+        over = ms > WINDOW_FIRST_FRAME_MS
+        print(f"\nwindow first frame (exec to frame callback, global, empty): {ms:.1f} ms"
+              f" (limit {WINDOW_FIRST_FRAME_MS:.0f}){' OVER' if over else ''}")
+        if over:
+            failed.append(f"window first frame: {ms:.1f} ms over {WINDOW_FIRST_FRAME_MS} ms")
+    if failed:
+        print("\nOVER BUDGET:\n  " + "\n  ".join(failed))
+        sys.exit(1)
+    print("\nwithin budget")
+
+
+main()
