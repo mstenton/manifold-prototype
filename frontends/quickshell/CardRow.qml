@@ -37,7 +37,9 @@ Item {
     readonly property bool hasWell: visual !== null || graphWell
     readonly property string wellSize: visual !== null ? visual.prominence : (graphWell ? series.prominence : "Accessory")
     readonly property bool large: hasWell && wellSize !== "Accessory"
-    readonly property int bodyHeight: note !== "" ? 30 : (large ? 72 : (tall || hasWell ? Theme.tallRowHeight : Theme.rowHeight))
+    // A line each for what the card says, so it is as tall as it has lines.
+    readonly property int lines: Math.min(supporting.length, 3)
+    readonly property int bodyHeight: note !== "" ? 30 : Math.max(large ? 72 : 0, hasWell ? Theme.tallRowHeight : 0, lines === 0 ? Theme.rowHeight : 39 + 16 * lines)
     readonly property int leading: hasWell ? (large ? 118 : 62) : 44
     readonly property bool sparkTrailing: series !== null && series.prominence === "Accessory"
     readonly property int gaugeWidth: meter !== null ? 56 : (sparkTrailing ? 64 : 0)
@@ -228,7 +230,7 @@ Item {
                     font.pixelSize: Theme.textSize
                 }
                 Repeater {
-                    model: root.supporting.slice(0, 2)
+                    model: root.supporting.slice(0, 3)
                     delegate: Text {
                         required property string modelData
                         required property int index

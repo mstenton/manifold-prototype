@@ -4,11 +4,11 @@ import QtQuick
 // One place for the look, so the shell's single surface and everything in it
 // agree. These are the Wayland Frontend's own colours (theme.rs), restated.
 QtObject {
-    readonly property color background: Qt.rgba(16 / 255, 16 / 255, 18 / 255, 0.55)
+    readonly property color background: Qt.rgba(16 / 255, 16 / 255, 18 / 255, 0.74)
     readonly property color raised: Qt.rgba(1, 1, 1, 0.07)
     readonly property color cursor: Qt.rgba(1, 1, 1, 0.12)
     readonly property color text: "#e6e6e6"
-    readonly property color muted: "#a4a8af"
+    readonly property color muted: "#b6bac1"
     readonly property color accent: "#5c789c"
     readonly property color urgent: "#ec7266"
     readonly property string family: "JetBrainsMono Nerd Font"
@@ -23,9 +23,9 @@ QtObject {
     readonly property int width: 560
     readonly property string timeFormat: "HH:mm"
     readonly property int mostCards: 6
-    readonly property int animate: 160
+    readonly property int animate: 130
     // The bar growing into a prompt is the largest movement there is.
-    readonly property int grow: 260
+    readonly property int grow: 210
     function status(level) {
         switch (level) {
         case "Good": return "#8cc890";

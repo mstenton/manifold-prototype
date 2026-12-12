@@ -30,17 +30,19 @@ PanelWindow {
 
     readonly property var ambientCards: cardsOf(ambient.frame)
     readonly property var promptCards: cardsOf(prompt.frame)
-    // Ambient and in the bar there is room for one notification: the one the
-    // Cursor is on (the first, until it is moved), and a count of the rest.
+    // There is room for one notification outside the prompt: what is showing
+    // as a toast, or, in the bar, the notifications that are waiting (the
+    // prompt's session on that Provider). A count says there are more.
+    readonly property var glance: barring ? promptCards : ambientCards
     readonly property var current: {
-        const list = ambientCards;
+        const list = glance;
         if (list.length === 0) return [];
         // Ambient it is the newest, so a new one shows at once; in the bar it
         // is where the Cursor is, so the arrows page through them.
         const at = barring ? list.findIndex(entry => entry.card && entry.card.cursor) : 0;
         return [list[at < 0 ? 0 : at]];
     }
-    readonly property int others: Math.max(0, ambientCards.length - 1)
+    readonly property int others: Math.max(0, glance.length - 1)
     // The prompt shows a window of its cards that follows the Cursor.
     property int scrollStart: 0
     readonly property var shown: prompting ? promptCards.slice(scrollStart, scrollStart + Theme.mostCards) : current
@@ -65,13 +67,21 @@ PanelWindow {
         scrollStart = Math.max(0, Math.min(scrollStart, Math.max(0, promptCards.length - Theme.mostCards)));
     }
 
+    // Where the pill's top is. In the bar and as a toast it is at the top; when
+    // it opens for input or a mode it moves down to the top third of the
+    // screen, where the eye is, and opens from there.
+    property bool lowered: false
+    readonly property real restingTop: 14
+    readonly property real focusTop: Math.max(restingTop, Math.min(height / 3, height - 720))
+
     visible: open || pill.height > 1
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
+    // The whole height, so the pill can be anywhere in it; only the pill takes
+    // input (the mask), and the rest belongs to what is beneath.
     anchors.top: true
-    margins.top: 14
+    anchors.bottom: true
     implicitWidth: Theme.width + 24
-    implicitHeight: 760
     // Clicks outside the pill belong to whatever is beneath.
     mask: Region { item: pill }
 
@@ -97,7 +107,10 @@ PanelWindow {
     // A prompt on these Providers, committing `start` first. Empty is the
     // default session.
     function openPrompt(providers, start) {
+        lowered = true;
+        settle.stop();
         prompt.wanted = false;
+        prompt.frame = null;
         scrollStart = 0;
         prompt.providers = providers === "" ? null : providers;
         prompt.start = start === "" ? null : start;
@@ -106,15 +119,27 @@ PanelWindow {
         window.mode = "prompt";
     }
 
+    // The bar is the time and the notifications that are waiting: the prompt's
+    // session on the notifications Provider, with nothing committed.
     function openBar() {
+        lowered = false;
+        settle.stop();
         prompt.wanted = false;
+        prompt.frame = null;
+        prompt.providers = "notifications";
+        prompt.start = null;
+        prompt.environment = session.environmentOf();
+        prompt.wanted = true;
         window.mode = "bar";
     }
 
     function close() {
         window.mode = "ambient";
         prompt.wanted = false;
+        // It closes where it is, and goes back up once it has gone.
+        if (lowered) settle.restart();
     }
+    Timer { id: settle; interval: Theme.grow + 60; onTriggered: window.lowered = false }
 
     // What leases are held is what is on screen, so a card that is not shown is
     // not being kept live (§6.2).
@@ -192,13 +217,23 @@ PanelWindow {
     // The pill. One rectangle that is whatever size its content needs.
     Rectangle {
         id: pill
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.top: parent.top
+        // Every position and size is a whole number of pixels, always: text at
+        // a fraction of a pixel is redrawn differently from frame to frame and
+        // seems to wobble as it moves.
+        property real goalWidth: window.open ? window.targetWidth : 0
+        property real goalHeight: window.open ? column.implicitHeight + 2 * Theme.padding : 0
+        property real goalTop: window.lowered ? window.focusTop : window.restingTop
         // From nothing outwards: closed it has no size, and it opens in both
-        // directions at once from the top centre, round until it has room to
-        // be less so.
-        width: window.open ? window.targetWidth : 0
-        height: window.open ? column.implicitHeight + 2 * Theme.padding : 0
+        // directions at once from its top centre, round until it has room to be
+        // less so.
+        Behavior on goalWidth { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
+        Behavior on goalHeight { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
+        // It travels only when it is already there; opening, it appears in place.
+        Behavior on goalTop { enabled: pill.height > 24; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
+        width: Math.round(goalWidth)
+        height: Math.round(goalHeight)
+        x: Math.round((parent.width - width) / 2)
+        y: Math.round(goalTop)
         // The corner a pill with room would have, eased where it changes; the
         // radius itself follows the height so it is never rounder than it fits.
         property real roundest: window.barring && window.current.length === 0 ? Theme.pillRadius : Theme.radius + 4
@@ -206,15 +241,16 @@ PanelWindow {
         radius: Math.min(height / 2, roundest)
         color: Theme.background
 
-        Behavior on width { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
-        Behavior on height { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
-
         // Content is clipped to the pill's rounded shape, not its bounding box,
         // so nothing shows square at the corners while it opens.
         Rectangle { id: shape; anchors.fill: parent; radius: pill.radius; visible: false; layer.enabled: true }
         Item {
             id: inner
             anchors.fill: parent
+            // Always through a layer: text drawn straight onto a translucent
+            // surface gets coloured (subpixel) fringes, and drawn through one
+            // only while moving it would change look as it settles. A layer is
+            // plain greyscale throughout.
             layer.enabled: true
             layer.effect: MultiEffect { maskEnabled: true; maskSource: shape }
             // One highlight that slides to the Cursor's row, so moving is seen.
@@ -237,7 +273,7 @@ PanelWindow {
                 id: column
                 // Laid out at its final width and centred, so the pill grows around
                 // it and reveals it: nothing reflows while it opens.
-                x: (pill.width - window.targetWidth) / 2 + Theme.padding
+                x: Math.round((window.width - window.targetWidth) / 2) + Theme.padding - pill.x
                 y: Theme.padding
                 width: window.targetWidth - 2 * Theme.padding
                 spacing: 8
@@ -311,7 +347,7 @@ PanelWindow {
                         onCursorAt: (y, h) => window.place(y + column.y, h)
                         enabled: modelData.card !== null
                         onPicked: {
-                            const sess = window.prompting ? prompt : ambient;
+                            const sess = window.typing ? prompt : ambient;
                             sess.intent({ PointAt: modelData.card.key });
                             sess.intent("Activate");
                         }
@@ -371,7 +407,7 @@ PanelWindow {
                 const code = key.code;
                 if (code.Named === "Escape") { window.close(); return; }
                 if (code.Named !== undefined) {
-                    ambient.press(key);
+                    prompt.press(key);
                     return;
                 }
                 const mode = Chords.modes[code.Char];
