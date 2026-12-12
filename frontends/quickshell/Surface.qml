@@ -87,7 +87,18 @@ PanelWindow {
     onToastListChanged: if (toastList.length > 0) heldToastList = toastList
     // Nothing is drawn until there is something to show: a notification, or the
     // bar or prompt having been asked for.
-    readonly property bool open: typing || current.length > 0
+    // The bar waits for what it lists, a moment at most, so it opens once, at
+    // the size it will be, and not as a pill that grows a line at a time as each
+    // session answers.
+    property bool waited: false
+    // It opens when both sessions have answered and what they list has stopped
+    // changing for a moment (their cards follow their first frame), or when
+    // 400 ms have gone, whichever is first.
+    readonly property bool barKnown: !barring || waited
+    Timer { id: patience; interval: 400; onTriggered: window.waited = true }
+    Timer { id: quiet; interval: 120; onTriggered: if (pinned.ready && prompt.ready) window.waited = true }
+    onLiveEntriesChanged: if (barring && !waited) quiet.restart()
+    readonly property bool open: typing ? barKnown : current.length > 0
     readonly property bool wide: open
     readonly property int targetWidth: prompting || (barring && expanded) ? Theme.width : (current.length > 0 ? 400 : 240)
 
@@ -184,6 +195,9 @@ PanelWindow {
     // The bar is the time and the notifications that are waiting: the prompt's
     // session on the notifications Provider, with nothing committed.
     function openBar() {
+        waited = false;
+        patience.restart();
+        quiet.restart();
         snapshot = null;
         fromBar = false;
         armed = false;
