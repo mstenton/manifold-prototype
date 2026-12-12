@@ -1447,7 +1447,22 @@ pub enum CoreEffect {
     /// End this frontend session. Core signals the disposition; each
     /// Frontend owns its own teardown (§9.1).
     Dismiss,
+    /// Replace the Entry with the query text the subject Item carries in its
+    /// [`QUERY_ATTRIBUTE`] attribute (§12): the Modifiers in it committed, as
+    /// if typed and completed, and the rest left as editable text. Core owns
+    /// the query grammar, so reading query text is Core's business and no
+    /// Provider's; a text that does not resolve is refused as a whole.
+    ApplyQuery,
 }
+
+/// The attribute that holds an Item's query text, for [`CoreEffect::ApplyQuery`].
+/// A name Core and a Provider both have to know, which is why it is here and
+/// not in either.
+pub const QUERY_ATTRIBUTE: &str = "query";
+
+/// The facet that says an Item carries [`QUERY_ATTRIBUTE`], so that an Adapter
+/// can match the shape and not the Provider.
+pub const QUERY_FACET: &str = "query";
 
 /// What an action needs before it may be invoked, beyond its subject
 /// (§11.3's table). The Adapter names the *kind* of thing it needs, never

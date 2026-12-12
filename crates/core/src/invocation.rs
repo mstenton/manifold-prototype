@@ -219,6 +219,14 @@ impl Core {
                 PopOutcome::ExitedAtRoot => IntentOutcome::Exited,
             },
             (CoreEffect::Dismiss, _) => IntentOutcome::Exited,
+            (CoreEffect::ApplyQuery, [item]) => {
+                self.last_outcome = Some(
+                    self.apply_query(item)
+                        .map(|()| manifold_vocab::Outcome::Succeeded),
+                );
+                IntentOutcome::Continue
+            }
+            (CoreEffect::ApplyQuery, _) => self.invoke_action(action, adapter, subject, None),
             (CoreEffect::InvokePending, _) => {
                 let Some((pending, _)) = self.interaction.layers.top().confirmation() else {
                     return self.invoke_action(action, adapter, subject, None);

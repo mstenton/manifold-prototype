@@ -20,7 +20,7 @@
 //! declarative Modifier is data Core composes the same way every time. Typed
 //! live, an opaque Modifier still works as it did.
 
-use manifold_vocab::ModifierId;
+use manifold_vocab::{ModifierId, QUERY_ATTRIBUTE};
 
 use super::*;
 
@@ -30,6 +30,9 @@ use super::*;
 pub struct SavedSearch {
     pub text: String,
     pub modifiers: Vec<ModifierId>,
+    /// The Modifier tokens as they were written, in order, which is what
+    /// applying the search types back in.
+    pub typed: Vec<String>,
 }
 
 /// Why a token of saved text cannot be part of a saved search.
@@ -78,6 +81,7 @@ impl Core {
     pub fn saved_search(&self, text: &str) -> Result<SavedSearch, Vec<SavedProblem>> {
         let mut words = Vec::new();
         let mut modifiers = Vec::new();
+        let mut typed = Vec::new();
         let mut problems = Vec::new();
         let mut problem = |token: &str, reason| {
             problems.push(SavedProblem {
@@ -103,6 +107,7 @@ impl Core {
                     Some(resolved) => {
                         if resolved.iter().all(|id| self.declares_meaning(id)) {
                             modifiers.extend(resolved);
+                            typed.push(token.to_string());
                         } else {
                             problem(token, SavedReason::Opaque);
                         }
@@ -115,6 +120,7 @@ impl Core {
             Ok(SavedSearch {
                 text: words.join(" "),
                 modifiers,
+                typed,
             })
         } else {
             Err(problems)
@@ -139,5 +145,47 @@ impl Core {
             .and_then(|members| members.into_iter().next().map(|(_, own)| own))
             .unwrap_or_else(|| id.clone());
         self.meaning_of(&own).is_some()
+    }
+}
+
+impl Core {
+    /// Makes the Entry `search`: what is typed and committed above the session's
+    /// own floor is cleared, each Modifier is committed in order and the words
+    /// are left as text. Not pinned, unlike `begin`: this is something the user
+    /// chose mid-session and may edit.
+    pub(crate) fn apply_saved_search(&mut self, search: &SavedSearch) {
+        let _ = self.set_buffer("");
+        while self.committed_tokens().len() > self.pinned {
+            let before = self.committed_tokens().len();
+            self.handle_intent(Intent::DeleteBackward);
+            if self.committed_tokens().len() >= before {
+                break;
+            }
+        }
+        for token in &search.typed {
+            let before = self.committed_tokens().len();
+            let _ = self.set_buffer(token);
+            self.handle_intent(Intent::Complete);
+            if self.committed_tokens().len() == before {
+                // It resolved a moment ago and does not now: stop with what
+                // there is rather than leave a half-typed token behind.
+                let _ = self.set_buffer("");
+                return;
+            }
+        }
+        let _ = self.set_buffer(&search.text);
+    }
+
+    /// `ApplyQuery` (§12): the query text an Item carries, applied or refused.
+    pub(crate) fn apply_query(&mut self, item: &Item) -> Result<(), Unavailable> {
+        let Some(Attribute::Text(text)) = item.attributes.get(&AttributeName::new(QUERY_ATTRIBUTE))
+        else {
+            return Err(Unavailable::NotApplicable);
+        };
+        let search = self
+            .saved_search(text)
+            .map_err(|_| Unavailable::NotApplicable)?;
+        self.apply_saved_search(&search);
+        Ok(())
     }
 }
