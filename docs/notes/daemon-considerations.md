@@ -133,26 +133,32 @@ the rule has to be structural there too: arguments are separate argv entries and
 never a string a shell parses, and one domain's data can never become another's
 command.
 
-## Open decision: the cold path
+## Decisions taken (2026-12-12)
 
-The earlier proposal kept an in-process path for when no daemon is running. Under
-the rule above that path is where a weaker mode would hide. Two honest options:
+- **The cold path: (b), the daemon is required.** It starts on first use by
+  socket activation and the client fails closed if it cannot reach it. One code
+  path, one security surface. This reverses §15's "daemon-free is a constraint";
+  that edit lands with its evidence (`daemon-measurement.md`) in the commit that
+  introduces the daemon, not before. The measured cold start stays the number to
+  beat, and `scripts/budget` measures it.
+- **Audience: a framework others will build Providers for**, as well as the
+  author's own system. This raises the stable Provider interface and an
+  out-of-process extension protocol, and it makes the capability split of the
+  `Provider` trait (29 methods) a prerequisite and not tidying: a third party
+  cannot be asked to implement 29 methods, nor can a sandbox manifest be derived
+  from them.
+- **No new Providers until config and the query language land** (step 3 of the
+  system review). Depth, not breadth, is the limit.
+- **The foundation becomes a short normative spec plus a dated decision log**
+  (`docs/decisions/`), rewritten once the pivots settle.
 
-- **(a) Identical guarantees on both paths.** One Integrator-hosting layer applies
-  the same sandboxing whether it runs in a daemon or a one-shot process. Keeps
-  §15's daemon-free launch. More work, and two code paths that must both stay
-  correct.
-- **(b) The daemon is required.** Socket activation starts it on first use; the
-  client fails closed if it cannot connect. Reverses §15 outright. One path, one
-  security surface. The measured cold cost is about what a launch pays today, so
-  first use is not slower and every later one is faster.
-
-Recommendation: **(b)**. A second path is a standing temptation, and the
-measurements show it is not needed for speed. Undecided.
+Rejected on the way: the in-process fallback with weaker isolation (a second path
+is where a weaker mode hides), and every opt-in that trades security for
+convenience.
 
 ## Order, when this is taken up
 
-1. Decide (a) or (b).
+1. ~~Decide (a) or (b).~~ Decided: (b).
 2. A threat-model note with a table classifying every Provider that exists today
    by what it touches (data class, filesystem roots, hosts, programs spawned).
 3. The Frontend-to-Core protocol.
