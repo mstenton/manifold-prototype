@@ -626,15 +626,23 @@ fn command_playback(
         *command = Some(connect(address)?);
     }
     let stream = command.as_mut().ok_or(Unavailable::NotRunning)?;
-    write_command(stream, "status")?;
-    let fields = response_fields(read_response(stream)?);
-    let elapsed = fields
-        .get("elapsed")
-        .and_then(|value| value.parse::<f64>().ok())
-        .unwrap_or(0.0);
-    write_command(stream, "currentsong")?;
-    let song = response_fields(read_response(stream)?);
-    Ok(playback_from_fields(&fields, &song, elapsed))
+    let asked = (|| {
+        write_command(stream, "status")?;
+        let fields = response_fields(read_response(stream)?);
+        let elapsed = fields
+            .get("elapsed")
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        write_command(stream, "currentsong")?;
+        let song = response_fields(read_response(stream)?);
+        Ok(playback_from_fields(&fields, &song, elapsed))
+    })();
+    // A connection that failed is not kept: the next ask connects again, as
+    // `MpdIntegrator::command` does.
+    if asked.is_err() {
+        *command = None;
+    }
+    asked
 }
 
 fn playback_from_fields(
@@ -1091,7 +1099,12 @@ fn read_response(stream: &mut BufReader<TcpStream>) -> Result<Vec<String>, Unava
 
 fn read_line(stream: &mut BufReader<TcpStream>) -> io::Result<String> {
     let mut bytes = Vec::new();
-    stream.read_until(b'\n', &mut bytes)?;
+    // End of stream is not an empty line. Without this a server that has closed
+    // the connection (MPD does, after a minute of silence) reads as an endless
+    // run of empty lines, and a reader that waits for "OK" never leaves.
+    if stream.read_until(b'\n', &mut bytes)? == 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     if bytes.last() == Some(&b'\n') {
         bytes.pop();
     }
@@ -1596,6 +1609,45 @@ mod tests {
             .payload
             .downcast::<Option<MusicNowPlaying>>()
             .unwrap()
+    }
+
+    /// MPD closes a connection that has been quiet for a minute. The next ask
+    /// on it must fail, and the one after must connect again; it must not read
+    /// the closed stream as an unending run of empty lines.
+    #[test]
+    fn a_connection_the_server_closed_fails_and_is_made_again() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = BufReader::new(stream.unwrap());
+                thread::spawn(move || {
+                    stream.get_mut().write_all(b"OK MPD 0.24\n").unwrap();
+                    // One round of answers, then it hangs up.
+                    for reply in [
+                        &b"state: play\nelapsed: 3\nOK\n"[..],
+                        &b"file: a.flac\nTitle: Song\nOK\n"[..],
+                    ] {
+                        let _ = read_line(&mut stream);
+                        stream.get_mut().write_all(reply).unwrap();
+                    }
+                });
+            }
+        });
+        let (done, result) = mpsc::channel();
+        thread::spawn(move || {
+            let command = Mutex::new(None);
+            let first = command_playback(&address, &command).is_ok();
+            // Let the server's side close.
+            thread::sleep(Duration::from_millis(200));
+            let second = command_playback(&address, &command).is_ok();
+            let third = command_playback(&address, &command).is_ok();
+            let _ = done.send((first, second, third));
+        });
+        let answers = result
+            .recv_timeout(Duration::from_secs(5))
+            .expect("asking a closed connection must end");
+        assert_eq!(answers, (true, false, true));
     }
 
     #[test]
