@@ -18,7 +18,7 @@ A plugin may do anything it likes *behind* its declared interface, including run
 
 A config-defined action carries a predicate over kind, facets and metadata — *text matching this pattern affords Open in Browser, routed to the browser Integrator*. Predicates are what make declarative extension useful rather than cosmetic, and they are also where irrelevant-action accumulation (§11.1) could reappear, so predicates are matched, not merely suggested.
 
-**Decision — identity.** Names are compile-time constants where possible; dynamically registered names are fixed once at config load. Interning is introduced only where a measured need appears. This is correct precisely because the process exits (§15); it is one of two decisions that would have to be reopened if that ever changed, the other being concurrency (§6.2).
+**Decision — identity.** Names are compile-time constants where possible; dynamically registered names are fixed once at config load. Interning is introduced only where a measured need appears. A Core is built once per configuration and dropped when the file changes, so a name never outlives the config that fixed it. *Decided 2026-12-12 that residency does not reopen this: [residency-did-not-reopen](../decisions/2026-12-12-residency-did-not-reopen.md).*
 
 These three are one posture: extension is declarative data, loaded once, never executing in the hot path. Reversing any one should force re-examination of the other two.
 

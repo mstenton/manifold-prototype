@@ -18,6 +18,8 @@ The model has never been run on its own terms. Until the §17 conformance target
 
 **Changing a boundary is a deliberate act.** It goes in the same commit as the evidence, states which decision is being reversed, and updates the section that owns it — not a note appended elsewhere.
 
+**The rule is here; the reasons are in [`docs/decisions/`](../decisions/README.md).** A section states what is so. Why it is so, the evidence, and the condition for revisiting it are in a dated decision file linked from the paragraph it governs. A change to a boundary is a new decision file as well as an edit to the section.
+
 ---
 
 ## Section map
