@@ -84,17 +84,26 @@ editor (4), emoji categories (10), files `#dir #file #size #modified #newest
   (`#md`, `#rs`, `#tar.gz`, `#image`, `#video`, ...), generated from the system's
   type database.
 
-So "reject opaque" would, as things stand, forbid saving any search by file type,
-which is the most natural thing to save. It is not a handful. But the 380 are one
-family: "the file's type is X" is exactly `Meaning::Is { attribute, word }`, which
-exists. Giving the family a `Meaning` is one change in the files Provider, not
-380. The apps, games and emoji ones are a dozen between them and are one line
-each, except where they depend on live state (`#running`, `#friends`, `#recent`),
-which is *not* a stable meaning and ought to stay unsaveable (a saved "recent"
+So "reject opaque" would, as things stand, have forbidden saving any search by
+file type, which is the most natural thing to save. The 380 are one family, and
+it is now fixed (see below), so what remains opaque is the apps, games and emoji
+ones: a dozen, of which `#running`, `#friends` and `#recent` depend on live state,
+which is *not* a stable meaning and should stay unsaveable (a saved "recent"
 changes by itself, which is the point of it).
 
-Consequence for the order of work: give files' type Modifiers a `Meaning` first,
-then the lexer.
+**Correction (same day).** This note first said the file types were one
+`Meaning::Is` away. That was wrong: `Is` is "the attribute is this word" and an
+Item has one value per attribute, but types are a hierarchy (`#image` matches PNG
+and JPEG, `#media` matches image, video and audio). They are now
+`Meaning::Facet`: an Item carries a `files:type:<name>` facet for every name its
+MIME type answers to, which also keeps Core's check of returned Items
+(`Conditions::refutes`) in agreement with the Provider's own filter. Two things
+this taught: Core does not forward a declarative Modifier's id to the Provider, so
+the Provider must read it back from `Conditions`; and a test through Core that
+passes on a small directory can be passing on Core's backstop alone, so the test
+that matters has more non-matches than the result limit.
+
+Order of work: types (done), then the lexer, then "committed" for saved text.
 
 ## Format
 

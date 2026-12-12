@@ -121,6 +121,9 @@ struct MimeIndex {
     unprompted: BTreeSet<String>,
     ids: BTreeMap<ModifierId, String>,
     resolved: Mutex<BTreeMap<ModifierId, Arc<ResolvedType>>>,
+    // Which type names a MIME type answers to, as the facets an Item of that
+    // type carries. Cached because a search builds many Items of few types.
+    facets_of: Mutex<HashMap<String, Arc<Vec<Facet>>>>,
 }
 
 #[derive(Clone)]
@@ -533,6 +536,27 @@ impl MimeIndex {
         Some(resolved)
     }
 
+    /// The facets (`files:type:<name>`) for every type name `mime` answers to:
+    /// `image/png` is `png`, `image` and `media`. An Item carries them so that
+    /// Core's check of what a Provider returned (`Conditions::refutes`) agrees
+    /// with the Provider's own filter.
+    fn type_facets(&self, mime: &str) -> Arc<Vec<Facet>> {
+        let mut cache = self.facets_of.lock().expect("MIME facet mutex poisoned");
+        if let Some(found) = cache.get(mime) {
+            return Arc::clone(found);
+        }
+        let mut names: Vec<_> = self
+            .names
+            .keys()
+            .filter(|name| self.name_matches_mime(name, mime))
+            .map(|name| Facet(format!("{TYPE_MODIFIER_PREFIX}{name}")))
+            .collect();
+        names.sort();
+        let names = Arc::new(names);
+        cache.insert(mime.to_string(), Arc::clone(&names));
+        names
+    }
+
     fn name_matches_mime(&self, name: &str, actual: &str) -> bool {
         // #lua asserts that a file is Lua, not merely that it has a Lua
         // extension. Extensions are today's only evidence; later evidence can
@@ -866,6 +890,9 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&Mi
         Attribute::Path(path.clone()),
     );
     if let Some(mime_type) = mime.and_then(|index| index.mime_for_path(&path)) {
+        if let Some(index) = mime {
+            facets.extend(index.type_facets(mime_type).iter().cloned());
+        }
         attributes.insert(
             AttributeName::new(MIME_TYPE_ATTRIBUTE),
             Attribute::Text(mime_type.to_string()),
@@ -1477,6 +1504,30 @@ fn search_names<'a>(
 }
 
 impl FilesProvider {
+    /// The file types a request asks for. A type Modifier has a `Meaning` (a
+    /// facet, §12), so Core composes it and hands it over as `Conditions` and
+    /// does not forward its id (`modifiers_for`); the ids are still honoured
+    /// for a caller that has none, which is every direct test of this Provider.
+    fn type_filters(
+        &self,
+        modifiers: &[ModifierId],
+        conditions: &Conditions,
+    ) -> Vec<Arc<ResolvedType>> {
+        let Some(mime) = self.mime.as_ref() else {
+            return Vec::new();
+        };
+        let asked = conditions
+            .facets()
+            .filter(|(facet, present)| *present && facet.0.starts_with(TYPE_MODIFIER_PREFIX))
+            .map(|(facet, _)| ModifierId::from_str(&facet.0));
+        modifiers
+            .iter()
+            .cloned()
+            .chain(asked)
+            .filter_map(|id| mime.resolve(&id))
+            .collect()
+    }
+
     /// The name search, over the whole tree or only beneath `within`.
     fn find(
         &self,
@@ -1490,10 +1541,7 @@ impl FilesProvider {
         let hidden = modifiers.contains(&ModifierId::from_str(HIDDEN_MODIFIER));
         let wanted = Wanted::from(conditions);
         let (dirs, files) = (wanted.dirs(), wanted.files());
-        let type_filters: Vec<_> = modifiers
-            .iter()
-            .filter_map(|modifier| self.mime.as_ref().and_then(|mime| mime.resolve(modifier)))
-            .collect();
+        let type_filters = self.type_filters(modifiers, conditions);
         let inside_only = modifiers.contains(&ModifierId::from_str(CONTENT_MODIFIER));
         if modifiers.iter().any(|modifier| {
             ![HIDDEN_MODIFIER, CONTENT_MODIFIER]
@@ -1874,7 +1922,7 @@ impl Provider for FilesProvider {
     /// attribute name itself is declared `Path`. Nothing speculative — no
     /// facet is registered ahead of something that matches it.
     fn registrations(&self) -> Registrations {
-        Registrations {
+        let mut registrations = Registrations {
             facets: vec![
                 (
                     Facet(PATH_FACET.to_string()),
@@ -1916,7 +1964,23 @@ impl Provider for FilesProvider {
             scope: Some(ScopeName("files".to_string())),
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f07b}", "Files")),
             ..Registrations::default()
-        }
+        };
+        // One facet per type name the installed MIME database knows, so that a
+        // type Modifier can mean "has this facet" (§12) and Items can carry it.
+        registrations
+            .facets
+            .extend(
+                self.mime
+                    .iter()
+                    .flat_map(|mime| mime.names.keys())
+                    .map(|name| {
+                        (
+                            Facet(format!("{TYPE_MODIFIER_PREFIX}{name}")),
+                            FacetContract::None,
+                        )
+                    }),
+            );
+        registrations
     }
 }
 
@@ -2118,7 +2182,11 @@ impl manifold_provider::Completes for FilesProvider {
                         "\u{f02b}",
                     )
                     .titled(&format!("type:{name}"))
-                    .about(&format!("{name} files")),
+                    .about(&format!("{name} files"))
+                    .meaning(Meaning::Facet {
+                        facet: Facet(format!("{TYPE_MODIFIER_PREFIX}{name}")),
+                        present: true,
+                    }),
                 )
             }));
         }
@@ -2292,10 +2360,7 @@ impl manifold_provider::Browses for FilesProvider {
             !wanted.filters()
                 || stat(path).is_some_and(|measure| wanted.admits(is_directory, measure))
         };
-        let type_filters: Vec<_> = modifiers
-            .iter()
-            .filter_map(|modifier| self.mime.as_ref().and_then(|mime| mime.resolve(modifier)))
-            .collect();
+        let type_filters = self.type_filters(modifiers, conditions);
         if modifiers.iter().any(|modifier| {
             modifier != &ModifierId::from_str(HIDDEN_MODIFIER)
                 && !self
@@ -3894,8 +3959,18 @@ mod tests {
     fn declared_registrations_match_the_spec() {
         let dir = TempDir::new();
         let provider = FilesProvider::from_dir(&dir.path).unwrap();
-        let registrations = provider.registrations();
+        let mut registrations = provider.registrations();
 
+        // The four fixed facets, exactly; then one per type name the machine's
+        // MIME database knows (so none at all where there is no database).
+        let types = registrations.facets.split_off(4);
+        assert!(
+            types.iter().all(
+                |(facet, contract)| facet.0.starts_with(TYPE_MODIFIER_PREFIX)
+                    && *contract == FacetContract::None
+            ),
+            "everything after the fixed facets is a type facet"
+        );
         assert_eq!(
             registrations.facets,
             vec![
