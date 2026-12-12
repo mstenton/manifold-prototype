@@ -525,6 +525,13 @@ fn build(names: Option<&str>) -> Core {
     if has_commands {
         adapters.push(Box::new(commands));
     }
+    // A session on these alone (the bar, the toasts, a reading, the player)
+    // never asks a window question, a web search or a video, and each of those
+    // is a process of its own that costs a spawn, confinement and a handshake
+    // before the session can open. It does not start them (§1.2).
+    const LIVE_ONLY: &[&str] = &["notifications", "pins", "system", "music"];
+    let live_only =
+        names.is_some_and(|names| names.split(',').all(|name| LIVE_ONLY.contains(&name)));
     let mut integrators: Vec<Box<dyn Integrator>> = vec![
         Box::new(GitIntegrator),
         Box::new(FilesystemIntegrator::default()),
@@ -533,17 +540,19 @@ fn build(names: Option<&str>) -> Core {
         Box::new(MpdIntegrator::new()),
         Box::new(MpvIntegrator::default()),
         Box::new(ProcessIntegrator),
-        hyprland_worker(),
         Box::new(ClipboardIntegrator::default()),
         Box::new(NotificationsIntegrator::default()),
         Box::new(PassIntegrator::from_environment()),
         Box::new(QutebrowserIntegrator::from_environment()),
         Box::new(SteamIntegrator::from_environment()),
         Box::new(EmacsIntegrator::default()),
-        duckduckgo_worker(),
         Box::new(StdoutIntegrator::new(chosen())),
     ];
-    integrators.push(youtube_worker());
+    if !live_only {
+        integrators.push(hyprland_worker());
+        integrators.push(duckduckgo_worker());
+        integrators.push(youtube_worker());
+    }
     if has_commands {
         integrators.push(Box::new(CommandIntegrator));
     }
