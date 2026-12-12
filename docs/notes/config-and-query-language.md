@@ -32,8 +32,8 @@ Today there is none: only env vars (`MANIFOLD_PROVIDER`, ...) and the compiled
 ## One language, not four
 
 Modifiers have grown into a small typed query language without being designed as
-one: a query is free text plus Modifier terms such as `kind:app`, with typed
-values in parentheses. The proposal is to make that the *only* expression
+one: a query is free text plus sigil tokens (`#hidden`, `#size(>1MB)`,
+`@scope`, `:control`), with typed values in parentheses. The proposal is to make that the *only* expression
 language. A saved search, a rule's condition and a standing query are all just
 query text. No second DSL, no embedded scripting.
 
@@ -42,6 +42,33 @@ Provider traits exist to thread "text + active Modifiers + conditions + limit"
 through different paths. One request type, parsed once from this language,
 should replace them. That is a separate commit after the grammar is written down
 (see §4.4 "Revisit if").
+
+## The grammar as it is today (read from the code, 2026-12-12)
+
+- Tokens are whitespace-separated (`sigil::tokens`). That is explicitly
+  "provisional": a space inside parentheses is not supported yet, so
+  `#size(>1 MB)` cannot be typed. A real lexer is needed before saved queries can
+  contain such values.
+- The sigils are `:` (Core controls), `#` (Modifiers, answered by Providers) and
+  `@` (scopes). A sigil followed by a space makes the whole tail literal, which is
+  how you search for text that starts with `#`.
+- A token only becomes a Modifier once it is resolved *and* the cursor has moved
+  past it (`modifier_request`: `range.end < cursor`). A saved query has no cursor,
+  so "committed" must be defined for text that is not being typed.
+- A Modifier is an id plus label; it may take a typed value (`ValueKind`: size,
+  age, number) and may declare a `Meaning`, which is data Core composes and
+  evaluates for every Provider (`Conditions`: integer sets, finite word sets,
+  facet present/absent; they compose by intersection). Without a `Meaning` it is
+  opaque and only its author interprets it. A saved search over an opaque
+  Modifier means whatever that Provider says, so it can change under the user.
+- There is no way to name an Item's kind in a query. Matching a subject by kind
+  is the Adapters' job (§4.2), so a command's `for` is a kind/facet match and not
+  query text. Two small matchers, not one language; the note's earlier claim of
+  one language for everything was too strong.
+
+**Work this implies, before any config code:** a bracket-aware lexer; a rule for
+"committed" outside typing; and either a `Meaning` for every Modifier a saved
+search may use or a diagnostic when it uses an opaque one.
 
 ## Format
 
@@ -54,11 +81,11 @@ useful file, not a required one:
 
 [[search]]                     # a saved search: a name and ordinary query text
 name  = "Rust repos"
-query = "kind:repo lang:rust"
+query = "#hidden #size(>1MB) notes"   # illustrative tokens
 
 [[command]]                    # user action: argv, never a shell string
 name = "Open in Zed"
-for  = "kind:repo"             # which subjects it appears on (query text)
+for  = { kind = "Repository" }  # which subjects it appears on: a kind/facet match, not query text
 argv = ["zed", "{path}"]       # {path} is substituted as ONE argument
 
 [providers]
