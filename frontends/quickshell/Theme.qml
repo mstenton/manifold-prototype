@@ -4,7 +4,7 @@ import QtQuick
 // One place for the look, so the shell's single surface and everything in it
 // agree. These are the Wayland Frontend's own colours (theme.rs), restated.
 QtObject {
-    readonly property color background: Qt.rgba(16 / 255, 16 / 255, 18 / 255, 0.94)
+    readonly property color background: Qt.rgba(16 / 255, 16 / 255, 18 / 255, 0.55)
     readonly property color raised: Qt.rgba(1, 1, 1, 0.07)
     readonly property color cursor: Qt.rgba(1, 1, 1, 0.12)
     readonly property color text: "#e6e6e6"
@@ -21,6 +21,9 @@ QtObject {
     readonly property int tallRowHeight: 56
     readonly property int entryHeight: 44
     readonly property int width: 560
+    readonly property int clockWidth: 176
+    readonly property string timeFormat: "HH:mm"
+    readonly property string dateFormat: "ddd d MMM"
     readonly property int mostCards: 6
     readonly property int animate: 160
 }

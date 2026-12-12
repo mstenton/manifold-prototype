@@ -28,10 +28,22 @@ PanelWindow {
 
     readonly property var ambientCards: cardsOf(ambient.frame)
     readonly property var promptCards: cardsOf(prompt.frame)
-    readonly property var shown: (prompting ? promptCards : ambientCards).slice(0, Theme.mostCards)
-    readonly property bool open: typing || ambientCards.length > 0
+    // Ambient and in the bar there is room for one notification: the one the
+    // Cursor is on (the first, until it is moved), and a count of the rest.
+    readonly property var current: {
+        const list = ambientCards;
+        if (list.length === 0) return [];
+        // Ambient it is the newest, so a new one shows at once; in the bar it
+        // is where the Cursor is, so the arrows page through them.
+        const at = barring ? list.findIndex(entry => entry.card.cursor) : 0;
+        return [list[at < 0 ? 0 : at]];
+    }
+    readonly property int others: Math.max(0, ambientCards.length - 1)
+    readonly property var shown: prompting ? promptCards.slice(0, Theme.mostCards) : current
+    // The shell is always there: it is at least the clock.
+    readonly property bool wide: typing || current.length > 0
 
-    visible: open || pill.height > 1
+    visible: true
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
     anchors.top: true
@@ -123,7 +135,7 @@ PanelWindow {
         providers: "notifications"
         start: "#toast"
         wanted: true
-        onFramed: window.reportVisible(ambient, window.ambientCards.slice(0, Theme.mostCards))
+        onFramed: window.reportVisible(ambient, window.current)
         onGone: reconnect.restart()
     }
 
@@ -155,18 +167,16 @@ PanelWindow {
         id: pill
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        width: window.open ? Theme.width : 0
-        height: window.open ? column.implicitHeight + 2 * Theme.padding : 0
-        radius: window.typing || window.shown.length > 1 ? Theme.radius + 4 : Theme.pillRadius
+        width: window.wide ? Theme.width : Theme.clockWidth
+        height: column.implicitHeight + 2 * Theme.padding
+        radius: window.wide ? Theme.radius + 4 : Theme.pillRadius
         color: Theme.background
         border.width: 1
         border.color: Theme.raised
         clip: true
-        opacity: window.open ? 1 : 0
 
         Behavior on width { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
         Behavior on height { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
-        Behavior on opacity { NumberAnimation { duration: Theme.animate } }
         Behavior on radius { NumberAnimation { duration: Theme.animate } }
 
         Column {
@@ -175,6 +185,55 @@ PanelWindow {
             y: Theme.padding
             width: pill.width - 2 * Theme.padding
             spacing: 8
+
+            // The clock is the bar when nothing else is being asked of it.
+            Item {
+                id: clockRow
+                visible: !window.prompting
+                width: parent.width
+                height: visible ? 28 : 0
+                SystemClock { id: clock; precision: SystemClock.Minutes }
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 10
+                    Text {
+                        text: Qt.formatDateTime(clock.date, Theme.timeFormat)
+                        textFormat: Text.PlainText
+                        color: Theme.text
+                        font.family: Theme.family
+                        font.pixelSize: 18
+                        font.bold: true
+                    }
+                    Text {
+                        visible: window.wide
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: Qt.formatDateTime(clock.date, Theme.dateFormat)
+                        textFormat: Text.PlainText
+                        color: Theme.muted
+                        font.family: Theme.family
+                        font.pixelSize: Theme.smallSize
+                    }
+                }
+                // That there is more than the one card shown.
+                Rectangle {
+                    visible: window.others > 0
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 22
+                    width: more.implicitWidth + 16
+                    radius: 11
+                    color: Theme.accent
+                    Text {
+                        id: more
+                        anchors.centerIn: parent
+                        text: "+" + window.others
+                        textFormat: Text.PlainText
+                        color: Theme.text
+                        font.family: Theme.family
+                        font.pixelSize: Theme.smallSize
+                    }
+                }
+            }
 
             Entry {
                 visible: window.prompting
