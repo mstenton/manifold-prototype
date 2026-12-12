@@ -130,3 +130,27 @@ fn the_daemon_cannot_be_read_by_another_process_of_the_same_user() {
         .uid();
     assert_eq!(owner, 0, "the daemon is dumpable");
 }
+
+#[test]
+fn a_live_value_on_a_visible_card_is_pushed_without_being_asked() {
+    let daemon = Running::start("push");
+    let mut session = daemon.connect("system").unwrap();
+    for character in "cpu".chars() {
+        session.handle_intent(Intent::Insert(character));
+    }
+    let frame = session.frame().clone();
+    assert!(frame.cards.iter().any(|card| !card.spec.bound_slots.is_empty()), "something is live");
+    let wake = session.waker().unwrap();
+
+    // Nothing is on screen yet, so nothing is owed.
+    assert!(wake.recv_timeout(Duration::from_millis(1500)).is_err(), "pushed with no lease");
+    assert!(!session.changed());
+
+    session.report_visibility(manifold_core::VisibilityReport {
+        cards: frame.cards.iter().map(|card| card.key.clone()).collect(),
+        context_panel: false,
+    });
+    wake.recv_timeout(Duration::from_secs(5)).expect("a value was pushed once it was visible");
+    assert!(session.changed());
+    assert!(!session.changed(), "and it is taken once");
+}
