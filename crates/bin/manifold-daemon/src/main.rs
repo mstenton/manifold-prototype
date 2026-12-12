@@ -134,6 +134,31 @@ fn main() {
     }
     let (_stop, stopped) = channel();
     let mut cores = Cores::default();
+    // The Cores the keys ask for most are built before the first key: the bar's
+    // two, the toasts', and the default session's. Connections made while this
+    // runs wait in the socket's backlog, which is where they would wait anyway.
+    // `open` is what a Hello calls, so what is built here is what it would find.
+    for (role, providers) in [
+        (manifold_session::Role::Launcher, "notifications"),
+        (manifold_session::Role::Pinned, "pins"),
+        (manifold_session::Role::Toasts, "notifications"),
+    ]
+    .into_iter()
+    .map(|(role, providers)| (role, Some(providers.to_string())))
+    .chain([(manifold_session::Role::Launcher, None)])
+    {
+        let mut hello = Hello {
+            version: manifold_session::VERSION,
+            role,
+            providers,
+            start: None,
+            attach: false,
+            initial_query: None,
+            environment: None,
+        };
+        cores.complete(&mut hello);
+        let _ = cores.open(&hello);
+    }
     if let Err(error) = serve(listener, &mut cores, &stopped) {
         eprintln!("manifold-daemon: {error}");
         std::process::exit(1);
