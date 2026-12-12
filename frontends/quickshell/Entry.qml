@@ -61,11 +61,17 @@ Rectangle {
 
         Item {
             height: Theme.entryHeight
-            width: Math.max(40, typed.implicitWidth + 4)
+            width: Math.max(40, typed.x + typed.implicitWidth + 4)
             // What is being waited for, when something is.
             Text {
                 id: typed
+                // Typed text, caret, placeholder and ghost are laid out from the
+                // same font with the same rendering, so their advances agree.
+                renderType: Text.NativeRendering
+                font.hintingPreference: Font.PreferFullHinting
                 anchors.verticalCenter: parent.verticalCenter
+                // A placeholder starts after the caret, not under it.
+                x: root.tail.length > 0 ? 0 : 6
                 text: root.tail.length > 0 ? root.tail : (root.frame && root.frame.placeholder ? root.frame.placeholder : "")
                 textFormat: Text.PlainText
                 color: root.tail.length > 0 ? Theme.text : Theme.muted
@@ -74,7 +80,7 @@ Rectangle {
             }
             Rectangle {
                 // The text cursor: after `caret` characters of the tail.
-                x: caretMetrics.advanceWidth
+                x: Math.round(caretMetrics.advanceWidth)
                 anchors.verticalCenter: parent.verticalCenter
                 width: 2
                 height: 20
@@ -94,7 +100,7 @@ Rectangle {
             Text {
                 renderType: Text.NativeRendering
                 visible: root.frame && root.frame.ghost && root.tail.length > 0
-                x: typed.implicitWidth + 2
+                x: Math.round(typed.implicitWidth)
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.frame && root.frame.ghost ? root.frame.ghost : ""
                 textFormat: Text.PlainText
