@@ -7,7 +7,7 @@ Date: 2026-12-12 · Sections: §9.1, §10, §15 · Reverses: `2026-12-12-pinned-
 The frontend for everything the daemon serves is Manifold's shell
 (`frontends/quickshell`): one resident Quickshell surface, a view of two daemon
 sessions. It is a single pill with three states, distinguished only by who has the
-keyboard: **ambient** (what Core says is current, no keyboard), **bar** (after a tap
+keyboard: **ambient** (nothing until a notification, which shows for its timeout; no keyboard), **bar** (after a tap
 of Super: waits for a chord, and the arrows move through what is current) and
 **prompt** (the typed prompt of a session). It decides nothing about a card; a key
 press is a `Resolve` to Core (§9.5); all text is plain (§10.4).
@@ -37,6 +37,6 @@ client of the session protocol.
 - A session that names no Providers is the default session, which the daemon now
   names (the shell cannot know what the config disables).
 - Not built: config-declared standing queries ("home") and a compact glance card
-  shape; the bar shows the current notifications and chord hints.
+  shape; the bar is the time, the volume and the newest notification (with a count).
 - Not verified here: the Super release bind on real key input. Whether a lone-Super
   release also fires after a Super+key combo has to be checked on the keyboard.

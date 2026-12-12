@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import Quickshell.Services.Pipewire
 
 // The one surface. It is not a toast corner and a bar and a launcher: it is a
 // single control surface reflecting Manifold, and it changes shape as what
@@ -39,11 +40,25 @@ PanelWindow {
         return [list[at < 0 ? 0 : at]];
     }
     readonly property int others: Math.max(0, ambientCards.length - 1)
-    readonly property var shown: prompting ? promptCards.slice(0, Theme.mostCards) : current
-    // The shell is always there: it is at least the clock.
-    readonly property bool wide: typing || current.length > 0
+    // The prompt shows a window of its cards that follows the Cursor.
+    property int scrollStart: 0
+    readonly property var shown: prompting ? promptCards.slice(scrollStart, scrollStart + Theme.mostCards) : current
+    // Nothing is drawn until there is something to show: a notification, or the
+    // bar or prompt having been asked for.
+    readonly property bool open: typing || current.length > 0
+    readonly property bool wide: open
 
-    visible: true
+    // Moves the window the least that keeps the Cursor in it.
+    function follow() {
+        const at = promptCards.findIndex(entry => entry.card.cursor);
+        if (at >= 0) {
+            if (at < scrollStart) scrollStart = at;
+            else if (at >= scrollStart + Theme.mostCards) scrollStart = at - Theme.mostCards + 1;
+        }
+        scrollStart = Math.max(0, Math.min(scrollStart, Math.max(0, promptCards.length - Theme.mostCards)));
+    }
+
+    visible: open || pill.height > 1
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
     anchors.top: true
@@ -72,6 +87,7 @@ PanelWindow {
     // default session.
     function openPrompt(providers, start) {
         prompt.wanted = false;
+        scrollStart = 0;
         prompt.providers = providers === "" ? null : providers;
         prompt.start = start === "" ? null : start;
         prompt.environment = session.environmentOf();
@@ -148,7 +164,7 @@ PanelWindow {
     Session {
         id: prompt
         role: "Launcher"
-        onFramed: window.reportVisible(prompt, window.promptCards.slice(0, Theme.mostCards))
+        onFramed: { window.follow(); window.reportVisible(prompt, window.shown); }
         onGone: window.close()
     }
 
@@ -167,13 +183,13 @@ PanelWindow {
         id: pill
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        width: window.wide ? Theme.width : Theme.clockWidth
-        height: column.implicitHeight + 2 * Theme.padding
-        radius: window.wide ? Theme.radius + 4 : Theme.pillRadius
+        width: window.prompting || window.current.length > 0 ? Theme.width : 240
+        height: window.open ? column.implicitHeight + 2 * Theme.padding : 0
+        radius: window.barring && window.current.length === 0 ? Theme.pillRadius : Theme.radius + 4
         color: Theme.background
-        border.width: 1
-        border.color: Theme.raised
         clip: true
+        opacity: window.open ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Theme.animate } }
 
         Behavior on width { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
         Behavior on height { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
@@ -186,52 +202,35 @@ PanelWindow {
             width: pill.width - 2 * Theme.padding
             spacing: 8
 
-            // The clock is the bar when nothing else is being asked of it.
+            // The bar: the time, and the few things worth a glance.
             Item {
                 id: clockRow
-                visible: !window.prompting
+                visible: window.barring
                 width: parent.width
                 height: visible ? 28 : 0
                 SystemClock { id: clock; precision: SystemClock.Minutes }
-                Row {
+                PwObjectTracker { objects: [Pipewire.defaultAudioSink] }
+                Text {
                     anchors.centerIn: parent
-                    spacing: 10
-                    Text {
-                        text: Qt.formatDateTime(clock.date, Theme.timeFormat)
-                        textFormat: Text.PlainText
-                        color: Theme.text
-                        font.family: Theme.family
-                        font.pixelSize: 18
-                        font.bold: true
-                    }
-                    Text {
-                        visible: window.wide
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: Qt.formatDateTime(clock.date, Theme.dateFormat)
-                        textFormat: Text.PlainText
-                        color: Theme.muted
-                        font.family: Theme.family
-                        font.pixelSize: Theme.smallSize
-                    }
+                    text: Qt.formatDateTime(clock.date, Theme.timeFormat)
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    font.family: Theme.family
+                    font.pixelSize: 18
+                    font.bold: true
                 }
-                // That there is more than the one card shown.
-                Rectangle {
-                    visible: window.others > 0
+                // Volume, as the default output has it.
+                Text {
+                    readonly property var audio: Pipewire.defaultAudioSink ? Pipewire.defaultAudioSink.audio : null
                     anchors.right: parent.right
+                    anchors.rightMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
-                    height: 22
-                    width: more.implicitWidth + 16
-                    radius: 11
-                    color: Theme.accent
-                    Text {
-                        id: more
-                        anchors.centerIn: parent
-                        text: "+" + window.others
-                        textFormat: Text.PlainText
-                        color: Theme.text
-                        font.family: Theme.family
-                        font.pixelSize: Theme.smallSize
-                    }
+                    visible: audio !== null
+                    text: audio === null ? "" : (audio.muted || audio.volume === 0 ? "\udb81\udd81" : "\udb81\udd7e") + " " + Math.round(audio.volume * 100)
+                    textFormat: Text.PlainText
+                    color: Theme.muted
+                    font.family: Theme.family
+                    font.pixelSize: Theme.smallSize
                 }
             }
 
@@ -239,11 +238,6 @@ PanelWindow {
                 visible: window.prompting
                 width: parent.width
                 frame: prompt.frame
-            }
-
-            Hints {
-                visible: window.barring
-                width: parent.width
             }
 
             Repeater {
@@ -263,6 +257,28 @@ PanelWindow {
             }
         }
 
+        // That there are more notifications than the one shown.
+        Text {
+            visible: window.others > 0 && !window.prompting
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 8
+            text: "+" + window.others
+            textFormat: Text.PlainText
+            color: Theme.muted
+            font.family: Theme.family
+            font.pixelSize: 10
+        }
+
+        // The bar is waited in only a while; the keyboard is not kept for it.
+        Timer {
+            id: idle
+            interval: 6000
+            running: window.barring
+            repeat: false
+            onTriggered: window.close()
+        }
+
         // The keyboard, whenever the shell has it.
         FocusScope {
             anchors.fill: parent
@@ -270,6 +286,7 @@ PanelWindow {
             Keys.onPressed: event => {
                 const key = keyOf(event);
                 if (!key) return;
+                idle.restart();
                 event.accepted = true;
                 if (window.prompting) prompt.press(key);
                 else chord(key);

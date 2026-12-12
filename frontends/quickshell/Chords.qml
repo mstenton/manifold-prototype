@@ -5,7 +5,8 @@ import QtQuick
 // one key chooses a mode, the way a chord does (Super, then P). Space is the
 // standard prompt. These are the modes the Hyprland bindings had (SUPER + key),
 // so both ways in keep working. A key that is not here is typed into the
-// standard prompt, so the bar never swallows a letter.
+// standard prompt, so the bar never swallows a letter. Nothing on screen
+// lists them: the bar shows the time and a glance, and chords are learned.
 //
 // `providers` are what the mode searches (the daemon names them), `start` what
 // it begins with already committed.
@@ -20,7 +21,4 @@ QtObject {
         "g": { label: "games", providers: "games", start: "" },
         "w": { label: "windows", providers: "apps", start: "#running" }
     })
-    // In the order the bar shows them.
-    readonly property var order: [" ", "/", ".", "p", "b", "m", "g", "w"]
-    function hint(key) { return key === " " ? "␣" : key; }
 }

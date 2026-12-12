@@ -21,9 +21,7 @@ QtObject {
     readonly property int tallRowHeight: 56
     readonly property int entryHeight: 44
     readonly property int width: 560
-    readonly property int clockWidth: 176
     readonly property string timeFormat: "HH:mm"
-    readonly property string dateFormat: "ddd d MMM"
     readonly property int mostCards: 6
     readonly property int animate: 160
 }

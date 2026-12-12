@@ -71,7 +71,7 @@ Item {
                 anchors.fill: parent
                 visible: false
                 asynchronous: true
-                cache: false
+                cache: true
                 fillMode: Image.PreserveAspectCrop
                 // Decoded no larger than it is shown, whatever the file is.
                 sourceSize.width: width * 2
@@ -85,7 +85,6 @@ Item {
                 maskEnabled: true
                 maskSource: round
                 opacity: art.status === Image.Ready ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: Theme.animate } }
             }
         }
         Text {
