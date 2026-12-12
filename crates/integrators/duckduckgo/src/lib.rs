@@ -60,6 +60,7 @@ impl Default for DuckDuckGoIntegrator {
 fn fetch(text: &str) -> Answer {
     let mut child = manifold_integrator::environment::command("curl")
         .args(["-q", "--silent", "--fail", "--max-time", TIME_LIMIT_SECONDS])
+        .args(proxy_argument())
         .args(["--get", "--data", "type=list", "--data-urlencode", "q@-"])
         .arg("https://duckduckgo.com/ac/")
         .stdin(Stdio::piped())
@@ -83,6 +84,46 @@ fn fetch(text: &str) -> Answer {
         Some(28) => Err(Unavailable::TimedOut),
         _ => Err(Unavailable::Failed),
     }
+}
+
+/// `--proxy <address>` for `curl` started in the worker, which has no way out but
+/// the proxy the host gave it. Without one (run in a test, in this process) it
+/// adds nothing.
+fn proxy_argument() -> Vec<String> {
+    manifold_integrator_sandbox::proxy_port()
+        .map(|port| vec!["--proxy".to_string(), format!("http://127.0.0.1:{port}")])
+        .unwrap_or_default()
+}
+
+/// What crosses to the worker (§4.2).
+pub fn codecs() -> Vec<manifold_integrator_sandbox::Codec> {
+    vec![manifold_integrator_sandbox::Codec::new::<
+        SuggestRequest,
+        Vec<String>,
+    >("search-suggest")]
+}
+
+/// The one host the worker may reach, through the proxy the host runs for it.
+pub fn allowed() -> Vec<manifold_integrator_sandbox::Allowed> {
+    vec![manifold_integrator_sandbox::Allowed {
+        host: "duckduckgo.com",
+        port: 443,
+    }]
+}
+
+/// What the worker may touch (§15): the system's programs to read and run, no
+/// place to write, and its proxy. `None` without a proxy: a worker with no way to
+/// reach its site is not started.
+pub fn manifest() -> Option<manifold_integrator_sandbox::Manifest> {
+    Some(manifold_integrator_sandbox::Manifest {
+        read: [
+            "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/dev",
+        ]
+        .map(std::path::PathBuf::from)
+        .to_vec(),
+        write: vec![std::path::PathBuf::from("/dev/null")],
+        connect: vec![manifold_integrator_sandbox::proxy_port()?],
+    })
 }
 
 /// `["the text", ["one suggestion", "another"]]`

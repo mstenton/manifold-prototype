@@ -61,11 +61,14 @@ impl Integrator for Echo {
             std::process::exit(7);
         }
         let report = format!(
-            "{text}! read_secret={} write_elsewhere={} write_allowed={} connect={}",
+            "{text}! read_secret={} write_elsewhere={} write_allowed={} connect={} udp={} unshare={}",
             std::fs::read(&self.secret).is_ok(),
             std::fs::write(&self.elsewhere, b"x").is_ok(),
             std::fs::write(format!("{}/ok", self.allowed), b"x").is_ok(),
             std::net::TcpStream::connect(("127.0.0.1", self.port)).is_ok(),
+            std::net::UdpSocket::bind("127.0.0.1:0").is_ok(),
+            // unshare(0) changes nothing, so only the filter can make it fail.
+            unsafe { libc::syscall(libc::SYS_unshare, 0) } == 0,
         );
         Ok(SourceResponse {
             payload: Box::new(report),

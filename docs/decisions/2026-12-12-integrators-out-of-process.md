@@ -36,14 +36,46 @@ the worker returned results under the ruleset, and the installed worker has
 `NoNewPrivs: 1`. Constructing the global Core costs about 0.7 ms more with the
 worker started.
 
-## What this does not do
+## Later the same day: the rest of the gaps
 
-- Landlock restricts ports, not hosts, and does not cover UDP, so DNS is open and
-  any host on 80/443 is reachable. Hosts need the daemon-owned HTTP service.
-- No seccomp filter yet. `no_new_privs` and the filesystem ruleset are the limits.
-- Needs Landlock ABI 4 (kernel 6.7). On an older kernel `yt` is unavailable, by
-  design.
-- One worker for each Core, started with it; a worker that dies stays dead until
-  the daemon restarts. Only `source` and subscriptions cross; `invoke` and
-  `probe` do not, yet.
-- The other seventeen Integrators still run in the daemon's process.
+- **Hosts, and DNS.** A worker has no network of its own. Its Landlock ruleset
+  allows connecting to one port, its proxy's, and a seccomp filter refuses UDP
+  and raw sockets, so it cannot resolve a name or reach a host. The daemon runs
+  one proxy for each worker (`proxy.rs`): `CONNECT host:port` only, against an
+  exact host-and-port list fixed in that Integrator's crate (no wildcards), and
+  it connects only to public addresses, so a listed name that resolves to this
+  machine or its network (a rebinding) gets nowhere. TLS stays between the
+  worker's program and the site. YouTube may reach `www.youtube.com` and ten
+  `*.ytimg.com` image hosts; DuckDuckGo `duckduckgo.com`.
+- **seccomp.** A deny list, not an allow list, on purpose: `curl` and `yt-dlp`
+  (Python) change their calls with every version, and an allow list would break or
+  be loosened until it stopped meaning anything. It refuses what turns a
+  compromised worker into more: ptrace and cross-process memory, mount and
+  namespaces, kernel modules, `bpf`, `perf_event_open`, keyrings, `io_uring`,
+  the clock, reboot. Filesystem and network limits remain the ruleset's.
+- **Environment.** A worker starts with a cleared environment: `PATH`, the
+  language, the runtime directory and its proxy. Not the session's.
+- **A dead worker** is restarted (1 s doubling to 60 s), told the leases that are
+  held, and the holders are told to look again; callers waiting on it are failed
+  at once, not at their timeout.
+- **`invoke` and `probe` cross** (`Codec::invoke`, `Codec::probe`). A worker's
+  secret prompts are interned at most 64 times so it cannot make the host leak.
+- **DuckDuckGo** goes the same way as YouTube.
+
+Evidence: the proxy refuses an unlisted host, a listed host on another port, a
+listed name that resolves to loopback, a non-CONNECT request and an over-long
+head, and joins a listed destination both ways (tests in `proxy.rs`); a real
+worker cannot make a UDP socket or call `unshare` after confinement, and turning
+the filter off fails that test; the real YouTube and DuckDuckGo workers return
+results through their proxies, and `yt-dlp` runs to completion confined (the
+`--ignored` tests in the worker crates).
+
+## What this still does not do
+
+- The proxy runs in the daemon, unconfined. It is small and holds no secrets, but
+  a flaw in it is a flaw in the daemon.
+- A worker's own address space is as strong as its code: the filter is a deny list.
+- Needs Landlock ABI 4 (kernel 6.7). On an older kernel `yt` and suggestions are
+  unavailable, by design.
+- One worker for each Core, started with it.
+- The other sixteen Integrators still run in the daemon's process.

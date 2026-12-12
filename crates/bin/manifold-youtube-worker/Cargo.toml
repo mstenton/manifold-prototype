@@ -6,3 +6,8 @@ edition = "2024"
 [dependencies]
 manifold-integrator-sandbox = { path = "../../integrators/sandbox" }
 manifold-integrator-youtube = { path = "../../integrators/youtube" }
+
+[dev-dependencies]
+manifold-integrator = { path = "../../integrator" }
+manifold-protocols = { path = "../../protocols" }
+manifold-vocab = { path = "../../vocab" }

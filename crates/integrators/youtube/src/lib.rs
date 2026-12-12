@@ -149,9 +149,18 @@ fn search(text: &str) -> Answer {
 /// The search goes in on standard input, not the argument list other users can
 /// read. A line of that form is how `yt-dlp` is told to search.
 fn ytdlp(text: &str) -> Answer {
+    let proxy = proxy_argument();
     let line = format!("ytsearch{RESULTS}:{}\n", text.replace(['\n', '\r'], " "));
     let mut child = manifold_integrator::environment::command("yt-dlp")
-        .args(["--flat-playlist", "--no-warnings", "-J", "-a", "-"])
+        .args([
+            "--flat-playlist",
+            "--no-warnings",
+            "--no-cache-dir",
+            "-J",
+            "-a",
+            "-",
+        ])
+        .args(&proxy)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -261,6 +270,7 @@ fn parse(body: &[u8]) -> Answer {
 fn page(text: &str) -> Option<Vec<Video>> {
     let mut child = manifold_integrator::environment::command("curl")
         .args(["-q", "--silent", "--fail", "--max-time", "8"])
+        .args(proxy_argument())
         .args(["-A", "Mozilla/5.0", "-H", "Accept-Language: en"])
         // The text is read from standard input, off the argument list.
         .args(["--get", "--data-urlencode", "search_query@-"])
@@ -373,6 +383,20 @@ fn collect<'a>(value: &'a serde_json::Value, found: &mut Vec<&'a serde_json::Val
     }
 }
 
+/// The site's image hosts: the only ones the worker may reach besides the site.
+const PICTURE_HOSTS: [&str; 10] = [
+    "i.ytimg.com",
+    "i1.ytimg.com",
+    "i2.ytimg.com",
+    "i3.ytimg.com",
+    "i4.ytimg.com",
+    "i5.ytimg.com",
+    "i6.ytimg.com",
+    "i7.ytimg.com",
+    "i8.ytimg.com",
+    "i9.ytimg.com",
+];
+
 /// An address this will fetch a picture from: https, and a host that is the
 /// site's own image host and nothing that merely contains it. The address came
 /// out of a program's output, and it goes to `curl`.
@@ -381,7 +405,7 @@ fn picture_address(url: &str) -> bool {
         return false;
     };
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    (host == "ytimg.com" || host.ends_with(".ytimg.com"))
+    PICTURE_HOSTS.contains(&host)
         && !host.contains(['@', ':', '\\'])
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
@@ -416,6 +440,7 @@ fn download(url: &str, to: &Path) -> bool {
             "--max-time",
             PICTURE_LIMIT_SECONDS,
         ])
+        .args(proxy_argument())
         .arg("--output")
         .arg(to)
         .arg("--")
@@ -614,6 +639,15 @@ impl Integrator for YoutubeIntegrator {
     }
 }
 
+/// `--proxy <address>` for a program started in the worker, which has no way out
+/// but the proxy the host gave it (`manifold_integrator_sandbox::proxy_port`).
+/// Without one (the Integrator run in a test, in this process) it adds nothing.
+fn proxy_argument() -> Vec<String> {
+    manifold_integrator_sandbox::proxy_port()
+        .map(|port| vec!["--proxy".to_string(), format!("http://127.0.0.1:{port}")])
+        .unwrap_or_default()
+}
+
 /// What crosses to the worker (§4.2): the two kinds this Integrator serves.
 pub fn codecs() -> Vec<manifold_integrator_sandbox::Codec> {
     use manifold_integrator_sandbox::Codec;
@@ -623,31 +657,31 @@ pub fn codecs() -> Vec<manifold_integrator_sandbox::Codec> {
     ]
 }
 
+/// Where the worker may connect to, and nowhere else (§15): the site, and its
+/// image hosts. Reached through the proxy the host runs for it, which holds this
+/// list; the worker itself may connect to that one port and make no UDP socket.
+pub fn allowed() -> Vec<manifold_integrator_sandbox::Allowed> {
+    use manifold_integrator_sandbox::Allowed;
+    std::iter::once("www.youtube.com")
+        .chain(PICTURE_HOSTS)
+        .map(|host| Allowed { host, port: 443 })
+        .collect()
+}
+
 /// Everything the worker may touch (§15). It runs `yt-dlp` and `curl`, so it may
 /// read and run what the system provides, write only where pictures are kept,
-/// and connect only to web ports. Not the home directory, not the runtime
-/// directory beyond its own, not any other port.
-///
-/// A host cannot be named here: Landlock restricts ports, not addresses, and
-/// name resolution is UDP, which it does not cover. Both remain until network
-/// access goes through one daemon-owned service with a host list.
-pub fn manifest() -> manifold_integrator_sandbox::Manifest {
+/// and connect only to its proxy. Not the home directory, not the runtime
+/// directory beyond its own, not any other port. `None` if the host did not give
+/// it a proxy: a worker with no way to reach its sites is not started.
+pub fn manifest() -> Option<manifold_integrator_sandbox::Manifest> {
     let list = |paths: &[&str]| paths.iter().map(PathBuf::from).collect();
-    manifold_integrator_sandbox::Manifest {
+    Some(manifold_integrator_sandbox::Manifest {
         read: list(&[
-            "/usr",
-            "/bin",
-            "/sbin",
-            "/lib",
-            "/lib64",
-            "/etc",
-            "/proc",
-            "/dev",
-            "/run/systemd/resolve",
+            "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/dev",
         ]),
         write: vec![picture_directory(), PathBuf::from("/dev/null")],
-        connect: vec![80, 443],
-    }
+        connect: vec![manifold_integrator_sandbox::proxy_port()?],
+    })
 }
 
 #[cfg(test)]

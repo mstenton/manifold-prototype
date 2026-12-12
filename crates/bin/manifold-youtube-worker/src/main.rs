@@ -10,10 +10,14 @@ fn main() {
         eprintln!("manifold-youtube-worker: {}: {error}", pictures.display());
         std::process::exit(1);
     }
+    let Some(manifest) = manifold_integrator_youtube::manifest() else {
+        eprintln!("manifold-youtube-worker: no proxy was given");
+        std::process::exit(1);
+    };
     let result = manifold_integrator_sandbox::serve(
         Box::new(manifold_integrator_youtube::YoutubeIntegrator::default()),
         manifold_integrator_youtube::codecs(),
-        &manifold_integrator_youtube::manifest(),
+        &manifest,
     );
     if let Err(error) = result {
         eprintln!("manifold-youtube-worker: not confined: {error}");

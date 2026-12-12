@@ -1811,9 +1811,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.189"
+version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libm"
@@ -2122,6 +2122,17 @@ name = "manifold-desktop-entry"
 version = "0.1.0"
 
 [[package]]
+name = "manifold-duckduckgo-worker"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-integrator-duckduckgo",
+ "manifold-integrator-sandbox",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-frontend"
 version = "0.1.0"
 dependencies = [
@@ -2212,6 +2223,7 @@ name = "manifold-integrator-duckduckgo"
 version = "0.1.0"
 dependencies = [
  "manifold-integrator",
+ "manifold-integrator-sandbox",
  "manifold-protocols",
  "manifold-vocab",
  "serde_json",
@@ -2328,9 +2340,11 @@ name = "manifold-integrator-sandbox"
 version = "0.1.0"
 dependencies = [
  "landlock",
+ "libc",
  "manifold-integrator",
  "manifold-vocab",
  "rustix",
+ "seccompiler",
  "serde",
  "serde_json",
 ]
@@ -2659,8 +2673,11 @@ dependencies = [
 name = "manifold-youtube-worker"
 version = "0.1.0"
 dependencies = [
+ "manifold-integrator",
  "manifold-integrator-sandbox",
  "manifold-integrator-youtube",
+ "manifold-protocols",
+ "manifold-vocab",
 ]
 
 [[package]]
@@ -3168,6 +3185,15 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "self_cell"

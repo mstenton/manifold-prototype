@@ -13,6 +13,8 @@
 
 mod absent;
 mod confine;
+mod hosted;
+mod proxy;
 mod remote;
 mod wire;
 mod worker;
@@ -24,6 +26,8 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use absent::Absent;
 pub use confine::{Manifest, confine};
+pub use hosted::Worker;
+pub use proxy::{Allowed, PROXY_VARIABLE, Proxy, proxy_port};
 pub use remote::Remote;
 pub use worker::serve;
 

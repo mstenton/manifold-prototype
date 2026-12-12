@@ -26,7 +26,6 @@ use manifold_integrator::Integrator;
 use manifold_integrator_clipboard::ClipboardIntegrator;
 use manifold_integrator_command::CommandIntegrator;
 use manifold_integrator_counter::CounterIntegrator;
-use manifold_integrator_duckduckgo::DuckDuckGoIntegrator;
 use manifold_integrator_emacs::EmacsIntegrator;
 use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
@@ -503,7 +502,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(QutebrowserIntegrator::from_environment()),
         Box::new(SteamIntegrator::from_environment()),
         Box::new(EmacsIntegrator::default()),
-        Box::new(DuckDuckGoIntegrator::default()),
+        duckduckgo_worker(),
         Box::new(StdoutIntegrator::new(chosen())),
     ];
     integrators.push(youtube_worker());
@@ -534,37 +533,28 @@ fn build(names: Option<&str>) -> Core {
     core
 }
 
-/// The YouTube Integrator, in its own confined process (§15, `docs/decisions`).
-///
-/// The worker is the binary beside this one, never found on `PATH`: a program
-/// named in an environment the user may not control is not one to run as a
-/// worker. If it is not there, or will not confine itself, `yt` is unavailable
-/// and says so; there is no in-process copy to fall back to, since that would be
-/// the unconfined path this exists to remove.
-fn youtube_worker() -> Box<dyn Integrator> {
-    let absent = || {
-        Box::new(manifold_integrator_sandbox::Absent::new(
-            &["video-search", "video-thumbnail"],
-            &["video-search", "video-thumbnail"],
-        ))
-    };
-    let Some(worker) = std::env::current_exe()
-        .ok()
-        .map(|exe| exe.with_file_name("manifold-youtube-worker"))
-        .filter(|worker| worker.is_file())
-    else {
-        eprintln!("manifold: no manifold-youtube-worker beside this program; yt is unavailable");
-        return absent();
-    };
-    let command = move || manifold_integrator::environment::command(&worker);
-    match manifold_integrator_sandbox::Remote::start(command, manifold_integrator_youtube::codecs())
-    {
-        Ok(remote) => Box::new(remote),
-        Err(error) => {
-            eprintln!("manifold: yt is unavailable: {error}");
-            absent()
-        }
+/// The DuckDuckGo Integrator, in its own confined process (§15, `docs/decisions`).
+fn duckduckgo_worker() -> Box<dyn Integrator> {
+    manifold_integrator_sandbox::Worker {
+        binary: "manifold-duckduckgo-worker",
+        codecs: manifold_integrator_duckduckgo::codecs(),
+        allowed: manifold_integrator_duckduckgo::allowed(),
+        kinds: &["search-suggest"],
+        subscriptions: &["search-suggestions"],
     }
+    .host()
+}
+
+/// The YouTube Integrator, in its own confined process (§15, `docs/decisions`).
+fn youtube_worker() -> Box<dyn Integrator> {
+    manifold_integrator_sandbox::Worker {
+        binary: "manifold-youtube-worker",
+        codecs: manifold_integrator_youtube::codecs(),
+        allowed: manifold_integrator_youtube::allowed(),
+        kinds: &["video-search", "video-thumbnail"],
+        subscriptions: &["video-search", "video-thumbnail"],
+    }
+    .host()
 }
 
 #[cfg(test)]

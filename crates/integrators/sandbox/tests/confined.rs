@@ -82,7 +82,7 @@ fn the_worker_can_do_what_its_manifest_says_and_nothing_else() {
     let said = ask(&remote, "hi").unwrap();
     assert_eq!(
         said,
-        "hi! read_secret=false write_elsewhere=false write_allowed=true connect=false"
+        "hi! read_secret=false write_elsewhere=false write_allowed=true connect=false udp=false unshare=false"
     );
     assert!(!dirs.elsewhere.exists());
 }
