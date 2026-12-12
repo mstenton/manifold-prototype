@@ -25,7 +25,7 @@ QtObject {
     readonly property int mostCards: 6
     readonly property int animate: 130
     // The bar growing into a prompt is the largest movement there is.
-    readonly property int grow: 170
+    readonly property int grow: 140
     function status(level) {
         switch (level) {
         case "Good": return "#8cc890";

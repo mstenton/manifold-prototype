@@ -440,10 +440,10 @@ PanelWindow {
         // From nothing outwards: closed it has no size, and it opens in both
         // directions at once from its top centre, round until it has room to be
         // less so.
-        Behavior on goalWidth { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
+        Behavior on goalWidth { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutQuart } }
         // It grows from nothing and shrinks to nothing itself; between those its
         // sections open and close by their own heights, and it follows them.
-        Behavior on goalHeight { enabled: pill.height < 40 || !window.open; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
+        Behavior on goalHeight { enabled: pill.height < 40 || !window.open; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutQuart } }
         // It travels only when it is already there; opening, it appears in place.
         Behavior on goalTop { enabled: pill.height > 24; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
         width: Math.round(goalWidth)
@@ -477,6 +477,7 @@ PanelWindow {
                 y: Theme.padding
                 width: window.targetWidth - 2 * Theme.padding
                 spacing: 0
+                readonly property bool settled: pill.height >= 40 && window.open
                 opacity: window.open ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: window.open ? Theme.grow : Theme.animate; easing.type: Easing.InQuad } }
 

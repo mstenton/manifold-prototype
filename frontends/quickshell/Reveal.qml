@@ -9,9 +9,14 @@ Item {
     id: root
     property bool shown: false
     property int gap: 8
+    // Set by whoever holds the pill: whether it is already up.
+    property bool settled: parent && parent.settled === true
     default property alias content: holder.data
     property real amount: shown ? 1 : 0
-    Behavior on amount { NumberAnimation { duration: Theme.grow; easing.type: Easing.InOutCubic } }
+    // Opening from nothing the pill's own growth is the whole movement; its
+    // sections are simply there. Only once it is up do they open and close by
+    // their own height, or each would wait for the pill and then move again.
+    Behavior on amount { enabled: root.settled; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutQuart } }
 
     visible: amount > 0.001
     clip: true
