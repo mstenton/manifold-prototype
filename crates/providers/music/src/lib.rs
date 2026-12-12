@@ -5,7 +5,8 @@ use std::{
 
 use manifold_protocols::{
     MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicArtwork, MusicArtworkRequest, MusicLibraryRequest,
-    MusicLibraryResult, MusicPlaybackTarget, MusicQueue, MusicQueueRequest, MusicTrack,
+    MusicLibraryResult, MusicNowPlaying, MusicNowPlayingRequest, MusicPlaybackTarget, MusicQueue,
+    MusicQueueRequest, MusicTrack,
 };
 use manifold_provider::{
     Presents, Provider, SearchResult, SourceAccess,
@@ -49,6 +50,7 @@ const SEARCH_DESCENDANT_FACET: &str = "music-search-descendant";
 const CONTAINER_ATTRIBUTE: &str = "music-container";
 const LIBRARY_REQUEST: &str = "music-library";
 const ARTWORK_REQUEST: &str = "music-artwork";
+const NOW_PLAYING_REQUEST: &str = "music-now-playing";
 const ALBUM_RELATION: &str = "music-album";
 const ARTIST_RELATION: &str = "music-artist";
 const LIBRARY_PLAYABLE_FACET: &str = "music-library-playable";
@@ -571,6 +573,26 @@ impl manifold_provider::Browses for MusicProvider {
 }
 
 impl Presents for MusicProvider {
+    /// The player, while it has a song on: its title and artist as they change
+    /// (bound to the player's own subscription, so a track that ends is seen to
+    /// change under the line) and the transport an item of the player has. Gone
+    /// when nothing is playing or paused, or the player is not there.
+    fn standing(&self, source: &dyn SourceAccess) -> Vec<Item> {
+        let Ok(response) = source.source(&SourceRequest {
+            kind: manifold_vocab::RequestKind(NOW_PLAYING_REQUEST.to_string()),
+            payload: Box::new(MusicNowPlayingRequest),
+        }) else {
+            return Vec::new();
+        };
+        match response.payload.downcast::<Option<MusicNowPlaying>>() {
+            Ok(now) => (*now)
+                .map(|now| item_for_now_playing(&now))
+                .into_iter()
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
         if item.provenance != PROVENANCE || item.kind != "Track" {
             return Vec::new();
@@ -1068,6 +1090,28 @@ fn item_for_player() -> Item {
             visual: None,
         },
     }
+}
+
+/// The player as a line that says what it is on. The title and artist are
+/// bound, so they follow the player; what is shown at first is what was read.
+fn item_for_now_playing(now: &MusicNowPlaying) -> Item {
+    let mut item = item_for_player();
+    item.presentation_hints.glyph = if now.playing { "\u{f001}" } else { "\u{f04c}" }.to_string();
+    item.presentation_hints.primary = now.title.clone();
+    item.presentation_hints.supporting = vec![now.artist.clone()];
+    item.presentation_hints.bound_slots = vec![
+        manifold_vocab::BoundSlot {
+            slot: manifold_vocab::CardSlot::Primary,
+            subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
+            field: "title".to_string(),
+        },
+        manifold_vocab::BoundSlot {
+            slot: manifold_vocab::CardSlot::Supporting(0),
+            subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
+            field: "artist".to_string(),
+        },
+    ];
+    item
 }
 
 fn format_duration(seconds: u64) -> String {
@@ -1590,5 +1634,37 @@ mod tests {
                 ("Length".to_string(), "4:05".to_string()),
             ]
         );
+    }
+
+    struct Now(Option<MusicNowPlaying>);
+
+    impl SourceAccess for Now {
+        fn source(&self, _: &SourceRequest) -> Result<manifold_vocab::SourceResponse, Unavailable> {
+            Ok(manifold_vocab::SourceResponse {
+                payload: Box::new(self.0.clone()),
+            })
+        }
+    }
+
+    #[test]
+    fn a_song_that_is_on_stands_as_the_player_with_its_title_following_the_player() {
+        let on = Now(Some(MusicNowPlaying {
+            title: "Song".to_string(),
+            artist: "Band".to_string(),
+            playing: true,
+        }));
+        let standing = MusicProvider::new().standing(&on);
+        assert_eq!(standing.len(), 1);
+        let hints = &standing[0].presentation_hints;
+        assert_eq!(hints.primary, "Song");
+        assert_eq!(hints.supporting, ["Band"]);
+        assert_eq!(
+            hints.bound_slots.len(),
+            2,
+            "title and artist follow the player"
+        );
+        // It is the player: what the transport adapters match.
+        assert_eq!(standing[0].facets, item_for_player().facets);
+        assert!(MusicProvider::new().standing(&Now(None)).is_empty());
     }
 }

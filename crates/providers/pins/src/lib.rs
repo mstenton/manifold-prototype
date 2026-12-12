@@ -27,6 +27,7 @@ impl Provider for PinsProvider {
             scope: Some(ScopeName(SCOPE.to_string())),
             scope_card: Some(ScopeCard::new("\u{f08d}", "Pinned")),
             addressed_only: true,
+            lists_standing: true,
             ..Registrations::default()
         }
     }

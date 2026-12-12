@@ -729,6 +729,16 @@ pub trait Presents {
         let _ = (item, source);
         Ok(None)
     }
+    /// Items that exist while something is happening, and are gone when it
+    /// stops: a track that is playing, a download that is running. A listing
+    /// that shows standing things (`Registrations::lists_standing`) asks every
+    /// Provider, so what is standing appears without being asked for and
+    /// without the user having kept it. Cheap, bounded and read-only: it is
+    /// asked each time such a listing opens. The default has none.
+    fn standing(&self, source: &dyn SourceAccess) -> Vec<Item> {
+        let _ = source;
+        Vec::new()
+    }
     /// The window of the user's session that `item` is, by the window system's
     /// own name for it, for a Frontend that can show a live picture of it in the
     /// panel (`PanelVisual::window`). A Provider answers only for Items it

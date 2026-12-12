@@ -113,6 +113,10 @@ pub struct Registrations {
     /// This domain answers only once addressed by its scope (§8.5). For
     /// content that must not surface in a search for something else.
     pub addressed_only: bool,
+    /// This domain lists, beside its own Items, what the other Providers say is
+    /// standing (`Presents::standing`): things that exist while something is
+    /// happening, such as a track playing. The bar's is the one that does.
+    pub lists_standing: bool,
 }
 
 /// The registry itself (§3.2): a symbol table. It knows a name has been

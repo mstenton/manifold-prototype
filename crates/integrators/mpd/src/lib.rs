@@ -18,9 +18,9 @@ use std::{
 
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    MusicArtwork, MusicArtworkRequest, MusicLibraryRequest, MusicLibraryResult,
-    MusicPlaybackOperation, MusicPlaybackRequest, MusicPlaybackTarget, MusicQueue,
-    MusicQueueRequest, MusicTrack, PlaybackAvailabilityRequest, PlaybackStateRequest,
+    MusicArtwork, MusicArtworkRequest, MusicLibraryRequest, MusicLibraryResult, MusicNowPlaying,
+    MusicNowPlayingRequest, MusicPlaybackOperation, MusicPlaybackRequest, MusicPlaybackTarget,
+    MusicQueue, MusicQueueRequest, MusicTrack, PlaybackAvailabilityRequest, PlaybackStateRequest,
     PlaybackTransport, PlaybackTransportRequest,
 };
 use manifold_vocab::{
@@ -29,6 +29,7 @@ use manifold_vocab::{
 };
 
 const QUEUE_REQUEST: &str = "music-queue";
+const NOW_PLAYING_REQUEST: &str = "music-now-playing";
 const LIBRARY_REQUEST: &str = "music-library";
 const ARTWORK_REQUEST: &str = "music-artwork";
 const PLAYBACK_AVAILABILITY_REQUEST: &str = "playback-available";
@@ -279,6 +280,7 @@ impl Integrator for MpdIntegrator {
     fn serves(&self) -> Vec<RequestKind> {
         vec![
             RequestKind(QUEUE_REQUEST.to_string()),
+            RequestKind(NOW_PLAYING_REQUEST.to_string()),
             RequestKind(LIBRARY_REQUEST.to_string()),
             RequestKind(ARTWORK_REQUEST.to_string()),
             RequestKind(PLAYBACK_TRANSPORT_REQUEST.to_string()),
@@ -313,6 +315,25 @@ impl Integrator for MpdIntegrator {
             return self
                 .source_snapshot(SourceJob::Queue { key: key.clone() }, key)
                 .map(|response| self.locate(response));
+        }
+        if request
+            .payload
+            .downcast_ref::<MusicNowPlayingRequest>()
+            .is_some()
+        {
+            // A stopped player, or no server, is "nothing playing" to something
+            // asking what is standing: the bar opens with or without music.
+            let now = command_playback(&self.address, &self.command)
+                .ok()
+                .filter(|playback| playback.active)
+                .map(|playback| MusicNowPlaying {
+                    title: playback.title,
+                    artist: playback.artist,
+                    playing: playback.elapsed.running,
+                });
+            return Ok(SourceResponse {
+                payload: Box::new(now),
+            });
         }
         if let Some(artwork) = request.payload.downcast_ref::<MusicArtworkRequest>() {
             let key = format!("artwork:{}", artwork.song);
@@ -1536,6 +1557,57 @@ mod tests {
         assert_eq!(stream.get_ref().read_timeout().unwrap(), Some(IO_DEADLINE));
         assert_eq!(stream.get_ref().write_timeout().unwrap(), Some(IO_DEADLINE));
         server.join().unwrap();
+    }
+
+    /// A server that says `state` and a song, to every connection.
+    fn player_server(state: &'static str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = BufReader::new(stream.unwrap());
+                thread::spawn(move || {
+                    stream.get_mut().write_all(b"OK MPD 0.24\n").unwrap();
+                    while let Ok(line) = read_line(&mut stream) {
+                        let reply = match line.as_str() {
+                            "status" => format!("state: {state}\nelapsed: 3\nOK\n"),
+                            "currentsong" => "file: a.flac\nTitle: Song\nArtist: Band\nOK\n".into(),
+                            _ => "OK\n".into(),
+                        };
+                        if stream.get_mut().write_all(reply.as_bytes()).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        address
+    }
+
+    fn now_playing(address: String) -> Option<MusicNowPlaying> {
+        let integrator = MpdIntegrator::at(address);
+        let response = integrator
+            .source(&SourceRequest {
+                kind: RequestKind(NOW_PLAYING_REQUEST.to_string()),
+                payload: Box::new(MusicNowPlayingRequest),
+            })
+            .unwrap();
+        *response
+            .payload
+            .downcast::<Option<MusicNowPlaying>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn what_is_playing_is_the_song_while_playing_or_paused_and_nothing_when_stopped() {
+        let playing = now_playing(player_server("play")).expect("playing");
+        assert_eq!(
+            (playing.title.as_str(), playing.artist.as_str()),
+            ("Song", "Band")
+        );
+        assert!(playing.playing);
+        assert!(!now_playing(player_server("pause")).expect("paused").playing);
+        assert_eq!(now_playing(player_server("stop")), None);
     }
 
     #[test]

@@ -41,6 +41,21 @@ found any other way, because Core asks every Provider it has what an Item is
 full list (Pinned, Waiting) in the ordinary card form; Escape closes it back to
 the bar. The list does not time out.
 
+## Standing Items
+
+Some live Items should not need pinning: a track that is playing, a download that
+is running. A Provider says what is **standing** (`Presents::standing`): Items
+that exist while something is happening and are gone when it stops. The pins
+Provider declares `lists_standing`, and Core, listing it with nothing typed, asks
+every Provider and puts what they say first, at most two. Not an option and not
+kept: it appears without being asked for and goes without being cleaned up.
+Today: the music Provider's player, while a song is playing or paused (title and
+artist bound to the player, so a track that ends is seen to change). It is the
+player Item, so pausing and skipping are what the transport Adapter offers it.
+Not in a search (only an empty listing of the pins scope), and not pinnable
+itself. Cost: one status read of the player each time the bar opens, and none
+when it is not there.
+
 ## Why this does not contradict §16 or §6.2
 
 - **No dashboard.** A pin is an ordinary card in the ordinary card form in the

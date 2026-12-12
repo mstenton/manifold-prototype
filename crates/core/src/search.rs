@@ -97,6 +97,10 @@ impl Core {
         }
     }
 
+    /// The most standing Items shown (§16: the bar is a line of status, not a
+    /// dashboard).
+    const MAX_STANDING: usize = 2;
+
     pub(crate) fn search_all(
         &mut self,
         query: &str,
@@ -170,6 +174,36 @@ impl Core {
             items.sort_by(|a, b| order.compare(&a.item, &b.item));
         }
         items.truncate(RESULT_BUDGET);
+        // What is standing leads, when a Provider that lists it is asked: it is
+        // what is happening now. Each Provider answers for itself, so the Item
+        // is attributed to it and what can be done to it is what any of its
+        // Items offers.
+        if (0..self.providers.len()).any(|author| {
+            self.lists_standing[author]
+                && Self::scope_allows(&self.addressed_only, author, scope_authors)
+        }) && query.is_empty()
+        {
+            let standing: Vec<Found> = self
+                .providers
+                .iter()
+                .enumerate()
+                .flat_map(|(author, provider)| {
+                    provider
+                        .presents()
+                        .map_or_else(Vec::new, |presents| presents.standing(&source))
+                        .into_iter()
+                        .take(Self::MAX_STANDING)
+                        .map(move |item| Found {
+                            author,
+                            base: 0,
+                            sources: 1,
+                            item,
+                        })
+                })
+                .take(Self::MAX_STANDING)
+                .collect();
+            items.splice(0..0, standing);
+        }
         items
     }
 

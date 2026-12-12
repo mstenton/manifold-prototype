@@ -7,6 +7,20 @@ pub const MUSIC_LIBRARY_TARGET_ATTRIBUTE: &str = "music-library-target";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MusicQueueRequest;
 
+/// Asks what is playing right now, if anything is. Answered with
+/// `Option<MusicNowPlaying>`: nothing playing is an answer, not a failure
+/// (§11.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MusicNowPlayingRequest;
+
+/// What the player is on, playing or paused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicNowPlaying {
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+}
+
 /// Asks for the picture belonging to one library song, as a file a Frontend
 /// can read. `song` is the library's own name for it (`MusicTrack::id`).
 #[derive(Debug, Clone, PartialEq, Eq)]

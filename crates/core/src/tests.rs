@@ -2179,3 +2179,109 @@ fn both_capabilities_registering_alongside_the_files_provider_succeeds() {
         result.err()
     );
 }
+
+/// Lists what the others say is standing, and has no Items of its own.
+struct StandingLister;
+
+impl Provider for StandingLister {
+    fn search(
+        &self,
+        _: &str,
+        _: &[manifold_vocab::ModifierId],
+        _: &dyn SourceAccess,
+    ) -> SearchResult {
+        SearchResult::default()
+    }
+
+    fn registrations(&self) -> manifold_vocab::Registrations {
+        manifold_vocab::Registrations {
+            scope: Some(manifold_vocab::ScopeName("kept".to_string())),
+            addressed_only: true,
+            lists_standing: true,
+            ..Default::default()
+        }
+    }
+}
+
+/// Has something standing while `on`, and a listing of its own that must not
+/// show up in the lister's.
+struct Standing {
+    on: bool,
+}
+
+impl Provider for Standing {
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
+    }
+
+    fn search(
+        &self,
+        _: &str,
+        _: &[manifold_vocab::ModifierId],
+        _: &dyn SourceAccess,
+    ) -> SearchResult {
+        SearchResult::default()
+    }
+
+    fn registrations(&self) -> manifold_vocab::Registrations {
+        manifold_vocab::Registrations {
+            scope: Some(manifold_vocab::ScopeName("player".to_string())),
+            ..Default::default()
+        }
+    }
+}
+
+impl manifold_provider::Presents for Standing {
+    fn standing(&self, _: &dyn SourceAccess) -> Vec<Item> {
+        if !self.on {
+            return Vec::new();
+        }
+        vec![Item {
+            identity: ItemId::from_str("playing"),
+            kind: "Player".to_string(),
+            facets: BTreeSet::new(),
+            attributes: BTreeMap::new(),
+            provenance: "player".to_string(),
+            presentation_hints: PresentationHints {
+                primary: "A song".to_string(),
+                ..PresentationHints::default()
+            },
+        }]
+    }
+}
+
+fn kept_listing(on: bool) -> Vec<String> {
+    let mut core = Core::new(
+        vec![Box::new(StandingLister), Box::new(Standing { on })],
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
+    core.begin("@kept");
+    core.render()
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.clone())
+        .collect()
+}
+
+#[test]
+fn what_is_standing_appears_in_a_listing_that_shows_it_and_goes_when_it_stops() {
+    assert_eq!(kept_listing(true), ["A song"]);
+    assert!(kept_listing(false).is_empty());
+}
+
+#[test]
+fn what_is_standing_is_not_in_a_search() {
+    let mut core = Core::new(
+        vec![Box::new(StandingLister), Box::new(Standing { on: true })],
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
+    core.begin("");
+    for character in "song".chars() {
+        core.handle_intent(Intent::Insert(character));
+    }
+    assert!(core.render().cards.is_empty());
+}

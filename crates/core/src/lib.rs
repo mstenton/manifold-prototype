@@ -178,6 +178,8 @@ pub struct Core {
     scope_cards: BTreeMap<ModifierId, manifold_vocab::ScopeCard>,
     /// Parallel to `providers`: which sit out the global scope (§8.5).
     addressed_only: Vec<bool>,
+    /// Which Providers list what the others say is standing.
+    lists_standing: Vec<bool>,
     /// The user's `!` names and the scope each expands to (§12). Supplied by
     /// the session, so Core names no scope.
     bangs: Vec<(String, String)>,
@@ -321,6 +323,11 @@ impl Core {
             .map(|provider| providers.len() > 1 && provider.registrations().addressed_only)
             .collect();
 
+        let lists_standing = providers
+            .iter()
+            .map(|provider| provider.registrations().lists_standing)
+            .collect();
+
         let scope_cards = providers
             .iter()
             .filter_map(|provider| {
@@ -458,6 +465,7 @@ impl Core {
             scope_modifiers,
             scope_cards,
             addressed_only,
+            lists_standing,
             usage: None,
             reminded: false,
             domains,

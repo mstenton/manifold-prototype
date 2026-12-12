@@ -409,7 +409,7 @@ pub fn core_for(names: &str) -> Core {
 /// without searching them: a pinned reading opens its Layer with what the
 /// reading is and what else can be done with it, which only its own Provider
 /// can say (§13.1), and Core asks every Provider it has.
-const LIVE_PROVIDERS: &[&str] = &["system"];
+const LIVE_PROVIDERS: &[&str] = &["system", "music"];
 
 fn build(names: Option<&str>) -> Core {
     // A session on the pins carries what can be pinned, after them.

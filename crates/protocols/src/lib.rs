@@ -63,8 +63,8 @@ pub use game::{
 };
 pub use music::{
     MUSIC_LIBRARY_TARGET_ATTRIBUTE, MusicArtwork, MusicArtworkRequest, MusicLibraryRequest,
-    MusicLibraryResult, MusicPlaybackOperation, MusicPlaybackRequest, MusicPlaybackTarget,
-    MusicQueue, MusicQueueRequest, MusicTrack,
+    MusicLibraryResult, MusicNowPlaying, MusicNowPlayingRequest, MusicPlaybackOperation,
+    MusicPlaybackRequest, MusicPlaybackTarget, MusicQueue, MusicQueueRequest, MusicTrack,
 };
 pub use notification::{
     ClearNotificationsRequest, DismissNotificationRequest, InvokeNotificationActionRequest,
