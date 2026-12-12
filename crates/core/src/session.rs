@@ -58,6 +58,50 @@ impl Core {
         self.pinned = self.committed_tokens().len();
     }
 
+    /// Returns this Core to the state `new` made it, for the next person to ask:
+    /// what is typed, committed, selected and shown is gone, and so is what the
+    /// last session held live (its leases are released).
+    ///
+    /// What was *learned* stays, because that is what a Core that outlives one
+    /// session is for: the relations, attributes and pictures already resolved,
+    /// the premise answers that have not yet expired, and whatever the Providers
+    /// have indexed. Nothing the user did leaks across: not the Entry, the Layer
+    /// stack, a pinned mode, the window attached to, or a pending answer.
+    pub fn reset_session(&mut self) {
+        self.interaction = Interaction::new();
+        self.floor = 1;
+        self.pinned = 0;
+        self.attachment = None;
+        self.rooted = None;
+        self.last_outcome = None;
+        self.masked_tail.clear();
+        self.invocation_unavailable.clear();
+        self.invocation_subject_unavailable.clear();
+        self.search_unavailable.clear();
+        self.awaiting.clear();
+        self.busy = None;
+        self.folded.clear();
+        self.borrowed.clear();
+        self.presented_cards.clear();
+        self.presented_sections.clear();
+        self.presented_card_sections.clear();
+        self.presented_panel = None;
+        self.presented_hints.clear();
+        self.presented_placeholder = None;
+        self.presented_tokens.clear();
+        self.searching = false;
+        self.query_changed = false;
+        self.pending_picture = None;
+        self.bound_values.clear();
+        self.live_rerun_due.clear();
+        self.live_rerun_last.clear();
+        self.live_rerun_authors.clear();
+        self.reminded = false;
+        // Not `visibility = default` alone: the leases it held must be let go.
+        self.visibility = VisibilityReport::default();
+        self.refresh_leases();
+    }
+
     pub fn attachment(&self) -> Option<&Attachment> {
         self.attachment.as_ref()
     }
