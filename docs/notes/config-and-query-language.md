@@ -86,12 +86,18 @@ disable = ["games"]            # may only remove from the defaults
 - The daemon's standing queries can be the same `[[search]]` entries, marked live,
   so step 4 needs no new language.
 
-## Open questions (decide when step 3 starts)
+## Decisions taken (2026-12-12)
 
-- Reload: watch the file, or only on daemon start? (A daemon makes watching cheap.)
-- Do user commands need a typed result (open / copy / show text) or only side effects?
-- Name collisions between a user `[[search]]` and a Provider's own: user wins, and
-  the card shows its origin.
-- Where Provider-specific settings live (the YouTube pause, emoji skin tone): a
-  `[provider.<name>]` table, validated by the Provider's own declared schema, so a
-  third-party Provider brings its own keys without Core knowing them.
+- **Reload: watched, applied live.** The daemon watches the file. A broken edit
+  keeps the last good config and shows a diagnostic card.
+- **User commands declare an outcome: `run`, `copy` or `show`.** `run` is a side
+  effect; `copy` puts the output on the clipboard; `show` displays it. Output is
+  capped and is plain text only: it never becomes cards, actions or controls, so
+  a config line cannot author items (that would blur the Provider boundary, §5).
+  A command is an action on a subject Manifold already found. It is the reverse of
+  dmenu, where a script feeds the picker. List-feeding stays with the stdin
+  Provider, whose fixed shape (a line is a plain item) is what makes it safe.
+- **Collisions: the user wins, and the card shows its origin.**
+- **Per-Provider settings: `[provider.<name>]`, validated by the Provider's own
+  declared schema.** Core rejects unknown keys. No schema key can be a security
+  setting, so a third-party Provider brings its own tuning without Core knowing it.
