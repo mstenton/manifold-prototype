@@ -320,7 +320,13 @@ pub fn begin_with(core: &mut Core, names: Option<&str>, start: Option<&str>) {
     // and the global session are not modes of anything, unless a prompt names
     // the piped content.
     let alone = names.is_some_and(|names| !names.contains(',')) || prompt().is_some();
-    let scope = alone.then(|| core.sole_scope()).flatten();
+    // The pins are listed under their own scope, which is the one Provider
+    // searched; the others are there only to say what a pinned Item is.
+    let scope = if names == Some("pins") {
+        Some("@pins".to_string())
+    } else {
+        alone.then(|| core.sole_scope()).flatten()
+    };
     let start = start.unwrap_or_default().to_string();
     let expression = match scope {
         Some(scope) => format!("{scope} {start}"),
@@ -399,7 +405,26 @@ pub fn core_for(names: &str) -> Core {
     build(Some(names))
 }
 
+/// The Providers whose Items can be pinned. A session on `pins` has them too,
+/// without searching them: a pinned reading opens its Layer with what the
+/// reading is and what else can be done with it, which only its own Provider
+/// can say (§13.1), and Core asks every Provider it has.
+const LIVE_PROVIDERS: &[&str] = &["system"];
+
 fn build(names: Option<&str>) -> Core {
+    // A session on the pins carries what can be pinned, after them.
+    let expanded = names.map(|names| {
+        let mut all: Vec<&str> = names.split(',').collect();
+        if all.contains(&"pins") {
+            for live in LIVE_PROVIDERS {
+                if !all.contains(live) {
+                    all.push(live);
+                }
+            }
+        }
+        all.join(",")
+    });
+    let names = expanded.as_deref();
     // Piped content is read from the first moment, on a thread of its own, so
     // that the rest of construction overlaps with the read (§1.2).
     let stdin = names.is_none().then(StdinIntegrator::from_stdin);

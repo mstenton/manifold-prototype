@@ -35,16 +35,29 @@ PanelWindow {
     // The bar's lines: what is pinned (its own session), then what is waiting.
     // Each says which session it came from, since a key on it goes there.
     readonly property var pinnedCards: cardsOf(pinned.frame)
-    readonly property var barEntries: pinnedCards.filter(e => e.card).map(e => ({ card: e.card, heading: "", note: "", from: "pinned" }))
-        .concat(promptCards.filter(e => e.card).map(e => ({ card: e.card, heading: "", note: "", from: "prompt" })))
-    // The line the keys are on in the bar.
+    // The line the keys are on in the bar, and whether the bar has been opened
+    // out into the list. The two sessions each have a Cursor of their own; the
+    // one that shows is this, so the entries carry it in place of theirs.
     property int barCursor: 0
+    property bool expanded: false
+    readonly property var barEntries: {
+        const all = pinnedCards.filter(e => e.card).map(e => ({ card: e.card, from: "pinned" }))
+            .concat(promptCards.filter(e => e.card).map(e => ({ card: e.card, from: "prompt" })));
+        return all.map((e, i) => ({
+            card: Object.assign({}, e.card, { cursor: i === barCursor }),
+            from: e.from,
+            note: "",
+            heading: i === 0 || all[i - 1].from !== e.from ? (e.from === "pinned" ? "Pinned" : "Waiting") : ""
+        }));
+    }
+    // Rows that have the Cursor's highlight: the prompt's and the opened-out bar's.
+    readonly property bool listing: prompting || (barring && expanded)
     readonly property var glance: barring ? barEntries : ambientCards
     // The bar shows the first few cards of its session as lines: what is
     // pinned, which Core lists first, and then what is waiting. The window of
     // lines follows the Cursor, as the prompt's does.
     property int barStart: 0
-    readonly property int barLines: 4
+    readonly property int barLines: expanded ? Theme.mostCards : 4
     readonly property var current: {
         const list = glance;
         if (list.length === 0) return [];
@@ -57,24 +70,24 @@ PanelWindow {
     property int scrollStart: 0
     readonly property var shown: prompting ? promptCards.slice(scrollStart, scrollStart + Theme.mostCards) : current
     // In the bar the waiting notification is a line, not a card.
-    readonly property var listed: barring ? [] : shown
+    readonly property var listed: barring ? (expanded ? current : []) : shown
     // Nothing is drawn until there is something to show: a notification, or the
     // bar or prompt having been asked for.
     readonly property bool open: typing || current.length > 0
     readonly property bool wide: open
-    readonly property int targetWidth: prompting ? Theme.width : (current.length > 0 ? 400 : 240)
+    readonly property int targetWidth: prompting || (barring && expanded) ? Theme.width : (current.length > 0 ? 400 : 240)
 
     // Where the Cursor's row is, as its rows report it.
     property real cursorY: 0
     property real cursorH: 0
     // Only the prompt's rows move the highlight: a toast that was showing
     // before the prompt opened must not leave it somewhere.
-    function place(y, h) { if (!prompting) return; cursorY = y; cursorH = h; }
+    function place(y, h) { if (!listing) return; cursorY = y; cursorH = h; }
     // Whether any row now shown has the Cursor; with none there is nothing to
     // highlight, however the list got to be empty.
     readonly property bool cursorRow: listed.some(entry => entry.card && entry.card.cursor)
     // A highlight belongs to the prompt's list; none is left over from one.
-    onPromptingChanged: if (!prompting) cursorH = 0
+    onListingChanged: if (!listing) cursorH = 0
 
     function followBar() {
         barCursor = Math.max(0, Math.min(barCursor, barEntries.length - 1));
@@ -87,6 +100,12 @@ PanelWindow {
     // waiting notification is also where that session's Cursor goes.
     function moveBar(delta) {
         if (barEntries.length === 0) return;
+        // Down from the last line shown opens the bar out into the list.
+        if (delta > 0 && !expanded && barCursor - barStart >= current.length - 1) {
+            expanded = true;
+            followBar();
+            return;
+        }
         barCursor = Math.max(0, Math.min(barCursor + delta, barEntries.length - 1));
         const entry = barEntries[barCursor];
         if (entry.from === "prompt") prompt.intent({ PointAt: entry.card.key });
@@ -164,6 +183,7 @@ PanelWindow {
         prompt.frame = null;
         barStart = 0;
         barCursor = 0;
+        expanded = false;
         prompt.providers = "notifications";
         prompt.start = null;
         prompt.environment = session.environmentOf();
@@ -186,7 +206,7 @@ PanelWindow {
             prompt.press(tab);
             return;
         }
-        if (!chosen.card.cursor) prompt.intent({ PointAt: chosen.card.key });
+        prompt.intent({ PointAt: chosen.card.key });
         lowered = true;
         mode = "prompt";
         prompt.press(tab);
@@ -238,6 +258,7 @@ PanelWindow {
 
     function close() {
         cycling = false;
+        expanded = false;
         window.mode = "ambient";
         prompt.wanted = false;
         // It closes where it is, and goes back up once it has gone.
@@ -388,7 +409,7 @@ PanelWindow {
                 height: window.cursorH
                 radius: Theme.radius - 2
                 color: Theme.cursor
-                opacity: window.prompting && window.cursorRow && window.cursorH > 0 ? 1 : 0
+                opacity: window.listing && window.cursorRow && window.cursorH > 0 ? 1 : 0
                 // It slides between rows, and is simply there when the pill opens.
                 Behavior on y { enabled: highlight.opacity === 1; NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
                 Behavior on height { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
@@ -449,7 +470,7 @@ PanelWindow {
 
                 // The bar's notification: one line, and Tab commits it.
                 Repeater {
-                    model: window.barring ? window.current : []
+                    model: window.barring && !window.expanded ? window.current : []
                     delegate: Glance {
                         required property var modelData
                         required property int index
@@ -457,7 +478,7 @@ PanelWindow {
                         card: modelData.card
                         // The count of what is not shown goes on the last line.
                         others: index === window.current.length - 1 ? window.others : 0
-                        dim: window.current.length > 1 && window.barStart + index !== window.barCursor
+                        dim: window.current.length > 1 && !modelData.card.cursor
                         onPicked: window.commitGlance(modelData)
                     }
                 }
@@ -474,7 +495,7 @@ PanelWindow {
                         onCursorAt: (y, h) => window.place(y + column.y, h)
                         enabled: modelData.card !== null
                         onPicked: {
-                            const sess = window.typing ? prompt : ambient;
+                            const sess = modelData.from === "pinned" ? pinned : (window.typing ? prompt : ambient);
                             sess.intent({ PointAt: modelData.card.key });
                             sess.intent("Activate");
                         }
@@ -510,7 +531,7 @@ PanelWindow {
         Timer {
             id: idle
             interval: 6000
-            running: window.barring
+            running: window.barring && !window.expanded
             repeat: false
             onTriggered: window.close()
         }
@@ -532,8 +553,18 @@ PanelWindow {
             // start of typing.
             function chord(key) {
                 const code = key.code;
-                if (code.Named === "Escape") { window.close(); return; }
+                if (code.Named === "Escape") {
+                    // The list closes back to the bar before the bar closes.
+                    if (window.expanded) { window.expanded = false; window.followBar(); } else window.close();
+                    return;
+                }
                 if (code.Named === "Tab") { window.commitGlance(null); return; }
+                if (code.Named === "Enter" && window.barEntries.length > 0
+                    && window.barEntries[Math.min(window.barCursor, window.barEntries.length - 1)].from === "pinned") {
+                    // A pin has nothing to run by default: Enter opens it, as Tab does.
+                    window.commitGlance(null);
+                    return;
+                }
                 if (code.Named === "Down") { window.moveBar(1); return; }
                 if (code.Named === "Up") { window.moveBar(-1); return; }
                 if (code.Named !== undefined) {

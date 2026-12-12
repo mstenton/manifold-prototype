@@ -66,6 +66,13 @@ fn a_live_reading_pinned_in_one_session_is_shown_by_another_and_let_go() {
     assert!(cards(&mut bar).is_empty(), "nothing is pinned yet");
 
     assert!(run(&mut finding, "Pin"), "a reading offers Pin");
+    let panel_fields = |core: &mut Core| {
+        core.render()
+            .panel
+            .map_or(0, |panel| panel.spec.fields.len())
+    };
+    let facts = panel_fields(&mut finding);
+    assert!(facts > 0, "a reading says what it is");
     // What was done is seen: the action that did it is replaced by its opposite.
     let offered: Vec<String> = cards(&mut finding).into_iter().map(|(_, l)| l).collect();
     assert!(offered.iter().any(|label| label == "Unpin"), "Unpin now");
@@ -79,6 +86,12 @@ fn a_live_reading_pinned_in_one_session_is_shown_by_another_and_let_go() {
 
     // A pinned Item is offered letting go and not keeping again.
     bar.handle_intent(Intent::Complete);
+    bar.render();
+    assert_eq!(
+        panel_fields(&mut bar),
+        facts,
+        "a pinned reading says what any reading says"
+    );
     let actions: Vec<String> = cards(&mut bar)
         .into_iter()
         .map(|(_, label)| label)

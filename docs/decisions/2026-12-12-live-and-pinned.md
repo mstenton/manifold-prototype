@@ -31,6 +31,16 @@ global without letting a notification surface to a search that did not ask for
 it (§8.5; tested in the daemon). So the bar is two sessions and the shell merges
 them by line.
 
+**A pinned Item is the Item.** The `pins` session also carries the Providers whose
+Items can be pinned (`LIVE_PROVIDERS` in wiring), searched by none of them: a
+pinned reading opens its Layer with the same facts and actions as the reading
+found any other way, because Core asks every Provider it has what an Item is
+(§13.1) and only the Item's own Provider can say.
+
+**Opening the bar out.** Down from the last line shown opens the bar into the
+full list (Pinned, Waiting) in the ordinary card form; Escape closes it back to
+the bar. The list does not time out.
+
 ## Why this does not contradict §16 or §6.2
 
 - **No dashboard.** A pin is an ordinary card in the ordinary card form in the
