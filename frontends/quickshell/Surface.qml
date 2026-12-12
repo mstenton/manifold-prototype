@@ -96,7 +96,7 @@ PanelWindow {
     // 200 ms have gone, whichever is first.
     readonly property bool barKnown: !barring || waited
     Timer { id: patience; interval: 200; onTriggered: window.waited = true }
-    Timer { id: quiet; interval: 40; onTriggered: if (pinned.ready && prompt.ready) window.waited = true }
+    Timer { id: quiet; interval: 16; onTriggered: if (pinned.ready && prompt.ready) window.waited = true }
     onLiveEntriesChanged: if (barring && !waited) quiet.restart()
     readonly property bool open: typing ? barKnown : current.length > 0
     readonly property bool wide: open
