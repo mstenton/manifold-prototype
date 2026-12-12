@@ -1,0 +1,5 @@
+singleton Theme 1.0 Theme.qml
+Session 1.0 Session.qml
+Surface 1.0 Surface.qml
+Entry 1.0 Entry.qml
+CardRow 1.0 CardRow.qml
