@@ -70,6 +70,32 @@ should replace them. That is a separate commit after the grammar is written down
 "committed" outside typing; and either a `Meaning` for every Modifier a saved
 search may use or a diagnostic when it uses an opaque one.
 
+### Which Modifiers are opaque today (probed 2026-12-12)
+
+Asked of each Provider directly (a throwaway test, since removed). Of the
+Modifiers they offer, those **with** a `Meaning`: browser (4), clipboard (2),
+editor (4), emoji categories (10), files `#dir #file #size #modified #newest
+#oldest #largest #smallest`, music (4), system (14). Those **without**:
+
+- apps: `#running` (1)
+- games: `#friends #installed #recent #running #uninstalled` (5)
+- emoji: the skin tones and `#recent` (6)
+- files: `#hidden` and **one Modifier per file type**, about 380 of them
+  (`#md`, `#rs`, `#tar.gz`, `#image`, `#video`, ...), generated from the system's
+  type database.
+
+So "reject opaque" would, as things stand, forbid saving any search by file type,
+which is the most natural thing to save. It is not a handful. But the 380 are one
+family: "the file's type is X" is exactly `Meaning::Is { attribute, word }`, which
+exists. Giving the family a `Meaning` is one change in the files Provider, not
+380. The apps, games and emoji ones are a dozen between them and are one line
+each, except where they depend on live state (`#running`, `#friends`, `#recent`),
+which is *not* a stable meaning and ought to stay unsaveable (a saved "recent"
+changes by itself, which is the point of it).
+
+Consequence for the order of work: give files' type Modifiers a `Meaning` first,
+then the lexer.
+
 ## Format
 
 `~/.config/manifold/config.toml` (XDG). TOML because it has comments, no
