@@ -586,6 +586,7 @@ fn spec(
                     .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_default(),
             ),
+            window: None,
         }),
         fields: rows
             .into_iter()

@@ -532,6 +532,7 @@ mod tests {
                 value: String::new(),
                 binding: None,
             },
+            window: None,
         });
         waiting.panel = Some(with_visual);
         let mut arrived = waiting.clone();

@@ -369,6 +369,18 @@ impl manifold_provider::Relates for ApplicationsProvider {
 }
 
 impl Presents for ApplicationsProvider {
+    /// A window's panel shows the window: the id is the window system's name for
+    /// it (§9.4, §10.5).
+    fn window_view(&self, item: &Item) -> Option<String> {
+        if !item.facets.contains(&Facet(WINDOW_FACET.to_string())) {
+            return None;
+        }
+        match item.attributes.get(&AttributeName::new(ID_ATTRIBUTE))? {
+            Attribute::Text(id) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
     /// What a desktop entry says of an application, and where a window is.
     fn details(&self, item: &Item, _source: &dyn SourceAccess) -> Vec<Detail> {
         let detail = |label: &str, value: String| Detail {
@@ -574,5 +586,24 @@ mod tests {
                 ("Workspace".to_string(), "3".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn a_window_names_itself_for_its_panel_and_an_application_does_not() {
+        let window = window_item(
+            Window {
+                id: "0x55e1".into(),
+                title: "inbox".into(),
+                application: "emacs".into(),
+                workspace: "1".into(),
+            },
+            None,
+        );
+        let provider =
+            ApplicationsProvider::new(Vec::new(), Icons::new(Vec::new(), None, Vec::new()));
+        assert_eq!(provider.window_view(&window), Some("0x55e1".to_string()));
+        let mut not_a_window = window.clone();
+        not_a_window.facets.clear();
+        assert_eq!(provider.window_view(&not_a_window), None);
     }
 }

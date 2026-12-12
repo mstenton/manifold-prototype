@@ -660,6 +660,7 @@ impl Presents for MusicProvider {
                 glyph: "\u{f001}".to_string(),
                 prominence: VisualProminence::Prominent,
                 image: bound("artwork", ""),
+                window: None,
             }),
             fields: vec![
                 field("Artist", "artist", ""),

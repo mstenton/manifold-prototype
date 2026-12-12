@@ -729,6 +729,14 @@ pub trait Presents {
         let _ = (item, source);
         Ok(None)
     }
+    /// The window of the user's session that `item` is, by the window system's
+    /// own name for it, for a Frontend that can show a live picture of it in the
+    /// panel (`PanelVisual::window`). A Provider answers only for Items it
+    /// recognises; the default has no window.
+    fn window_view(&self, item: &Item) -> Option<String> {
+        let _ = item;
+        None
+    }
     /// How prominently `item`'s panel leads with its glyph when it has no
     /// picture (§9.4, §10.3). An emoji *is* its glyph, so its panel shows it
     /// at size and not as an accessory to the heading; a file has a picture or

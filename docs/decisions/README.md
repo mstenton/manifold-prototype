@@ -25,3 +25,4 @@ Decisions moved out of the foundation on 2026-12-12 carry the date they first ap
 | 2026-12-12 | [A surface that stays up is the same Frontend with a different composition](2026-12-12-pinned-surface.md) | §9.1, §10 |
 | 2026-12-12 | [An Integrator may run in a confined worker process](2026-12-12-integrators-out-of-process.md) | §4.2, §5.1, §15 |
 | 2026-12-12 | [The shell replaces the Rust Wayland frontend](2026-12-12-shell-is-the-frontend.md) | §9.1, §10, §15 |
+| 2026-12-12 | [A panel may name a window to show](2026-12-12-panel-window-view.md) | §9.4, §10.4, §10.5 |

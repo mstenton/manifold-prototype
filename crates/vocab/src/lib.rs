@@ -326,6 +326,13 @@ pub struct PanelVisual {
     /// An image file's path, empty while there is none. It may be bound; the
     /// space it takes follows from this declaration, not from it (§10.5).
     pub image: PanelValue,
+    /// A window of the user's session this panel is the picture of, by the
+    /// window system's own name for it. A Frontend that can show a window shows
+    /// it, live and only while the panel is open; one that cannot shows the glyph
+    /// and the heading, which are the same facts in words (§10.4). It is a name
+    /// and never pixels: nothing in a Frontend's input carries a screenshot.
+    #[serde(default)]
+    pub window: Option<String>,
 }
 
 /// One labeled context-panel field. There is no panel layout or subdivision;
