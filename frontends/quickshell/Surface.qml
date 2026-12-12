@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
+import Quickshell.Hyprland
 import Quickshell.Wayland
 
 // The one surface. It is not a toast corner and a bar and a launcher: it is a
@@ -142,7 +143,11 @@ PanelWindow {
     readonly property real restingTop: 14
     readonly property real focusTop: Math.max(restingTop, Math.min(height * 0.17, height - 720))
 
-    visible: open || pill.height > 1
+    // Always mapped. Mapping a layer surface, and the keyboard grab with it, is
+    // a round trip to the compositor that would otherwise come after every press;
+    // closed, the pill has no size, so the input region is empty and the screen
+    // beneath is untouched.
+    visible: true
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
     // The whole height, so the pill can be anywhere in it; only the pill takes
@@ -333,7 +338,13 @@ PanelWindow {
     // The modifier let go. A cycle takes the card it is on. Otherwise a lone tap
     // of Super opens the bar, and another closes it; after a prompt was opened
     // by a chord it does nothing, so letting go of Super+P does not close it.
+    // The tap arrives twice when both ways of saying it are bound (the global
+    // shortcut, and the program that asks over ipc); the second is the same tap.
+    property double lastRelease: 0
     function released() {
+        const now = Date.now();
+        if (now - lastRelease < 300) return;
+        lastRelease = now;
         const chorded = chording;
         chording = false;
         if (cycling) {
@@ -449,6 +460,18 @@ PanelWindow {
         role: "Launcher"
         onFramed: { if (window.prompting && prompt.frame) window.heldFrame = prompt.frame; window.follow(); window.followBar(); window.reportBars(); window.checkReturn(); }
         onGone: window.close()
+    }
+
+    // Super, straight from the compositor: no program is started to say it
+    // (`quickshell ipc` is a process per press), and going down and coming up
+    // are told apart by the protocol itself. The bind is the compositor's:
+    // `global, manifold:super` on Super_L.
+    GlobalShortcut {
+        appid: "manifold"
+        name: "super"
+        description: "A tap of Super opens the bar"
+        onPressed: window.prewarm()
+        onReleased: window.released()
     }
 
     // How the compositor reaches the shell. `bar` is the Super tap: it opens the
