@@ -1,0 +1,92 @@
+//! The daemon (§15): Cores that stay warm, behind a socket only this user can
+//! reach. Wiring only; the protocol is in `manifold-session`.
+
+use std::collections::HashMap;
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::net::UnixListener;
+use std::sync::mpsc::channel;
+
+use manifold_core::Core;
+use manifold_session::server::{Host, serve};
+use manifold_session::{Hello, socket};
+
+/// One Core per session key, built the first time it is asked for and kept.
+#[derive(Default)]
+struct Cores {
+    by_key: HashMap<Option<String>, Core>,
+}
+
+impl Host for Cores {
+    fn open(&mut self, hello: &Hello) -> Result<&mut Core, String> {
+        // Piped content belongs to the process that was given it and is never
+        // served from here, so a session with no Providers is not one.
+        let names = hello
+            .providers
+            .as_deref()
+            .ok_or("a session names its Providers")?;
+        if !self.by_key.contains_key(&hello.providers) {
+            manifold_wiring::check_providers(names)?;
+            self.by_key
+                .insert(hello.providers.clone(), manifold_wiring::core_for(names));
+        }
+        Ok(self.by_key.get_mut(&hello.providers).expect("just built"))
+    }
+
+    fn begin(&mut self, hello: &Hello) {
+        let Some(core) = self.by_key.get_mut(&hello.providers) else {
+            return;
+        };
+        // About the window the person was in when they asked (§8.3).
+        if hello.attach {
+            core.attach();
+        }
+        manifold_wiring::begin_with(core, hello.providers.as_deref(), hello.start.as_deref());
+        if let Some(query) = &hello.initial_query {
+            let _ = core.set_buffer(query);
+        }
+    }
+
+    fn core(&mut self, key: &Option<String>) -> Option<&mut Core> {
+        self.by_key.get_mut(key)
+    }
+}
+
+/// The socket systemd opened for us, if it did (`LISTEN_FDS`, sd_listen_fds(3)),
+/// else one bound here. Either way it is the user's own and closed to others:
+/// the unit says 0600 in a 0700 directory, and every connection is checked.
+fn listener() -> std::io::Result<UnixListener> {
+    let pid = std::env::var("LISTEN_PID").ok();
+    let fds = std::env::var("LISTEN_FDS").ok();
+    let mine = pid.as_deref() == Some(&std::process::id().to_string());
+    if mine && fds.as_deref() == Some("1") {
+        // SAFETY: systemd's contract is that, when LISTEN_PID is this process,
+        // descriptor 3 is open, ours alone, and the one socket it was asked to
+        // pass. Nothing else in this process has taken it, and it is wrapped
+        // once. Without that contract (the check above) it is never touched.
+        let owned = unsafe { OwnedFd::from_raw_fd(3) };
+        // Is it a listening Unix stream socket, and not some descriptor that
+        // happens to be 3? `from_raw_fd` would accept anything.
+        let kind = rustix::net::sockopt::socket_type(&owned).map_err(std::io::Error::from)?;
+        if kind != rustix::net::SocketType::STREAM {
+            return Err(std::io::Error::other("descriptor 3 is not a stream socket"));
+        }
+        return Ok(UnixListener::from(owned));
+    }
+    socket::listen(&socket::path()?)
+}
+
+fn main() {
+    let listener = match listener() {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("manifold-daemon: cannot listen: {error}");
+            std::process::exit(1);
+        }
+    };
+    let (_stop, stopped) = channel();
+    let mut cores = Cores::default();
+    if let Err(error) = serve(listener, &mut cores, &stopped) {
+        eprintln!("manifold-daemon: {error}");
+        std::process::exit(1);
+    }
+}

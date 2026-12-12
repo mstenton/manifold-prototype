@@ -69,6 +69,7 @@ members = [
     "crates/bin/manifold-cli",
     "crates/bin/manifold-raw",
     "crates/bin/manifold-wayland",
+    "crates/bin/manifold-daemon",
 ]
 
 [profile.release]

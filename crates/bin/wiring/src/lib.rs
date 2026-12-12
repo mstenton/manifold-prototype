@@ -254,17 +254,34 @@ fn start_expression() -> Option<String> {
         .filter(|start| !start.trim().is_empty())
 }
 
-/// Opens the session on its start expression. Running starts on the
-/// second item, as alt-tab does: the list is most recent first, so the first
-/// is what is already in use.
+/// The Providers this invocation asks for, or `None` where it chooses from
+/// piped content. The launcher sends this to the daemon (§15); piped content
+/// belongs to the invoking process and is never sent.
+pub fn requested_session() -> Option<String> {
+    requested()
+}
+
+/// What this invocation begins with already committed (`#running`), if it says.
+pub fn requested_start() -> Option<String> {
+    start_expression()
+}
+
+/// Opens the session on its start expression, from this process's environment.
 pub fn begin(core: &mut Core) {
+    begin_with(core, requested().as_deref(), start_expression().as_deref());
+}
+
+/// Opens the session on `start`. Running starts on the second item, as alt-tab
+/// does: the list is most recent first, so the first is what is already in use.
+/// `names` are the Providers the session has, none for piped content.
+pub fn begin_with(core: &mut Core, names: Option<&str>, start: Option<&str>) {
     // A session opened on one Provider is that Provider's mode, so its scope
     // leads the expression: pinned, like whatever follows it. Piped content
     // and the global session are not modes of anything, unless a prompt names
     // the piped content.
-    let alone = requested().is_some_and(|names| !names.contains(',')) || prompt().is_some();
+    let alone = names.is_some_and(|names| !names.contains(',')) || prompt().is_some();
     let scope = alone.then(|| core.sole_scope()).flatten();
-    let start = start_expression().unwrap_or_default();
+    let start = start.unwrap_or_default().to_string();
     let expression = match scope {
         Some(scope) => format!("{scope} {start}"),
         None => start.clone(),
@@ -288,10 +305,49 @@ fn usage_record() -> Option<PathBuf> {
 /// comma separated; otherwise piped content is chosen from, and failing that
 /// the session is global. Exits with a message if any of it cannot be built.
 pub fn core() -> Core {
+    build(requested().as_deref())
+}
+
+/// Every Provider a session can name. Building with a name not in it exits the
+/// process, so whatever takes names from someone else checks them here first.
+pub const PROVIDERS: &[&str] = &[
+    "apps",
+    "files",
+    "repository",
+    "counter",
+    "system",
+    "games",
+    "editor",
+    "music",
+    "emoji",
+    "clipboard",
+    "browser",
+    "pass",
+    "web",
+    "yt",
+    "saved",
+];
+
+/// Whether every name is one `core_for` can build. A daemon calls this on what
+/// a client sends: a client must not be able to end it with a misspelling.
+pub fn check_providers(names: &str) -> Result<(), String> {
+    match names.split(',').find(|name| !PROVIDERS.contains(name)) {
+        Some(name) => Err(format!("unrecognised provider: {name}")),
+        None => Ok(()),
+    }
+}
+
+/// Core for the named Providers and no piped content, as the daemon builds it.
+/// Reads nothing from this process's environment but the config.
+pub fn core_for(names: &str) -> Core {
+    build(Some(names))
+}
+
+fn build(names: Option<&str>) -> Core {
     // Piped content is read from the first moment, on a thread of its own, so
     // that the rest of construction overlaps with the read (§1.2).
-    let stdin = requested().is_none().then(StdinIntegrator::from_stdin);
-    let providers: Vec<Box<dyn Provider>> = match requested() {
+    let stdin = names.is_none().then(StdinIntegrator::from_stdin);
+    let providers: Vec<Box<dyn Provider>> = match names {
         Some(names) => names
             .split(',')
             .map(|name| match name {
@@ -432,6 +488,13 @@ pub fn core() -> Core {
 #[cfg(test)]
 mod config_tests {
     use super::*;
+
+    #[test]
+    fn every_name_the_global_session_uses_can_be_built() {
+        assert_eq!(check_providers(GLOBAL), Ok(()));
+        assert!(check_providers("system,nonesuch").is_err());
+        assert!(check_providers("").is_err());
+    }
 
     fn off(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()

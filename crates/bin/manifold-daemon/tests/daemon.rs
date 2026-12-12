@@ -1,0 +1,115 @@
+//! The real daemon binary, on a socket of its own, with the Providers that read
+//! nothing of the user's (`counter`, `system`).
+
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use manifold_core::Intent;
+use manifold_session::{Connect, Hello, RemoteSession, Session, VERSION};
+
+struct Running {
+    child: Child,
+    runtime: PathBuf,
+}
+
+impl Running {
+    fn start(name: &str) -> Self {
+        let runtime = std::env::temp_dir().join(format!("manifold-bin-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&runtime);
+        std::fs::create_dir_all(&runtime).unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_manifold-daemon"))
+            .env("XDG_RUNTIME_DIR", &runtime)
+            // The config is the user's, and this test is not about it.
+            .env("XDG_CONFIG_HOME", runtime.join("config"))
+            .env_remove("LISTEN_FDS")
+            .env_remove("LISTEN_PID")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let running = Self { child, runtime };
+        let socket = running.socket();
+        let began = Instant::now();
+        while !socket.exists() {
+            assert!(began.elapsed() < Duration::from_secs(10), "the daemon never listened");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        running
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.runtime.join("manifold/daemon.sock")
+    }
+
+    fn connect(&self, providers: &str) -> Result<RemoteSession, Connect> {
+        RemoteSession::connect(
+            &self.socket(),
+            Hello {
+                version: VERSION,
+                providers: Some(providers.into()),
+                ..Hello::default()
+            },
+        )
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.runtime);
+    }
+}
+
+#[test]
+fn a_session_is_served_and_the_next_one_starts_empty() {
+    let daemon = Running::start("serve");
+    {
+        let mut first = daemon.connect("counter").unwrap();
+        for character in "cou".chars() {
+            first.handle_intent(Intent::Insert(character));
+        }
+        let frame = first.frame();
+        assert_eq!(frame.tail, "cou");
+        assert!(!frame.cards.is_empty(), "something answers to cou");
+    }
+    let mut second = daemon.connect("counter").unwrap();
+    assert_eq!(second.frame().tail, "");
+}
+
+#[test]
+fn a_name_that_is_not_a_provider_is_refused_and_does_not_end_the_daemon() {
+    let daemon = Running::start("refuse");
+    for bad in ["nonesuch", "counter,nonesuch", ""] {
+        match daemon.connect(bad) {
+            Err(Connect::Refused(why)) => assert!(why.contains("unrecognised"), "{why}"),
+            Err(other) => panic!("{other}"),
+            Ok(_) => panic!("{bad:?} was served"),
+        }
+    }
+    assert!(daemon.connect("counter").is_ok(), "it is still there");
+}
+
+#[test]
+fn the_socket_and_its_directory_are_closed_to_everyone_else() {
+    use std::os::unix::fs::PermissionsExt;
+    let daemon = Running::start("modes");
+    let socket = daemon.socket();
+    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&socket), 0o600);
+    assert_eq!(mode(socket.parent().unwrap()), 0o700);
+}
+
+#[test]
+fn two_kinds_of_session_are_two_cores() {
+    let daemon = Running::start("kinds");
+    let mut counter = daemon.connect("counter").unwrap();
+    let mut system = daemon.connect("system").unwrap();
+    // The newer session has the screen; the older one was cut off, not mixed in.
+    counter.frame();
+    assert!(counter.ended());
+    system.handle_intent(Intent::Insert('x'));
+    assert_eq!(system.frame().tail, "x");
+}

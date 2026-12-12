@@ -1738,6 +1738,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-daemon"
+version = "0.1.0"
+dependencies = [
+ "manifold-core",
+ "manifold-session",
+ "manifold-wiring",
+ "rustix",
+]
+
+[[package]]
 name = "manifold-desktop-entry"
 version = "0.1.0"
 
