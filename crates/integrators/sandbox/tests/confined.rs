@@ -9,7 +9,8 @@ use std::{
 use manifold_integrator::Integrator;
 use manifold_integrator_sandbox::{Codec, Remote};
 use manifold_vocab::{
-    IntegratorEvent, Lease, LeaseElement, RequestKind, SourceRequest, SubscriptionName,
+    IntegratorEvent, InvocationRequest, Lease, LeaseElement, Outcome, PremiseFailure,
+    PremiseRequest, RequestKind, SourceRequest, SubscriptionName, Unavailable,
 };
 
 struct Dirs {
@@ -31,14 +32,32 @@ fn dirs(name: &str) -> Dirs {
     }
 }
 
+fn codecs() -> Vec<Codec> {
+    vec![
+        Codec::new::<String, String>("echo"),
+        Codec::invoke::<String>("shout"),
+        Codec::probe::<u32>("even", Duration::from_secs(7)),
+    ]
+}
+
 fn worker(dirs: &Dirs, port: u16) -> Result<Remote, String> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sandbox-test-worker"));
-    command
-        .env("ALLOWED_DIR", &dirs.allowed)
-        .env("SECRET_FILE", &dirs.secret)
-        .env("WRITE_ELSEWHERE", &dirs.elsewhere)
-        .env("REFUSED_PORT", port.to_string());
-    Remote::start(command, vec![Codec::new::<String, String>("echo")])
+    let (allowed, secret, elsewhere) = (
+        dirs.allowed.clone(),
+        dirs.secret.clone(),
+        dirs.elsewhere.clone(),
+    );
+    Remote::start(
+        move || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_sandbox-test-worker"));
+            command
+                .env("ALLOWED_DIR", &allowed)
+                .env("SECRET_FILE", &secret)
+                .env("WRITE_ELSEWHERE", &elsewhere)
+                .env("REFUSED_PORT", port.to_string());
+            command
+        },
+        codecs(),
+    )
 }
 
 fn ask(remote: &Remote, text: &str) -> Result<String, manifold_vocab::Unavailable> {
@@ -96,7 +115,7 @@ fn a_subscription_reaches_the_lease_holder_once_per_lease() {
 fn a_program_that_never_says_hello_is_not_an_integrator() {
     // A worker that cannot confine itself exits before saying anything (see
     // `serve`), which from here looks like any program that is not a worker.
-    let started = Remote::start(Command::new("true"), vec![]);
+    let started = Remote::start(|| Command::new("true"), vec![]);
     assert!(started.is_err(), "no hello, no Integrator");
 }
 
@@ -105,4 +124,78 @@ fn workers_come_and_go_without_leaving_the_next_one_unable_to_start() {
     let dirs = dirs("again");
     drop(worker(&dirs, 1).unwrap());
     assert!(worker(&dirs, 1).is_ok());
+}
+
+#[test]
+fn an_action_and_a_question_cross_and_come_back_as_what_they_were() {
+    let dirs = dirs("ops");
+    let remote = worker(&dirs, 1).unwrap();
+    let shout = |text: &str| {
+        remote.invoke(&InvocationRequest {
+            kind: RequestKind("shout".into()),
+            payload: Box::new(text.to_string()),
+        })
+    };
+    assert_eq!(shout("gone"), Ok(Outcome::SubjectGone));
+    assert_eq!(shout("mail"), Ok(Outcome::ShownIn(vec!["mail".into()])));
+    assert_eq!(
+        shout("secret"),
+        Ok(Outcome::NeedsSecret(manifold_vocab::SecretPrompt {
+            purpose: "Unlock",
+            secret: "passphrase"
+        }))
+    );
+
+    let even = |n: u32| {
+        remote.probe(&PremiseRequest::new(
+            RequestKind("even".into()),
+            PremiseFailure::NotRelevant,
+            n,
+        ))
+    };
+    assert_eq!(even(4), Ok(true));
+    assert_eq!(even(5), Ok(false));
+    assert_eq!(remote.probes(), vec![RequestKind("even".into())]);
+    assert_eq!(
+        remote.probe_freshness(RequestKind("even".into())),
+        Duration::from_secs(7)
+    );
+    // A kind with no codec is refused here, not sent.
+    assert_eq!(
+        remote.invoke(&InvocationRequest {
+            kind: RequestKind("other".into()),
+            payload: Box::new(String::new())
+        }),
+        Err(Unavailable::Failed)
+    );
+}
+
+#[test]
+fn a_worker_that_dies_is_started_again_and_told_what_was_wanted() {
+    let dirs = dirs("restart");
+    let remote = worker(&dirs, 1).unwrap();
+    let (sender, events) = channel();
+    remote.set_event_sender(sender);
+    let lease = Lease {
+        element: LeaseElement::Section(manifold_vocab::SectionId("a".into())),
+        subscription: SubscriptionName("echo.changed".into()),
+    };
+    remote.grant_lease(&lease);
+    events.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    // It dies on this request, and the caller is told so and not left waiting.
+    let started = std::time::Instant::now();
+    assert_eq!(ask(&remote, "die"), Err(Unavailable::Failed));
+    assert!(started.elapsed() < Duration::from_millis(400));
+
+    // While it is down, nothing waits.
+    assert!(ask(&remote, "hi").is_err());
+    // Once it is up the lease holder is told to look again, and the answers are back.
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(10)),
+        Ok(IntegratorEvent::Invalidate(_))
+    ));
+    // The re-grant reached the new worker, which answers a grant with an event.
+    assert!(events.recv_timeout(Duration::from_secs(2)).is_ok());
+    assert!(ask(&remote, "back").unwrap().starts_with("back!"));
 }

@@ -556,7 +556,7 @@ fn youtube_worker() -> Box<dyn Integrator> {
         eprintln!("manifold: no manifold-youtube-worker beside this program; yt is unavailable");
         return absent();
     };
-    let command = manifold_integrator::environment::command(worker);
+    let command = move || manifold_integrator::environment::command(&worker);
     match manifold_integrator_sandbox::Remote::start(command, manifold_integrator_youtube::codecs())
     {
         Ok(remote) => Box::new(remote),

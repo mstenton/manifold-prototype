@@ -2,24 +2,25 @@
 
 use std::{
     collections::BTreeMap,
-    io::{BufReader, Write},
+    io::BufReader,
     sync::{Arc, Mutex, mpsc},
 };
 
 use manifold_integrator::Integrator;
 use manifold_vocab::{
-    IntegratorEvent, Lease, LeaseElement, RequestKind, SourceRequest, SubscriptionName, Unavailable,
+    IntegratorEvent, InvocationRequest, Lease, LeaseElement, Outcome, RequestKind, SourceRequest,
+    SubscriptionName, Unavailable,
 };
 
 use crate::{
-    Codec, Manifest, confine,
-    wire::{self, FromWorker, ToWorker},
+    Codec, Manifest, Op, confine,
+    wire::{self, FromWorker, OutcomeWire, ToWorker},
 };
 
 /// Runs `integrator` as a worker on standard input and output until the host
-/// closes them. The Integrator is built by the caller before this, which is the
-/// last thing the worker does unconfined; `before` runs then too, for what
-/// needs the filesystem as it is (making a directory).
+/// closes them. Anything that needs the filesystem as it is (making a directory)
+/// is done by the caller before this, which is the last thing the worker does
+/// unconfined.
 ///
 /// Returns an error, and answers nothing, if the process cannot be confined.
 pub fn serve(
@@ -38,7 +39,7 @@ pub fn serve(
         }
     };
 
-    // Events the Integrator raises are for leases it was given; it was given one
+    // Events the Integrator raises are for leases it was given; it is given one
     // for each subscription asked about, and says which when it announces.
     let (events, raised) = mpsc::channel();
     integrator.set_event_sender(events);
@@ -55,6 +56,7 @@ pub fn serve(
 
     say(&FromWorker::Hello {
         serves: integrator.serves().into_iter().map(|kind| kind.0).collect(),
+        probes: integrator.probes().into_iter().map(|kind| kind.0).collect(),
         subscriptions: integrator
             .subscriptions()
             .into_iter()
@@ -66,29 +68,64 @@ pub fn serve(
         element: LeaseElement::SelectionView,
         subscription: SubscriptionName(name),
     };
-    let codecs: BTreeMap<&str, &Codec> = codecs.iter().map(|c| (c.kind, c)).collect();
+    let codecs: BTreeMap<(Op, &str), &Codec> = codecs.iter().map(|c| ((c.op, c.kind), c)).collect();
     let mut stdin = BufReader::new(std::io::stdin());
     while let Some(message) = wire::read::<ToWorker>(&mut stdin) {
         match message {
             ToWorker::Grant(name) => integrator.grant_lease(&lease_of(name)),
             ToWorker::Release(name) => integrator.release_lease(&lease_of(name)),
-            ToWorker::Call { id, kind, payload } => {
-                let result = codecs
-                    .get(kind.as_str())
-                    .and_then(|codec| (codec.decode_request)(payload).map(|r| (codec, r)))
-                    .ok_or(Unavailable::Failed)
-                    .and_then(|(codec, payload)| {
-                        let response = integrator.source(&SourceRequest {
-                            kind: RequestKind(kind.clone()),
-                            payload,
-                        })?;
-                        (codec.encode_response)(response.payload.as_ref())
-                            .ok_or(Unavailable::Failed)
-                    });
+            ToWorker::Call {
+                id,
+                op,
+                kind,
+                failure,
+                payload,
+            } => {
+                let result = match codecs.get(&(op, kind.as_str())) {
+                    Some(codec) => answer(integrator.as_ref(), codec, kind, failure, payload),
+                    None => Err(Unavailable::Failed),
+                };
                 say(&FromWorker::Reply { id, result });
             }
         }
     }
-    let _ = std::io::stdout().flush();
     Ok(())
+}
+
+fn answer(
+    integrator: &dyn Integrator,
+    codec: &Codec,
+    kind: String,
+    failure: Option<wire::Failure>,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, Unavailable> {
+    let kind = RequestKind(kind);
+    match codec.op {
+        Op::Source => {
+            let payload = (codec.decode_request)(payload).ok_or(Unavailable::Failed)?;
+            let response = integrator.source(&SourceRequest { kind, payload })?;
+            (codec.encode_response)(response.payload.as_ref()).ok_or(Unavailable::Failed)
+        }
+        Op::Invoke => {
+            let payload = (codec.decode_request)(payload).ok_or(Unavailable::Failed)?;
+            let outcome = integrator.invoke(&InvocationRequest { kind, payload })?;
+            let wire = match outcome {
+                Outcome::Succeeded => OutcomeWire::Succeeded,
+                Outcome::SubjectGone => OutcomeWire::SubjectGone,
+                Outcome::NeedsSecret(prompt) => OutcomeWire::NeedsSecret {
+                    purpose: prompt.purpose.to_string(),
+                    secret: prompt.secret.to_string(),
+                },
+                Outcome::ShownIn(applications) => OutcomeWire::ShownIn(applications),
+            };
+            serde_json::to_value(wire).map_err(|_| Unavailable::Failed)
+        }
+        Op::Probe => {
+            let premise = codec.premise.ok_or(Unavailable::Failed)?;
+            let request = premise(kind, failure.ok_or(Unavailable::Failed)?.into(), payload)
+                .ok_or(Unavailable::Failed)?;
+            let holds = integrator.probe(&request)?;
+            Ok(serde_json::Value::Bool(holds))
+        }
+    }
 }

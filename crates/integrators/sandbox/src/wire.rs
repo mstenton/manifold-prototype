@@ -3,18 +3,55 @@
 
 use std::io::{BufRead, Read, Write};
 
-use manifold_vocab::Unavailable;
+use manifold_vocab::{PremiseFailure, Unavailable};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::Op;
 
 /// The most a line may be. A pipe a confined process writes to is still input
 /// from something that may be compromised, so it is bounded like the socket's.
 pub const LIMIT: u64 = 8 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
+pub enum Failure {
+    NotRelevant,
+    Unavailable,
+}
+
+impl From<PremiseFailure> for Failure {
+    fn from(value: PremiseFailure) -> Self {
+        match value {
+            PremiseFailure::NotRelevant => Self::NotRelevant,
+            PremiseFailure::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+impl From<Failure> for PremiseFailure {
+    fn from(value: Failure) -> Self {
+        match value {
+            Failure::NotRelevant => Self::NotRelevant,
+            Failure::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+/// `Outcome` without its `'static` strings, which cannot be read back.
+#[derive(Serialize, Deserialize)]
+pub enum OutcomeWire {
+    Succeeded,
+    SubjectGone,
+    NeedsSecret { purpose: String, secret: String },
+    ShownIn(Vec<String>),
+}
+
+#[derive(Serialize, Deserialize)]
 pub enum ToWorker {
     Call {
         id: u64,
+        op: Op,
         kind: String,
+        failure: Option<Failure>,
         payload: serde_json::Value,
     },
     /// Somebody wants to hear about this subscription.
@@ -27,6 +64,7 @@ pub enum FromWorker {
     /// First, and once: what this Integrator serves.
     Hello {
         serves: Vec<String>,
+        probes: Vec<String>,
         subscriptions: Vec<String>,
     },
     Reply {

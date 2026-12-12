@@ -9,8 +9,8 @@ use std::sync::{Mutex, mpsc::Sender};
 use manifold_integrator::Integrator;
 use manifold_integrator_sandbox::{Codec, Manifest, serve};
 use manifold_vocab::{
-    IntegratorEvent, InvocationRequest, Lease, Outcome, RequestKind, SourceRequest, SourceResponse,
-    SubscriptionName, Unavailable,
+    IntegratorEvent, InvocationRequest, Lease, Outcome, PremiseRequest, RequestKind, SecretPrompt,
+    SourceRequest, SourceResponse, SubscriptionName, Unavailable,
 };
 
 struct Echo {
@@ -25,14 +25,41 @@ impl Integrator for Echo {
     fn serves(&self) -> Vec<RequestKind> {
         vec![RequestKind("echo".into())]
     }
-    fn invoke(&self, _: &InvocationRequest) -> Result<Outcome, Unavailable> {
-        Err(Unavailable::NotApplicable)
+    fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        let text = request
+            .payload
+            .downcast_ref::<String>()
+            .ok_or(Unavailable::Failed)?;
+        match text.as_str() {
+            "secret" => Ok(Outcome::NeedsSecret(SecretPrompt {
+                purpose: "Unlock",
+                secret: "passphrase",
+            })),
+            "gone" => Ok(Outcome::SubjectGone),
+            other => Ok(Outcome::ShownIn(vec![other.to_string()])),
+        }
+    }
+    fn probes(&self) -> Vec<RequestKind> {
+        vec![RequestKind("even".into())]
+    }
+    fn probe(&self, request: &PremiseRequest) -> Result<bool, Unavailable> {
+        let n = request
+            .payload
+            .downcast_ref::<u32>()
+            .ok_or(Unavailable::Failed)?;
+        Ok(n % 2 == 0)
+    }
+    fn probe_freshness(&self, _: RequestKind) -> std::time::Duration {
+        std::time::Duration::from_secs(7)
     }
     fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
         let text = request
             .payload
             .downcast_ref::<String>()
             .ok_or(Unavailable::Failed)?;
+        if text == "die" {
+            std::process::exit(7);
+        }
         let report = format!(
             "{text}! read_secret={} write_elsewhere={} write_allowed={} connect={}",
             std::fs::read(&self.secret).is_ok(),
@@ -78,7 +105,11 @@ fn main() {
         elsewhere: var("WRITE_ELSEWHERE"),
         port: var("REFUSED_PORT").parse().unwrap_or(1),
     };
-    let codecs = vec![Codec::new::<String, String>("echo")];
+    let codecs = vec![
+        Codec::new::<String, String>("echo"),
+        Codec::invoke::<String>("shout"),
+        Codec::probe::<u32>("even", std::time::Duration::from_secs(7)),
+    ];
     if let Err(error) = serve(Box::new(echo), codecs, &manifest) {
         eprintln!("not confined: {error}");
         std::process::exit(1);
