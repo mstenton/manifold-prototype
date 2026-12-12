@@ -129,17 +129,20 @@ fn rank(entry: &str, words: &[&str]) -> u8 {
 }
 
 impl Provider for PassProvider {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
     fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
         Some(self)
     }
 
     fn initialize(&self, source: Arc<dyn SourceAccess>) {
         let _ = self.source.set(source);
-    }
-
-    /// Which secrets are used, and when, is never written down (§10.6).
-    fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
-        None
     }
 
     fn registrations(&self) -> Registrations {
@@ -158,40 +161,6 @@ impl Provider for PassProvider {
             addressed_only: true,
             ..Registrations::default()
         }
-    }
-
-    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
-        let Some(Ok(store)) = self.source.get().map(|source| store(source.as_ref())) else {
-            return Vec::new();
-        };
-        folders(&store)
-            .into_iter()
-            .filter(|folder| folder.starts_with(partial))
-            .map(|folder| {
-                SigilCandidate::Modifier(
-                    Modifier::new(folder_modifier(folder), &format!("#{folder}"), "\u{f07b}")
-                        .titled(&format!("folder:{folder}"))
-                        .about(&format!("In {folder}"))
-                        .meaning(Meaning::Is {
-                            attribute: AttributeName::new(FOLDER_ATTRIBUTE),
-                            word: folder.to_string(),
-                        }),
-                )
-            })
-            .collect()
-    }
-
-    /// The offer to add one ranks below every entry that matches.
-    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
-        if item.kind != "Secret" {
-            return 0;
-        }
-        // Ranked by the whole name, so a folder the user typed still counts.
-        let whole = match item.attributes.get(&AttributeName::new(NAME_ATTRIBUTE)) {
-            Some(Attribute::Text(name)) => name.as_str(),
-            _ => item.presentation_hints.primary.as_str(),
-        };
-        Score::new(query).used(used).name(whole).kind(20).total()
     }
 
     fn search(
@@ -273,6 +242,48 @@ impl Provider for PassProvider {
                 .collect(),
             reason: None,
         }
+    }
+}
+
+impl manifold_provider::Ranks for PassProvider {
+    /// Which secrets are used, and when, is never written down (§10.6).
+    fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
+        None
+    }
+    /// The offer to add one ranks below every entry that matches.
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
+        if item.kind != "Secret" {
+            return 0;
+        }
+        // Ranked by the whole name, so a folder the user typed still counts.
+        let whole = match item.attributes.get(&AttributeName::new(NAME_ATTRIBUTE)) {
+            Some(Attribute::Text(name)) => name.as_str(),
+            _ => item.presentation_hints.primary.as_str(),
+        };
+        Score::new(query).used(used).name(whole).kind(20).total()
+    }
+}
+
+impl manifold_provider::Completes for PassProvider {
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        let Some(Ok(store)) = self.source.get().map(|source| store(source.as_ref())) else {
+            return Vec::new();
+        };
+        folders(&store)
+            .into_iter()
+            .filter(|folder| folder.starts_with(partial))
+            .map(|folder| {
+                SigilCandidate::Modifier(
+                    Modifier::new(folder_modifier(folder), &format!("#{folder}"), "\u{f07b}")
+                        .titled(&format!("folder:{folder}"))
+                        .about(&format!("In {folder}"))
+                        .meaning(Meaning::Is {
+                            attribute: AttributeName::new(FOLDER_ATTRIBUTE),
+                            word: folder.to_string(),
+                        }),
+                )
+            })
+            .collect()
     }
 }
 

@@ -20,22 +20,15 @@ struct Pair {
 }
 
 impl Provider for Pair {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             scope: Some(ScopeName("pair".to_string())),
             ..Registrations::default()
         }
-    }
-
-    fn usage_key(&self, item: &Item) -> Option<Vec<u8>> {
-        self.recorded.then(|| item.identity.recorded().to_vec())
-    }
-
-    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
-        Score::new(query)
-            .name(&item.presentation_hints.primary)
-            .used(used)
-            .total()
     }
 
     fn search(&self, _: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
@@ -56,6 +49,18 @@ impl Provider for Pair {
                 .to_vec(),
             reason: None,
         }
+    }
+}
+
+impl manifold_provider::Ranks for Pair {
+    fn usage_key(&self, item: &Item) -> Option<Vec<u8>> {
+        self.recorded.then(|| item.identity.recorded().to_vec())
+    }
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
+        Score::new(query)
+            .name(&item.presentation_hints.primary)
+            .used(used)
+            .total()
     }
 }
 

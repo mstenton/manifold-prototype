@@ -59,6 +59,10 @@ impl Adapter for Promoted {
 struct PlaybackProvider;
 
 impl Provider for PlaybackProvider {
+    fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
+    }
+
     fn search(
         &self,
         _: &str,
@@ -70,7 +74,9 @@ impl Provider for PlaybackProvider {
             reason: None,
         }
     }
+}
 
+impl manifold_provider::Arranges for PlaybackProvider {
     fn sections(&self) -> Vec<Section> {
         vec![
             Section {
@@ -85,7 +91,6 @@ impl Provider for PlaybackProvider {
             },
         ]
     }
-
     fn section_for(&self, item: &Item) -> Option<SectionId> {
         if item
             .facets
@@ -96,7 +101,6 @@ impl Provider for PlaybackProvider {
             Some(SectionId("queue".to_string()))
         }
     }
-
     fn live_result_sets(&self) -> Vec<LiveResultSet> {
         vec![LiveResultSet {
             section: Some(SectionId("playback".to_string())),

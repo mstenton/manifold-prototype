@@ -17,32 +17,19 @@ use manifold_vocab::{
 struct Fixed(Vec<(&'static str, i64, usize, Option<Sighting>)>);
 
 impl Provider for Fixed {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             scope: Some(ScopeName("fixed".to_string())),
             ..Registrations::default()
         }
-    }
-
-    fn sighting(&self, item: &Item) -> Option<Sighting> {
-        self.0
-            .iter()
-            .find(|(name, ..)| item.identity == ItemId::from_str(name))
-            .and_then(|(.., sighting)| sighting.clone())
-    }
-
-    fn sources(&self, item: &Item) -> usize {
-        self.0
-            .iter()
-            .find(|(name, ..)| item.identity == ItemId::from_str(name))
-            .map_or(1, |(_, _, sources, _)| *sources)
-    }
-
-    fn weight(&self, item: &Item, _: &str, _: manifold_provider::score::Used) -> i64 {
-        self.0
-            .iter()
-            .find(|(name, ..)| item.identity == ItemId::from_str(name))
-            .map_or(0, |(_, weight, ..)| *weight)
     }
 
     fn search(&self, _: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
@@ -65,6 +52,30 @@ impl Provider for Fixed {
                 .collect(),
             reason: None,
         }
+    }
+}
+
+impl manifold_provider::Ranks for Fixed {
+    fn weight(&self, item: &Item, _: &str, _: manifold_provider::score::Used) -> i64 {
+        self.0
+            .iter()
+            .find(|(name, ..)| item.identity == ItemId::from_str(name))
+            .map_or(0, |(_, weight, ..)| *weight)
+    }
+    fn sources(&self, item: &Item) -> usize {
+        self.0
+            .iter()
+            .find(|(name, ..)| item.identity == ItemId::from_str(name))
+            .map_or(1, |(_, _, sources, _)| *sources)
+    }
+}
+
+impl manifold_provider::Relates for Fixed {
+    fn sighting(&self, item: &Item) -> Option<Sighting> {
+        self.0
+            .iter()
+            .find(|(name, ..)| item.identity == ItemId::from_str(name))
+            .and_then(|(.., sighting)| sighting.clone())
     }
 }
 

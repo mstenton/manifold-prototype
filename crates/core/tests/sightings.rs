@@ -29,6 +29,10 @@ fn scratch(name: &str) -> PathBuf {
 struct Library(PathBuf);
 
 impl Provider for Library {
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             scope: Some(ScopeName("songs".to_string())),
@@ -52,7 +56,9 @@ impl Provider for Library {
             reason: None,
         }
     }
+}
 
+impl manifold_provider::Relates for Library {
     fn sighting(&self, _: &Item) -> Option<Sighting> {
         Some(Sighting::Recognised(IdentityKey::Path(self.0.clone())))
     }

@@ -113,13 +113,16 @@ fn modifier_id(name: &str) -> ModifierId {
 }
 
 impl Provider for ClipboardProvider {
-    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
         Some(self)
     }
 
-    /// What passed through the clipboard is never written down (§10.6).
-    fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
-        None
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
+    fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
+        Some(self)
     }
 
     fn registrations(&self) -> Registrations {
@@ -147,33 +150,6 @@ impl Provider for ClipboardProvider {
             addressed_only: true,
             ..Registrations::default()
         }
-    }
-
-    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
-        KINDS
-            .iter()
-            .filter(|(name, _)| name.starts_with(partial))
-            .map(|(name, _)| {
-                SigilCandidate::Modifier(
-                    Modifier::new(modifier_id(name), &format!("#{name}"), "\u{f02b}")
-                        .titled(&format!("kind:{name}"))
-                        .about(&format!("Copied {name}"))
-                        .meaning(Meaning::Is {
-                            attribute: AttributeName::new(KIND_ATTRIBUTE),
-                            word: (*name).to_string(),
-                        }),
-                )
-            })
-            .collect()
-    }
-
-    /// Equal matches keep the history's order, newest first.
-    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
-        Score::new(query)
-            .used(used)
-            .name(&item.presentation_hints.primary)
-            .kind(10)
-            .total()
     }
 
     fn search(
@@ -234,6 +210,41 @@ impl Provider for ClipboardProvider {
                 .collect(),
             reason: None,
         }
+    }
+}
+
+impl manifold_provider::Ranks for ClipboardProvider {
+    /// What passed through the clipboard is never written down (§10.6).
+    fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
+        None
+    }
+    /// Equal matches keep the history's order, newest first.
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
+        Score::new(query)
+            .used(used)
+            .name(&item.presentation_hints.primary)
+            .kind(10)
+            .total()
+    }
+}
+
+impl manifold_provider::Completes for ClipboardProvider {
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        KINDS
+            .iter()
+            .filter(|(name, _)| name.starts_with(partial))
+            .map(|(name, _)| {
+                SigilCandidate::Modifier(
+                    Modifier::new(modifier_id(name), &format!("#{name}"), "\u{f02b}")
+                        .titled(&format!("kind:{name}"))
+                        .about(&format!("Copied {name}"))
+                        .meaning(Meaning::Is {
+                            attribute: AttributeName::new(KIND_ATTRIBUTE),
+                            word: (*name).to_string(),
+                        }),
+                )
+            })
+            .collect()
     }
 }
 

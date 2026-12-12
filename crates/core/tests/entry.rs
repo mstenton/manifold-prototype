@@ -10,6 +10,10 @@ use manifold_vocab::{
 struct Names(&'static str, &'static [&'static str]);
 
 impl Provider for Names {
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             scope: Some(ScopeName(self.0.to_string())),
@@ -17,6 +21,12 @@ impl Provider for Names {
         }
     }
 
+    fn search(&self, _: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+        SearchResult::default()
+    }
+}
+
+impl manifold_provider::Completes for Names {
     fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
         self.1
             .iter()
@@ -29,10 +39,6 @@ impl Provider for Names {
                 ))
             })
             .collect()
-    }
-
-    fn search(&self, _: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
-        SearchResult::default()
     }
 }
 

@@ -314,6 +314,18 @@ fn modifier_id(name: &str) -> ModifierId {
 }
 
 impl Provider for BrowserProvider {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
+    fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
+        Some(self)
+    }
+
     fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
         Some(self)
     }
@@ -367,24 +379,6 @@ impl Provider for BrowserProvider {
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f0ac}", "Browser")),
             ..Registrations::default()
         }
-    }
-
-    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
-        SOURCES
-            .iter()
-            .filter(|(name, _)| name.starts_with(partial))
-            .map(|(name, _)| {
-                SigilCandidate::Modifier(
-                    Modifier::new(modifier_id(name), &format!("#{name}"), "\u{f02b}")
-                        .titled(&format!("from:{name}"))
-                        .about(&format!("Your {name}"))
-                        .meaning(Meaning::Is {
-                            attribute: AttributeName::new(SOURCE_ATTRIBUTE),
-                            word: (*name).to_string(),
-                        }),
-                )
-            })
-            .collect()
     }
 
     fn search(
@@ -567,14 +561,9 @@ impl Provider for BrowserProvider {
         }
         SearchResult { items, reason }
     }
+}
 
-    fn sources(&self, item: &Item) -> usize {
-        match item.attributes.get(&AttributeName::new(FOUND_IN)) {
-            Some(Attribute::Integer { value, .. }) => usize::try_from(*value).unwrap_or(1),
-            _ => 1,
-        }
-    }
-
+impl manifold_provider::Ranks for BrowserProvider {
     /// A page is the same page whether it was open, saved or visited.
     fn usage_key(&self, item: &Item) -> Option<Vec<u8>> {
         match url_of(item) {
@@ -582,14 +571,12 @@ impl Provider for BrowserProvider {
             url => Some(url.as_bytes().to_vec()),
         }
     }
-
     fn remember(&self, keys: &[Vec<u8>]) {
         let urls = keys
             .iter()
             .filter_map(|key| String::from_utf8(key.clone()).ok());
         let _ = self.chosen.set(urls.collect());
     }
-
     /// What a person chose ranks above what they merely visited.
     fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         let url = url_of(item);
@@ -616,7 +603,35 @@ impl Provider for BrowserProvider {
             .used(used)
             .total()
     }
+    fn sources(&self, item: &Item) -> usize {
+        match item.attributes.get(&AttributeName::new(FOUND_IN)) {
+            Some(Attribute::Integer { value, .. }) => usize::try_from(*value).unwrap_or(1),
+            _ => 1,
+        }
+    }
+}
 
+impl manifold_provider::Completes for BrowserProvider {
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        SOURCES
+            .iter()
+            .filter(|(name, _)| name.starts_with(partial))
+            .map(|(name, _)| {
+                SigilCandidate::Modifier(
+                    Modifier::new(modifier_id(name), &format!("#{name}"), "\u{f02b}")
+                        .titled(&format!("from:{name}"))
+                        .about(&format!("Your {name}"))
+                        .meaning(Meaning::Is {
+                            attribute: AttributeName::new(SOURCE_ATTRIBUTE),
+                            word: (*name).to_string(),
+                        }),
+                )
+            })
+            .collect()
+    }
+}
+
+impl manifold_provider::Browses for BrowserProvider {
     /// What has been downloaded, newest first (§8.2). Files only: a folder
     /// here is usually something unpacked, which the files domain browses.
     fn children(
@@ -627,7 +642,6 @@ impl Provider for BrowserProvider {
     ) -> Option<SearchResult> {
         self.children_limited(container, query, modifiers, usize::MAX)
     }
-
     fn children_limited(
         &self,
         container: &Item,
@@ -677,7 +691,6 @@ impl Provider for BrowserProvider {
             reason: None,
         })
     }
-
     fn commit(&self, item: &Item) -> Option<CommittedToken> {
         (item.identity == ItemId::from_str(DOWNLOADS_ID)).then(|| CommittedToken {
             key: manifold_vocab::CardKey::Item(item.identity.clone()),
@@ -731,6 +744,7 @@ fn url_of(item: &Item) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_provider::{Browses, Ranks};
     use manifold_vocab::SourceResponse;
 
     fn page(title: &str, url: &str) -> Page {

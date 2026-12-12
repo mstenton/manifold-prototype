@@ -26,10 +26,16 @@ use manifold_vocab::{Choice, ModifierId, Value, ValueCandidate, ValueKind};
 pub struct ValuesProvider;
 
 impl Provider for ValuesProvider {
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
     fn search(&self, _: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
         SearchResult::default()
     }
+}
 
+impl manifold_provider::Completes for ValuesProvider {
     fn value_candidates(&self, kind: ValueKind, partial: &str) -> Vec<ValueCandidate> {
         let (units, examples) = match kind {
             ValueKind::Size => (SIZE_UNITS, SIZE_EXAMPLES),
@@ -332,6 +338,7 @@ fn complete(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_provider::Completes;
 
     fn offered(kind: ValueKind, partial: &str) -> Vec<(String, Choice)> {
         ValuesProvider
@@ -526,6 +533,7 @@ mod tests {
 #[cfg(test)]
 mod number_tests {
     use super::*;
+    use manifold_provider::Completes;
 
     fn number(partial: &str) -> Vec<(String, Choice)> {
         ValuesProvider

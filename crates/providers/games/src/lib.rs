@@ -789,6 +789,26 @@ fn found(result: Result<Vec<Item>, Unavailable>) -> SearchResult {
 }
 
 impl Provider for GamesProvider {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
+
+    fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
+    }
+
+    fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
+        Some(self)
+    }
+
     fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
         Some(self)
     }
@@ -844,125 +864,6 @@ impl Provider for GamesProvider {
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f11b}", "Games")),
             ..Registrations::default()
         }
-    }
-
-    fn sections(&self) -> Vec<Section> {
-        [
-            (RECENT_SECTION, "Recently played"),
-            (LIBRARY_SECTION, "Library"),
-            (CLIENT_SECTION, "Launcher"),
-            (PLACES_SECTION, "Go to"),
-        ]
-        .map(|(id, heading)| Section {
-            id: SectionId(id.to_string()),
-            heading: heading.to_string(),
-            holds_in_search: false,
-        })
-        .to_vec()
-    }
-
-    fn section_for(&self, item: &Item) -> Option<SectionId> {
-        let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
-        let section = if has(CHILD_FACET) {
-            return None;
-        } else if has(CLIENT_FACET) {
-            CLIENT_SECTION
-        } else if has(RUNNING_FACET) || has(RECENT_FACET) {
-            RECENT_SECTION
-        } else if has(PLACE_FACET) {
-            PLACES_SECTION
-        } else if has(CONTAINER_FACET) {
-            LIBRARY_SECTION
-        } else {
-            return None;
-        };
-        Some(SectionId(section.to_string()))
-    }
-
-    fn sighting(&self, item: &Item) -> Option<Sighting> {
-        match item.attributes.get(&AttributeName::new(LINK_ATTRIBUTE)) {
-            Some(Attribute::Text(link)) => {
-                Some(Sighting::Recognised(IdentityKey::Link(link.clone())))
-            }
-            _ => None,
-        }
-    }
-
-    fn standing_subject(&self, container: Option<&Item>) -> Option<Item> {
-        ours(container).then(|| {
-            plain(
-                "game-hub".to_string(),
-                "Library",
-                HUB_FACET,
-                Vec::new(),
-                ("\u{f11b}", "Games", None),
-            )
-        })
-    }
-
-    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
-        let mut taken = BTreeSet::new();
-        let mut offered = Vec::new();
-        let mut offer =
-            |id: ModifierId, name: String, glyph: &str, title: String, detail: String| {
-                if name.starts_with(partial) && taken.insert(name.clone()) {
-                    offered.push(SigilCandidate::Modifier(
-                        Modifier::new(id, &format!("#{name}"), glyph)
-                            .titled(&title)
-                            .about(&detail),
-                    ));
-                }
-            };
-        for (id, name, glyph, detail) in [
-            (RUNNING_MODIFIER, "running", "\u{f144}", "Open games"),
-            (RECENT_MODIFIER, "recent", "\u{f1da}", "Played before"),
-            (FRIENDS_MODIFIER, "friends", "\u{f0c0}", "People"),
-            (
-                INSTALLED_MODIFIER,
-                "installed",
-                "\u{f11b}",
-                "On this machine",
-            ),
-            (
-                UNINSTALLED_MODIFIER,
-                "uninstalled",
-                "\u{f019}",
-                "Owned, not installed",
-            ),
-        ] {
-            offer(
-                ModifierId::from_str(id),
-                name.to_string(),
-                glyph,
-                name.to_string(),
-                detail.to_string(),
-            );
-        }
-        // Collections and genres are the person's and the library's, so they
-        // are read, and a name already taken keeps its first meaning.
-        let Some(Ok(catalog)) = self.source.get().map(|source| catalog(source.as_ref())) else {
-            return offered;
-        };
-        for collection in &catalog.collections {
-            offer(
-                collection_modifier(&collection.name),
-                slug(&collection.name),
-                "\u{f1b3}",
-                format!("collection:{}", slug(&collection.name)),
-                format!("{} games", collection.ids.len()),
-            );
-        }
-        let genres: BTreeSet<&String> = catalog.genres.values().flatten().collect();
-        for genre in genres {
-            offer(
-                genre_modifier(genre),
-                slug(genre),
-                "\u{f02b}",
-                format!("genre:{}", slug(genre)),
-                genre.clone(),
-            );
-        }
-        offered
     }
 
     fn search(
@@ -1063,7 +964,145 @@ impl Provider for GamesProvider {
                 .collect()
         }))
     }
+}
 
+impl manifold_provider::Ranks for GamesProvider {
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
+        let kind = match item.kind.as_str() {
+            "Game" => 38,
+            // Owned and not here ranks below what is, and above people.
+            "UninstalledGame" => 30,
+            "Contact" => 15,
+            _ => 12,
+        };
+        let played = match item.attributes.get(&AttributeName::new(PLAYED_ATTRIBUTE)) {
+            Some(Attribute::Integer { value, .. }) => u64::try_from(*value)
+                .ok()
+                .map(|seconds| UNIX_EPOCH + Duration::from_secs(seconds)),
+            _ => None,
+        };
+        Score::new(query)
+            .used(used)
+            .name(&item.presentation_hints.primary)
+            .kind(kind)
+            .recent(played)
+            .total()
+    }
+}
+
+impl manifold_provider::Completes for GamesProvider {
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        let mut taken = BTreeSet::new();
+        let mut offered = Vec::new();
+        let mut offer =
+            |id: ModifierId, name: String, glyph: &str, title: String, detail: String| {
+                if name.starts_with(partial) && taken.insert(name.clone()) {
+                    offered.push(SigilCandidate::Modifier(
+                        Modifier::new(id, &format!("#{name}"), glyph)
+                            .titled(&title)
+                            .about(&detail),
+                    ));
+                }
+            };
+        for (id, name, glyph, detail) in [
+            (RUNNING_MODIFIER, "running", "\u{f144}", "Open games"),
+            (RECENT_MODIFIER, "recent", "\u{f1da}", "Played before"),
+            (FRIENDS_MODIFIER, "friends", "\u{f0c0}", "People"),
+            (
+                INSTALLED_MODIFIER,
+                "installed",
+                "\u{f11b}",
+                "On this machine",
+            ),
+            (
+                UNINSTALLED_MODIFIER,
+                "uninstalled",
+                "\u{f019}",
+                "Owned, not installed",
+            ),
+        ] {
+            offer(
+                ModifierId::from_str(id),
+                name.to_string(),
+                glyph,
+                name.to_string(),
+                detail.to_string(),
+            );
+        }
+        // Collections and genres are the person's and the library's, so they
+        // are read, and a name already taken keeps its first meaning.
+        let Some(Ok(catalog)) = self.source.get().map(|source| catalog(source.as_ref())) else {
+            return offered;
+        };
+        for collection in &catalog.collections {
+            offer(
+                collection_modifier(&collection.name),
+                slug(&collection.name),
+                "\u{f1b3}",
+                format!("collection:{}", slug(&collection.name)),
+                format!("{} games", collection.ids.len()),
+            );
+        }
+        let genres: BTreeSet<&String> = catalog.genres.values().flatten().collect();
+        for genre in genres {
+            offer(
+                genre_modifier(genre),
+                slug(genre),
+                "\u{f02b}",
+                format!("genre:{}", slug(genre)),
+                genre.clone(),
+            );
+        }
+        offered
+    }
+}
+
+impl manifold_provider::Relates for GamesProvider {
+    fn sighting(&self, item: &Item) -> Option<Sighting> {
+        match item.attributes.get(&AttributeName::new(LINK_ATTRIBUTE)) {
+            Some(Attribute::Text(link)) => {
+                Some(Sighting::Recognised(IdentityKey::Link(link.clone())))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl manifold_provider::Arranges for GamesProvider {
+    fn sections(&self) -> Vec<Section> {
+        [
+            (RECENT_SECTION, "Recently played"),
+            (LIBRARY_SECTION, "Library"),
+            (CLIENT_SECTION, "Launcher"),
+            (PLACES_SECTION, "Go to"),
+        ]
+        .map(|(id, heading)| Section {
+            id: SectionId(id.to_string()),
+            heading: heading.to_string(),
+            holds_in_search: false,
+        })
+        .to_vec()
+    }
+    fn section_for(&self, item: &Item) -> Option<SectionId> {
+        let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
+        let section = if has(CHILD_FACET) {
+            return None;
+        } else if has(CLIENT_FACET) {
+            CLIENT_SECTION
+        } else if has(RUNNING_FACET) || has(RECENT_FACET) {
+            RECENT_SECTION
+        } else if has(PLACE_FACET) {
+            PLACES_SECTION
+        } else if has(CONTAINER_FACET) {
+            LIBRARY_SECTION
+        } else {
+            return None;
+        };
+        Some(SectionId(section.to_string()))
+    }
+}
+
+impl manifold_provider::Browses for GamesProvider {
     fn children(
         &self,
         parent: &Item,
@@ -1161,7 +1200,6 @@ impl Provider for GamesProvider {
             }
         }))
     }
-
     fn commit(&self, item: &Item) -> Option<CommittedToken> {
         (item.provenance == PROVENANCE
             && item
@@ -1174,27 +1212,16 @@ impl Provider for GamesProvider {
             kind: CommittedTokenKind::Container,
         })
     }
-
-    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
-        let kind = match item.kind.as_str() {
-            "Game" => 38,
-            // Owned and not here ranks below what is, and above people.
-            "UninstalledGame" => 30,
-            "Contact" => 15,
-            _ => 12,
-        };
-        let played = match item.attributes.get(&AttributeName::new(PLAYED_ATTRIBUTE)) {
-            Some(Attribute::Integer { value, .. }) => u64::try_from(*value)
-                .ok()
-                .map(|seconds| UNIX_EPOCH + Duration::from_secs(seconds)),
-            _ => None,
-        };
-        Score::new(query)
-            .used(used)
-            .name(&item.presentation_hints.primary)
-            .kind(kind)
-            .recent(played)
-            .total()
+    fn standing_subject(&self, container: Option<&Item>) -> Option<Item> {
+        ours(container).then(|| {
+            plain(
+                "game-hub".to_string(),
+                "Library",
+                HUB_FACET,
+                Vec::new(),
+                ("\u{f11b}", "Games", None),
+            )
+        })
     }
 }
 
@@ -1419,6 +1446,7 @@ mod tests {
 #[cfg(test)]
 mod running_tests {
     use super::*;
+    use manifold_provider::Completes;
     use manifold_vocab::SourceResponse;
 
     /// A library of games, and nobody to play with.
@@ -1526,6 +1554,7 @@ mod running_tests {
 mod catalog_tests {
     use super::*;
     use manifold_protocols::GameCollection;
+    use manifold_provider::{Arranges, Completes, Ranks};
     use manifold_vocab::SourceResponse;
 
     struct Steam {

@@ -87,6 +87,18 @@ impl RepositoryProvider {
 }
 
 impl Provider for RepositoryProvider {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
+
+    fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
+        Some(self)
+    }
+
     fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
         Some(self)
     }
@@ -137,22 +149,6 @@ impl Provider for RepositoryProvider {
         }
     }
 
-    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
-        // Git's own folder changes with every commit, checkout and fetch.
-        let touched = match item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE)) {
-            Some(Attribute::Path(path)) => std::fs::metadata(path.join(".git"))
-                .and_then(|git| git.modified())
-                .ok(),
-            _ => None,
-        };
-        Score::new(query)
-            .used(used)
-            .name(&item.presentation_hints.primary)
-            .kind(30)
-            .recent(touched)
-            .total()
-    }
-
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: vec![
@@ -177,7 +173,27 @@ impl Provider for RepositoryProvider {
             ..Registrations::default()
         }
     }
+}
 
+impl manifold_provider::Ranks for RepositoryProvider {
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
+        // Git's own folder changes with every commit, checkout and fetch.
+        let touched = match item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE)) {
+            Some(Attribute::Path(path)) => std::fs::metadata(path.join(".git"))
+                .and_then(|git| git.modified())
+                .ok(),
+            _ => None,
+        };
+        Score::new(query)
+            .used(used)
+            .name(&item.presentation_hints.primary)
+            .kind(30)
+            .recent(touched)
+            .total()
+    }
+}
+
+impl manifold_provider::Relates for RepositoryProvider {
     fn relations(&self, item: &Item) -> Vec<RelationOffer> {
         item.attributes
             .contains_key(&AttributeName::new(PATH_ATTRIBUTE))
@@ -188,7 +204,6 @@ impl Provider for RepositoryProvider {
             .into_iter()
             .collect()
     }
-
     fn resolve_relation(
         &self,
         item: &Item,
@@ -206,7 +221,9 @@ impl Provider for RepositoryProvider {
             .map(item_from_description)
             .map(|item| vec![item])
     }
+}
 
+impl manifold_provider::Browses for RepositoryProvider {
     fn children(
         &self,
         container: &Item,
@@ -341,6 +358,7 @@ fn item_from_description(description: RepositoryDescription) -> Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_provider::{Browses, Relates};
 
     struct FixtureSource {
         entries: Result<Vec<FilesystemEntry>, Unavailable>,

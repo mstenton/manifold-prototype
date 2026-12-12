@@ -35,6 +35,10 @@ fn live() -> Facet {
 }
 
 impl Provider for Tracks {
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: vec![(live(), FacetContract::None)],
@@ -44,6 +48,39 @@ impl Provider for Tracks {
         }
     }
 
+    fn search(&self, _: &str, modifiers: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+        assert!(
+            modifiers.is_empty(),
+            "a declarative Modifier is Core's to evaluate, but this Provider was handed {modifiers:?}"
+        );
+        SearchResult {
+            items: TRACKS
+                .iter()
+                .map(|(name, bpm, played_live)| Item {
+                    identity: ItemId::from_str(name),
+                    kind: "Track".to_string(),
+                    facets: played_live.then(live).into_iter().collect(),
+                    attributes: [(
+                        tempo(),
+                        Attribute::Integer {
+                            value: *bpm,
+                            unit: Unit::new("bpm"),
+                        },
+                    )]
+                    .into(),
+                    provenance: "test".to_string(),
+                    presentation_hints: PresentationHints {
+                        primary: (*name).to_string(),
+                        ..Default::default()
+                    },
+                })
+                .collect(),
+            reason: None,
+        }
+    }
+}
+
+impl manifold_provider::Completes for Tracks {
     fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
         let declared = |name: &str, meaning: Meaning| {
             Modifier::new(
@@ -95,37 +132,6 @@ impl Provider for Tracks {
         .filter(|modifier| modifier.label[1..].starts_with(partial))
         .map(SigilCandidate::Modifier)
         .collect()
-    }
-
-    fn search(&self, _: &str, modifiers: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
-        assert!(
-            modifiers.is_empty(),
-            "a declarative Modifier is Core's to evaluate, but this Provider was handed {modifiers:?}"
-        );
-        SearchResult {
-            items: TRACKS
-                .iter()
-                .map(|(name, bpm, played_live)| Item {
-                    identity: ItemId::from_str(name),
-                    kind: "Track".to_string(),
-                    facets: played_live.then(live).into_iter().collect(),
-                    attributes: [(
-                        tempo(),
-                        Attribute::Integer {
-                            value: *bpm,
-                            unit: Unit::new("bpm"),
-                        },
-                    )]
-                    .into(),
-                    provenance: "test".to_string(),
-                    presentation_hints: PresentationHints {
-                        primary: (*name).to_string(),
-                        ..Default::default()
-                    },
-                })
-                .collect(),
-            reason: None,
-        }
     }
 }
 

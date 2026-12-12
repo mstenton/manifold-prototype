@@ -206,6 +206,18 @@ fn application_item(application: &Application) -> Item {
 }
 
 impl Provider for ApplicationsProvider {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
+
     fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
         Some(self)
     }
@@ -231,31 +243,6 @@ impl Provider for ApplicationsProvider {
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f009}", "Applications")),
             ..Registrations::default()
         }
-    }
-
-    fn sighting(&self, item: &Item) -> Option<Sighting> {
-        match item.attributes.get(&AttributeName::new(LINK_ATTRIBUTE)) {
-            Some(Attribute::Text(link)) => Some(Sighting::Raw(IdentityKey::Link(link.clone()))),
-            _ => None,
-        }
-    }
-
-    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
-        "running"
-            .starts_with(partial)
-            .then(|| {
-                SigilCandidate::Modifier(
-                    Modifier::new(
-                        ModifierId::from_str(RUNNING_MODIFIER),
-                        "#running",
-                        "\u{f144}",
-                    )
-                    .titled("running")
-                    .about("Open applications"),
-                )
-            })
-            .into_iter()
-            .collect()
     }
 
     /// Open windows, then applications. Under a Modifier it does not
@@ -316,7 +303,9 @@ impl Provider for ApplicationsProvider {
             reason,
         }
     }
+}
 
+impl manifold_provider::Ranks for ApplicationsProvider {
     /// A window's identity ends with it, so choosing one counts for the
     /// application that owns it.
     fn usage_key(&self, item: &Item) -> Option<Vec<u8>> {
@@ -327,7 +316,6 @@ impl Provider for ApplicationsProvider {
         let owner = self.entries().iter().find(|app| app.owns(class))?;
         Some(format!("application:{}", owner.entry.path.display()).into_bytes())
     }
-
     /// A window ranks just ahead of the application that would open another.
     fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         let mut score = Score::new(query).used(used);
@@ -348,6 +336,35 @@ impl Provider for ApplicationsProvider {
             }
         }
         score.kind(39).total()
+    }
+}
+
+impl manifold_provider::Completes for ApplicationsProvider {
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        "running"
+            .starts_with(partial)
+            .then(|| {
+                SigilCandidate::Modifier(
+                    Modifier::new(
+                        ModifierId::from_str(RUNNING_MODIFIER),
+                        "#running",
+                        "\u{f144}",
+                    )
+                    .titled("running")
+                    .about("Open applications"),
+                )
+            })
+            .into_iter()
+            .collect()
+    }
+}
+
+impl manifold_provider::Relates for ApplicationsProvider {
+    fn sighting(&self, item: &Item) -> Option<Sighting> {
+        match item.attributes.get(&AttributeName::new(LINK_ATTRIBUTE)) {
+            Some(Attribute::Text(link)) => Some(Sighting::Raw(IdentityKey::Link(link.clone()))),
+            _ => None,
+        }
     }
 }
 
@@ -414,6 +431,7 @@ impl Presents for ApplicationsProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_provider::{Completes, Ranks};
     use manifold_vocab::SourceResponse;
     use std::fs;
 

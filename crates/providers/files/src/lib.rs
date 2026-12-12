@@ -1804,6 +1804,22 @@ impl FilesProvider {
 }
 
 impl Provider for FilesProvider {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
+
+    fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
+        Some(self)
+    }
+
     fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
         Some(self)
     }
@@ -1815,6 +1831,122 @@ impl Provider for FilesProvider {
         self.contents(source.as_ref(), "", 0, Duration::ZERO);
     }
 
+    fn search(
+        &self,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        source: &dyn manifold_provider::SourceAccess,
+    ) -> SearchResult {
+        self.search_limited(query, modifiers, source, usize::MAX)
+    }
+
+    fn search_limited(
+        &self,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        source: &dyn manifold_provider::SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        self.find(
+            None,
+            query,
+            modifiers,
+            &Conditions::default(),
+            source,
+            limit,
+        )
+    }
+
+    fn search_under(
+        &self,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        conditions: &Conditions,
+        source: &dyn manifold_provider::SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        self.find(None, query, modifiers, conditions, source, limit)
+    }
+
+    /// This Provider is the first to register anything (§3.2): `path`
+    /// obliges a `path` attribute shaped `Path` (not `Text` — see
+    /// `Attribute::Path`), `container` obliges nothing, and the `path`
+    /// attribute name itself is declared `Path`. Nothing speculative — no
+    /// facet is registered ahead of something that matches it.
+    fn registrations(&self) -> Registrations {
+        Registrations {
+            facets: vec![
+                (
+                    Facet(PATH_FACET.to_string()),
+                    FacetContract::RequiresAttribute {
+                        name: AttributeName::new(PATH_ATTRIBUTE),
+                        shape: AttributeShape::Path,
+                    },
+                ),
+                (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
+                (Facet(OPENABLE_FACET.to_string()), FacetContract::None),
+                (Facet(TEXT_FACET.to_string()), FacetContract::None),
+            ],
+            attribute_names: vec![
+                (AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path),
+                (AttributeName::new(LINE_ATTRIBUTE), AttributeShape::Text),
+                (AttributeName::new(MATCHED_ATTRIBUTE), AttributeShape::Text),
+                (AttributeName::new(SIZE_ATTRIBUTE), AttributeShape::Integer),
+                (
+                    AttributeName::new(MODIFIED_ATTRIBUTE),
+                    AttributeShape::Integer,
+                ),
+                (
+                    AttributeName::new(MIME_TYPE_ATTRIBUTE),
+                    AttributeShape::Text,
+                ),
+                (AttributeName::new(WIDTH_ATTRIBUTE), AttributeShape::Integer),
+                (
+                    AttributeName::new(HEIGHT_ATTRIBUTE),
+                    AttributeShape::Integer,
+                ),
+            ],
+            lazy_attribute_names: vec![
+                AttributeName::new(SIZE_ATTRIBUTE),
+                AttributeName::new(MODIFIED_ATTRIBUTE),
+                AttributeName::new(WIDTH_ATTRIBUTE),
+                AttributeName::new(HEIGHT_ATTRIBUTE),
+            ],
+            relation_names: vec![RelationName::new(PARENT_RELATION)],
+            scope: Some(ScopeName("files".to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f07b}", "Files")),
+            ..Registrations::default()
+        }
+    }
+}
+
+impl manifold_provider::Ranks for FilesProvider {
+    fn remember(&self, keys: &[Vec<u8>]) {
+        let paths = keys.iter().map(|key| {
+            PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(key))
+        });
+        let _ = self.chosen.set(paths.collect());
+    }
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
+        let score = Score::new(query)
+            .used(used)
+            .name(&item.presentation_hints.primary)
+            .kind(10);
+        // Only the matches that made the cut are weighed, so reading when
+        // each was changed stays cheap.
+        match item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE)) {
+            Some(Attribute::Path(path)) => {
+                let changed = std::fs::metadata(path)
+                    .and_then(|file| file.modified())
+                    .ok();
+                score.recent(changed).near(path, &self.dir).total()
+            }
+            _ => score.total(),
+        }
+    }
+}
+
+impl manifold_provider::Completes for FilesProvider {
     fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
         let mut candidates: Vec<_> = [
             (
@@ -1992,7 +2124,9 @@ impl Provider for FilesProvider {
         }
         candidates
     }
+}
 
+impl manifold_provider::Relates for FilesProvider {
     /// An empty query re-reads `self.dir` on every call: it is the fresh
     /// one-level listing for the first frame. A non-empty query takes the
     /// background walk's current path-set snapshot, waiting only briefly
@@ -2006,161 +2140,36 @@ impl Provider for FilesProvider {
             _ => None,
         }
     }
-
-    fn search(
-        &self,
-        query: &str,
-        modifiers: &[manifold_vocab::ModifierId],
-        source: &dyn manifold_provider::SourceAccess,
-    ) -> SearchResult {
-        self.search_limited(query, modifiers, source, usize::MAX)
+    fn relations(&self, item: &Item) -> Vec<RelationOffer> {
+        item.attributes
+            .contains_key(&AttributeName::new(PATH_ATTRIBUTE))
+            .then(|| RelationOffer {
+                name: RelationName::new(PARENT_RELATION),
+                label: "Parent".to_string(),
+            })
+            .into_iter()
+            .collect()
     }
-
-    fn search_limited(
+    fn resolve_relation(
         &self,
-        query: &str,
-        modifiers: &[manifold_vocab::ModifierId],
-        source: &dyn manifold_provider::SourceAccess,
-        limit: usize,
-    ) -> SearchResult {
-        self.find(
-            None,
-            query,
-            modifiers,
-            &Conditions::default(),
-            source,
-            limit,
-        )
-    }
-
-    fn search_under(
-        &self,
-        query: &str,
-        modifiers: &[manifold_vocab::ModifierId],
-        conditions: &Conditions,
-        source: &dyn manifold_provider::SourceAccess,
-        limit: usize,
-    ) -> SearchResult {
-        self.find(None, query, modifiers, conditions, source, limit)
-    }
-
-    /// Typing inside a directory searches everything beneath it, not only
-    /// what it lists directly (§10.6). Nearness counts from that directory.
-    fn search_within(
-        &self,
-        container: &Item,
-        query: &str,
-        modifiers: &[ModifierId],
-        source: &dyn manifold_provider::SourceAccess,
-        limit: usize,
-    ) -> Option<SearchResult> {
-        self.search_within_under(
-            container,
-            query,
-            modifiers,
-            &Conditions::default(),
-            source,
-            limit,
-        )
-    }
-
-    fn search_within_under(
-        &self,
-        container: &Item,
-        query: &str,
-        modifiers: &[ModifierId],
-        conditions: &Conditions,
-        source: &dyn manifold_provider::SourceAccess,
-        limit: usize,
-    ) -> Option<SearchResult> {
-        if container.provenance != PROVENANCE || query.is_empty() {
+        item: &Item,
+        relation: &RelationName,
+        _source: &dyn SourceAccess,
+    ) -> Option<Vec<Item>> {
+        if relation != &RelationName::new(PARENT_RELATION) {
             return None;
         }
-        let Some(Attribute::Path(path)) = container
-            .attributes
-            .get(&AttributeName::new(PATH_ATTRIBUTE))
+        let Attribute::Path(path) = item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE))?
         else {
             return None;
         };
-        Some(self.find(Some(path), query, modifiers, conditions, source, limit))
+        let parent = path.parent()?;
+        Some(vec![item_from_path(
+            parent.to_path_buf(),
+            true,
+            self.mime.as_ref(),
+        )])
     }
-
-    fn remember(&self, keys: &[Vec<u8>]) {
-        let paths = keys.iter().map(|key| {
-            PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(key))
-        });
-        let _ = self.chosen.set(paths.collect());
-    }
-
-    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
-        let score = Score::new(query)
-            .used(used)
-            .name(&item.presentation_hints.primary)
-            .kind(10);
-        // Only the matches that made the cut are weighed, so reading when
-        // each was changed stays cheap.
-        match item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE)) {
-            Some(Attribute::Path(path)) => {
-                let changed = std::fs::metadata(path)
-                    .and_then(|file| file.modified())
-                    .ok();
-                score.recent(changed).near(path, &self.dir).total()
-            }
-            _ => score.total(),
-        }
-    }
-
-    /// This Provider is the first to register anything (§3.2): `path`
-    /// obliges a `path` attribute shaped `Path` (not `Text` — see
-    /// `Attribute::Path`), `container` obliges nothing, and the `path`
-    /// attribute name itself is declared `Path`. Nothing speculative — no
-    /// facet is registered ahead of something that matches it.
-    fn registrations(&self) -> Registrations {
-        Registrations {
-            facets: vec![
-                (
-                    Facet(PATH_FACET.to_string()),
-                    FacetContract::RequiresAttribute {
-                        name: AttributeName::new(PATH_ATTRIBUTE),
-                        shape: AttributeShape::Path,
-                    },
-                ),
-                (Facet(CONTAINER_FACET.to_string()), FacetContract::None),
-                (Facet(OPENABLE_FACET.to_string()), FacetContract::None),
-                (Facet(TEXT_FACET.to_string()), FacetContract::None),
-            ],
-            attribute_names: vec![
-                (AttributeName::new(PATH_ATTRIBUTE), AttributeShape::Path),
-                (AttributeName::new(LINE_ATTRIBUTE), AttributeShape::Text),
-                (AttributeName::new(MATCHED_ATTRIBUTE), AttributeShape::Text),
-                (AttributeName::new(SIZE_ATTRIBUTE), AttributeShape::Integer),
-                (
-                    AttributeName::new(MODIFIED_ATTRIBUTE),
-                    AttributeShape::Integer,
-                ),
-                (
-                    AttributeName::new(MIME_TYPE_ATTRIBUTE),
-                    AttributeShape::Text,
-                ),
-                (AttributeName::new(WIDTH_ATTRIBUTE), AttributeShape::Integer),
-                (
-                    AttributeName::new(HEIGHT_ATTRIBUTE),
-                    AttributeShape::Integer,
-                ),
-            ],
-            lazy_attribute_names: vec![
-                AttributeName::new(SIZE_ATTRIBUTE),
-                AttributeName::new(MODIFIED_ATTRIBUTE),
-                AttributeName::new(WIDTH_ATTRIBUTE),
-                AttributeName::new(HEIGHT_ATTRIBUTE),
-            ],
-            relation_names: vec![RelationName::new(PARENT_RELATION)],
-            scope: Some(ScopeName("files".to_string())),
-            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f07b}", "Files")),
-            ..Registrations::default()
-        }
-    }
-
     fn resolve_attributes(
         &self,
         item: &Item,
@@ -2225,39 +2234,9 @@ impl Provider for FilesProvider {
         }
         attributes
     }
+}
 
-    fn relations(&self, item: &Item) -> Vec<RelationOffer> {
-        item.attributes
-            .contains_key(&AttributeName::new(PATH_ATTRIBUTE))
-            .then(|| RelationOffer {
-                name: RelationName::new(PARENT_RELATION),
-                label: "Parent".to_string(),
-            })
-            .into_iter()
-            .collect()
-    }
-
-    fn resolve_relation(
-        &self,
-        item: &Item,
-        relation: &RelationName,
-        _source: &dyn SourceAccess,
-    ) -> Option<Vec<Item>> {
-        if relation != &RelationName::new(PARENT_RELATION) {
-            return None;
-        }
-        let Attribute::Path(path) = item.attributes.get(&AttributeName::new(PATH_ATTRIBUTE))?
-        else {
-            return None;
-        };
-        let parent = path.parent()?;
-        Some(vec![item_from_path(
-            parent.to_path_buf(),
-            true,
-            self.mime.as_ref(),
-        )])
-    }
-
+impl manifold_provider::Browses for FilesProvider {
     /// Answers §8.2's "list this container's children" for a directory
     /// Item this Provider emitted. `None` if `container` is not one of
     /// ours: provenance is the ownership check (§4.2), read here rather
@@ -2278,7 +2257,6 @@ impl Provider for FilesProvider {
     ) -> Option<SearchResult> {
         self.children_limited(container, query, modifiers, usize::MAX)
     }
-
     fn children_limited(
         &self,
         container: &Item,
@@ -2288,7 +2266,6 @@ impl Provider for FilesProvider {
     ) -> Option<SearchResult> {
         self.children_under(container, query, modifiers, &Conditions::default(), limit)
     }
-
     fn children_under(
         &self,
         container: &Item,
@@ -2402,7 +2379,45 @@ impl Provider for FilesProvider {
         }
         Some(result)
     }
-
+    /// Typing inside a directory searches everything beneath it, not only
+    /// what it lists directly (§10.6). Nearness counts from that directory.
+    fn search_within(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[ModifierId],
+        source: &dyn manifold_provider::SourceAccess,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        self.search_within_under(
+            container,
+            query,
+            modifiers,
+            &Conditions::default(),
+            source,
+            limit,
+        )
+    }
+    fn search_within_under(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[ModifierId],
+        conditions: &Conditions,
+        source: &dyn manifold_provider::SourceAccess,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        if container.provenance != PROVENANCE || query.is_empty() {
+            return None;
+        }
+        let Some(Attribute::Path(path)) = container
+            .attributes
+            .get(&AttributeName::new(PATH_ATTRIBUTE))
+        else {
+            return None;
+        };
+        Some(self.find(Some(path), query, modifiers, conditions, source, limit))
+    }
     /// A directory's committed token (§12.3, §12.4) is its own presentation
     /// hints, carried across unchanged — this Provider already decided
     /// what a directory's glyph and name are for the Selection View, and
@@ -2420,7 +2435,6 @@ impl Provider for FilesProvider {
             kind: CommittedTokenKind::Container,
         })
     }
-
     /// `..` is this Provider's own idiom for "the parent" (§9.1), true of
     /// every destination it owns rather than a fact about one particular
     /// directory — so a bound `container` only needs its provenance
@@ -2497,6 +2511,7 @@ impl Presents for FilesProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_provider::{Browses, Completes, Ranks, Relates};
     use manifold_vocab::Predicate;
 
     struct NoSource;

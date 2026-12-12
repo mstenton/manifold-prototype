@@ -136,68 +136,99 @@ pub trait Provider {
         self.search_limited(query, modifiers, source, limit)
     }
 
-    /// `search_within`, told what the declarative Modifiers require.
-    fn search_within_under(
-        &self,
-        container: &Item,
-        query: &str,
-        modifiers: &[manifold_vocab::ModifierId],
-        conditions: &manifold_vocab::Conditions,
-        source: &dyn SourceAccess,
-        limit: usize,
-    ) -> Option<SearchResult> {
-        let _ = conditions;
-        self.search_within(container, query, modifiers, source, limit)
+    /// The facets and attribute names this Provider needs registered
+    /// (§3.2). A static declaration, never a query — no I/O, no
+    /// connection, known before this role runs. Most Providers register
+    /// nothing; the default reflects that, and a Provider that does
+    /// register something has to say so by overriding it.
+    fn registrations(&self) -> Registrations {
+        Registrations::default()
     }
 
-    /// `children_limited`, told what the declarative Modifiers require.
-    fn children_under(
-        &self,
-        container: &Item,
-        query: &str,
-        modifiers: &[manifold_vocab::ModifierId],
-        conditions: &manifold_vocab::Conditions,
-        limit: usize,
-    ) -> Option<SearchResult> {
-        let _ = conditions;
-        self.children_limited(container, query, modifiers, limit)
+    /// Told which window the session was invoked from (§8.3). Returning true
+    /// claims it as this domain's, which roots the session in this scope. A
+    /// Provider may also remember it, to arrange its own results.
+    fn attach(&self, attachment: &Attachment, source: &dyn SourceAccess) -> bool {
+        let _ = (attachment, source);
+        false
     }
 
-    /// What lies beneath a container that matches `query`, at any depth, when
-    /// something is typed inside it (§10.6). `None` keeps the listing's own
-    /// direct children, filtered by `children_limited`.
-    fn search_within(
-        &self,
-        container: &Item,
-        query: &str,
-        modifiers: &[manifold_vocab::ModifierId],
-        source: &dyn SourceAccess,
-        limit: usize,
-    ) -> Option<SearchResult> {
-        let _ = (container, query, modifiers, source, limit);
+    /// What this Provider is still waiting for after answering `query`, named
+    /// for a person (`YouTube`), or `None` when what it returned is all it
+    /// has. A Provider whose answer arrives after the keystroke (§7.1) says so
+    /// here, so that a list that is still filling is not taken for one that
+    /// is complete or empty (§5.10); Core shows it trailing the query, and asks
+    /// again when the answer lands. Asked after every search, so it must not
+    /// wait: it reads what the last search already learned.
+    fn awaiting(&self, query: &str, source: &dyn SourceAccess) -> Option<String> {
+        let _ = (query, source);
         None
     }
 
-    /// How many places this Provider found `item` in, when it has folded
-    /// several into one: an open tab that is also saved and visited.
-    fn sources(&self, item: &Item) -> usize {
-        let _ = item;
-        1
+    /// What this Provider says about an Item and the place it is drilled into
+    /// for the panel of a Layer (§9.4, §13.1), if it says anything. Each
+    /// Provider is asked and answers only for what it recognises. The default
+    /// is a Provider with nothing to present, which most Providers that only
+    /// list things are; one that has implements [`Presents`] and returns
+    /// itself here.
+    fn presents(&self) -> Option<&dyn Presents> {
+        None
     }
 
+    /// What this Provider does as [`Ranks`], if it does. Each capability is asked of a
+    /// Provider that has it and skipped for one that does not, so a Provider states only
+    /// the parts it has; Core's questions are answered as an absent capability would be.
+    fn ranks(&self) -> Option<&dyn Ranks> {
+        None
+    }
+
+    /// What this Provider does as [`Completes`], if it does. Each capability is asked of a
+    /// Provider that has it and skipped for one that does not, so a Provider states only
+    /// the parts it has; Core's questions are answered as an absent capability would be.
+    fn completes(&self) -> Option<&dyn Completes> {
+        None
+    }
+
+    /// What this Provider does as [`Relates`], if it does. Each capability is asked of a
+    /// Provider that has it and skipped for one that does not, so a Provider states only
+    /// the parts it has; Core's questions are answered as an absent capability would be.
+    fn relates(&self) -> Option<&dyn Relates> {
+        None
+    }
+
+    /// What this Provider does as [`Arranges`], if it does. Each capability is asked of a
+    /// Provider that has it and skipped for one that does not, so a Provider states only
+    /// the parts it has; Core's questions are answered as an absent capability would be.
+    fn arranges(&self) -> Option<&dyn Arranges> {
+        None
+    }
+
+    /// What this Provider does as [`Browses`], if it does. Each capability is asked of a
+    /// Provider that has it and skipped for one that does not, so a Provider states only
+    /// the parts it has; Core's questions are answered as an absent capability would be.
+    fn browses(&self) -> Option<&dyn Browses> {
+        None
+    }
+}
+
+/// How a Provider's items are ranked and remembered (§10.6): what the usage record knows an item by, how
+/// much it weighs among everything found for a query, and how many places it was found in. A Provider with
+/// none of this is ranked by how well the typed text names its items, and recorded by their identity.
+///
+/// A capability of a [`Provider`], returned from [`Provider::ranks`]. Every method has a default,
+/// so an implementation states only what it has.
+pub trait Ranks {
     /// What the usage record knows `item` by, which has to mean the same thing
     /// the next time. `None` keeps it out of the record altogether: the choice
     /// for a domain of secrets, or of whatever happened to pass through.
     fn usage_key(&self, item: &Item) -> Option<Vec<u8>> {
         Some(item.identity.recorded().to_vec())
     }
-
     /// Told, before the first search with text, which keys have been chosen
     /// from this domain, so that a result limit need not drop them.
     fn remember(&self, keys: &[Vec<u8>]) {
         let _ = keys;
     }
-
     /// Where `item` belongs among everything found for `query` (§10.6),
     /// built with `score::Score` so that it compares with other domains'.
     /// `used` is what the usage record holds about it, for the Provider to
@@ -206,7 +237,20 @@ pub trait Provider {
         let _ = (item, query, used);
         0
     }
+    /// How many places this Provider found `item` in, when it has folded
+    /// several into one: an open tab that is also saved and visited.
+    fn sources(&self, item: &Item) -> usize {
+        let _ = item;
+        1
+    }
+}
 
+/// What a Provider completes while a request is typed (§12): the Modifiers of its own domain, and the
+/// values inside a Modifier's parentheses. A Provider that completes nothing is simply not asked.
+///
+/// A capability of a [`Provider`], returned from [`Provider::completes`]. Every method has a default,
+/// so an implementation states only what it has.
+pub trait Completes {
     /// Answers a request sigil from this Provider's own domain (§4.2). This
     /// is on demand: a Provider proposes names for the partial token it was
     /// given rather than registering a static vocabulary ahead of time.
@@ -214,7 +258,6 @@ pub trait Provider {
         let _ = partial;
         Vec::new()
     }
-
     /// Completes `partial`, the text typed inside the parentheses of a
     /// Modifier that takes a value of `kind` (§11.3, §12). A Provider answers
     /// for the kinds it serves and offers nothing for the rest; Core asks all
@@ -228,35 +271,14 @@ pub trait Provider {
         let _ = (kind, partial);
         Vec::new()
     }
+}
 
-    /// The facets and attribute names this Provider needs registered
-    /// (§3.2). A static declaration, never a query — no I/O, no
-    /// connection, known before this role runs. Most Providers register
-    /// nothing; the default reflects that, and a Provider that does
-    /// register something has to say so by overriding it.
-    fn registrations(&self) -> Registrations {
-        Registrations::default()
-    }
-
-    /// Declares the sections this Provider may assign its cards to (§9.2).
-    /// Providers that declare none retain the unheaded default section.
-    fn sections(&self) -> Vec<Section> {
-        Vec::new()
-    }
-
-    /// Declares Provider result sets that re-run when their section-held
-    /// Integrator lease invalidates (§7.1). The default remains static.
-    fn live_result_sets(&self) -> Vec<LiveResultSet> {
-        Vec::new()
-    }
-
-    /// Assigns one of this Provider's cards to a declared section (§9.2).
-    /// `None` leaves it in the implicit default section.
-    fn section_for(&self, item: &Item) -> Option<SectionId> {
-        let _ = item;
-        None
-    }
-
+/// What a Provider says about how its items relate to others (§3.2, §13.3): which thing an item is a
+/// sighting of, the relations it offers, and the lazy attributes and relations it resolves on demand.
+///
+/// A capability of a [`Provider`], returned from [`Provider::relates`]. Every method has a default,
+/// so an implementation states only what it has.
+pub trait Relates {
     /// Which thing one of this Provider's items is a sighting of, so that
     /// Core can show one card for it. `None` is an item that joins nothing.
     /// "Is" only: a folder a thing merely has is not its identity.
@@ -264,14 +286,12 @@ pub trait Provider {
         let _ = item;
         None
     }
-
     /// Offers inert named relations on any Item (§3.0). Core validates each
     /// offered name against its Registry before it can be resolved.
     fn relations(&self, item: &Item) -> Vec<RelationOffer> {
         let _ = item;
         Vec::new()
     }
-
     /// Resolves one relation offered by this Provider. `None` means the
     /// Provider does not recognise this item/relation pair; an empty vector is
     /// a resolved relation with no targets.
@@ -284,7 +304,6 @@ pub trait Provider {
         let _ = (item, relation, source);
         None
     }
-
     /// Resolves declared lazy attributes for one emitted Item. Core caches a
     /// missing value as resolved, just as it does a relation with no targets.
     fn resolve_attributes(
@@ -296,7 +315,38 @@ pub trait Provider {
         let _ = (item, names, source);
         BTreeMap::new()
     }
+}
 
+/// How a Provider sorts its cards into sections, and which of its result sets stay live (§9.2, §7.1).
+/// A Provider that does not is listed as one run of cards.
+///
+/// A capability of a [`Provider`], returned from [`Provider::arranges`]. Every method has a default,
+/// so an implementation states only what it has.
+pub trait Arranges {
+    /// Declares the sections this Provider may assign its cards to (§9.2).
+    /// Providers that declare none retain the unheaded default section.
+    fn sections(&self) -> Vec<Section> {
+        Vec::new()
+    }
+    /// Assigns one of this Provider's cards to a declared section (§9.2).
+    /// `None` leaves it in the implicit default section.
+    fn section_for(&self, item: &Item) -> Option<SectionId> {
+        let _ = item;
+        None
+    }
+    /// Declares Provider result sets that re-run when their section-held
+    /// Integrator lease invalidates (§7.1). The default remains static.
+    fn live_result_sets(&self) -> Vec<LiveResultSet> {
+        Vec::new()
+    }
+}
+
+/// How a Provider's containers are entered and listed (§8, §9.3): their children, the search beneath
+/// them, and how a card commits into the Entry. A Provider with no containers does not implement it.
+///
+/// A capability of a [`Provider`], returned from [`Provider::browses`]. Every method has a default,
+/// so an implementation states only what it has.
+pub trait Browses {
     /// Lists `container`'s children, filtered by `query` and opaque active
     /// Modifier identities. Core forwards the identities unchanged; the
     /// Provider alone matches the Modifiers it authored (§4.2). `Core` asks
@@ -321,7 +371,6 @@ pub trait Provider {
         let _ = (container, query, modifiers);
         None
     }
-
     /// The bounded container-listing form, governed by the same Core budget.
     fn children_limited(
         &self,
@@ -336,7 +385,45 @@ pub trait Provider {
                 result
             })
     }
-
+    /// `children_limited`, told what the declarative Modifiers require.
+    fn children_under(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        conditions: &manifold_vocab::Conditions,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        let _ = conditions;
+        self.children_limited(container, query, modifiers, limit)
+    }
+    /// What lies beneath a container that matches `query`, at any depth, when
+    /// something is typed inside it (§10.6). `None` keeps the listing's own
+    /// direct children, filtered by `children_limited`.
+    fn search_within(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        let _ = (container, query, modifiers, source, limit);
+        None
+    }
+    /// `search_within`, told what the declarative Modifiers require.
+    fn search_within_under(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        conditions: &manifold_vocab::Conditions,
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        let _ = conditions;
+        self.search_within(container, query, modifiers, source, limit)
+    }
     /// How `item` — one this Provider emitted — commits into the Entry
     /// (§12.3, §12.4). Asked lazily, at the moment Core actually commits
     /// a token (drilling into a container is the only case built today),
@@ -353,7 +440,6 @@ pub trait Provider {
         let _ = item;
         None
     }
-
     /// What a Back Control should look like when returning to a Layer
     /// this Provider owns (§9.1, §4.2). `container` is the *destination*
     /// Layer's own container binding — the Layer Back would return to,
@@ -373,15 +459,6 @@ pub trait Provider {
         let _ = container;
         None
     }
-
-    /// Told which window the session was invoked from (§8.3). Returning true
-    /// claims it as this domain's, which roots the session in this scope. A
-    /// Provider may also remember it, to arrange its own results.
-    fn attach(&self, attachment: &Attachment, source: &dyn SourceAccess) -> bool {
-        let _ = (attachment, source);
-        false
-    }
-
     /// The Item this Provider-authored scope Layer's key bindings act on
     /// (§9.5), whether or not it is listed: a player, say. What can be done to
     /// it, and on which keys, is the Adapters' to say.
@@ -389,27 +466,229 @@ pub trait Provider {
         let _ = container;
         None
     }
+}
 
-    /// What this Provider is still waiting for after answering `query`, named
-    /// for a person (`YouTube`), or `None` when what it returned is all it
-    /// has. A Provider whose answer arrives after the keystroke (§7.1) says so
-    /// here, so that a list that is still filling is not taken for one that
-    /// is complete or empty (§5.10); Core shows it trailing the query, and asks
-    /// again when the answer lands. Asked after every search, so it must not
-    /// wait: it reads what the last search already learned.
-    fn awaiting(&self, query: &str, source: &dyn SourceAccess) -> Option<String> {
-        let _ = (query, source);
-        None
+/// Core's questions of any Provider, answered by the capability when it has one and as a
+/// Provider without it would otherwise. These are what Core calls, so that a missing capability
+/// is decided here, once, and not at every call site.
+impl dyn Provider + '_ {
+    /// As [`Ranks::usage_key`], or the default of a Provider without it.
+    pub fn usage_key(&self, item: &Item) -> Option<Vec<u8>> {
+        match self.ranks() {
+            Some(capability) => capability.usage_key(item),
+            None => Some(item.identity.recorded().to_vec()),
+        }
     }
 
-    /// What this Provider says about an Item and the place it is drilled into
-    /// for the panel of a Layer (§9.4, §13.1), if it says anything. Each
-    /// Provider is asked and answers only for what it recognises. The default
-    /// is a Provider with nothing to present, which most Providers that only
-    /// list things are; one that has implements [`Presents`] and returns
-    /// itself here.
-    fn presents(&self) -> Option<&dyn Presents> {
-        None
+    /// As [`Ranks::remember`], or the default of a Provider without it.
+    pub fn remember(&self, keys: &[Vec<u8>]) {
+        if let Some(capability) = self.ranks() {
+            capability.remember(keys);
+        }
+    }
+
+    /// As [`Ranks::weight`], or the default of a Provider without it.
+    pub fn weight(&self, item: &Item, query: &str, used: score::Used) -> i64 {
+        match self.ranks() {
+            Some(capability) => capability.weight(item, query, used),
+            None => 0,
+        }
+    }
+
+    /// As [`Ranks::sources`], or the default of a Provider without it.
+    pub fn sources(&self, item: &Item) -> usize {
+        match self.ranks() {
+            Some(capability) => capability.sources(item),
+            None => 1,
+        }
+    }
+
+    /// As [`Completes::modifier_candidates`], or the default of a Provider without it.
+    pub fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        match self.completes() {
+            Some(capability) => capability.modifier_candidates(partial),
+            None => Vec::new(),
+        }
+    }
+
+    /// As [`Completes::value_candidates`], or the default of a Provider without it.
+    pub fn value_candidates(
+        &self,
+        kind: manifold_vocab::ValueKind,
+        partial: &str,
+    ) -> Vec<manifold_vocab::ValueCandidate> {
+        match self.completes() {
+            Some(capability) => capability.value_candidates(kind, partial),
+            None => Vec::new(),
+        }
+    }
+
+    /// As [`Relates::sighting`], or the default of a Provider without it.
+    pub fn sighting(&self, item: &Item) -> Option<Sighting> {
+        match self.relates() {
+            Some(capability) => capability.sighting(item),
+            None => None,
+        }
+    }
+
+    /// As [`Relates::relations`], or the default of a Provider without it.
+    pub fn relations(&self, item: &Item) -> Vec<RelationOffer> {
+        match self.relates() {
+            Some(capability) => capability.relations(item),
+            None => Vec::new(),
+        }
+    }
+
+    /// As [`Relates::resolve_relation`], or the default of a Provider without it.
+    pub fn resolve_relation(
+        &self,
+        item: &Item,
+        relation: &RelationName,
+        source: &dyn SourceAccess,
+    ) -> Option<Vec<Item>> {
+        match self.relates() {
+            Some(capability) => capability.resolve_relation(item, relation, source),
+            None => None,
+        }
+    }
+
+    /// As [`Relates::resolve_attributes`], or the default of a Provider without it.
+    pub fn resolve_attributes(
+        &self,
+        item: &Item,
+        names: &[AttributeName],
+        source: &dyn SourceAccess,
+    ) -> BTreeMap<AttributeName, Attribute> {
+        match self.relates() {
+            Some(capability) => capability.resolve_attributes(item, names, source),
+            None => BTreeMap::new(),
+        }
+    }
+
+    /// As [`Arranges::sections`], or the default of a Provider without it.
+    pub fn sections(&self) -> Vec<Section> {
+        match self.arranges() {
+            Some(capability) => capability.sections(),
+            None => Vec::new(),
+        }
+    }
+
+    /// As [`Arranges::section_for`], or the default of a Provider without it.
+    pub fn section_for(&self, item: &Item) -> Option<SectionId> {
+        match self.arranges() {
+            Some(capability) => capability.section_for(item),
+            None => None,
+        }
+    }
+
+    /// As [`Arranges::live_result_sets`], or the default of a Provider without it.
+    pub fn live_result_sets(&self) -> Vec<LiveResultSet> {
+        match self.arranges() {
+            Some(capability) => capability.live_result_sets(),
+            None => Vec::new(),
+        }
+    }
+
+    /// As [`Browses::children`], or the default of a Provider without it.
+    pub fn children(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+    ) -> Option<SearchResult> {
+        match self.browses() {
+            Some(capability) => capability.children(container, query, modifiers),
+            None => None,
+        }
+    }
+
+    /// As [`Browses::children_limited`], or the default of a Provider without it.
+    pub fn children_limited(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        limit: usize,
+    ) -> Option<SearchResult> {
+        match self.browses() {
+            Some(capability) => capability.children_limited(container, query, modifiers, limit),
+            None => None,
+        }
+    }
+
+    /// As [`Browses::children_under`], or the default of a Provider without it.
+    pub fn children_under(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        conditions: &manifold_vocab::Conditions,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        match self.browses() {
+            Some(capability) => {
+                capability.children_under(container, query, modifiers, conditions, limit)
+            }
+            None => None,
+        }
+    }
+
+    /// As [`Browses::search_within`], or the default of a Provider without it.
+    pub fn search_within(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        match self.browses() {
+            Some(capability) => {
+                capability.search_within(container, query, modifiers, source, limit)
+            }
+            None => None,
+        }
+    }
+
+    /// As [`Browses::search_within_under`], or the default of a Provider without it.
+    pub fn search_within_under(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        conditions: &manifold_vocab::Conditions,
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        match self.browses() {
+            Some(capability) => capability
+                .search_within_under(container, query, modifiers, conditions, source, limit),
+            None => None,
+        }
+    }
+
+    /// As [`Browses::commit`], or the default of a Provider without it.
+    pub fn commit(&self, item: &Item) -> Option<CommittedToken> {
+        match self.browses() {
+            Some(capability) => capability.commit(item),
+            None => None,
+        }
+    }
+
+    /// As [`Browses::back_presentation`], or the default of a Provider without it.
+    pub fn back_presentation(&self, container: Option<&Item>) -> Option<PresentationHints> {
+        match self.browses() {
+            Some(capability) => capability.back_presentation(container),
+            None => None,
+        }
+    }
+
+    /// As [`Browses::standing_subject`], or the default of a Provider without it.
+    pub fn standing_subject(&self, container: Option<&Item>) -> Option<Item> {
+        match self.browses() {
+            Some(capability) => capability.standing_subject(container),
+            None => None,
+        }
     }
 }
 

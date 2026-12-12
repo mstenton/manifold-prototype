@@ -216,9 +216,12 @@ fn encode(text: &str) -> String {
 }
 
 impl Provider for SearchProvider {
-    /// A search is not a thing to find again, and says too much to keep.
-    fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
-        None
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
     }
 
     fn registrations(&self) -> Registrations {
@@ -253,43 +256,6 @@ impl Provider for SearchProvider {
         }
     }
 
-    fn sections(&self) -> Vec<Section> {
-        if !self.suggests && !self.videos {
-            return Vec::new();
-        }
-        vec![Section {
-            id: SectionId(SUGGESTIONS_SECTION.to_string()),
-            heading: if self.videos { "Videos" } else { "Web" }.to_string(),
-            holds_in_search: false,
-        }]
-    }
-
-    /// The typed text's own card is in the section too, so there is something
-    /// to hold the lease before any suggestion exists.
-    fn section_for(&self, _: &Item) -> Option<SectionId> {
-        (self.suggests || self.videos).then(|| SectionId(SUGGESTIONS_SECTION.to_string()))
-    }
-
-    fn live_result_sets(&self) -> Vec<LiveResultSet> {
-        if !self.suggests && !self.videos {
-            return Vec::new();
-        }
-        // Volatile so that the first card can say what went wrong. The order
-        // is the typed text and then the site's, so no row moves.
-        vec![LiveResultSet {
-            section: Some(SectionId(SUGGESTIONS_SECTION.to_string())),
-            subscription: SubscriptionName(
-                if self.videos {
-                    VIDEO_SUBSCRIPTION
-                } else {
-                    SUBSCRIPTION
-                }
-                .to_string(),
-            ),
-            ordering: LiveOrdering::Volatile,
-        }]
-    }
-
     fn awaiting(&self, query: &str, source: &dyn SourceAccess) -> Option<String> {
         let text = query.trim();
         (self.worth_asking(text) && matches!(videos(source, text), Ok(VideoSearch::Searching)))
@@ -298,10 +264,6 @@ impl Provider for SearchProvider {
 
     fn presents(&self) -> Option<&dyn Presents> {
         Some(self)
-    }
-
-    fn weight(&self, item: &Item, _: &str, _: Used) -> i64 {
-        i64::from(item.identity == ItemId::from_str(&format!("{}:typed", self.scope)))
     }
 
     fn search(
@@ -361,6 +323,53 @@ impl Provider for SearchProvider {
             items,
             reason: None,
         }
+    }
+}
+
+impl manifold_provider::Ranks for SearchProvider {
+    /// A search is not a thing to find again, and says too much to keep.
+    fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
+        None
+    }
+    fn weight(&self, item: &Item, _: &str, _: Used) -> i64 {
+        i64::from(item.identity == ItemId::from_str(&format!("{}:typed", self.scope)))
+    }
+}
+
+impl manifold_provider::Arranges for SearchProvider {
+    fn sections(&self) -> Vec<Section> {
+        if !self.suggests && !self.videos {
+            return Vec::new();
+        }
+        vec![Section {
+            id: SectionId(SUGGESTIONS_SECTION.to_string()),
+            heading: if self.videos { "Videos" } else { "Web" }.to_string(),
+            holds_in_search: false,
+        }]
+    }
+    /// The typed text's own card is in the section too, so there is something
+    /// to hold the lease before any suggestion exists.
+    fn section_for(&self, _: &Item) -> Option<SectionId> {
+        (self.suggests || self.videos).then(|| SectionId(SUGGESTIONS_SECTION.to_string()))
+    }
+    fn live_result_sets(&self) -> Vec<LiveResultSet> {
+        if !self.suggests && !self.videos {
+            return Vec::new();
+        }
+        // Volatile so that the first card can say what went wrong. The order
+        // is the typed text and then the site's, so no row moves.
+        vec![LiveResultSet {
+            section: Some(SectionId(SUGGESTIONS_SECTION.to_string())),
+            subscription: SubscriptionName(
+                if self.videos {
+                    VIDEO_SUBSCRIPTION
+                } else {
+                    SUBSCRIPTION
+                }
+                .to_string(),
+            ),
+            ordering: LiveOrdering::Volatile,
+        }]
     }
 }
 

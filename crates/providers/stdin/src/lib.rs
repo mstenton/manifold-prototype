@@ -233,9 +233,12 @@ impl StdinProvider {
 }
 
 impl Provider for StdinProvider {
-    /// Piped lines are whatever a script had to hand: none are written down.
-    fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
-        None
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
     }
 
     fn registrations(&self) -> Registrations {
@@ -245,25 +248,6 @@ impl Provider for StdinProvider {
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f120}", &self.prompt)),
             ..Default::default()
         }
-    }
-
-    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
-        // Below every match, which weighs at least a step (§10.6): what was
-        // typed is the last resort, reached by moving past the matches, and
-        // the only card when nothing matched, so the Cursor lands on it.
-        if item.identity == typed_id(&item.presentation_hints.primary) {
-            return -1;
-        }
-        item.presentation_hints
-            .supporting
-            .iter()
-            .fold(
-                Score::new(query)
-                    .used(used)
-                    .name(&item.presentation_hints.primary),
-                |score, field| score.also(field),
-            )
-            .total()
     }
 
     /// Matches the query against each line's text (§7). §10.6: "A
@@ -312,7 +296,34 @@ impl Provider for StdinProvider {
             reason: None,
         }
     }
+}
 
+impl manifold_provider::Ranks for StdinProvider {
+    /// Piped lines are whatever a script had to hand: none are written down.
+    fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
+        None
+    }
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
+        // Below every match, which weighs at least a step (§10.6): what was
+        // typed is the last resort, reached by moving past the matches, and
+        // the only card when nothing matched, so the Cursor lands on it.
+        if item.identity == typed_id(&item.presentation_hints.primary) {
+            return -1;
+        }
+        item.presentation_hints
+            .supporting
+            .iter()
+            .fold(
+                Score::new(query)
+                    .used(used)
+                    .name(&item.presentation_hints.primary),
+                |score, field| score.also(field),
+            )
+            .total()
+    }
+}
+
+impl manifold_provider::Arranges for StdinProvider {
     /// The whole listing re-runs when lines arrive (§7.1). It is not a
     /// section: nothing may have arrived yet, and the lines carry no heading.
     fn live_result_sets(&self) -> Vec<LiveResultSet> {
@@ -352,6 +363,7 @@ impl StdinProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_provider::{Arranges, Ranks};
 
     struct NoSource;
 

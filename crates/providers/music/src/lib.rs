@@ -115,6 +115,26 @@ impl Default for MusicProvider {
 }
 
 impl Provider for MusicProvider {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
+
+    fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
+    }
+
+    fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
+        Some(self)
+    }
+
     fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
         Some(self)
     }
@@ -172,143 +192,6 @@ impl Provider for MusicProvider {
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f001}", "Music")),
             ..Registrations::default()
         }
-    }
-
-    /// A song relates to its album and to its artist, each only where the song
-    /// says one. A song that names neither offers nothing at all, so nothing
-    /// is shown for it, and not a note that nothing is related (§13.3).
-    fn relations(&self, item: &Item) -> Vec<RelationOffer> {
-        let Some(track) = recorded_track(item) else {
-            return Vec::new();
-        };
-        let mut offers = Vec::new();
-        if track.album.is_some() {
-            offers.push(RelationOffer {
-                name: RelationName::new(ALBUM_RELATION),
-                label: "Album".to_string(),
-            });
-        }
-        if track.artist.is_some() {
-            offers.push(RelationOffer {
-                name: RelationName::new(ARTIST_RELATION),
-                label: "Artist".to_string(),
-            });
-        }
-        offers
-    }
-
-    fn resolve_relation(
-        &self,
-        item: &Item,
-        relation: &RelationName,
-        _source: &dyn SourceAccess,
-    ) -> Option<Vec<Item>> {
-        let track = recorded_track(item)?;
-        let binding = if *relation == RelationName::new(ALBUM_RELATION) {
-            LibraryContainer::Album {
-                artist: track.artist,
-                album: track.album?,
-            }
-        } else if *relation == RelationName::new(ARTIST_RELATION) {
-            LibraryContainer::Artist {
-                artist: track.artist?,
-            }
-        } else {
-            return None;
-        };
-        Some(vec![container_item(binding)])
-    }
-
-    fn sections(&self) -> Vec<Section> {
-        vec![
-            Section {
-                id: SectionId(QUEUE_SECTION.to_string()),
-                heading: "Queue".to_string(),
-                holds_in_search: false,
-            },
-            Section {
-                id: SectionId(LIBRARY_SECTION.to_string()),
-                heading: "Library".to_string(),
-                holds_in_search: false,
-            },
-        ]
-    }
-
-    fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
-        [
-            (ARTIST_MODIFIER, "#artist", "\u{f2bd}", "artists", "Artists"),
-            (ALBUM_MODIFIER, "#album", "\u{f0025}", "albums", "Albums"),
-            (TRACK_MODIFIER, "#track", "\u{f001}", "tracks", "Tracks"),
-            (
-                PLAYLIST_MODIFIER,
-                "#playlist",
-                "\u{f03a}",
-                "playlists",
-                "Playlists",
-            ),
-        ]
-        .into_iter()
-        .filter(|(_, label, ..)| label[1..].starts_with(partial))
-        .map(|(id, label, glyph, title, detail)| {
-            manifold_provider::SigilCandidate::Modifier(
-                Modifier::new(ModifierId::from_str(id), label, glyph)
-                    .titled(title)
-                    .about(detail)
-                    .meaning(Meaning::Is {
-                        attribute: AttributeName::new(KIND_ATTRIBUTE),
-                        word: label[1..].to_string(),
-                    }),
-            )
-        })
-        .collect()
-    }
-
-    fn live_result_sets(&self) -> Vec<LiveResultSet> {
-        // What is next follows the song as well as the queue, and its order
-        // is the point of it.
-        vec![
-            LiveResultSet {
-                section: Some(SectionId(QUEUE_SECTION.to_string())),
-                subscription: SubscriptionName(PLAYLIST_SUBSCRIPTION.to_string()),
-                ordering: LiveOrdering::Volatile,
-            },
-            LiveResultSet {
-                section: Some(SectionId(QUEUE_SECTION.to_string())),
-                subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
-                ordering: LiveOrdering::Volatile,
-            },
-        ]
-    }
-
-    fn section_for(&self, item: &Item) -> Option<SectionId> {
-        if item
-            .facets
-            .contains(&Facet(SEARCH_RESULT_FACET.to_string()))
-            || item
-                .facets
-                .contains(&Facet(CONTAINER_CHILD_FACET.to_string()))
-        {
-            None
-        } else if item.facets.contains(&Facet(CONTAINER_FACET.to_string())) {
-            Some(SectionId(LIBRARY_SECTION.to_string()))
-        } else {
-            Some(SectionId(QUEUE_SECTION.to_string()))
-        }
-    }
-
-    fn sighting(&self, item: &Item) -> Option<Sighting> {
-        match item.attributes.get(&AttributeName::new(FILE_ATTRIBUTE)) {
-            Some(Attribute::Path(file)) => {
-                Some(Sighting::Recognised(IdentityKey::Path(file.clone())))
-            }
-            _ => None,
-        }
-    }
-
-    fn standing_subject(&self, container: Option<&Item>) -> Option<Item> {
-        container
-            .is_none_or(|container| container.provenance == PROVENANCE)
-            .then(item_for_player)
     }
 
     fn search(
@@ -434,7 +317,179 @@ impl Provider for MusicProvider {
             reason: None,
         }
     }
+}
 
+impl manifold_provider::Ranks for MusicProvider {
+    /// A track is known by its file: queued or found in the library, it is the
+    /// same track, and a place in the queue means nothing tomorrow.
+    fn usage_key(&self, item: &Item) -> Option<Vec<u8>> {
+        match item.kind.as_str() {
+            "Track" => match item.attributes.get(&AttributeName::new(FILE_ATTRIBUTE)) {
+                Some(Attribute::Path(file)) => Some(file.as_os_str().as_encoded_bytes().to_vec()),
+                _ => None,
+            },
+            "Player" => None,
+            _ => Some(item.identity.recorded().to_vec()),
+        }
+    }
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
+        if item
+            .facets
+            .contains(&Facet(SEARCH_DESCENDANT_FACET.to_string()))
+        {
+            return 0;
+        }
+        let kind = match (item.kind.as_str(), container_binding(item)) {
+            ("Track", _) => 20,
+            (_, Some(LibraryContainer::Album { .. })) => 22,
+            (_, Some(LibraryContainer::Artist { .. } | LibraryContainer::Playlist { .. })) => 25,
+            _ => return 0,
+        };
+        let mut score = Score::new(query)
+            .used(used)
+            .name(&item.presentation_hints.primary)
+            .kind(kind);
+        for line in &item.presentation_hints.supporting {
+            score = score.also(line);
+        }
+        score.total()
+    }
+}
+
+impl manifold_provider::Completes for MusicProvider {
+    fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
+        [
+            (ARTIST_MODIFIER, "#artist", "\u{f2bd}", "artists", "Artists"),
+            (ALBUM_MODIFIER, "#album", "\u{f0025}", "albums", "Albums"),
+            (TRACK_MODIFIER, "#track", "\u{f001}", "tracks", "Tracks"),
+            (
+                PLAYLIST_MODIFIER,
+                "#playlist",
+                "\u{f03a}",
+                "playlists",
+                "Playlists",
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, label, ..)| label[1..].starts_with(partial))
+        .map(|(id, label, glyph, title, detail)| {
+            manifold_provider::SigilCandidate::Modifier(
+                Modifier::new(ModifierId::from_str(id), label, glyph)
+                    .titled(title)
+                    .about(detail)
+                    .meaning(Meaning::Is {
+                        attribute: AttributeName::new(KIND_ATTRIBUTE),
+                        word: label[1..].to_string(),
+                    }),
+            )
+        })
+        .collect()
+    }
+}
+
+impl manifold_provider::Relates for MusicProvider {
+    fn sighting(&self, item: &Item) -> Option<Sighting> {
+        match item.attributes.get(&AttributeName::new(FILE_ATTRIBUTE)) {
+            Some(Attribute::Path(file)) => {
+                Some(Sighting::Recognised(IdentityKey::Path(file.clone())))
+            }
+            _ => None,
+        }
+    }
+    /// A song relates to its album and to its artist, each only where the song
+    /// says one. A song that names neither offers nothing at all, so nothing
+    /// is shown for it, and not a note that nothing is related (§13.3).
+    fn relations(&self, item: &Item) -> Vec<RelationOffer> {
+        let Some(track) = recorded_track(item) else {
+            return Vec::new();
+        };
+        let mut offers = Vec::new();
+        if track.album.is_some() {
+            offers.push(RelationOffer {
+                name: RelationName::new(ALBUM_RELATION),
+                label: "Album".to_string(),
+            });
+        }
+        if track.artist.is_some() {
+            offers.push(RelationOffer {
+                name: RelationName::new(ARTIST_RELATION),
+                label: "Artist".to_string(),
+            });
+        }
+        offers
+    }
+    fn resolve_relation(
+        &self,
+        item: &Item,
+        relation: &RelationName,
+        _source: &dyn SourceAccess,
+    ) -> Option<Vec<Item>> {
+        let track = recorded_track(item)?;
+        let binding = if *relation == RelationName::new(ALBUM_RELATION) {
+            LibraryContainer::Album {
+                artist: track.artist,
+                album: track.album?,
+            }
+        } else if *relation == RelationName::new(ARTIST_RELATION) {
+            LibraryContainer::Artist {
+                artist: track.artist?,
+            }
+        } else {
+            return None;
+        };
+        Some(vec![container_item(binding)])
+    }
+}
+
+impl manifold_provider::Arranges for MusicProvider {
+    fn sections(&self) -> Vec<Section> {
+        vec![
+            Section {
+                id: SectionId(QUEUE_SECTION.to_string()),
+                heading: "Queue".to_string(),
+                holds_in_search: false,
+            },
+            Section {
+                id: SectionId(LIBRARY_SECTION.to_string()),
+                heading: "Library".to_string(),
+                holds_in_search: false,
+            },
+        ]
+    }
+    fn section_for(&self, item: &Item) -> Option<SectionId> {
+        if item
+            .facets
+            .contains(&Facet(SEARCH_RESULT_FACET.to_string()))
+            || item
+                .facets
+                .contains(&Facet(CONTAINER_CHILD_FACET.to_string()))
+        {
+            None
+        } else if item.facets.contains(&Facet(CONTAINER_FACET.to_string())) {
+            Some(SectionId(LIBRARY_SECTION.to_string()))
+        } else {
+            Some(SectionId(QUEUE_SECTION.to_string()))
+        }
+    }
+    fn live_result_sets(&self) -> Vec<LiveResultSet> {
+        // What is next follows the song as well as the queue, and its order
+        // is the point of it.
+        vec![
+            LiveResultSet {
+                section: Some(SectionId(QUEUE_SECTION.to_string())),
+                subscription: SubscriptionName(PLAYLIST_SUBSCRIPTION.to_string()),
+                ordering: LiveOrdering::Volatile,
+            },
+            LiveResultSet {
+                section: Some(SectionId(QUEUE_SECTION.to_string())),
+                subscription: SubscriptionName(PLAYER_SUBSCRIPTION.to_string()),
+                ordering: LiveOrdering::Volatile,
+            },
+        ]
+    }
+}
+
+impl manifold_provider::Browses for MusicProvider {
     fn children(
         &self,
         container: &Item,
@@ -499,43 +554,6 @@ impl Provider for MusicProvider {
         };
         Some(container_children(filter_result(result, query)))
     }
-
-    /// A track is known by its file: queued or found in the library, it is the
-    /// same track, and a place in the queue means nothing tomorrow.
-    fn usage_key(&self, item: &Item) -> Option<Vec<u8>> {
-        match item.kind.as_str() {
-            "Track" => match item.attributes.get(&AttributeName::new(FILE_ATTRIBUTE)) {
-                Some(Attribute::Path(file)) => Some(file.as_os_str().as_encoded_bytes().to_vec()),
-                _ => None,
-            },
-            "Player" => None,
-            _ => Some(item.identity.recorded().to_vec()),
-        }
-    }
-
-    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
-        if item
-            .facets
-            .contains(&Facet(SEARCH_DESCENDANT_FACET.to_string()))
-        {
-            return 0;
-        }
-        let kind = match (item.kind.as_str(), container_binding(item)) {
-            ("Track", _) => 20,
-            (_, Some(LibraryContainer::Album { .. })) => 22,
-            (_, Some(LibraryContainer::Artist { .. } | LibraryContainer::Playlist { .. })) => 25,
-            _ => return 0,
-        };
-        let mut score = Score::new(query)
-            .used(used)
-            .name(&item.presentation_hints.primary)
-            .kind(kind);
-        for line in &item.presentation_hints.supporting {
-            score = score.also(line);
-        }
-        score.total()
-    }
-
     fn commit(&self, item: &Item) -> Option<CommittedToken> {
         let _ = container_binding(item)?;
         Some(CommittedToken {
@@ -544,6 +562,11 @@ impl Provider for MusicProvider {
             glyph: item.presentation_hints.glyph.clone(),
             kind: CommittedTokenKind::Container,
         })
+    }
+    fn standing_subject(&self, container: Option<&Item>) -> Option<Item> {
+        container
+            .is_none_or(|container| container.provenance == PROVENANCE)
+            .then(item_for_player)
     }
 }
 
@@ -1053,6 +1076,7 @@ fn format_duration(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_provider::{Arranges, Browses, Completes, Ranks};
 
     struct LibrarySource;
 

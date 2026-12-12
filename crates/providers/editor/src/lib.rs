@@ -317,6 +317,26 @@ fn ours(container: Option<&Item>) -> bool {
 }
 
 impl Provider for EditorProvider {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
+
+    fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
+    }
+
+    fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
+        Some(self)
+    }
+
     fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
         Some(self)
     }
@@ -370,79 +390,6 @@ impl Provider for EditorProvider {
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f044}", "Editor")),
             ..Registrations::default()
         }
-    }
-
-    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
-        FILTERS
-            .iter()
-            .filter(|(_, name, ..)| name.starts_with(partial))
-            .map(|(id, name, glyph, detail, facet)| {
-                SigilCandidate::Modifier(
-                    Modifier::new(ModifierId::from_str(id), &format!("#{name}"), glyph)
-                        .titled(name)
-                        .about(detail)
-                        .meaning(Meaning::Facet {
-                            facet: Facet((*facet).to_string()),
-                            present: true,
-                        }),
-                )
-            })
-            .collect()
-    }
-
-    fn sections(&self) -> Vec<Section> {
-        [
-            ("editor-start", "Write"),
-            ("editor-agenda", "Agenda"),
-            ("editor-buffers", "Open"),
-            ("editor-recent", "Recent"),
-            ("editor-more", "Everything"),
-        ]
-        .map(|(id, heading)| Section {
-            id: SectionId(id.to_string()),
-            heading: heading.to_string(),
-            holds_in_search: false,
-        })
-        .to_vec()
-    }
-
-    fn section_for(&self, item: &Item) -> Option<SectionId> {
-        let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
-        let section = if has(CHILD_FACET) || has("capture") {
-            return None;
-        } else if has("buffer") {
-            "editor-buffers"
-        } else if has("editor-recent") {
-            "editor-recent"
-        } else if has("agenda-entry") {
-            "editor-agenda"
-        } else if item.identity == capture_container().identity {
-            "editor-start"
-        } else {
-            "editor-more"
-        };
-        Some(SectionId(section.to_string()))
-    }
-
-    fn sighting(&self, item: &Item) -> Option<Sighting> {
-        match item.attributes.get(&AttributeName::new("path")) {
-            Some(Attribute::Path(file)) => {
-                Some(Sighting::Recognised(IdentityKey::Path(file.clone())))
-            }
-            _ => None,
-        }
-    }
-
-    fn standing_subject(&self, container: Option<&Item>) -> Option<Item> {
-        ours(container).then(|| {
-            item(
-                "editor-hub".to_string(),
-                "Library",
-                &["editor-hub"],
-                Vec::new(),
-                ("\u{f044}", "Editor".to_string(), None),
-            )
-        })
     }
 
     fn search(
@@ -518,7 +465,98 @@ impl Provider for EditorProvider {
                 .collect()
         }))
     }
+}
 
+impl manifold_provider::Ranks for EditorProvider {
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
+        let kind = match item.kind.as_str() {
+            "Buffer" => 30,
+            "Agenda" => 25,
+            "File" => 15,
+            _ => 20,
+        };
+        let saved = match item.attributes.get(&AttributeName::new("path")) {
+            Some(Attribute::Path(file)) if item.kind == "File" => std::fs::metadata(file)
+                .and_then(|file| file.modified())
+                .ok(),
+            _ => None,
+        };
+        Score::new(query)
+            .used(used)
+            .name(&item.presentation_hints.primary)
+            .kind(kind)
+            .recent(saved)
+            .total()
+    }
+}
+
+impl manifold_provider::Completes for EditorProvider {
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        FILTERS
+            .iter()
+            .filter(|(_, name, ..)| name.starts_with(partial))
+            .map(|(id, name, glyph, detail, facet)| {
+                SigilCandidate::Modifier(
+                    Modifier::new(ModifierId::from_str(id), &format!("#{name}"), glyph)
+                        .titled(name)
+                        .about(detail)
+                        .meaning(Meaning::Facet {
+                            facet: Facet((*facet).to_string()),
+                            present: true,
+                        }),
+                )
+            })
+            .collect()
+    }
+}
+
+impl manifold_provider::Relates for EditorProvider {
+    fn sighting(&self, item: &Item) -> Option<Sighting> {
+        match item.attributes.get(&AttributeName::new("path")) {
+            Some(Attribute::Path(file)) => {
+                Some(Sighting::Recognised(IdentityKey::Path(file.clone())))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl manifold_provider::Arranges for EditorProvider {
+    fn sections(&self) -> Vec<Section> {
+        [
+            ("editor-start", "Write"),
+            ("editor-agenda", "Agenda"),
+            ("editor-buffers", "Open"),
+            ("editor-recent", "Recent"),
+            ("editor-more", "Everything"),
+        ]
+        .map(|(id, heading)| Section {
+            id: SectionId(id.to_string()),
+            heading: heading.to_string(),
+            holds_in_search: false,
+        })
+        .to_vec()
+    }
+    fn section_for(&self, item: &Item) -> Option<SectionId> {
+        let has = |facet: &str| item.facets.contains(&Facet(facet.to_string()));
+        let section = if has(CHILD_FACET) || has("capture") {
+            return None;
+        } else if has("buffer") {
+            "editor-buffers"
+        } else if has("editor-recent") {
+            "editor-recent"
+        } else if has("agenda-entry") {
+            "editor-agenda"
+        } else if item.identity == capture_container().identity {
+            "editor-start"
+        } else {
+            "editor-more"
+        };
+        Some(SectionId(section.to_string()))
+    }
+}
+
+impl manifold_provider::Browses for EditorProvider {
     fn children(
         &self,
         container: &Item,
@@ -564,7 +602,6 @@ impl Provider for EditorProvider {
                 .collect()
         })))
     }
-
     fn commit(&self, item: &Item) -> Option<CommittedToken> {
         (item.provenance == PROVENANCE
             && item
@@ -577,26 +614,16 @@ impl Provider for EditorProvider {
             kind: CommittedTokenKind::Container,
         })
     }
-
-    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
-        let kind = match item.kind.as_str() {
-            "Buffer" => 30,
-            "Agenda" => 25,
-            "File" => 15,
-            _ => 20,
-        };
-        let saved = match item.attributes.get(&AttributeName::new("path")) {
-            Some(Attribute::Path(file)) if item.kind == "File" => std::fs::metadata(file)
-                .and_then(|file| file.modified())
-                .ok(),
-            _ => None,
-        };
-        Score::new(query)
-            .used(used)
-            .name(&item.presentation_hints.primary)
-            .kind(kind)
-            .recent(saved)
-            .total()
+    fn standing_subject(&self, container: Option<&Item>) -> Option<Item> {
+        ours(container).then(|| {
+            item(
+                "editor-hub".to_string(),
+                "Library",
+                &["editor-hub"],
+                Vec::new(),
+                ("\u{f044}", "Editor".to_string(), None),
+            )
+        })
     }
 }
 
@@ -697,6 +724,7 @@ impl Presents for EditorProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_provider::Completes;
 
     struct Emacs(EditorState);
 

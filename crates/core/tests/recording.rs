@@ -9,6 +9,7 @@
 //! Each test drives the loop-owner sequence explicitly: render Core's
 //! state, then give that frame to the recording Frontend (§4, §9.1).
 
+use manifold_provider::Browses;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -121,6 +122,10 @@ struct SectionProvider {
 }
 
 impl Provider for SectionProvider {
+    fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
+    }
+
     fn search(
         &self,
         _query: &str,
@@ -132,11 +137,12 @@ impl Provider for SectionProvider {
             reason: None,
         }
     }
+}
 
+impl manifold_provider::Arranges for SectionProvider {
     fn sections(&self) -> Vec<Section> {
         vec![self.section.clone()]
     }
-
     fn section_for(&self, item: &Item) -> Option<SectionId> {
         self.assigned
             .contains(&item.identity)
@@ -345,6 +351,10 @@ fn core_uses_provider_construction_order_for_cross_provider_sections() {
 struct OrderedSectionsProvider;
 
 impl Provider for OrderedSectionsProvider {
+    fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
+    }
+
     fn search(
         &self,
         _: &str,
@@ -356,7 +366,9 @@ impl Provider for OrderedSectionsProvider {
             reason: None,
         }
     }
+}
 
+impl manifold_provider::Arranges for OrderedSectionsProvider {
     fn sections(&self) -> Vec<Section> {
         vec![
             Section {
@@ -371,7 +383,6 @@ impl Provider for OrderedSectionsProvider {
             },
         ]
     }
-
     fn section_for(&self, item: &Item) -> Option<SectionId> {
         if item.identity == ItemId::from_str("z-card") {
             Some(SectionId("z-last".to_string()))
@@ -1539,6 +1550,10 @@ struct TreeProvider {
 }
 
 impl Provider for TreeProvider {
+    fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
+        Some(self)
+    }
+
     fn search(
         &self,
         query: &str,
@@ -1556,7 +1571,9 @@ impl Provider for TreeProvider {
             reason: None,
         }
     }
+}
 
+impl manifold_provider::Browses for TreeProvider {
     fn children(
         &self,
         container: &Item,
@@ -1577,7 +1594,6 @@ impl Provider for TreeProvider {
             reason: None,
         })
     }
-
     /// The same provenance check `children` makes (§4.2) — a directory's
     /// commit token is its own presentation hints, carried across
     /// unchanged, the same shape `manifold-provider-files`'s real
@@ -1627,6 +1643,14 @@ struct ModifierTreeProvider {
 }
 
 impl Provider for ModifierTreeProvider {
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
+    fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
+        Some(self)
+    }
+
     fn search(
         &self,
         _query: &str,
@@ -1638,7 +1662,9 @@ impl Provider for ModifierTreeProvider {
             reason: None,
         }
     }
+}
 
+impl manifold_provider::Completes for ModifierTreeProvider {
     fn modifier_candidates(&self, partial: &str) -> Vec<manifold_provider::SigilCandidate> {
         ("lua".starts_with(partial))
             .then(|| {
@@ -1651,7 +1677,9 @@ impl Provider for ModifierTreeProvider {
             .into_iter()
             .collect()
     }
+}
 
+impl manifold_provider::Browses for ModifierTreeProvider {
     fn children(
         &self,
         container: &Item,
@@ -1671,7 +1699,6 @@ impl Provider for ModifierTreeProvider {
             reason: None,
         })
     }
-
     fn commit(&self, item: &Item) -> Option<CommittedToken> {
         (item.provenance == TREE_PROVENANCE).then(|| CommittedToken {
             key: CardKey::Item(item.identity.clone()),

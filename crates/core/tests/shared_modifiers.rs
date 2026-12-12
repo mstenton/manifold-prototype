@@ -41,21 +41,15 @@ fn item(name: &str) -> Item {
 }
 
 impl Provider for Domain {
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             scope: Some(ScopeName(self.name.to_string())),
             ..Registrations::default()
         }
-    }
-
-    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
-        self.modifiers
-            .iter()
-            .filter(|name| name.starts_with(partial))
-            .map(|name| {
-                SigilCandidate::Modifier(Modifier::new(self.id(name), &format!("#{name}"), "#"))
-            })
-            .collect()
     }
 
     fn search(&self, _: &str, modifiers: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
@@ -77,6 +71,18 @@ impl Provider for Domain {
             items: things.iter().map(|name| item(name)).collect(),
             reason: None,
         }
+    }
+}
+
+impl manifold_provider::Completes for Domain {
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        self.modifiers
+            .iter()
+            .filter(|name| name.starts_with(partial))
+            .map(|name| {
+                SigilCandidate::Modifier(Modifier::new(self.id(name), &format!("#{name}"), "#"))
+            })
+            .collect()
     }
 }
 

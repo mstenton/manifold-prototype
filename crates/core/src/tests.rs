@@ -1,4 +1,3 @@
-
 use super::*;
 use manifold_provider::{Presents, SearchResult};
 use manifold_vocab::{
@@ -106,6 +105,10 @@ struct LiveSetProvider {
 type LeaseEvents = Arc<Mutex<Vec<(bool, Lease)>>>;
 
 impl Provider for LiveSetProvider {
+    fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
+    }
+
     fn search(
         &self,
         _: &str,
@@ -118,7 +121,9 @@ impl Provider for LiveSetProvider {
             reason: None,
         }
     }
+}
 
+impl manifold_provider::Arranges for LiveSetProvider {
     fn sections(&self) -> Vec<Section> {
         vec![Section {
             id: SectionId("live".to_string()),
@@ -126,17 +131,15 @@ impl Provider for LiveSetProvider {
             holds_in_search: false,
         }]
     }
-
+    fn section_for(&self, _: &Item) -> Option<SectionId> {
+        Some(SectionId("live".to_string()))
+    }
     fn live_result_sets(&self) -> Vec<LiveResultSet> {
         vec![LiveResultSet {
             section: Some(SectionId("live".to_string())),
             subscription: SubscriptionName("test.live".to_string()),
             ordering: LiveOrdering::Stable,
         }]
-    }
-
-    fn section_for(&self, _: &Item) -> Option<SectionId> {
-        Some(SectionId("live".to_string()))
     }
 }
 
@@ -265,6 +268,10 @@ struct WholeListingProvider {
 }
 
 impl Provider for WholeListingProvider {
+    fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
+    }
+
     fn search(
         &self,
         _: &str,
@@ -283,7 +290,9 @@ impl Provider for WholeListingProvider {
             reason: None,
         }
     }
+}
 
+impl manifold_provider::Arranges for WholeListingProvider {
     fn live_result_sets(&self) -> Vec<LiveResultSet> {
         vec![LiveResultSet {
             section: None,
@@ -450,6 +459,10 @@ struct PanelProvider {
 }
 
 impl Provider for PanelProvider {
+    fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
+        Some(self)
+    }
+
     fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
         Some(self)
     }
@@ -486,6 +499,15 @@ impl Provider for PanelProvider {
         }
     }
 
+    fn registrations(&self) -> manifold_vocab::Registrations {
+        manifold_vocab::Registrations {
+            scope: Some(manifold_vocab::ScopeName(self.name.to_string())),
+            ..Default::default()
+        }
+    }
+}
+
+impl manifold_provider::Browses for PanelProvider {
     fn children(
         &self,
         container: &Item,
@@ -493,13 +515,6 @@ impl Provider for PanelProvider {
         _modifiers: &[manifold_vocab::ModifierId],
     ) -> Option<SearchResult> {
         (container.provenance == self.name).then_some(SearchResult::default())
-    }
-
-    fn registrations(&self) -> manifold_vocab::Registrations {
-        manifold_vocab::Registrations {
-            scope: Some(manifold_vocab::ScopeName(self.name.to_string())),
-            ..Default::default()
-        }
     }
 }
 
@@ -1179,6 +1194,10 @@ impl Provider for RelationSubjectProvider {
 
 struct EmptyRelationProvider(Arc<AtomicUsize>);
 impl Provider for EmptyRelationProvider {
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
+
     fn search(
         &self,
         _query: &str,
@@ -1194,14 +1213,15 @@ impl Provider for EmptyRelationProvider {
             ..Default::default()
         }
     }
+}
 
+impl manifold_provider::Relates for EmptyRelationProvider {
     fn relations(&self, _item: &Item) -> Vec<RelationOffer> {
         vec![RelationOffer {
             name: RelationName::new("empty"),
             label: "Empty".to_string(),
         }]
     }
-
     fn resolve_relation(
         &self,
         _item: &Item,
@@ -1241,6 +1261,10 @@ fn an_empty_relation_is_resolved_once_then_cached() {
 
 struct LazyAttributeProvider(Arc<AtomicUsize>);
 impl Provider for LazyAttributeProvider {
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
+
     fn search(
         &self,
         _query: &str,
@@ -1278,7 +1302,9 @@ impl Provider for LazyAttributeProvider {
             ..Default::default()
         }
     }
+}
 
+impl manifold_provider::Relates for LazyAttributeProvider {
     fn resolve_attributes(
         &self,
         _item: &Item,
@@ -1324,6 +1350,10 @@ fn lazy_attributes_resolve_only_visible_cards_and_cache_nothing() {
 
 struct ResolvedRelationProvider;
 impl Provider for ResolvedRelationProvider {
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
+
     fn search(
         &self,
         _query: &str,
@@ -1339,14 +1369,15 @@ impl Provider for ResolvedRelationProvider {
             ..Default::default()
         }
     }
+}
 
+impl manifold_provider::Relates for ResolvedRelationProvider {
     fn relations(&self, _item: &Item) -> Vec<RelationOffer> {
         vec![RelationOffer {
             name: RelationName::new("related"),
             label: "Related".to_string(),
         }]
     }
-
     fn resolve_relation(
         &self,
         _item: &Item,

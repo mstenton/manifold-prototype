@@ -602,6 +602,10 @@ fn a_modifier_committed_before_entering_a_scope_that_excludes_its_provider_leave
 struct LibraryActionProvider;
 
 impl Provider for LibraryActionProvider {
+    fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
+        Some(self)
+    }
+
     fn search(
         &self,
         _: &str,
@@ -619,7 +623,9 @@ impl Provider for LibraryActionProvider {
             reason: None,
         }
     }
+}
 
+impl manifold_provider::Browses for LibraryActionProvider {
     fn children(
         &self,
         item: &Item,

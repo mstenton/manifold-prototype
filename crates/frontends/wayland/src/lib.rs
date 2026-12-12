@@ -1322,6 +1322,10 @@ mod tests {
     struct Lua;
 
     impl Provider for Lua {
+        fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+            Some(self)
+        }
+
         fn registrations(&self) -> Registrations {
             Registrations {
                 scope: Some(ScopeName("files".to_string())),
@@ -1329,6 +1333,12 @@ mod tests {
             }
         }
 
+        fn search(&self, _: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+            SearchResult::default()
+        }
+    }
+
+    impl manifold_provider::Completes for Lua {
         fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
             ["lua"]
                 .iter()
@@ -1341,10 +1351,6 @@ mod tests {
                     ))
                 })
                 .collect()
-        }
-
-        fn search(&self, _: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
-            SearchResult::default()
         }
     }
 

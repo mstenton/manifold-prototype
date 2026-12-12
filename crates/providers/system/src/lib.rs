@@ -282,6 +282,22 @@ impl SystemProvider {
 }
 
 impl Provider for SystemProvider {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
+
+    fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
+    }
+
     fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
         Some(self)
     }
@@ -299,90 +315,6 @@ impl Provider for SystemProvider {
             scope_card: Some(ScopeCard::new("\u{f2db}", "System")),
             ..Default::default()
         }
-    }
-
-    fn sections(&self) -> Vec<Section> {
-        vec![
-            Section {
-                id: SectionId(DEVICES.to_string()),
-                heading: "Devices".to_string(),
-                holds_in_search: false,
-            },
-            Section {
-                id: SectionId(READINGS.to_string()),
-                heading: "Readings".to_string(),
-                holds_in_search: false,
-            },
-        ]
-    }
-
-    fn section_for(&self, item: &Item) -> Option<SectionId> {
-        let section = match item.kind.as_str() {
-            "Device" => DEVICES,
-            _ => READINGS,
-        };
-        Some(SectionId(section.to_string()))
-    }
-
-    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
-        let kinds = KINDS
-            .iter()
-            .map(|(name, detail)| (KIND_MODIFIER, "\u{f0c9}", *name, detail.to_string()));
-        let classes = Class::ALL.into_iter().map(|class| {
-            (
-                CLASS_MODIFIER,
-                class.glyph(),
-                class.name(),
-                format!("The {} and what can be watched of it", class.name()),
-            )
-        });
-        let quantities = Quantity::ALL.into_iter().map(|quantity| {
-            (
-                QUANTITY_MODIFIER,
-                quantity.glyph(),
-                quantity.name(),
-                format!("Every {} reading on the machine", quantity.name()),
-            )
-        });
-        kinds
-            .chain(classes)
-            .chain(quantities)
-            .filter(|(_, _, name, _)| name.starts_with(partial))
-            .map(|(prefix, glyph, name, detail)| {
-                let kind = match prefix {
-                    KIND_MODIFIER => "show",
-                    CLASS_MODIFIER => "part",
-                    _ => "measures",
-                };
-                SigilCandidate::Modifier(
-                    Modifier::new(
-                        ModifierId::from_str(&format!("{prefix}{name}")),
-                        &format!("#{name}"),
-                        glyph,
-                    )
-                    .titled(&format!("{kind}:{name}"))
-                    .about(&detail)
-                    .meaning(match prefix {
-                        // Stacked names over one attribute are either: a thing
-                        // has one class, so `#gpu #memory` can only mean both
-                        // parts.
-                        CLASS_MODIFIER => Meaning::Is {
-                            attribute: AttributeName::new(CLASS_ATTRIBUTE),
-                            word: name.to_string(),
-                        },
-                        QUANTITY_MODIFIER => Meaning::Is {
-                            attribute: AttributeName::new(QUANTITY_ATTRIBUTE),
-                            word: name.to_string(),
-                        },
-                        // `#device` and `#reading` are each other's opposite.
-                        _ => Meaning::Facet {
-                            facet: Facet(READING_FACET.to_string()),
-                            present: name == "reading",
-                        },
-                    }),
-                )
-            })
-            .collect()
     }
 
     fn search(
@@ -453,7 +385,9 @@ impl Provider for SystemProvider {
             reason: None,
         }
     }
+}
 
+impl manifold_provider::Ranks for SystemProvider {
     fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         let inventory = self.inventory();
         let mut score = Score::new(query)
@@ -476,7 +410,72 @@ impl Provider for SystemProvider {
         }
         score.total()
     }
+}
 
+impl manifold_provider::Completes for SystemProvider {
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        let kinds = KINDS
+            .iter()
+            .map(|(name, detail)| (KIND_MODIFIER, "\u{f0c9}", *name, detail.to_string()));
+        let classes = Class::ALL.into_iter().map(|class| {
+            (
+                CLASS_MODIFIER,
+                class.glyph(),
+                class.name(),
+                format!("The {} and what can be watched of it", class.name()),
+            )
+        });
+        let quantities = Quantity::ALL.into_iter().map(|quantity| {
+            (
+                QUANTITY_MODIFIER,
+                quantity.glyph(),
+                quantity.name(),
+                format!("Every {} reading on the machine", quantity.name()),
+            )
+        });
+        kinds
+            .chain(classes)
+            .chain(quantities)
+            .filter(|(_, _, name, _)| name.starts_with(partial))
+            .map(|(prefix, glyph, name, detail)| {
+                let kind = match prefix {
+                    KIND_MODIFIER => "show",
+                    CLASS_MODIFIER => "part",
+                    _ => "measures",
+                };
+                SigilCandidate::Modifier(
+                    Modifier::new(
+                        ModifierId::from_str(&format!("{prefix}{name}")),
+                        &format!("#{name}"),
+                        glyph,
+                    )
+                    .titled(&format!("{kind}:{name}"))
+                    .about(&detail)
+                    .meaning(match prefix {
+                        // Stacked names over one attribute are either: a thing
+                        // has one class, so `#gpu #memory` can only mean both
+                        // parts.
+                        CLASS_MODIFIER => Meaning::Is {
+                            attribute: AttributeName::new(CLASS_ATTRIBUTE),
+                            word: name.to_string(),
+                        },
+                        QUANTITY_MODIFIER => Meaning::Is {
+                            attribute: AttributeName::new(QUANTITY_ATTRIBUTE),
+                            word: name.to_string(),
+                        },
+                        // `#device` and `#reading` are each other's opposite.
+                        _ => Meaning::Facet {
+                            facet: Facet(READING_FACET.to_string()),
+                            present: name == "reading",
+                        },
+                    }),
+                )
+            })
+            .collect()
+    }
+}
+
+impl manifold_provider::Relates for SystemProvider {
     fn relations(&self, item: &Item) -> Vec<RelationOffer> {
         let inventory = self.inventory();
         match self.subject(&inventory, item) {
@@ -493,7 +492,6 @@ impl Provider for SystemProvider {
             _ => Vec::new(),
         }
     }
-
     fn resolve_relation(
         &self,
         item: &Item,
@@ -519,6 +517,30 @@ impl Provider for SystemProvider {
             ),
             _ => None,
         }
+    }
+}
+
+impl manifold_provider::Arranges for SystemProvider {
+    fn sections(&self) -> Vec<Section> {
+        vec![
+            Section {
+                id: SectionId(DEVICES.to_string()),
+                heading: "Devices".to_string(),
+                holds_in_search: false,
+            },
+            Section {
+                id: SectionId(READINGS.to_string()),
+                heading: "Readings".to_string(),
+                holds_in_search: false,
+            },
+        ]
+    }
+    fn section_for(&self, item: &Item) -> Option<SectionId> {
+        let section = match item.kind.as_str() {
+            "Device" => DEVICES,
+            _ => READINGS,
+        };
+        Some(SectionId(section.to_string()))
     }
 }
 

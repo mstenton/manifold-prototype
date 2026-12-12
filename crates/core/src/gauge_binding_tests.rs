@@ -1,4 +1,3 @@
-
 use super::*;
 use manifold_vocab::{Gauges, Meter, Series, Status, StatusLevel, VisualProminence};
 

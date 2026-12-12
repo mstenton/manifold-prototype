@@ -295,6 +295,18 @@ fn narrowing(modifiers: &[ModifierId]) -> Option<Narrowing> {
 }
 
 impl Provider for EmojiProvider {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn completes(&self) -> Option<&dyn manifold_provider::Completes> {
+        Some(self)
+    }
+
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
+
     fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
         Some(self)
     }
@@ -328,6 +340,46 @@ impl Provider for EmojiProvider {
         }
     }
 
+    fn search(&self, query: &str, modifiers: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+        self.matches(query, modifiers, &Conditions::default(), usize::MAX)
+    }
+
+    fn search_limited(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        _: &dyn SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        self.matches(query, modifiers, &Conditions::default(), limit)
+    }
+
+    fn search_under(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        conditions: &Conditions,
+        _: &dyn SourceAccess,
+        limit: usize,
+    ) -> SearchResult {
+        self.matches(query, modifiers, conditions, limit)
+    }
+}
+
+impl manifold_provider::Ranks for EmojiProvider {
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
+        let name = &item.presentation_hints.primary;
+        let mut score = Score::new(query).used(used).name(name).kind(10);
+        if let Some(emoji) = table().iter().find(|emoji| emoji.name == name) {
+            for tag in emoji.tags.split('|') {
+                score = score.also(tag);
+            }
+        }
+        score.total()
+    }
+}
+
+impl manifold_provider::Completes for EmojiProvider {
     fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
         let groups = GROUPS
             .iter()
@@ -369,7 +421,9 @@ impl Provider for EmojiProvider {
             })
             .collect()
     }
+}
 
+impl manifold_provider::Relates for EmojiProvider {
     fn relations(&self, item: &Item) -> Vec<RelationOffer> {
         let Some((emoji, _)) = text_of(item).and_then(find) else {
             return Vec::new();
@@ -387,7 +441,6 @@ impl Provider for EmojiProvider {
         });
         offers
     }
-
     fn resolve_relation(
         &self,
         item: &Item,
@@ -430,42 +483,6 @@ impl Provider for EmojiProvider {
             );
         }
         None
-    }
-
-    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
-        let name = &item.presentation_hints.primary;
-        let mut score = Score::new(query).used(used).name(name).kind(10);
-        if let Some(emoji) = table().iter().find(|emoji| emoji.name == name) {
-            for tag in emoji.tags.split('|') {
-                score = score.also(tag);
-            }
-        }
-        score.total()
-    }
-
-    fn search(&self, query: &str, modifiers: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
-        self.matches(query, modifiers, &Conditions::default(), usize::MAX)
-    }
-
-    fn search_limited(
-        &self,
-        query: &str,
-        modifiers: &[ModifierId],
-        _: &dyn SourceAccess,
-        limit: usize,
-    ) -> SearchResult {
-        self.matches(query, modifiers, &Conditions::default(), limit)
-    }
-
-    fn search_under(
-        &self,
-        query: &str,
-        modifiers: &[ModifierId],
-        conditions: &Conditions,
-        _: &dyn SourceAccess,
-        limit: usize,
-    ) -> SearchResult {
-        self.matches(query, modifiers, conditions, limit)
     }
 }
 
@@ -599,6 +616,7 @@ impl EmojiProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manifold_provider::{Completes, Relates};
     use manifold_vocab::Predicate;
 
     fn provider(test: &str, recent: &str) -> EmojiProvider {

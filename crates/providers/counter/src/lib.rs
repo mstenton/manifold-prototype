@@ -26,6 +26,10 @@ impl Default for CounterProvider {
 }
 
 impl Provider for CounterProvider {
+    fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
+    }
+
     fn presents(&self) -> Option<&dyn manifold_provider::Presents> {
         Some(self)
     }
@@ -36,26 +40,6 @@ impl Provider for CounterProvider {
             scope_card: Some(manifold_vocab::ScopeCard::new("\u{f1ec}", "Counter")),
             ..Default::default()
         }
-    }
-
-    fn sections(&self) -> Vec<Section> {
-        vec![Section {
-            id: SectionId("system-counter".to_string()),
-            heading: "Counter".to_string(),
-            holds_in_search: false,
-        }]
-    }
-
-    fn live_result_sets(&self) -> Vec<LiveResultSet> {
-        vec![LiveResultSet {
-            section: Some(SectionId("system-counter".to_string())),
-            subscription: SubscriptionName("system.counter".to_string()),
-            ordering: LiveOrdering::Stable,
-        }]
-    }
-
-    fn section_for(&self, _: &Item) -> Option<SectionId> {
-        Some(SectionId("system-counter".to_string()))
     }
 
     /// Declares no Modifiers, so under one it contributes nothing (§10.1).
@@ -93,6 +77,26 @@ impl Provider for CounterProvider {
             }],
             reason: None,
         }
+    }
+}
+
+impl manifold_provider::Arranges for CounterProvider {
+    fn sections(&self) -> Vec<Section> {
+        vec![Section {
+            id: SectionId("system-counter".to_string()),
+            heading: "Counter".to_string(),
+            holds_in_search: false,
+        }]
+    }
+    fn section_for(&self, _: &Item) -> Option<SectionId> {
+        Some(SectionId("system-counter".to_string()))
+    }
+    fn live_result_sets(&self) -> Vec<LiveResultSet> {
+        vec![LiveResultSet {
+            section: Some(SectionId("system-counter".to_string())),
+            subscription: SubscriptionName("system.counter".to_string()),
+            ordering: LiveOrdering::Stable,
+        }]
     }
 }
 
