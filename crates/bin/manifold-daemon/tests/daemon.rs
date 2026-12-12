@@ -139,18 +139,75 @@ fn a_live_value_on_a_visible_card_is_pushed_without_being_asked() {
         session.handle_intent(Intent::Insert(character));
     }
     let frame = session.frame().clone();
-    assert!(frame.cards.iter().any(|card| !card.spec.bound_slots.is_empty()), "something is live");
+    assert!(
+        frame
+            .cards
+            .iter()
+            .any(|card| !card.spec.bound_slots.is_empty()),
+        "something is live"
+    );
     let wake = session.waker().unwrap();
 
     // Nothing is on screen yet, so nothing is owed.
-    assert!(wake.recv_timeout(Duration::from_millis(1500)).is_err(), "pushed with no lease");
+    assert!(
+        wake.recv_timeout(Duration::from_millis(1500)).is_err(),
+        "pushed with no lease"
+    );
     assert!(!session.changed());
 
     session.report_visibility(manifold_core::VisibilityReport {
         cards: frame.cards.iter().map(|card| card.key.clone()).collect(),
         context_panel: false,
     });
-    wake.recv_timeout(Duration::from_secs(5)).expect("a value was pushed once it was visible");
+    wake.recv_timeout(Duration::from_secs(5))
+        .expect("a value was pushed once it was visible");
     assert!(session.changed());
     assert!(!session.changed(), "and it is taken once");
+}
+
+fn has_card(session: &mut RemoteSession, text: &str, name: &str) -> bool {
+    for character in text.chars() {
+        session.handle_intent(Intent::Insert(character));
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    session
+        .frame()
+        .cards
+        .iter()
+        .any(|card| card.spec.primary == name)
+}
+
+#[test]
+fn editing_the_config_applies_on_the_next_launch_with_nothing_to_restart() {
+    use std::os::unix::fs::PermissionsExt;
+    let daemon = Running::start("reload");
+    let file = daemon.runtime.join("config/manifold/config.toml");
+    let write = |text: &str| {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+
+    assert!(!has_card(
+        &mut daemon.connect("system,saved").unwrap(),
+        "busy",
+        "Busy cores"
+    ));
+
+    write("[[search]]\nname = \"Busy cores\"\nquery = \"#cpu\"\n");
+    assert!(
+        has_card(
+            &mut daemon.connect("system,saved").unwrap(),
+            "busy",
+            "Busy cores"
+        ),
+        "the saved search appeared without a restart"
+    );
+
+    write("[[search]]\nname = \"Quiet disks\"\nquery = \"#disk\"\n");
+    let mut session = daemon.connect("system,saved").unwrap();
+    assert!(
+        !has_card(&mut session, "busy", "Busy cores"),
+        "and the old one is gone"
+    );
 }

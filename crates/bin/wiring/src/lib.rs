@@ -110,11 +110,50 @@ pub fn invocation() -> Option<String> {
     })
 }
 
-/// The user's configuration, read once. Absent is the complete default, so
-/// nothing here is needed for a working session (`manifold-config`).
-fn config() -> &'static manifold_config::Config {
-    static CONFIG: std::sync::OnceLock<manifold_config::Config> = std::sync::OnceLock::new();
-    CONFIG.get_or_init(|| {
+/// What identifies a version of the config file without reading it: when it
+/// changed and how long it is, or that there is none.
+type Stamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp() -> Stamp {
+    let meta = std::fs::metadata(manifold_config::Config::path()?).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+static CONFIG: std::sync::Mutex<Option<(Stamp, std::sync::Arc<manifold_config::Config>)>> =
+    std::sync::Mutex::new(None);
+
+/// The user's configuration. Absent is the complete default, so nothing here is
+/// needed for a working session (`manifold-config`). Read when first needed and
+/// again only when [`reload_config`] finds the file changed, so a session never
+/// sees it change under it.
+fn config() -> std::sync::Arc<manifold_config::Config> {
+    let mut held = CONFIG.lock().expect("config lock");
+    held.get_or_insert_with(|| (stamp(), load_config()))
+        .1
+        .clone()
+}
+
+/// Whether the config file changed since it was read, and if so reads it again.
+/// A daemon asks before it begins a session and rebuilds its Cores when this is
+/// true, so editing the file applies on the next launch with nothing to restart
+/// (§14). The stamp is taken before the read: a write in between is seen next
+/// time and not lost.
+pub fn reload_config() -> bool {
+    let now = stamp();
+    let mut held = CONFIG.lock().expect("config lock");
+    match held.as_ref() {
+        Some((then, _)) if *then == now => false,
+        Some(_) => {
+            *held = Some((now, load_config()));
+            true
+        }
+        // Never read: the first read is not a change.
+        None => false,
+    }
+}
+
+fn load_config() -> std::sync::Arc<manifold_config::Config> {
+    {
         let mut config = manifold_config::Config::load();
         let (_, problems) = global_without(&config.disabled);
         config.problems.extend(problems);
@@ -138,8 +177,8 @@ fn config() -> &'static manifold_config::Config {
         for problem in &config.problems {
             eprintln!("manifold config: {}", problem.say());
         }
-        config
-    })
+        std::sync::Arc::new(config)
+    }
 }
 
 /// What was skipped or ignored in the configuration, one line each, for a

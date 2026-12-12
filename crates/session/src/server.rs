@@ -28,7 +28,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// tests with a Provider of their own, so this crate depends on neither.
 pub trait Host {
     /// The Core for the session `hello` asks for, built the first time and
-    /// kept. It is as the last session left it: the server resets it, and a Host
+    /// kept (until the Host decides what it was built from has changed, when it
+    /// is built again; the server takes a new Core's events as it finds one). It is as the last session left it: the server resets it, and a Host
     /// cannot forget to, because that is not its part.
     fn open(&mut self, hello: &Hello) -> Result<&mut Core, String>;
 
@@ -66,8 +67,6 @@ pub fn serve(
     std::thread::spawn(move || accept_loop(accept, accepting));
 
     let mut connections: HashMap<u64, Connection> = HashMap::new();
-    // Which session key's events a forwarder already exists for.
-    let mut forwarding: Vec<Option<String>> = Vec::new();
     // The connection that has the Core now; a new Hello takes it over.
     let mut active: Option<u64> = None;
 
@@ -114,15 +113,7 @@ pub fn serve(
                     .is_some_and(|session| *session == key);
             }
             Some(Message::Request(id, request)) => {
-                handle(
-                    id,
-                    request,
-                    host,
-                    &mut connections,
-                    &mut active,
-                    &mut forwarding,
-                    &messages,
-                );
+                handle(id, request, host, &mut connections, &mut active, &messages);
             }
         }
         // Live re-runs of the session that has the screen.
@@ -216,7 +207,6 @@ fn handle(
     host: &mut dyn Host,
     connections: &mut HashMap<u64, Connection>,
     active: &mut Option<u64>,
-    forwarding: &mut Vec<Option<String>>,
     messages: &Sender<Message>,
 ) {
     let session = connections.get(&id).and_then(|c| c.session.clone());
@@ -243,10 +233,10 @@ fn handle(
             }) {
                 Ok(core) => {
                     let key = hello.providers.clone();
-                    if !forwarding.contains(&key)
-                        && let Some(events) = core.take_event_receiver()
-                    {
-                        forwarding.push(key.clone());
+                    // Only a Core never seen before has its receiver still to
+                    // take, so this finds each Core exactly once, including one
+                    // built again after the config changed.
+                    if let Some(events) = core.take_event_receiver() {
                         let messages = messages.clone();
                         let key = key.clone();
                         std::thread::spawn(move || {

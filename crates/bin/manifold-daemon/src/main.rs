@@ -24,6 +24,10 @@ impl Host for Cores {
             .providers
             .as_deref()
             .ok_or("a session names its Providers")?;
+        // The file was edited: every Core was built from the old one.
+        if manifold_wiring::reload_config() {
+            self.by_key.clear();
+        }
         if !self.by_key.contains_key(&hello.providers) {
             manifold_wiring::check_providers(names)?;
             self.by_key

@@ -175,3 +175,13 @@ disable = ["games"]            # may only remove from the defaults
 - **Per-Provider settings: `[provider.<name>]`, validated by the Provider's own
   declared schema.** Core rejects unknown keys. No schema key can be a security
   setting, so a third-party Provider brings its own tuning without Core knowing it.
+
+## Live reload, as built (2026-12-12)
+
+The daemon checks the file's modification time and length when a session
+begins, and rebuilds its Cores if either changed (`manifold_wiring::reload_config`).
+So an edit applies on the next launch with nothing to restart, and a session
+never sees the config change under it. Problems are printed to the daemon's
+journal (`journalctl --user -u manifold-daemon`) as well as found by typing
+`config`. Not built: applying a change to a window that is already open, and a
+`[keys]` section.
