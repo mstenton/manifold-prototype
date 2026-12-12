@@ -66,9 +66,21 @@ should replace them. That is a separate commit after the grammar is written down
   query text. Two small matchers, not one language; the note's earlier claim of
   one language for everything was too strong.
 
-**Work this implies, before any config code:** a bracket-aware lexer; a rule for
-"committed" outside typing; and either a `Meaning` for every Modifier a saved
-search may use or a diagnostic when it uses an opaque one.
+**Resolved (same day):**
+
+- *Bracket-aware lexer: not needed, and not built.* This note said spaces inside
+  parentheses could not be typed. True, but the value grammar has no spaces
+  (`>10kB`, `<1MB`, `10kB..1MB`, `1,2,3`), so nothing legitimate is blocked. It
+  becomes necessary only if a value is ever allowed to contain one, and should be
+  built then, with the value that needs it.
+- *"Committed" for saved text:* every complete token is committed, as if typed
+  with a space after it. Typing needs the cursor only because the token under it
+  is still being written.
+- *Opaque Modifiers:* refused in a saved search, with the reason. Typed live they
+  are unchanged. Implemented as `Core::saved_search` (`crates/core/src/saved.rs`).
+- Unlike typing, nothing is forgiven: a token that does not resolve is a problem
+  and not quietly text, because nobody is watching a file.
+- Scopes (`@`, `!`) and Controls (`:`) are not part of a saved search yet.
 
 ### Which Modifiers are opaque today (probed 2026-12-12)
 
@@ -103,7 +115,7 @@ the Provider must read it back from `Conditions`; and a test through Core that
 passes on a small directory can be passing on Core's backstop alone, so the test
 that matters has more non-matches than the result limit.
 
-Order of work: types (done), then the lexer, then "committed" for saved text.
+Order of work: types (done), saved-search parsing (done), then loading a config file.
 
 ## Format
 

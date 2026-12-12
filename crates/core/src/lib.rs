@@ -38,6 +38,7 @@ mod items;
 mod layer;
 mod live;
 mod render;
+mod saved;
 mod search;
 mod session;
 mod sigil;
@@ -46,6 +47,7 @@ pub use bindings::Bindings;
 pub use interaction::{Cursor, Entry, Intent, Interaction, PendingCompletion, Selection, subject};
 pub use layer::{Layer, LayerKind, LayerStack, PendingArgument, PopOutcome};
 pub use manifold_vocab::{Key, KeyCode, Modifiers, NamedKey};
+pub use saved::{SavedProblem, SavedReason, SavedSearch};
 
 pub struct Core {
     /// Where choices are recorded and remembered (§10.6); none records nothing.

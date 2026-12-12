@@ -357,23 +357,31 @@ impl Core {
         let mut query = Vec::new();
         let mut modifiers = Vec::new();
         for (range, token) in sigil::token_ranges(tail) {
-            if let Some(candidates) = self.modifier_candidates(token) {
-                let resolved: Vec<_> = candidates
-                    .into_iter()
-                    .filter(|candidate| candidate.label == token)
-                    .filter(|candidate| !Self::awaits_value(candidate))
-                    .map(|candidate| candidate.id)
-                    .collect();
-                if !resolved.is_empty() {
-                    if range.end < cursor {
-                        modifiers.extend(resolved);
-                    }
-                    continue;
+            if let Some(resolved) = self.resolved_modifier(token) {
+                if range.end < cursor {
+                    modifiers.extend(resolved);
                 }
+                continue;
             }
             query.push(token);
         }
         (query.join(" "), modifiers)
+    }
+
+    /// What a whole token names, if it names a Modifier outright: the
+    /// candidate whose typed form it is, and not one still waiting for its
+    /// value. Whether it counts as *committed* is the caller's to say: typing
+    /// commits by moving the cursor past it, saved text by being complete
+    /// (`saved.rs`).
+    pub(crate) fn resolved_modifier(&self, token: &str) -> Option<Vec<ModifierId>> {
+        let resolved: Vec<_> = self
+            .modifier_candidates(token)?
+            .into_iter()
+            .filter(|candidate| candidate.label == token)
+            .filter(|candidate| !Self::awaits_value(candidate))
+            .map(|candidate| candidate.id)
+            .collect();
+        (!resolved.is_empty()).then_some(resolved)
     }
 
     pub(crate) fn current_modifier_candidate(&self) -> Option<Modifier> {
