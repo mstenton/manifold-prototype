@@ -100,8 +100,8 @@ PanelWindow {
     // waiting notification is also where that session's Cursor goes.
     function moveBar(delta) {
         if (barEntries.length === 0) return;
-        // Down from the last line shown opens the bar out into the list.
-        if (delta > 0 && !expanded && barCursor - barStart >= current.length - 1) {
+        // Down opens the bar out into the list; the keys move in it after.
+        if (delta > 0 && !expanded) {
             expanded = true;
             followBar();
             return;
@@ -161,8 +161,12 @@ PanelWindow {
 
     // A prompt on these Providers, committing `start` first. Empty is the
     // default session.
-    function openPrompt(providers, start) {
-        lowered = true;
+    function openPrompt(providers, start, inPlace) {
+        // From the bar's own item it opens where the bar is; as a launcher it
+        // moves down to where the eye is.
+        lowered = !inPlace;
+        fromBar = false;
+        armed = false;
         settle.stop();
         prompt.wanted = false;
         prompt.frame = null;
@@ -177,6 +181,8 @@ PanelWindow {
     // The bar is the time and the notifications that are waiting: the prompt's
     // session on the notifications Provider, with nothing committed.
     function openBar() {
+        fromBar = false;
+        armed = false;
         lowered = false;
         settle.stop();
         prompt.wanted = false;
@@ -201,15 +207,36 @@ PanelWindow {
         if (chosen.from === "pinned") {
             // A pin lives in another session, so the prompt is opened on it, with
             // the line pointed at and then committed.
-            openPrompt("pins", "");
+            openPrompt("pins", "", true);
+            fromBar = true;
             prompt.intent({ PointAt: chosen.card.key });
             prompt.press(tab);
             return;
         }
         prompt.intent({ PointAt: chosen.card.key });
-        lowered = true;
+        fromBar = true;
+        armed = false;
         mode = "prompt";
         prompt.press(tab);
+    }
+
+    // An item opened from the bar is the bar's own: it grows from the line it
+    // was on, and going back (Escape, or Backspace over its chip) shrinks to the
+    // bar again, on the same line and as open or closed as it was. The prompt is
+    // only a launcher when nothing was committed from the bar.
+    property bool fromBar: false
+    property bool armed: false
+    function checkReturn() {
+        if (!fromBar || !prompting || !prompt.frame) return;
+        const committed = prompt.frame.tokens.length - prompt.frame.pinned;
+        if (committed > 0) armed = true;
+        else if (armed) backToBar();
+    }
+    function backToBar() {
+        const line = barCursor, open = expanded;
+        openBar();
+        barCursor = line;
+        expanded = open;
     }
 
     // Held cycling: any binding that holds a modifier and presses a key again
@@ -258,6 +285,7 @@ PanelWindow {
 
     function close() {
         cycling = false;
+        fromBar = false;
         expanded = false;
         window.mode = "ambient";
         prompt.wanted = false;
@@ -345,7 +373,7 @@ PanelWindow {
     Session {
         id: prompt
         role: "Launcher"
-        onFramed: { window.follow(); window.followBar(); window.reportBars(); }
+        onFramed: { window.follow(); window.followBar(); window.reportBars(); window.checkReturn(); }
         onGone: window.close()
     }
 
