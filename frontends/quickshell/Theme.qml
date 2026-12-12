@@ -8,7 +8,7 @@ QtObject {
     readonly property color raised: Qt.rgba(1, 1, 1, 0.07)
     readonly property color cursor: Qt.rgba(1, 1, 1, 0.12)
     readonly property color text: "#e6e6e6"
-    readonly property color muted: "#8a8d93"
+    readonly property color muted: "#a4a8af"
     readonly property color accent: "#5c789c"
     readonly property color urgent: "#ec7266"
     readonly property string family: "JetBrainsMono Nerd Font"

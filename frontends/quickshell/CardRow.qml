@@ -99,6 +99,10 @@ Item {
     }
 
     Text {
+
+        renderType: Text.NativeRendering
+
+        font.hintingPreference: Font.PreferFullHinting
         visible: root.heading !== ""
         text: root.heading.toUpperCase()
         textFormat: Text.PlainText
@@ -136,6 +140,10 @@ Item {
             }
 
             Text {
+
+                renderType: Text.NativeRendering
+
+                font.hintingPreference: Font.PreferFullHinting
                 visible: root.note !== ""
                 x: 10
                 width: parent.width - 20
@@ -189,6 +197,8 @@ Item {
                 }
             }
             Text {
+                renderType: Text.NativeRendering
+                font.hintingPreference: Font.PreferFullHinting
                 id: glyph
                 visible: !root.hasWell && root.note === ""
                 x: 10
@@ -206,6 +216,8 @@ Item {
                 x: root.leading
                 width: parent.width - root.leading - markers.width - root.gaugeWidth - 16
                 Text {
+                    renderType: Text.NativeRendering
+                    font.hintingPreference: Font.PreferFullHinting
                     width: parent.width
                     text: root.spec ? root.marked(root.spec.primary, root.spec.primary_matches) : ""
                     textFormat: root.spec && root.spec.primary_matches && root.spec.primary_matches.length > 0 ? Text.StyledText : Text.PlainText
@@ -263,6 +275,8 @@ Item {
                 }
             }
             Text {
+                renderType: Text.NativeRendering
+                font.hintingPreference: Font.PreferFullHinting
                 id: markers
                 anchors.right: parent.right
                 anchors.rightMargin: 12

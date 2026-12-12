@@ -29,6 +29,8 @@ Rectangle {
                 color: Theme.accent
                 anchors.verticalCenter: parent.verticalCenter
                 Text {
+                    renderType: Text.NativeRendering
+                    font.hintingPreference: Font.PreferFullHinting
                     id: chip
                     anchors.centerIn: parent
                     // The label of the newest chip only; the rest are their glyph.
@@ -74,6 +76,7 @@ Rectangle {
                 text: root.tail.slice(0, root.caret)
             }
             Text {
+                renderType: Text.NativeRendering
                 visible: root.frame && root.frame.ghost && root.tail.length > 0
                 x: typed.implicitWidth + 2
                 anchors.verticalCenter: parent.verticalCenter
@@ -86,6 +89,10 @@ Rectangle {
     }
 
     Text {
+
+        renderType: Text.NativeRendering
+
+        font.hintingPreference: Font.PreferFullHinting
         visible: root.frame !== null && root.frame.busy !== null && root.frame.busy !== undefined
         anchors.right: parent.right
         anchors.rightMargin: Theme.padding

@@ -47,6 +47,7 @@ PanelWindow {
     // bar or prompt having been asked for.
     readonly property bool open: typing || current.length > 0
     readonly property bool wide: open
+    readonly property int targetWidth: prompting || current.length > 0 ? Theme.width : 240
 
     // Where the Cursor's row is, as its rows report it.
     property real cursorY: 0
@@ -192,13 +193,14 @@ PanelWindow {
         id: pill
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        width: window.prompting || window.current.length > 0 ? Theme.width : 240
+        // From nothing outwards: closed it has no size, and it opens in both
+        // directions at once from the top centre, round until it has room to
+        // be less so.
+        width: window.open ? window.targetWidth : 0
         height: window.open ? column.implicitHeight + 2 * Theme.padding : 0
-        radius: window.barring && window.current.length === 0 ? Theme.pillRadius : Theme.radius + 4
+        radius: Math.min(height / 2, window.barring && window.current.length === 0 ? Theme.pillRadius : Theme.radius + 4)
         color: Theme.background
         clip: true
-        opacity: window.open ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: Theme.animate } }
 
         Behavior on width { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
         Behavior on height { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
@@ -207,8 +209,8 @@ PanelWindow {
         // One highlight that slides to the Cursor's row, so moving is seen.
         Rectangle {
             id: highlight
-            x: Theme.padding
-            width: pill.width - 2 * Theme.padding
+            x: column.x
+            width: column.width
             y: window.cursorY
             height: window.cursorH
             radius: Theme.radius - 2
@@ -222,10 +224,14 @@ PanelWindow {
 
         Column {
             id: column
-            x: Theme.padding
+            // Laid out at its final width and centred, so the pill grows around
+            // it and reveals it: nothing reflows while it opens.
+            x: (pill.width - window.targetWidth) / 2 + Theme.padding
             y: Theme.padding
-            width: pill.width - 2 * Theme.padding
+            width: window.targetWidth - 2 * Theme.padding
             spacing: 8
+            opacity: window.open ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: window.open ? Theme.grow : Theme.animate; easing.type: Easing.InQuad } }
 
             // The bar: the time, and the few things worth a glance.
             Item {
@@ -238,6 +244,8 @@ PanelWindow {
                 SystemClock { id: clock; precision: SystemClock.Minutes }
                 PwObjectTracker { objects: [Pipewire.defaultAudioSink] }
                 Text {
+                    renderType: Text.NativeRendering
+                    font.hintingPreference: Font.PreferFullHinting
                     anchors.centerIn: parent
                     text: Qt.formatDateTime(clock.date, Theme.timeFormat)
                     textFormat: Text.PlainText
@@ -248,6 +256,8 @@ PanelWindow {
                 }
                 // Volume, as the default output has it.
                 Text {
+                    renderType: Text.NativeRendering
+                    font.hintingPreference: Font.PreferFullHinting
                     readonly property var audio: Pipewire.defaultAudioSink ? Pipewire.defaultAudioSink.audio : null
                     anchors.right: parent.right
                     anchors.rightMargin: 6
@@ -308,6 +318,8 @@ PanelWindow {
 
         // That there are more notifications than the one shown.
         Text {
+            renderType: Text.NativeRendering
+            font.hintingPreference: Font.PreferFullHinting
             visible: window.others > 0 && !window.prompting
             anchors.right: parent.right
             anchors.bottom: parent.bottom

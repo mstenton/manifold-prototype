@@ -39,6 +39,8 @@ Item {
 
         // Heading only: said quietly.
         Text {
+            renderType: Text.NativeRendering
+            font.hintingPreference: Font.PreferFullHinting
             visible: root.headingOnly
             x: 4
             anchors.verticalCenter: parent.verticalCenter
@@ -89,6 +91,8 @@ Item {
                     Behavior on opacity { NumberAnimation { duration: Theme.animate } }
                 }
                 Text {
+                    renderType: Text.NativeRendering
+                    font.hintingPreference: Font.PreferFullHinting
                     anchors.centerIn: parent
                     visible: art.status !== Image.Ready
                     text: root.visual ? root.visual.glyph : ""
@@ -107,6 +111,10 @@ Item {
                 height: parent.height - 2 * root.pad
 
                 Text {
+
+                    renderType: Text.NativeRendering
+
+                    font.hintingPreference: Font.PreferFullHinting
                     width: parent.width
                     height: root.line
                     verticalAlignment: Text.AlignVCenter
@@ -132,6 +140,10 @@ Item {
                         height: root.line
 
                         Text {
+
+                            renderType: Text.NativeRendering
+
+                            font.hintingPreference: Font.PreferFullHinting
                             visible: cell.labelWidth > 0
                             width: cell.labelWidth
                             height: parent.height
@@ -144,6 +156,8 @@ Item {
                             font.pixelSize: Theme.smallSize
                         }
                         Text {
+                            renderType: Text.NativeRendering
+                            font.hintingPreference: Font.PreferFullHinting
                             visible: !cell.modelData.progress
                             x: cell.labelWidth
                             width: parent.width - x
@@ -180,6 +194,8 @@ Item {
                                 }
                             }
                             Text {
+                                renderType: Text.NativeRendering
+                                font.hintingPreference: Font.PreferFullHinting
                                 id: label
                                 anchors.right: parent.right
                                 height: parent.height
