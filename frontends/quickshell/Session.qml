@@ -223,6 +223,22 @@ Scope {
         }
     }
 
+    // A question the daemon never answers must not hold every key behind it
+    // for good: after a while the session asks again for where things are and
+    // carries on, so the next key is heard.
+    Timer {
+        id: watchdog
+        interval: 2000
+        running: root.working
+        repeat: false
+        onTriggered: {
+            console.warn("manifold: the daemon did not answer the " + root.role + " session; carrying on");
+            root.working = false;
+            root.wantFrame = true;
+            root.flush();
+        }
+    }
+
     Timer {
         id: retry
         interval: 2000

@@ -601,7 +601,10 @@ PanelWindow {
         Timer {
             id: idle
             interval: 6000
-            running: window.barring && !window.expanded
+            // The bar lets go by itself. So does anything open whose session is
+            // not up (the daemon restarted, or has not answered): with no frame
+            // there is nothing for a key to act on, and it must not stay.
+            running: (window.barring && !window.expanded) || (window.typing && !prompt.ready)
             repeat: false
             onTriggered: window.close()
         }
@@ -615,6 +618,9 @@ PanelWindow {
                 if (!key) return;
                 idle.restart();
                 event.accepted = true;
+                // Escape never depends on the daemon: with no session to ask,
+                // it closes here, so the shell can always be got out of.
+                if (key.code.Named === "Escape" && window.typing && !prompt.ready) { window.close(); return; }
                 if (window.interceptBack(key)) return;
                 if (window.prompting) prompt.press(key);
                 else chord(key);
