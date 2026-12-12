@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -198,139 +199,150 @@ PanelWindow {
         // be less so.
         width: window.open ? window.targetWidth : 0
         height: window.open ? column.implicitHeight + 2 * Theme.padding : 0
-        radius: Math.min(height / 2, window.barring && window.current.length === 0 ? Theme.pillRadius : Theme.radius + 4)
+        // The corner a pill with room would have, eased where it changes; the
+        // radius itself follows the height so it is never rounder than it fits.
+        property real roundest: window.barring && window.current.length === 0 ? Theme.pillRadius : Theme.radius + 4
+        Behavior on roundest { NumberAnimation { duration: Theme.grow } }
+        radius: Math.min(height / 2, roundest)
         color: Theme.background
-        clip: true
 
         Behavior on width { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
         Behavior on height { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
-        Behavior on radius { NumberAnimation { duration: Theme.grow } }
 
-        // One highlight that slides to the Cursor's row, so moving is seen.
-        Rectangle {
-            id: highlight
-            x: column.x
-            width: column.width
-            y: window.cursorY
-            height: window.cursorH
-            radius: Theme.radius - 2
-            color: Theme.cursor
-            opacity: window.typing && window.cursorH > 0 ? 1 : 0
-            // It slides between rows, and is simply there when the pill opens.
-            Behavior on y { enabled: highlight.opacity === 1; NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
-            Behavior on height { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
-            Behavior on opacity { NumberAnimation { duration: Theme.animate } }
-        }
-
-        Column {
-            id: column
-            // Laid out at its final width and centred, so the pill grows around
-            // it and reveals it: nothing reflows while it opens.
-            x: (pill.width - window.targetWidth) / 2 + Theme.padding
-            y: Theme.padding
-            width: window.targetWidth - 2 * Theme.padding
-            spacing: 8
-            opacity: window.open ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: window.open ? Theme.grow : Theme.animate; easing.type: Easing.InQuad } }
-
-            // The bar: the time, and the few things worth a glance.
-            Item {
-                id: clockRow
-                // The bar is the root everything grows from: it stays the top
-                // row when the prompt opens beneath it.
-                visible: window.typing
-                width: parent.width
-                height: visible ? 28 : 0
-                SystemClock { id: clock; precision: SystemClock.Minutes }
-                PwObjectTracker { objects: [Pipewire.defaultAudioSink] }
-                Text {
-                    renderType: Text.NativeRendering
-                    font.hintingPreference: Font.PreferFullHinting
-                    anchors.centerIn: parent
-                    text: Qt.formatDateTime(clock.date, Theme.timeFormat)
-                    textFormat: Text.PlainText
-                    color: Theme.text
-                    font.family: Theme.family
-                    font.pixelSize: 18
-                    font.bold: true
-                }
-                // Volume, as the default output has it.
-                Text {
-                    renderType: Text.NativeRendering
-                    font.hintingPreference: Font.PreferFullHinting
-                    readonly property var audio: Pipewire.defaultAudioSink ? Pipewire.defaultAudioSink.audio : null
-                    anchors.right: parent.right
-                    anchors.rightMargin: 6
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: audio !== null
-                    text: audio === null ? "" : (audio.muted || audio.volume === 0 ? "\udb81\udd81" : "\udb81\udd7e") + " " + Math.round(audio.volume * 100)
-                    textFormat: Text.PlainText
-                    color: Theme.muted
-                    font.family: Theme.family
-                    font.pixelSize: Theme.smallSize
-                }
+        // Content is clipped to the pill's rounded shape, not its bounding box,
+        // so nothing shows square at the corners while it opens.
+        Rectangle { id: shape; anchors.fill: parent; radius: pill.radius; visible: false; layer.enabled: true }
+        Item {
+            id: inner
+            anchors.fill: parent
+            layer.enabled: true
+            layer.effect: MultiEffect { maskEnabled: true; maskSource: shape }
+            // One highlight that slides to the Cursor's row, so moving is seen.
+            Rectangle {
+                id: highlight
+                x: column.x
+                width: column.width
+                y: window.cursorY
+                height: window.cursorH
+                radius: Theme.radius - 2
+                color: Theme.cursor
+                opacity: window.typing && window.cursorH > 0 ? 1 : 0
+                // It slides between rows, and is simply there when the pill opens.
+                Behavior on y { enabled: highlight.opacity === 1; NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
+                Behavior on height { NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic } }
+                Behavior on opacity { NumberAnimation { duration: Theme.animate } }
             }
 
-            // What the prompt adds to the bar arrives as it grows: the Entry,
-            // panel, list and hints fade in as the pill opens beneath the time.
-            Entry {
-                visible: opacity > 0
-                opacity: window.prompting ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: Theme.grow } }
-                width: parent.width
-                frame: prompt.frame
-            }
+            Column {
+                id: column
+                // Laid out at its final width and centred, so the pill grows around
+                // it and reveals it: nothing reflows while it opens.
+                x: (pill.width - window.targetWidth) / 2 + Theme.padding
+                y: Theme.padding
+                width: window.targetWidth - 2 * Theme.padding
+                spacing: 8
+                opacity: window.open ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: window.open ? Theme.grow : Theme.animate; easing.type: Easing.InQuad } }
 
-            Panel {
-                visible: window.prompting && panel !== null
-                width: parent.width
-                height: visible ? implicitHeight : 0
-                panel: window.prompting && prompt.frame ? prompt.frame.panel : null
-            }
-
-            Repeater {
-                id: cards
-                model: window.shown
-                delegate: CardRow {
-                    required property var modelData
-                    width: column.width
-                    card: modelData.card
-                    note: modelData.note
-                    heading: modelData.heading
-                    onCursorAt: (y, h) => window.place(y + column.y, h)
-                    enabled: modelData.card !== null
-                    onPicked: {
-                        const sess = window.prompting ? prompt : ambient;
-                        sess.intent({ PointAt: modelData.card.key });
-                        sess.intent("Activate");
+                // The bar: the time, and the few things worth a glance.
+                Item {
+                    id: clockRow
+                    // The bar is the root everything grows from: it stays the top
+                    // row when the prompt opens beneath it.
+                    visible: window.typing
+                    width: parent.width
+                    height: visible ? 28 : 0
+                    SystemClock { id: clock; precision: SystemClock.Minutes }
+                    PwObjectTracker { objects: [Pipewire.defaultAudioSink] }
+                    Text {
+                        renderType: Text.NativeRendering
+                        font.hintingPreference: Font.PreferFullHinting
+                        anchors.centerIn: parent
+                        text: Qt.formatDateTime(clock.date, Theme.timeFormat)
+                        textFormat: Text.PlainText
+                        color: Theme.text
+                        font.family: Theme.family
+                        font.pixelSize: 18
+                        font.bold: true
+                    }
+                    // Volume, as the default output has it.
+                    Text {
+                        renderType: Text.NativeRendering
+                        font.hintingPreference: Font.PreferFullHinting
+                        readonly property var audio: Pipewire.defaultAudioSink ? Pipewire.defaultAudioSink.audio : null
+                        anchors.right: parent.right
+                        anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: audio !== null
+                        text: audio === null ? "" : (audio.muted || audio.volume === 0 ? "\udb81\udd81" : "\udb81\udd7e") + " " + Math.round(audio.volume * 100)
+                        textFormat: Text.PlainText
+                        color: Theme.muted
+                        font.family: Theme.family
+                        font.pixelSize: Theme.smallSize
                     }
                 }
+
+                // What the prompt adds to the bar arrives as it grows: the Entry,
+                // panel, list and hints fade in as the pill opens beneath the time.
+                Entry {
+                    visible: opacity > 0
+                    opacity: window.prompting ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Theme.grow } }
+                    width: parent.width
+                    frame: prompt.frame
+                }
+
+                Panel {
+                    visible: window.prompting && panel !== null
+                    width: parent.width
+                    height: visible ? implicitHeight : 0
+                    panel: window.prompting && prompt.frame ? prompt.frame.panel : null
+                }
+
+                Repeater {
+                    id: cards
+                    model: window.shown
+                    delegate: CardRow {
+                        required property var modelData
+                        width: column.width
+                        card: modelData.card
+                        note: modelData.note
+                        heading: modelData.heading
+                        onCursorAt: (y, h) => window.place(y + column.y, h)
+                        enabled: modelData.card !== null
+                        onPicked: {
+                            const sess = window.prompting ? prompt : ambient;
+                            sess.intent({ PointAt: modelData.card.key });
+                            sess.intent("Activate");
+                        }
+                    }
+                }
+
+                Hints {
+                    visible: window.prompting && hints.length > 0
+                    width: parent.width
+                    hints: prompt.frame && prompt.frame.hints ? prompt.frame.hints : []
+                    opacity: window.prompting ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Theme.grow } }
+                }
             }
 
-            Hints {
-                visible: window.prompting && hints.length > 0
-                width: parent.width
-                hints: prompt.frame && prompt.frame.hints ? prompt.frame.hints : []
-                opacity: window.prompting ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: Theme.grow } }
+            // That there are more notifications than the one shown.
+            Text {
+                renderType: Text.NativeRendering
+                font.hintingPreference: Font.PreferFullHinting
+                visible: window.others > 0 && !window.prompting
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: 8
+                text: "+" + window.others
+                textFormat: Text.PlainText
+                color: Theme.muted
+                font.family: Theme.family
+                font.pixelSize: 10
             }
-        }
 
-        // That there are more notifications than the one shown.
-        Text {
-            renderType: Text.NativeRendering
-            font.hintingPreference: Font.PreferFullHinting
-            visible: window.others > 0 && !window.prompting
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: 8
-            text: "+" + window.others
-            textFormat: Text.PlainText
-            color: Theme.muted
-            font.family: Theme.family
-            font.pixelSize: 10
         }
-
         // The bar is waited in only a while; the keyboard is not kept for it.
         Timer {
             id: idle
