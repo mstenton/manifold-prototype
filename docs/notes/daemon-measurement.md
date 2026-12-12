@@ -176,3 +176,12 @@ CLI), push integrations, and state across invocations.
   compact enough to be worth holding (80 MB is the number to beat).
 - Client and daemon must agree on a version, or every `cargo install` leaves a
   stale daemon behind a key binding.
+
+## After it was built (2026-12-12)
+
+`scripts/budget --window`, same machine, the real launcher against the real
+daemon: **warm 6.8 ms** (11.0 before), **cold 26.5 ms** (the daemon stopped, the
+socket starts it, it builds its Core). The estimate above, about 0.5 ms for the
+request over a socket, held: a Hello is 0.1 ms warm. So residency bought about
+4 ms on every press and cost about 15 ms on the first; §15 was revised for the
+other reasons given there, not for latency.

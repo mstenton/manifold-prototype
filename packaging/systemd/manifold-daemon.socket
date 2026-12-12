@@ -1,0 +1,13 @@
+[Unit]
+Description=Manifold daemon socket (§15)
+
+[Socket]
+TriggerLimitIntervalSec=0
+# Only this user, in a directory only this user can enter. The daemon checks
+# the peer of every connection as well; there is no setting that widens this.
+ListenStream=%t/manifold/daemon.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

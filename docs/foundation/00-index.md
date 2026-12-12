@@ -40,7 +40,7 @@ Load what you are touching. Do not load the whole foundation.
 | 12 | [12-completion.md](12-completion.md) | Tab. Precedence, surfacing, the Entry as parse state, subject binding |
 | 13 | [13-inspection-and-references.md](13-inspection-and-references.md) | Inspection, the auxiliary pane, references and overlays |
 | 14 | [14-extension-and-config.md](14-extension-and-config.md) | Declarative extension, config authority |
-| 15 | [15-non-goals.md](15-non-goals.md) | What this deliberately is not, and why daemon-free is a constraint |
+| 15 | [15-non-goals.md](15-non-goals.md) | What this deliberately is not, and the constraint that replaced daemon-free |
 | 16 | [16-rejected-alternatives.md](16-rejected-alternatives.md) | Recorded so they are not rediscovered as good ideas |
 | 17 | [17-first-implementation.md](17-first-implementation.md) | Stage one, stage two, and the conformance targets |
 

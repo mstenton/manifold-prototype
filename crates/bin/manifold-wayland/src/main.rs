@@ -29,10 +29,49 @@ fn composition() -> manifold_frontend_wayland::Composition {
     }
 }
 
+/// A session whose Core is in the daemon (§15). It fails closed: with no daemon
+/// there is no launcher, and no Core is built here in its place, because a
+/// fallback is a second way for the session to exist that nobody tests.
+fn run_remote(providers: String) -> ! {
+    let socket = match manifold_session::socket::path() {
+        Ok(socket) => socket,
+        Err(error) => fail(&error),
+    };
+    let hello = manifold_session::Hello {
+        providers: Some(providers),
+        start: manifold_wiring::requested_start(),
+        // A key binding that means "about the window I am in" says so (§8.3).
+        attach: std::env::var_os("MANIFOLD_ATTACH").is_some(),
+        // Benchmark-only prefill: process startup remains in the measured
+        // interval, while the first visible frame exercises an actual query.
+        initial_query: std::env::var("MANIFOLD_INITIAL_QUERY").ok(),
+        ..manifold_session::Hello::default()
+    };
+    let mut session = match manifold_session::RemoteSession::connect(&socket, hello) {
+        Ok(session) => session,
+        Err(error) => fail(&error),
+    };
+    manifold_frontend_wayland::mark("begin");
+    if let Err(err) = manifold_frontend_wayland::run_composed(&mut session, composition()) {
+        fail(&format!("Wayland frontend exited with an error: {err}"));
+    }
+    std::process::exit(0);
+}
+
+fn fail(error: &dyn std::fmt::Display) -> ! {
+    eprintln!("manifold: {error}");
+    std::process::exit(1);
+}
+
 fn main() {
     // Before Core, so closing costs nothing. Held until the process exits.
     manifold_frontend_wayland::mark("main");
     let _lock = only_instance();
+    // Anything that names its Providers is served by the daemon. Piped content
+    // is the one thing that is not: it belongs to this process (§7.2).
+    if let Some(providers) = manifold_wiring::requested_session() {
+        run_remote(providers);
+    }
     let mut core = manifold_wiring::core();
     manifold_frontend_wayland::mark("core");
     // A key binding that means "about the window I am in" says so (§8.3).

@@ -1,0 +1,17 @@
+[Unit]
+Description=Manifold daemon (§15)
+Requires=manifold-daemon.socket
+After=manifold-daemon.socket
+# A launcher must never find the socket gone because the daemon was started a
+# few times quickly (a rebuild, the budget script): the limit would take the
+# socket down with it, and the launcher fails closed.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.cargo/bin/manifold-daemon
+# Programs the daemon starts (an application opened from the launcher) must
+# outlive it: stopping or restarting the daemon signals only the daemon.
+KillMode=process
+# Started by the socket, and again by the next connection if it ends.
+Restart=no

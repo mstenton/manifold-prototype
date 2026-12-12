@@ -26,6 +26,9 @@ PROVIDERS = ["apps", "files", "repository", "counter", "system", "games", "edito
              "music", "emoji", "clipboard", "browser", "pass", "web"]
 # milliseconds, exec to the first frame callback, global session, empty query.
 WINDOW_FIRST_FRAME_MS = 40.0
+# With the daemon stopped, so the socket starts it and it builds its Core. §1.2's
+# first frame is 100 ms; the first press after login is allowed to cost most of it.
+WINDOW_COLD_FIRST_FRAME_MS = 100.0
 
 
 def run(*cmd, **kw):
@@ -62,23 +65,36 @@ def launches(binary, provider):
 
 
 def window_first_frame():
+    """(warm, cold) medians in ms, exec to the first frame callback.
+
+    The Core is in the daemon (§15), so there are two first frames. Warm is the
+    daemon already holding a Core, which is every launch but the first. Cold is
+    the daemon stopped, so the socket starts it and it builds the Core: what the
+    first press after login, or after an install, costs. Both are measured
+    because either alone would hide the other."""
     run("cargo", "build", "--release", "-p", "manifold-wayland", check=True, capture_output=True)
     binary = os.path.join(ROOT, "target/release/manifold-wayland")
     env = {k: v for k, v in os.environ.items() if k != "MANIFOLD_PROVIDER"}
     env.update(MANIFOLD_WAYLAND_ONESHOT="1", MANIFOLD_TRACE="1")
-    times = []
-    for i in range(15):
+
+    def once(stop_daemon):
+        if stop_daemon:
+            run("systemctl", "--user", "stop", "manifold-daemon.service",
+                capture_output=True)
         before = time.time()
         err = run(binary, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                   stderr=subprocess.PIPE, text=True).stderr
         epoch = re.search(r"TRACE epoch_us (\d+)", err)
         frame = re.search(r"TRACE\s+([\d.]+) frame_callback", err)
-        if i >= 2 and epoch and frame:  # the first two are cold caches
-            exec_ms = (int(epoch.group(1)) / 1e6 - before) * 1000
-            times.append(exec_ms + float(frame.group(1)))
-    if not times:
-        sys.exit("no first frame measured: is a Wayland session running?")
-    return statistics.median(times)
+        if epoch and frame:
+            return (int(epoch.group(1)) / 1e6 - before) * 1000 + float(frame.group(1))
+        return None
+
+    warm = [t for t in [once(False) for _ in range(15)][2:] if t is not None]
+    cold = [t for t in (once(True) for _ in range(9)) if t is not None]
+    if not warm or not cold:
+        sys.exit("no first frame measured: is a Wayland session running, and the daemon installed?")
+    return statistics.median(warm), statistics.median(cold)
 
 
 def main():
@@ -96,12 +112,13 @@ def main():
             cells.append(f"{value:>11.0f}{'!' if over else ' '}  ")
         print(f"{name:12}" + "".join(f"{c:>14}" for c in cells))
     if "--window" in sys.argv:
-        ms = window_first_frame()
-        over = ms > WINDOW_FIRST_FRAME_MS
-        print(f"\nwindow first frame (exec to frame callback, global, empty): {ms:.1f} ms"
-              f" (limit {WINDOW_FIRST_FRAME_MS:.0f}){' OVER' if over else ''}")
-        if over:
-            failed.append(f"window first frame: {ms:.1f} ms over {WINDOW_FIRST_FRAME_MS} ms")
+        warm, cold = window_first_frame()
+        for label, ms, limit in (("warm", warm, WINDOW_FIRST_FRAME_MS), ("cold", cold, WINDOW_COLD_FIRST_FRAME_MS)):
+            over = ms > limit
+            print(f"window first frame, {label} daemon (exec to frame callback, global, empty): "
+                  f"{ms:.1f} ms (limit {limit:.0f}){' OVER' if over else ''}")
+            if over:
+                failed.append(f"window first frame, {label}: {ms:.1f} ms over {limit} ms")
     if failed:
         print("\nOVER BUDGET:\n  " + "\n  ".join(failed))
         sys.exit(1)
