@@ -15,7 +15,10 @@ use tiny_skia::{
 use crate::{
     Frame,
     fonts::Fonts,
-    layout::{CardLayout, Layout, Rect, card_shape, field_grid, has_visual_well, is_heading_only},
+    layout::{
+        CardLayout, Layout, Rect, card_shape, field_grid, has_visual_well, is_heading_only,
+        is_toasts,
+    },
     motion::Pose,
     preview::{Previews, Thumbnail},
     pulse::Pulse,
@@ -111,7 +114,9 @@ impl Style {
 impl Painter<'_> {
     pub(crate) fn paint(&mut self, layout: &Layout, frame: &Frame) {
         self.window(self.pose.height);
-        self.entry(layout.entry, frame);
+        if !is_toasts() {
+            self.entry(layout.entry, frame);
+        }
         // A growing window reveals each block once it has room for it.
         let floor = self.pose.height as i32 - PADDING as i32;
         let fits = |rect: Rect| rect.bottom() <= floor;
@@ -131,7 +136,9 @@ impl Painter<'_> {
             }
         }
         // Under the cards, so it can pass between them.
-        if let (Some(y), Some(index)) = (self.pose.highlight, layout.cursor) {
+        if let (Some(y), Some(index)) = (self.pose.highlight, layout.cursor)
+            && !is_toasts()
+        {
             let rect = Rect {
                 y,
                 ..layout.cards[index].rect
@@ -204,7 +211,9 @@ impl Painter<'_> {
             width: self.width,
             height,
         };
-        self.rounded(whole, WINDOW_RADIUS, BACKGROUND);
+        if height > 0 {
+            self.rounded(whole, WINDOW_RADIUS, BACKGROUND);
+        }
     }
 
     /// Committed tokens, the editable tail, ghost text and the text cursor.

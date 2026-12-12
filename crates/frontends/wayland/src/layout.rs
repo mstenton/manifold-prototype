@@ -63,6 +63,18 @@ fn row(y: i32, height: u32, width: u32) -> Rect {
 /// `follow` keeps the Cursor in view; without it the view stays where it was
 /// scrolled to. `width` is the window's, which the output's size sets.
 pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool, width: u32) -> Layout {
+    layout_for(frame, current_start, follow, width, is_toasts())
+}
+
+/// [`layout`] for a surface that is or is not the toasts, which is a parameter
+/// here so that both can be tried in one process.
+pub(crate) fn layout_for(
+    frame: &Frame,
+    current_start: usize,
+    follow: bool,
+    width: u32,
+    toasts: bool,
+) -> Layout {
     let cursor = frame.cards.iter().position(|card| card.cursor).unwrap_or(0);
     let costs = costs(frame);
     let first_card = if follow {
@@ -70,7 +82,8 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool, width: u
     } else {
         current_start.min(last_start(&costs))
     };
-    let entry = row(PADDING as i32, ENTRY_HEIGHT, width);
+    // Toasts have no Entry: nothing is typed into them.
+    let entry = row(PADDING as i32, if toasts { 0 } else { ENTRY_HEIGHT }, width);
     let mut y = entry.bottom();
 
     let has_body = frame.panel.is_some() || !frame.notices.is_empty() || !frame.cards.is_empty();
@@ -85,7 +98,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool, width: u
             .get(first_card)
             .is_some_and(|card| frame.section_headings.contains_key(&card.key));
     let before_list = if starts_with_text { ROW_GAP } else { BLOCK_GAP } as i32;
-    if has_body {
+    if has_body && !toasts {
         y += if frame.panel.is_some() && !quiet {
             BLOCK_GAP as i32
         } else {
@@ -148,7 +161,7 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool, width: u
     }
 
     let mut hints = Vec::new();
-    if !frame.hints.is_empty() {
+    if !frame.hints.is_empty() && !toasts {
         y += BLOCK_GAP as i32;
         hints = (0..frame.hints.len() as u32)
             .map(|index| Rect {
@@ -169,7 +182,12 @@ pub(crate) fn layout(frame: &Frame, current_start: usize, follow: bool, width: u
         .take(cards.len())
         .position(|card| card.cursor);
     Layout {
-        height: ((y + PADDING as i32) as u32).min(SURFACE_HEIGHT),
+        // Nothing to show is no window at all, not an empty one.
+        height: if toasts && cards.is_empty() {
+            0
+        } else {
+            ((y + PADDING as i32) as u32).min(SURFACE_HEIGHT)
+        },
         entry,
         panel,
         notices,
@@ -303,6 +321,18 @@ fn costs(frame: &Frame) -> Vec<u32> {
         .collect()
 }
 
+/// Whether this surface is the toasts: cards and nothing else. Set once before
+/// the first frame and only read after, like `LINES`.
+static TOASTS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+pub(crate) fn toasts_only() {
+    let _ = TOASTS.set(());
+}
+
+pub(crate) fn is_toasts() -> bool {
+    TOASTS.get().is_some()
+}
+
 /// How many cards the list shows at most, when the invocation asked for fewer
 /// than the window holds (`Composition::lines`). Set once before the first
 /// frame and only read after, so the pure functions that size the list need
@@ -395,6 +425,33 @@ mod tests {
             let bar = layout.scrollbar.expect("twelve cards overflow ten");
             assert!(bar.x + bar.width as i32 <= width as i32);
         }
+    }
+
+    #[test]
+    fn toasts_are_cards_alone_and_nothing_is_no_window() {
+        let none = layout_for(&frame(0), 0, true, TOAST_WIDTH, true);
+        assert_eq!(none.height, 0, "no toasts, no window");
+
+        let mut three = frame(3);
+        three.hints = vec![manifold_vocab::PresentedHint {
+            key: manifold_vocab::Key::char('a'),
+            label: "x".into(),
+            glyph: String::new(),
+            unavailable: None,
+        }];
+        let shown = layout_for(&three, 0, true, TOAST_WIDTH, true);
+        assert_eq!(shown.entry.height, 0, "no Entry");
+        assert!(shown.hints.is_empty(), "no hints");
+        assert_eq!(shown.cards.len(), 3);
+        assert_eq!(
+            shown.cards[0].rect.y, PADDING as i32,
+            "the first card is at the top"
+        );
+
+        // The launcher's own layout of the same frame is unchanged.
+        let launcher = layout_for(&three, 0, true, DEFAULT_WIDTH, false);
+        assert_eq!(launcher.entry.height, ENTRY_HEIGHT);
+        assert!(shown.height < launcher.height);
     }
 
     #[test]

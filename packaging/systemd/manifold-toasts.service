@@ -1,0 +1,19 @@
+[Unit]
+Description=Manifold toasts: what notifications are showing now
+# The surface needs a compositor, and the cards need the daemon.
+After=manifold-daemon.socket graphical-session.target
+Requires=manifold-daemon.socket
+PartOf=graphical-session.target
+# A session that is not graphical has nothing to draw on.
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Environment=MANIFOLD_SURFACE=toasts
+ExecStart=%h/.cargo/bin/manifold-wayland
+# The daemon going away ends the session; start again against the next one.
+Restart=always
+RestartSec=2
+StartLimitIntervalSec=0
+
+[Install]
+WantedBy=graphical-session.target
