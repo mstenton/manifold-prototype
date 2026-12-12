@@ -169,17 +169,25 @@ PanelWindow {
     // of Super opens the bar, and another closes it; after a prompt was opened
     // by a chord it does nothing, so letting go of Super+P does not close it.
     function released() {
+        const chorded = chording;
+        chording = false;
         if (cycling) {
             cycling = false;
             prompt.intent("Activate");
-        } else if (prompting) {
+        } else if (chorded) {
+            // Super was held for a chord that has already done its work.
             return;
-        } else if (barring) {
+        } else if (typing) {
+            // A tap on an open bar or prompt closes it, so there is always a
+            // way out that does not need the keyboard to have arrived.
             close();
         } else {
             openBar();
         }
     }
+    // Set when the compositor opened something with Super held, so the release
+    // that ends that chord is not taken for a tap. Cleared by that release.
+    property bool chording: false
 
     function close() {
         cycling = false;
@@ -257,12 +265,12 @@ PanelWindow {
     // bar, and a second tap closes it. The others are the old bindings.
     IpcHandler {
         target: "manifold"
-        function cycle(providers: string, start: string, forward: bool): void { window.cycle(providers, start, forward); }
+        function cycle(providers: string, start: string, forward: bool): void { window.chording = true; window.cycle(providers, start, forward); }
         function released(): void { window.released(); }
         function bar(): void { window.typing ? window.close() : window.openBar(); }
-        function open(providers: string, start: string): void { window.openPrompt(providers, start); }
+        function open(providers: string, start: string): void { window.chording = true; window.openPrompt(providers, start); }
         function close(): void { window.close(); }
-        function toggle(): void { window.prompting ? window.close() : window.openPrompt("", ""); }
+        function toggle(): void { window.chording = true; window.prompting ? window.close() : window.openPrompt("", ""); }
     }
 
     // The pill. One rectangle that is whatever size its content needs.
