@@ -45,6 +45,12 @@ impl Host for Cores {
         Ok(self.by_key.get_mut(&key).expect("just built"))
     }
 
+    fn complete(&self, hello: &mut Hello) {
+        if hello.providers.is_none() {
+            hello.providers = Some(manifold_wiring::default_session());
+        }
+    }
+
     fn begin(&mut self, hello: &Hello) {
         let Some(core) = self.by_key.get_mut(&key_of(hello)) else {
             return;

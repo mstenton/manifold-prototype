@@ -236,7 +236,7 @@ fn saved() -> manifold_provider_saved::SavedProvider {
 /// The default session: the global one less what the user turned off, and the
 /// saved searches only if there is something to show. A user with no config
 /// gets exactly the session there was before there was a config.
-fn default_session() -> String {
+pub fn default_session() -> String {
     session_with(&config().disabled, !saved().is_empty())
 }
 

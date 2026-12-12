@@ -480,3 +480,25 @@ fn the_history_survives_a_restart_and_a_dismissed_notification_does_not() {
     );
     let _ = std::fs::remove_dir_all(&state);
 }
+
+#[test]
+fn a_session_that_names_no_providers_is_the_default_session() {
+    // A frontend that is not this project's Rust one (the shell) cannot compute
+    // which Providers the config turned off, so it asks for the default and the
+    // daemon says what that is.
+    let daemon = Running::start("default");
+    let mut session = RemoteSession::connect(
+        &daemon.socket(),
+        Hello {
+            version: VERSION,
+            providers: None,
+            ..Hello::default()
+        },
+    )
+    .expect("the default session is served");
+    // Typing reaches the global session's Providers, so it answers.
+    for character in "cou".chars() {
+        session.handle_intent(Intent::Insert(character));
+    }
+    assert!(!session.frame().cards.is_empty());
+}

@@ -33,6 +33,13 @@ pub trait Host {
     /// cannot forget to, because that is not its part.
     fn open(&mut self, hello: &Hello) -> Result<&mut Core, String>;
 
+    /// Says in full what `hello` leaves to the host: a session that names no
+    /// Providers is the default one, whose Providers are the host's to know (the
+    /// config can turn some off). Called first, so everything after sees names.
+    fn complete(&self, hello: &mut Hello) {
+        let _ = hello;
+    }
+
     /// Starts the session on that Core, after the reset: attach it to the
     /// window, commit what `hello.start` names, type any initial query.
     fn begin(&mut self, hello: &Hello);
@@ -231,7 +238,8 @@ fn handle(
 ) {
     let session = connections.get(&id).and_then(|c| c.session.clone());
     let reply = match (request, session) {
-        (Request::Hello(hello), None) => {
+        (Request::Hello(mut hello), None) => {
+            host.complete(&mut hello);
             if hello.version != VERSION {
                 let reply = Reply::Refused(format!(
                     "this is protocol version {VERSION}; the client speaks {}",
