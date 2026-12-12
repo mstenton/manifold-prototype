@@ -17,6 +17,8 @@ struct Dirs {
     allowed: PathBuf,
     secret: PathBuf,
     elsewhere: PathBuf,
+    refused_socket: PathBuf,
+    allowed_socket: PathBuf,
 }
 
 fn dirs(name: &str) -> Dirs {
@@ -29,6 +31,8 @@ fn dirs(name: &str) -> Dirs {
         allowed: root.join("allowed"),
         secret: root.join("outside/secret"),
         elsewhere: root.join("outside/new"),
+        refused_socket: root.join("outside/refused.sock"),
+        allowed_socket: root.join("allowed.sock"),
     }
 }
 
@@ -46,6 +50,8 @@ fn worker(dirs: &Dirs, port: u16) -> Result<Remote, String> {
         dirs.secret.clone(),
         dirs.elsewhere.clone(),
     );
+    let (refused_socket, allowed_socket) =
+        (dirs.refused_socket.clone(), dirs.allowed_socket.clone());
     Remote::start(
         move || {
             let mut command = Command::new(env!("CARGO_BIN_EXE_sandbox-test-worker"));
@@ -53,6 +59,8 @@ fn worker(dirs: &Dirs, port: u16) -> Result<Remote, String> {
                 .env("ALLOWED_DIR", &allowed)
                 .env("SECRET_FILE", &secret)
                 .env("WRITE_ELSEWHERE", &elsewhere)
+                .env("REFUSED_SOCKET", &refused_socket)
+                .env("ALLOWED_SOCKET", &allowed_socket)
                 .env("REFUSED_PORT", port.to_string());
             command
         },
@@ -78,11 +86,14 @@ fn the_worker_can_do_what_its_manifest_says_and_nothing_else() {
     let port = listener.local_addr().unwrap().port();
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
 
+    // Two Unix sockets with something listening: the manifest names one.
+    let _refused = std::os::unix::net::UnixListener::bind(&dirs.refused_socket).unwrap();
+    let _allowed = std::os::unix::net::UnixListener::bind(&dirs.allowed_socket).unwrap();
     let remote = worker(&dirs, port).expect("worker starts and confines");
     let said = ask(&remote, "hi").unwrap();
     assert_eq!(
         said,
-        "hi! read_secret=false write_elsewhere=false write_allowed=true connect=false udp=false unshare=false"
+        "hi! read_secret=false write_elsewhere=false write_allowed=true connect=false udp=false unshare=false socket_refused=false socket_allowed=true"
     );
     assert!(!dirs.elsewhere.exists());
 }

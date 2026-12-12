@@ -19,6 +19,8 @@ struct Echo {
     secret: String,
     elsewhere: String,
     port: u16,
+    refused_socket: String,
+    allowed_socket: String,
 }
 
 impl Integrator for Echo {
@@ -61,7 +63,7 @@ impl Integrator for Echo {
             std::process::exit(7);
         }
         let report = format!(
-            "{text}! read_secret={} write_elsewhere={} write_allowed={} connect={} udp={} unshare={}",
+            "{text}! read_secret={} write_elsewhere={} write_allowed={} connect={} udp={} unshare={} socket_refused={} socket_allowed={}",
             std::fs::read(&self.secret).is_ok(),
             std::fs::write(&self.elsewhere, b"x").is_ok(),
             std::fs::write(format!("{}/ok", self.allowed), b"x").is_ok(),
@@ -69,6 +71,8 @@ impl Integrator for Echo {
             std::net::UdpSocket::bind("127.0.0.1:0").is_ok(),
             // unshare(0) changes nothing, so only the filter can make it fail.
             unsafe { libc::syscall(libc::SYS_unshare, 0) } == 0,
+            std::os::unix::net::UnixStream::connect(&self.refused_socket).is_ok(),
+            std::os::unix::net::UnixStream::connect(&self.allowed_socket).is_ok(),
         );
         Ok(SourceResponse {
             payload: Box::new(report),
@@ -100,6 +104,7 @@ fn main() {
         ],
         write: vec![allowed.clone().into()],
         connect: vec![],
+        sockets: vec![var("ALLOWED_SOCKET").into()],
     };
     let echo = Echo {
         sender: Mutex::new(None),
@@ -107,6 +112,8 @@ fn main() {
         secret: var("SECRET_FILE"),
         elsewhere: var("WRITE_ELSEWHERE"),
         port: var("REFUSED_PORT").parse().unwrap_or(1),
+        refused_socket: var("REFUSED_SOCKET"),
+        allowed_socket: var("ALLOWED_SOCKET"),
     };
     let codecs = vec![
         Codec::new::<String, String>("echo"),

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use landlock::{
     ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, NetPort, PathBeneath, PathFd,
-    Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus,
+    Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
 };
 
 /// A worker's permissions, fixed by the program that starts it and never by
@@ -17,6 +17,9 @@ pub struct Manifest {
     pub write: Vec<PathBuf>,
     /// TCP ports it may connect to. No port, no network.
     pub connect: Vec<u16>,
+    /// Unix sockets it may connect to, by path. None means none: not the
+    /// session bus, not the agents, not another process's socket.
+    pub sockets: Vec<PathBuf>,
 }
 
 /// Confines this process, for good. It fails unless the kernel enforces every
@@ -31,18 +34,25 @@ pub fn confine(manifest: &Manifest) -> Result<(), String> {
     rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
         .map_err(|e| format!("dumpable: {e}"))?;
 
-    let abi = ABI::V4;
+    // The newest rights this was written against: pathname Unix sockets are
+    // only refused from ABI 9, and without that a confined worker could still
+    // reach the session bus, which can start programs.
+    let abi = ABI::V9;
     let mut ruleset = Ruleset::default()
         .set_compatibility(CompatLevel::HardRequirement)
         .handle_access(AccessFs::from_all(abi))
         .map_err(|e| e.to_string())?
         .handle_access(AccessNet::from_all(abi))
         .map_err(|e| e.to_string())?
+        // Abstract Unix sockets and signals to other processes: outside it.
+        .scope(Scope::from_all(abi))
+        .map_err(|e| e.to_string())?
         .create()
         .map_err(|e| e.to_string())?;
 
     let read = AccessFs::from_read(abi);
-    let write = AccessFs::from_all(abi);
+    // Writing a file is not connecting to a socket there.
+    let write = AccessFs::from_all(abi) & !AccessFs::ResolveUnix;
     for (paths, access) in [(&manifest.read, read), (&manifest.write, write)] {
         for path in paths {
             // A path that is not there grants nothing, and is not an error: a
@@ -58,6 +68,12 @@ pub fn confine(manifest: &Manifest) -> Result<(), String> {
                 .add_rule(PathBeneath::new(fd, access))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }
+    }
+    for path in &manifest.sockets {
+        let Ok(fd) = PathFd::new(path) else { continue };
+        ruleset = ruleset
+            .add_rule(PathBeneath::new(fd, AccessFs::ResolveUnix))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     for port in &manifest.connect {
         ruleset = ruleset

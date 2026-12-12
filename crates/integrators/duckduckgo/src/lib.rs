@@ -123,6 +123,7 @@ pub fn manifest() -> Option<manifold_integrator_sandbox::Manifest> {
         .to_vec(),
         write: vec![std::path::PathBuf::from("/dev/null")],
         connect: vec![manifold_integrator_sandbox::proxy_port()?],
+        sockets: Vec::new(),
     })
 }
 
