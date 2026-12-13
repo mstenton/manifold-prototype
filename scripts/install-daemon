@@ -5,6 +5,9 @@
 # have no way to tell).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The unit starts %h/.cargo/bin/manifold-daemon, so that is where these go,
+# whatever this machine's cargo would otherwise choose.
+export CARGO_INSTALL_ROOT="$HOME/.cargo"
 cargo install --path crates/bin/manifold --locked
 cargo install --path crates/bin/manifold-wayland --locked
 cargo install --path crates/bin/manifold-daemon --locked
