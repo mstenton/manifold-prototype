@@ -17,6 +17,7 @@ mod content;
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -408,10 +409,62 @@ fn copy_file(from: &Path, to: &Path) -> Result<Outcome, Unavailable> {
         return Err(Unavailable::NotApplicable);
     }
 
-    match std::fs::copy(from, to) {
-        Ok(_) => Ok(Outcome::Succeeded),
+    match copy_new(from, to) {
+        Ok(()) => Ok(Outcome::Succeeded),
+        // Something is already there, the file itself included: a copy never
+        // replaces what it did not make.
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => Err(Unavailable::NotApplicable),
         Err(err) if err.kind() == ErrorKind::NotFound => Err(Unavailable::NotApplicable),
         Err(_) => Err(Unavailable::Failed),
+    }
+}
+
+/// Copies `from` to a `to` that must not exist. The bytes go to a draft beside
+/// `to`, which takes the name only when it is whole, and only if the name is
+/// still free at that moment: the kernel decides, so a file that appears after
+/// the check is kept, and a copy cut short leaves no file under `to`.
+fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    let draft = Draft::beside(to)?;
+    std::fs::copy(from, &draft.0)?;
+    draft.take_name(to)
+}
+
+/// A file being written, removed again unless it has taken its final name.
+struct Draft(PathBuf);
+
+impl Draft {
+    fn beside(to: &Path) -> std::io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let directory = to.parent().ok_or(ErrorKind::InvalidInput)?;
+        let path = directory.join(format!(
+            ".manifold-copy-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::File::create_new(&path)?;
+        Ok(Self(path))
+    }
+
+    fn take_name(self, to: &Path) -> std::io::Result<()> {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        use rustix::io::Errno;
+        match renameat_with(CWD, &self.0, CWD, to, RenameFlags::NOREPLACE) {
+            Ok(()) => Ok(()),
+            // A filesystem without that flag: a hard link refuses an existing
+            // name too, and dropping the draft then removes only its own name.
+            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => std::fs::hard_link(&self.0, to),
+            Err(err) => Err(err.into()),
+        }
+    }
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        // After a rename there is nothing under this name to remove.
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -702,6 +755,34 @@ mod tests {
 
         assert_eq!(result, Err(Unavailable::NotApplicable));
         assert!(!to.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_never_replaces_what_is_already_there() {
+        let dir = temp_dir("copy-existing");
+        let from = dir.join("source.txt");
+        let to = dir.join("destination.txt");
+        fs::write(&from, b"new").unwrap();
+        fs::write(&to, b"keep").unwrap();
+
+        assert_eq!(copy_file(&from, &to), Err(Unavailable::NotApplicable));
+        assert_eq!(fs::read(&to).unwrap(), b"keep");
+        // Onto itself, by the same name or through a link to it.
+        assert_eq!(copy_file(&from, &from), Err(Unavailable::NotApplicable));
+        let link = dir.join("link.txt");
+        std::os::unix::fs::symlink(&from, &link).unwrap();
+        assert_eq!(copy_file(&from, &link), Err(Unavailable::NotApplicable));
+        assert_eq!(fs::read(&from).unwrap(), b"new");
+
+        // A name taken after the first look is kept, and no draft is left.
+        let late = dir.join("late.txt");
+        let draft = Draft::beside(&late).unwrap();
+        fs::write(&late, b"keep").unwrap();
+        assert!(draft.take_name(&late).is_err());
+        assert_eq!(fs::read(&late).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
 
         let _ = fs::remove_dir_all(&dir);
     }

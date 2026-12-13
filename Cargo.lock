@@ -2276,6 +2276,7 @@ dependencies = [
  "manifold-protocols",
  "manifold-vocab",
  "memchr",
+ "rustix",
 ]
 
 [[package]]

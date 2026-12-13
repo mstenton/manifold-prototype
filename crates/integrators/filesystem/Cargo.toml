@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 memchr = "2"
 ignore = "0.4.33"
+rustix = { version = "1.1", features = ["fs"] }
 manifold-integrator = { path = "../../integrator" }
 manifold-vocab = { path = "../../vocab" }
 manifold-protocols = { path = "../../protocols" }
