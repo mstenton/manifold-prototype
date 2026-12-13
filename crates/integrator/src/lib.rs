@@ -218,6 +218,31 @@ pub mod environment {
     /// program that hangs costs one reason, not every session (§11.5).
     pub const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
+    /// Children nothing waits for, until they exit.
+    static UNWAITED: std::sync::Mutex<Vec<std::process::Child>> = std::sync::Mutex::new(Vec::new());
+
+    /// Lets `child` run as long as it likes and collects it when it has ended.
+    /// Every program started and not waited for goes through here: a process
+    /// that outlives its launches would otherwise keep one dead entry in the
+    /// process table for each, for as long as it lives.
+    pub fn detached(child: std::process::Child) {
+        static REAPER: std::sync::Once = std::sync::Once::new();
+        let held = || {
+            UNWAITED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        held().push(child);
+        REAPER.call_once(|| {
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    held().retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+                }
+            });
+        });
+    }
+
     /// The most of one stream [`finish`] keeps.
     pub const MOST_HEARD: u64 = 16 * 1024 * 1024;
 
@@ -322,6 +347,22 @@ pub mod environment {
                 .unwrap();
             set(None);
             assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "yes gone");
+        }
+
+        #[test]
+        fn a_program_nothing_waits_for_is_still_collected() {
+            use std::time::{Duration, Instant};
+            let child = std::process::Command::new("true").spawn().unwrap();
+            let entry = std::path::PathBuf::from(format!("/proc/{}", child.id()));
+            detached(child);
+            let began = Instant::now();
+            while entry.exists() {
+                assert!(
+                    began.elapsed() < Duration::from_secs(10),
+                    "left as a zombie"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
 
         #[test]

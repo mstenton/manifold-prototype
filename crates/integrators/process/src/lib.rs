@@ -69,7 +69,10 @@ fn open(path: &std::path::Path) -> Result<Outcome, Unavailable> {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .map(|_| Outcome::Succeeded)
+        .map(|child| {
+            manifold_integrator::environment::detached(child);
+            Outcome::Succeeded
+        })
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => Unavailable::NotInstalled,
             _ => Unavailable::Failed,
@@ -110,7 +113,10 @@ fn start(argv: &[String], directory: Option<&std::path::Path>) -> Result<Outcome
     }
     // A program that is not there is knowable now (§11.5).
     match command.spawn() {
-        Ok(_) => Ok(Outcome::Succeeded),
+        Ok(child) => {
+            manifold_integrator::environment::detached(child);
+            Ok(Outcome::Succeeded)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Err(Unavailable::NotInstalled)
         }

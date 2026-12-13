@@ -153,7 +153,10 @@ impl PassIntegrator {
             .stderr(Stdio::null())
             .process_group(0)
             .spawn()
-            .map(|_| Outcome::Succeeded)
+            .map(|child| {
+                manifold_integrator::environment::detached(child);
+                Outcome::Succeeded
+            })
             .map_err(|error| match error.kind() {
                 ErrorKind::NotFound => Unavailable::NotInstalled,
                 _ => Unavailable::Failed,

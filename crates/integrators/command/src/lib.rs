@@ -64,7 +64,10 @@ fn show(title: &str, text: &str) -> Result<Outcome, Unavailable> {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .map(|_| Outcome::Succeeded)
+        .map(|child| {
+            manifold_integrator::environment::detached(child);
+            Outcome::Succeeded
+        })
         .map_err(reason)
 }
 
@@ -90,7 +93,10 @@ impl Integrator for CommandIntegrator {
             AfterRun::Nothing => command
                 .stdout(Stdio::null())
                 .spawn()
-                .map(|_| Outcome::Succeeded)
+                .map(|child| {
+                    manifold_integrator::environment::detached(child);
+                    Outcome::Succeeded
+                })
                 .map_err(reason),
             // Nothing printed is nothing to copy, and not a failure (§11.5).
             AfterRun::Copy => answer(&mut command).map(|text| match text.is_empty() {

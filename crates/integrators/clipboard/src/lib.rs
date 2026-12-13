@@ -270,6 +270,7 @@ impl ClipboardIntegrator {
             .spawn()
             .map_err(unavailable)?;
         feed(&mut child, bytes)?;
+        manifold_integrator::environment::detached(child);
         Ok(Outcome::Succeeded)
     }
 }
