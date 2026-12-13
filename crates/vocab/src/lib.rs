@@ -333,6 +333,29 @@ pub struct PanelVisual {
     /// and never pixels: nothing in a Frontend's input carries a screenshot.
     #[serde(default)]
     pub window: Option<String>,
+    /// Several windows laid out as they are on their screen: a picture of a
+    /// workspace. Names and places, never pixels, under the same rules as
+    /// `window`. The words for it are the panel's fields.
+    #[serde(default)]
+    pub arrangement: Option<Arrangement>,
+}
+
+/// Windows placed within an area of `width` by `height`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Arrangement {
+    pub width: i32,
+    pub height: i32,
+    pub tiles: Vec<Tile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Tile {
+    /// The window system's own name for the window.
+    pub window: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
 }
 
 /// One labeled context-panel field. There is no panel layout or subdivision;
@@ -1034,6 +1057,10 @@ impl RelationName {
 pub struct RelationOffer {
     pub name: RelationName,
     pub label: String,
+    /// The answer changes while the Item stays the same, so it is asked for
+    /// each time and never kept: what is on a workspace, not what a
+    /// repository is.
+    pub volatile: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

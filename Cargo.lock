@@ -2042,6 +2042,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-adapter-workspace"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-cli"
 version = "0.1.0"
 dependencies = [
@@ -2088,6 +2097,7 @@ dependencies = [
  "manifold-adapter-media",
  "manifold-adapter-repository",
  "manifold-adapter-web",
+ "manifold-adapter-workspace",
  "manifold-desktop-entry",
  "manifold-frontend",
  "manifold-frontend-recording",
@@ -2652,6 +2662,7 @@ dependencies = [
  "manifold-adapter-text",
  "manifold-adapter-web",
  "manifold-adapter-window",
+ "manifold-adapter-workspace",
  "manifold-config",
  "manifold-core",
  "manifold-desktop-entry",

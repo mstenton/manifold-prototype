@@ -9,7 +9,10 @@ use std::{
 };
 
 use manifold_integrator::Integrator;
-use manifold_protocols::{CloseWindowRequest, FocusWindowRequest, Window, WindowListRequest};
+use manifold_protocols::{
+    CloseWindowRequest, FocusWindowRequest, FocusWorkspaceRequest, PlacedWindow, Window,
+    WindowListRequest, Workspace, WorkspaceListRequest,
+};
 use manifold_vocab::{
     Area, Attachment, AttachmentRequest, InvocationRequest, Outcome, RaiseApplicationRequest,
     RequestKind, SourceRequest, SourceResponse, Unavailable,
@@ -88,6 +91,8 @@ impl Integrator for HyprlandIntegrator {
             "window-focus",
             "window-close",
             "application-raise",
+            "workspace-list",
+            "workspace-focus",
         ]
         .map(|kind| RequestKind(kind.into()))
         .to_vec()
@@ -97,6 +102,12 @@ impl Integrator for HyprlandIntegrator {
         let payload: Box<dyn std::any::Any + Send + Sync> =
             if request.payload.is::<WindowListRequest>() {
                 Box::new(windows(&self.request("j/clients")?)?)
+            } else if request.payload.is::<WorkspaceListRequest>() {
+                Box::new(workspaces(
+                    &self.request("j/workspaces")?,
+                    &self.request("j/monitors")?,
+                    &self.request("j/clients")?,
+                )?)
             } else if request.payload.is::<AttachmentRequest>() {
                 Box::new(focused(
                     &self.request("j/activewindow")?,
@@ -121,6 +132,9 @@ impl Integrator for HyprlandIntegrator {
                 &format!("hl.dsp.window.close({{ window = \"address:{id}\" }})"),
                 &format!("closewindow address:{id}"),
             )
+        } else if let Some(request) = request.payload.downcast_ref::<FocusWorkspaceRequest>() {
+            let (lua, words) = workspace_dispatch(&request.id)?;
+            self.dispatch(&lua, &words)
         } else {
             Err(Unavailable::Failed)
         }
@@ -137,6 +151,8 @@ pub fn codecs() -> Vec<manifold_integrator_sandbox::Codec> {
         Codec::invoke::<FocusWindowRequest>("window-focus"),
         Codec::invoke::<CloseWindowRequest>("window-close"),
         Codec::invoke::<RaiseApplicationRequest>("application-raise"),
+        Codec::new::<WorkspaceListRequest, Vec<Workspace>>("workspace-list"),
+        Codec::invoke::<FocusWorkspaceRequest>("workspace-focus"),
     ]
 }
 
@@ -219,6 +235,104 @@ fn focused(window: &str, monitors: &str) -> Result<Option<Attachment>, Unavailab
     }))
 }
 
+/// The workspaces in number order, then the named ones. Special workspaces are
+/// overlays that are toggled, not places to go to, and are left out.
+fn workspaces(
+    workspaces: &str,
+    monitors: &str,
+    clients: &str,
+) -> Result<Vec<Workspace>, Unavailable> {
+    let parse = |json: &str| {
+        serde_json::from_str::<Vec<serde_json::Value>>(json).map_err(|_| Unavailable::Failed)
+    };
+    let (all, monitors, placed) = (parse(workspaces)?, parse(monitors)?, parse(clients)?);
+    let windows = windows(clients)?;
+    let number = |value: &serde_json::Value| value.as_i64().unwrap_or_default() as i32;
+    let mut listed: Vec<(i64, Workspace)> = all
+        .iter()
+        .filter_map(|workspace| {
+            let id = workspace["id"].as_i64()?;
+            let name = workspace["name"].as_str()?.to_string();
+            if name.starts_with("special") {
+                return None;
+            }
+            let monitor = monitors
+                .iter()
+                .find(|monitor| monitor["name"] == workspace["monitor"]);
+            // A monitor's size is in device pixels and unrotated, while window
+            // positions are logical.
+            let (mut width, mut height, mut left, mut top) = (0, 0, 0, 0);
+            if let Some(monitor) = monitor {
+                let scale = monitor["scale"]
+                    .as_f64()
+                    .filter(|s| *s > 0.0)
+                    .unwrap_or(1.0);
+                let logical = |value| (f64::from(number(value)) / scale).round() as i32;
+                (width, height) = (logical(&monitor["width"]), logical(&monitor["height"]));
+                if number(&monitor["transform"]) % 2 == 1 {
+                    (width, height) = (height, width);
+                }
+                (left, top) = (number(&monitor["x"]), number(&monitor["y"]));
+            }
+            let on_it = windows
+                .iter()
+                .filter_map(|window| {
+                    let client = placed.iter().find(|c| {
+                        c["address"].as_str() == Some(&window.id)
+                            && c["workspace"]["id"].as_i64() == Some(id)
+                    })?;
+                    Some(PlacedWindow {
+                        window: window.clone(),
+                        x: number(&client["at"][0]) - left,
+                        y: number(&client["at"][1]) - top,
+                        width: number(&client["size"][0]),
+                        height: number(&client["size"][1]),
+                    })
+                })
+                .collect();
+            // A named workspace has a negative id that changes between
+            // sessions, so it is addressed by name.
+            let handle = if id > 0 {
+                id.to_string()
+            } else {
+                format!("name:{name}")
+            };
+            Some((
+                id,
+                Workspace {
+                    id: handle,
+                    shown: monitor.is_some_and(|m| m["activeWorkspace"]["id"].as_i64() == Some(id)),
+                    monitor: workspace["monitor"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    name,
+                    width,
+                    height,
+                    windows: on_it,
+                },
+            ))
+        })
+        .collect();
+    listed.sort_by_key(|(id, _)| (*id <= 0, *id));
+    Ok(listed.into_iter().map(|(_, workspace)| workspace).collect())
+}
+
+/// The two forms of "show this workspace". Only a number, or a name of letters,
+/// digits, spaces, `-` and `_`, reaches a command string that Hyprland may
+/// evaluate as Lua.
+fn workspace_dispatch(id: &str) -> Result<(String, String), Unavailable> {
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
+    let name = id.strip_prefix("name:").unwrap_or(id);
+    if name.is_empty() || !name.chars().all(plain) {
+        return Err(Unavailable::Failed);
+    }
+    Ok((
+        format!("hl.dsp.focus({{ workspace = \"{id}\" }})"),
+        format!("workspace {id}"),
+    ))
+}
+
 /// The first of the listed applications' windows, in a list that is most
 /// recently focused first.
 fn recent<'a>(windows: &'a [Window], applications: &[String]) -> Option<&'a Window> {
@@ -272,6 +386,35 @@ mod tests {
         // A second worker finds it there, and that is not a failure.
         ensure_socket_directory(&runtime);
         std::fs::remove_dir_all(&runtime).unwrap();
+    }
+
+    #[test]
+    fn workspaces_are_listed_with_their_windows_placed_on_their_monitor() {
+        let all = r#"[{"id":-1337,"name":"mail","monitor":"B"},
+            {"id":2,"name":"2","monitor":"B"},
+            {"id":-98,"name":"special:bar","monitor":"A"},
+            {"id":1,"name":"1","monitor":"A"}]"#;
+        let monitors = r#"[
+            {"name":"A","width":3840,"height":2160,"scale":2.0,"x":0,"y":0,"activeWorkspace":{"id":1}},
+            {"name":"B","width":1080,"height":1920,"scale":1.0,"x":1920,"y":0,"activeWorkspace":{"id":2}}]"#;
+        let clients = r#"[{"address":"0x1","mapped":true,"title":"a","class":"A",
+            "workspace":{"id":2,"name":"2"},"at":[1930,20],"size":[500,400],"focusHistoryID":0}]"#;
+        let listed = workspaces(all, monitors, clients).unwrap();
+        let names: Vec<_> = listed.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["1", "2", "mail"]);
+        assert_eq!((listed[0].width, listed[0].height), (1920, 1080));
+        assert!(listed[0].shown && listed[1].shown && !listed[2].shown);
+        let window = &listed[1].windows[0];
+        assert_eq!((window.x, window.y, window.width), (10, 20, 500));
+        assert_eq!(listed[2].id, "name:mail");
+    }
+
+    #[test]
+    fn a_workspace_name_that_could_be_read_as_code_is_refused() {
+        assert!(workspace_dispatch("3").is_ok());
+        assert!(workspace_dispatch("name:mail").is_ok());
+        assert!(workspace_dispatch("name:a\" }) os.exit() --").is_err());
+        assert!(workspace_dispatch("name:").is_err());
     }
 
     #[test]

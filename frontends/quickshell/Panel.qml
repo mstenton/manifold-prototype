@@ -26,12 +26,15 @@ Item {
     readonly property int wellSide: 110
     // A window to show is wide, as a window is.
     readonly property string windowName: visual && visual.window ? visual.window : ""
-    readonly property int wellWidth: windowName !== "" ? 196 : wellSide
+    // Several windows laid out as their workspace has them.
+    readonly property var arrangement: visual && visual.arrangement ? visual.arrangement : null
+    readonly property var tiles: arrangement ? arrangement.tiles : []
+    readonly property int wellWidth: windowName !== "" || arrangement !== null ? 196 : wellSide
     // The compositor's toplevel for that window, found by its address. Looked
     // for only while a panel is up that names one.
-    readonly property var windowTop: {
-        if (windowName === "" || !visible) return null;
-        const want = windowName.replace(/^0x/, "").toLowerCase();
+    readonly property var windowTop: windowName !== "" && visible ? toplevel(windowName) : null
+    function toplevel(name) {
+        const want = name.replace(/^0x/, "").toLowerCase();
         const list = Hyprland.toplevels.values;
         for (let i = 0; i < list.length; i++)
             if (String(list[i].address).replace(/^0x/, "").toLowerCase() === want) return list[i].wayland;
@@ -160,11 +163,51 @@ Item {
                         paintCursor: false
                     }
                 }
+                // The workspace's windows in their places, scaled to fit, live
+                // while this panel is up. A window that cannot be captured
+                // keeps its outline.
+                Item {
+                    id: desk
+                    readonly property real ratio: root.arrangement
+                        ? Math.min(well.width / root.arrangement.width, well.height / root.arrangement.height) : 0
+                    width: root.arrangement ? root.arrangement.width * ratio : 0
+                    height: root.arrangement ? root.arrangement.height * ratio : 0
+                    anchors.centerIn: parent
+                    clip: true
+                    Repeater {
+                        model: root.visible ? root.tiles : []
+                        delegate: Rectangle {
+                            id: tile
+                            required property var modelData
+                            required property int index
+                            readonly property var surface: root.toplevel(modelData.window)
+                            x: modelData.x * desk.ratio
+                            y: modelData.y * desk.ratio
+                            width: modelData.width * desk.ratio
+                            height: modelData.height * desk.ratio
+                            // Most recently focused first, so it goes on top.
+                            z: root.tiles.length - index
+                            color: Theme.raised
+                            border.width: 1
+                            border.color: Theme.muted
+                            Loader {
+                                anchors.fill: parent
+                                anchors.margins: 1
+                                active: tile.surface !== null
+                                sourceComponent: ScreencopyView {
+                                    captureSource: tile.surface
+                                    live: true
+                                    paintCursor: false
+                                }
+                            }
+                        }
+                    }
+                }
                 Text {
                     renderType: Text.NativeRendering
                     font.hintingPreference: Font.PreferFullHinting
                     anchors.centerIn: parent
-                    visible: art.status !== Image.Ready && !(live.item && live.item.hasContent)
+                    visible: root.tiles.length === 0 && art.status !== Image.Ready && !(live.item && live.item.hasContent)
                     text: root.visual ? root.visual.glyph : ""
                     textFormat: Text.PlainText
                     color: root.visual && root.visual.prominence === "Dominant" ? Theme.text : Theme.muted

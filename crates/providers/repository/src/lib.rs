@@ -198,6 +198,7 @@ impl manifold_provider::Relates for RepositoryProvider {
         item.attributes
             .contains_key(&AttributeName::new(PATH_ATTRIBUTE))
             .then(|| RelationOffer {
+                volatile: false,
                 name: RelationName::new(REPOSITORY_RELATION),
                 label: "Repository".to_string(),
             })

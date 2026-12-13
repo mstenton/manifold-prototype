@@ -22,6 +22,7 @@ use manifold_adapter_secret::SecretAdapter;
 use manifold_adapter_text::TextAdapter;
 use manifold_adapter_web::{TabAdapter, UrlAdapter};
 use manifold_adapter_window::WindowAdapter;
+use manifold_adapter_workspace::WorkspaceAdapter;
 use manifold_core::{Core, Intent};
 use manifold_integrator::Integrator;
 use manifold_integrator_clipboard::ClipboardIntegrator;
@@ -41,7 +42,7 @@ use manifold_integrator_stdout::StdoutIntegrator;
 use manifold_integrator_steam::SteamIntegrator;
 use manifold_integrator_system::SystemIntegrator;
 use manifold_provider::Provider;
-use manifold_provider_applications::ApplicationsProvider;
+use manifold_provider_applications::{ApplicationsProvider, WorkspacesProvider};
 use manifold_provider_browser::BrowserProvider;
 use manifold_provider_clipboard::ClipboardProvider;
 use manifold_provider_counter::CounterProvider;
@@ -66,7 +67,7 @@ const FIRST_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(
 
 /// The global session. Order only breaks ties between equal weights (§10.6).
 /// Domains that must be addressed are here so that `@` can reach them (§8.5).
-const GLOBAL: &str = "apps,games,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,system,web,yt";
+const GLOBAL: &str = "apps,workspaces,games,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,system,web,yt";
 
 /// A pipe or redirected file is content to choose from (§7.2). A terminal, or
 /// the `/dev/null` a key binding supplies, is not.
@@ -372,6 +373,7 @@ fn pin_book() -> manifold_vocab::PinBook {
 /// process, so whatever takes names from someone else checks them here first.
 pub const PROVIDERS: &[&str] = &[
     "apps",
+    "workspaces",
     "files",
     "repository",
     "counter",
@@ -433,6 +435,7 @@ fn build(names: Option<&str>) -> Core {
             .split(',')
             .map(|name| match name {
                 "apps" => Box::new(ApplicationsProvider::from_environment()) as Box<dyn Provider>,
+                "workspaces" => Box::new(WorkspacesProvider::from_environment()),
                 "files" => Box::new(FilesProvider::from_home().unwrap_or_else(|err| {
                     eprintln!("failed to read home directory: {err}");
                     std::process::exit(1);
@@ -507,6 +510,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(UrlAdapter),
         Box::new(TabAdapter),
         Box::new(WindowAdapter),
+        Box::new(WorkspaceAdapter),
         Box::new(FileAdapter),
         Box::new(ContainerAdapter),
         Box::new(QueryAdapter),
@@ -597,6 +601,8 @@ fn hyprland_worker() -> Box<dyn Integrator> {
             "window-focus",
             "window-close",
             "application-raise",
+            "workspace-list",
+            "workspace-focus",
         ],
         subscriptions: &[],
         session_environment: true,
@@ -670,7 +676,7 @@ mod config_tests {
         assert!(problems.is_empty());
         assert_eq!(
             session,
-            "apps,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,system,web"
+            "apps,workspaces,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,system,web"
         );
     }
 

@@ -34,3 +34,39 @@ pub struct FocusWindowRequest {
 pub struct CloseWindowRequest {
     pub id: String,
 }
+
+/// Read the workspaces and what is on each. The answer is a `Vec<Workspace>`,
+/// in the window system's numbering.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceListRequest;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Workspace {
+    /// Opaque to everyone but the Integrator that issued it.
+    pub id: String,
+    pub name: String,
+    pub monitor: String,
+    /// Whether a monitor is showing it now.
+    pub shown: bool,
+    /// The size of its monitor, in the units its windows are placed in.
+    pub width: i32,
+    pub height: i32,
+    /// Most recently focused first.
+    pub windows: Vec<PlacedWindow>,
+}
+
+/// A window and where it sits on its monitor.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlacedWindow {
+    pub window: Window,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Show a workspace.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FocusWorkspaceRequest {
+    pub id: String,
+}

@@ -747,6 +747,7 @@ fn action_panel(
     picture: Option<std::path::PathBuf>,
     lead: Option<VisualProminence>,
     window: Option<String>,
+    arrangement: Option<manifold_vocab::Arrangement>,
 ) -> PanelSpec {
     let [item] = subject else {
         return PanelSpec {
@@ -776,12 +777,13 @@ fn action_panel(
         prominence: match (&picture, lead) {
             (Some(_), _) => VisualProminence::Prominent,
             // A window to show is a picture that is still to come.
-            (None, _) if window.is_some() => VisualProminence::Prominent,
+            (None, _) if window.is_some() || arrangement.is_some() => VisualProminence::Prominent,
             (None, Some(lead)) => lead,
             (None, None) => VisualProminence::Accessory,
         },
         image: value(&picture.map_or_else(String::new, |path| path.to_string_lossy().into_owned())),
         window,
+        arrangement,
     };
     let field = |label: &str, text: &str| PanelField {
         label: label.to_string(),

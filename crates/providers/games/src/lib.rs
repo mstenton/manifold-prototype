@@ -579,6 +579,7 @@ fn spec(
     PanelSpec {
         heading: fixed(heading.to_string()),
         visual: Some(PanelVisual {
+            arrangement: None,
             glyph: glyph.to_string(),
             prominence: VisualProminence::Prominent,
             image: fixed(

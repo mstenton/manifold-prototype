@@ -756,6 +756,16 @@ pub trait Presents {
         let _ = item;
         None
     }
+    /// Where the windows of `item` sit, for a panel that pictures several at
+    /// once (`PanelVisual::arrangement`). Asked when the Layer opens.
+    fn window_arrangement(
+        &self,
+        item: &Item,
+        source: &dyn SourceAccess,
+    ) -> Option<manifold_vocab::Arrangement> {
+        let _ = (item, source);
+        None
+    }
     /// How prominently `item`'s panel leads with its glyph when it has no
     /// picture (§9.4, §10.3). An emoji *is* its glyph, so its panel shows it
     /// at size and not as an accessory to the heading; a file has a picture or

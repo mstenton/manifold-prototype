@@ -15,6 +15,7 @@ members = [
     "crates/adapters/media",
     "crates/adapters/application",
     "crates/adapters/window",
+    "crates/adapters/workspace",
     "crates/adapters/text",
     "crates/adapters/choice",
     "crates/adapters/clipping",

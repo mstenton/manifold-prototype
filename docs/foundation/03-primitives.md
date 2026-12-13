@@ -40,6 +40,11 @@ presenting the Item. An offer is inert data; the Provider's resolver performs
 the read. Relations therefore live on the edge between Items, never as behavior
 carried by an Item.
 
+An offer may be **volatile**: its answer changes while both ends stay the same
+Items, so Core asks each time and keeps none. A panel may picture several
+windows by name and place. *Decided 2026-12-14:
+[workspaces](../decisions/2026-12-14-workspaces.md).*
+
 ### 3.1 An item is not a card
 
 An item is an addressable thing. A **card** is one way an item reaches the Selection View. Items also reach the surface as panels, as promoted actions, as related references, and as inspection subjects.

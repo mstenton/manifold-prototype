@@ -2212,6 +2212,7 @@ impl manifold_provider::Relates for FilesProvider {
         item.attributes
             .contains_key(&AttributeName::new(PATH_ATTRIBUTE))
             .then(|| RelationOffer {
+                volatile: false,
                 name: RelationName::new(PARENT_RELATION),
                 label: "Parent".to_string(),
             })
@@ -4031,6 +4032,7 @@ mod tests {
         assert_eq!(
             provider.relations(&item),
             vec![RelationOffer {
+                volatile: false,
                 name: RelationName::new(PARENT_RELATION),
                 label: "Parent".to_string(),
             }]

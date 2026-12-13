@@ -1273,6 +1273,7 @@ impl Provider for EmptyRelationProvider {
 impl manifold_provider::Relates for EmptyRelationProvider {
     fn relations(&self, _item: &Item) -> Vec<RelationOffer> {
         vec![RelationOffer {
+            volatile: false,
             name: RelationName::new("empty"),
             label: "Empty".to_string(),
         }]
@@ -1429,6 +1430,7 @@ impl Provider for ResolvedRelationProvider {
 impl manifold_provider::Relates for ResolvedRelationProvider {
     fn relations(&self, _item: &Item) -> Vec<RelationOffer> {
         vec![RelationOffer {
+            volatile: false,
             name: RelationName::new("related"),
             label: "Related".to_string(),
         }]

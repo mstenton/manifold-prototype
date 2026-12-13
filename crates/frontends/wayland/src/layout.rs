@@ -526,6 +526,7 @@ mod tests {
         let mut waiting = frame(1);
         let mut with_visual = panel(2);
         with_visual.spec.visual = Some(PanelVisual {
+            arrangement: None,
             glyph: "m".to_string(),
             prominence: VisualProminence::Prominent,
             image: PanelValue {

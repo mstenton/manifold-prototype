@@ -18,6 +18,9 @@ use manifold_vocab::{
     ScopeName, Sighting, SourceRequest, Unavailable, VisualProminence,
 };
 
+mod workspaces;
+pub use workspaces::WorkspacesProvider;
+
 const PROVENANCE: &str = "applications";
 const APPLICATION: &str = "Application";
 const WINDOW: &str = "Window";

@@ -408,12 +408,14 @@ impl manifold_provider::Relates for MusicProvider {
         let mut offers = Vec::new();
         if track.album.is_some() {
             offers.push(RelationOffer {
+                volatile: false,
                 name: RelationName::new(ALBUM_RELATION),
                 label: "Album".to_string(),
             });
         }
         if track.artist.is_some() {
             offers.push(RelationOffer {
+                volatile: false,
                 name: RelationName::new(ARTIST_RELATION),
                 label: "Artist".to_string(),
             });
@@ -686,6 +688,7 @@ impl Presents for MusicProvider {
         Some(PanelSpec {
             heading: bound("title", "Nothing playing"),
             visual: Some(PanelVisual {
+                arrangement: None,
                 glyph: "\u{f001}".to_string(),
                 prominence: VisualProminence::Prominent,
                 image: bound("artwork", ""),

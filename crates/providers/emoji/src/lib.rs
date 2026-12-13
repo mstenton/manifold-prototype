@@ -431,11 +431,13 @@ impl manifold_provider::Relates for EmojiProvider {
         let mut offers = Vec::new();
         if emoji.toned.is_some() {
             offers.push(RelationOffer {
+                volatile: false,
                 name: RelationName::new(TONES_RELATION),
                 label: "Skin tones".to_string(),
             });
         }
         offers.push(RelationOffer {
+            volatile: false,
             name: RelationName::new(SIMILAR_RELATION),
             label: "Similar".to_string(),
         });

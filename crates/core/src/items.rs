@@ -98,6 +98,17 @@ impl Core {
                 .find_map(|provider| provider.presents()?.window_view(item)),
             _ => None,
         };
+        let arrangement = match subject_items {
+            [item] => {
+                let source = SourceRouter {
+                    integrators: Arc::clone(&self.integrators),
+                };
+                self.providers
+                    .iter()
+                    .find_map(|provider| provider.presents()?.window_arrangement(item, &source))
+            }
+            _ => None,
+        };
         let authored = match subject_items {
             [item] => self
                 .providers
@@ -110,7 +121,9 @@ impl Core {
             actions,
             action_authors,
             related,
-            authored.unwrap_or_else(|| action_panel(subject_items, details, picture, lead, window)),
+            authored.unwrap_or_else(|| {
+                action_panel(subject_items, details, picture, lead, window, arrangement)
+            }),
             item_token(subject_items),
         );
     }
@@ -351,6 +364,11 @@ impl Core {
         offers
             .into_iter()
             .filter_map(|(offering, offer)| {
+                if offer.volatile {
+                    let items =
+                        self.providers[offering].resolve_relation(item, &offer.name, &source)?;
+                    return (!items.is_empty()).then_some((offer, items));
+                }
                 let key = RelationCacheKey {
                     author,
                     item: item.identity.clone(),

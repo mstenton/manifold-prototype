@@ -32,8 +32,8 @@ mod video;
 mod worktree;
 
 pub use application::{
-    CloseWindowRequest, FocusWindowRequest, LaunchApplicationRequest, OpenTerminalRequest, Window,
-    WindowListRequest,
+    CloseWindowRequest, FocusWindowRequest, FocusWorkspaceRequest, LaunchApplicationRequest,
+    OpenTerminalRequest, PlacedWindow, Window, WindowListRequest, Workspace, WorkspaceListRequest,
 };
 pub use browser::{
     BrowserHistoryRequest, BrowserPages, BrowserPagesRequest, BrowserPrepareRequest,

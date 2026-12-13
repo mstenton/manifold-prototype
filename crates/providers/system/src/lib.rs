@@ -492,11 +492,13 @@ impl manifold_provider::Relates for SystemProvider {
         match self.subject(&inventory, item) {
             Some(Subject::Device(device)) if inventory.monitoring(&device.key).next().is_some() => {
                 vec![RelationOffer {
+                    volatile: false,
                     name: RelationName::new(MONITORING),
                     label: "Monitoring".to_string(),
                 }]
             }
             Some(Subject::Reading(reading)) if reading.device.is_some() => vec![RelationOffer {
+                volatile: false,
                 name: RelationName::new(DEVICE),
                 label: "Device".to_string(),
             }],
