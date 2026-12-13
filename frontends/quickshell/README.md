@@ -30,7 +30,7 @@ waiting. It lasts until the shell is restarted.
 
 A preset is a way in with a name: the bar's chords (Super, then `p`) and a
 compositor binding both choose from the same list. The daemon has `search`,
-`clipboard`, `emoji`, `pass`, `browser`, `music`, `players` (every MPRIS player, `o` from the bar), `games`, `windows` and `here` (about the window in front,
+`clipboard`, `emoji`, `pass`, `browser`, `music`, `players` (every MPRIS player, `o` from the bar), `outputs` (where sound goes, `v`), `games`, `windows` and `here` (about the window in front,
 with no key: bind `preset here` in the compositor); the
 config adds to them, and a preset with one of those names replaces it:
 

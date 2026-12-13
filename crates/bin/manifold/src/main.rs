@@ -21,6 +21,7 @@ const PROGRAMS: &[(&str, &str)] = &[
     ("mpv", "playing streams"),
     ("qutebrowser", "the browser"),
     ("curl", "web suggestions and YouTube"),
+    ("pactl", "audio outputs"),
 ];
 
 fn main() -> ExitCode {

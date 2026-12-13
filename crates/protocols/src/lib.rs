@@ -1,6 +1,8 @@
 //! Shared request payloads for capabilities implemented by separate roles.
 
 mod application;
+mod audio;
+pub use audio::{AudioOutput, AudioOutputCommand, AudioOutputListRequest, AudioOutputRequest};
 mod browser;
 mod choose;
 mod clipboard;
