@@ -54,7 +54,7 @@ The concrete rule: no mechanism is justified by *"this is how it worked before."
 - A card with a bound value that updates without reflowing, and releases its lease when scrolled away.
 - An action offered and then withdrawn when MPD stops — two checkpoints.
 - An unavailable action displaying its reason — §11.1.
-- Promoted transport actions in a playback section above a queue section.
+- Promoted transport actions in a playback section above a queue section. (The shipped music listing stopped doing this, §11.2; the target stands for promotion itself.)
 - A play action that does not dismiss the launcher — disposition.
 - A live queue re-running on an MPD event, with the Cursor anchored by identity and ordering unchanged — §7.1.
 - Two tracks selected, with queue offered and transport controls withheld — facet intersection over a Subject set.

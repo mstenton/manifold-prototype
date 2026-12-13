@@ -79,7 +79,8 @@ results through their proxies, and `yt-dlp` runs to completion confined (the
   On an older kernel the workers do not start and the Integrators they host are
   unavailable, by design. Below ABI 9 a confined worker could still connect to the
   session bus, which can start programs.
-- One worker for each Core, started with it.
+- One worker for each Core, started with it. *Since changed: each worker is one
+  per daemon, shared by its Cores (`SharedWorker`).*
 - Hyprland is the third worker (given the session environment, because which
   compositor it talks to is the session's to say). The other fifteen Integrators
   run in the daemon's process; `docs/notes/integrator-classification.md` says,

@@ -14,7 +14,7 @@
 
   **The constraint that remains is the one the old text was protecting: a resident process must not enlarge what a compromised application of the same user can do.** It is met by construction and has no settings: the socket directory is the user's own and 0700 (checked, not assumed), the socket is 0600, every connection is checked against the user with `SO_PEERCRED` in both directions, a version mismatch is a refusal, a message has a size limit, the daemon is not dumpable, secrets are masked by Core before any frame is built (and a test reads the daemon's raw bytes for one), and a reset returns a Core to its start for the next person (`Core::reset_session`). Piped content (§7.2) never goes to the daemon: it belongs to the process it was given to.
 
-  What this still does not do, and why it is recorded and not hidden: a Provider's Integrators run inside the daemon, so they inherit its environment (the user manager's, not a login shell's) and its privileges; the data classes, permission manifests and out-of-process Integrators that `docs/notes/daemon-considerations.md` lists are not built.
+  What this still does not do, and why it is recorded and not hidden: the web Integrators and the window one run confined, each in a worker of its own (*[out of process](../decisions/2026-12-12-integrators-out-of-process.md)*); the rest run inside the daemon with its privileges, and see the environment of the launcher that connected last, not one for each session. The data classes and permission manifests that `docs/notes/daemon-considerations.md` lists are not built.
 - **Arbitrary widgets, and Provider-defined layout.**
 - **A focus model.** Entry and Selection View, permanently.
 - **Transitive relation discovery.** One hop, declared (§13.3).
