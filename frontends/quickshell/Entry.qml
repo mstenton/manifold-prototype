@@ -1,4 +1,5 @@
 import QtQuick
+import "logic.js" as Logic
 
 // The typed prompt: chips for what is committed, the text, and a caret. All of
 // it is what the frame says (tokens, tail, text_cursor, ghost, placeholder).
@@ -95,7 +96,7 @@ Rectangle {
             TextMetrics {
                 id: caretMetrics
                 font: typed.font
-                text: root.tail.slice(0, root.caret)
+                text: root.tail.slice(0, Logic.unitsAt(root.tail, root.caret))
             }
             Text {
                 renderType: Text.NativeRendering

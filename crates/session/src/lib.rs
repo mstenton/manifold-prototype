@@ -16,6 +16,8 @@ pub struct Frame {
     pub tokens: Vec<CommittedToken>,
     pub pinned: usize,
     pub tail: String,
+    /// Where the caret is in `tail`, in bytes of UTF-8 and always between two
+    /// characters. A Frontend whose strings count otherwise converts.
     pub text_cursor: usize,
     pub ghost: Option<String>,
     pub placeholder: Option<String>,

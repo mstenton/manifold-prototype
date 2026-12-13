@@ -62,3 +62,16 @@ function keysOf(key, text, modifiers) {
     }
     return out;
 }
+
+// The wire counts in bytes of UTF-8 (`text_cursor`); a string here counts in
+// UTF-16 units. How many of those the first `bytes` of `text` are.
+function unitsAt(text, bytes) {
+    let used = 0, units = 0;
+    for (const ch of text) {
+        if (used >= bytes) break;
+        const c = ch.codePointAt(0);
+        used += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+        units += ch.length;
+    }
+    return units;
+}

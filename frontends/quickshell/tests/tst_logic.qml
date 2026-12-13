@@ -44,4 +44,15 @@ TestCase {
         for (const reason of ["NotInstalled", "NotRunning", "Disabled", "TimedOut", "Failed", "NotApplicable"])
             verify(Logic.why(reason) !== "");
     }
+
+    function test_caret_is_counted_in_bytes_on_the_wire() {
+        // a, two bytes, three, four (two UTF-16 units), b.
+        const text = "a\u00e9\u20ac\ud83d\ude00b";
+        compare(Logic.unitsAt(text, 0), 0);
+        compare(Logic.unitsAt(text, 1), 1);
+        compare(Logic.unitsAt(text, 3), 2);
+        compare(Logic.unitsAt(text, 6), 3);
+        compare(Logic.unitsAt(text, 10), 5);
+        compare(Logic.unitsAt(text, 99), text.length);
+    }
 }
