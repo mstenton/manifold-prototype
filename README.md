@@ -59,6 +59,7 @@ name = "folders"
 key = "d"
 providers = "files"
 start = "#dir"
+bar = false                 # true: its first lines stand in the bar
 
 [keys]
 play = "ctrl+y"

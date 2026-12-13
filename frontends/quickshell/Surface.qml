@@ -49,7 +49,14 @@ PanelWindow {
     // is where it was; it gives way to the sessions' own once both have answered.
     property var snapshot: null
     readonly property bool liveReady: pinned.frame !== null && prompt.frame !== null && barring
+    // A saved query the config put in the bar (`bar = true` on a preset). It is
+    // not waited for: what it lists arrives between the others when it does,
+    // and the line the keys are on is followed by item.
+    readonly property var barPreset: presets.find(preset => preset.bar) || null
+    readonly property var standingCards: barring && standing.frame !== null
+        ? cardsOf(standing.frame).filter(e => e.card).slice(0, 3) : []
     readonly property var liveEntries: pinnedCards.filter(e => e.card).map(e => ({ card: e.card, from: "pinned" }))
+        .concat(standingCards.map(e => ({ card: e.card, from: "standing" })))
         .concat(promptCards.filter(e => e.card).map(e => ({ card: e.card, from: "prompt" })))
     onLiveReadyChanged: if (liveReady) snapshot = null
     readonly property var barEntries: {
@@ -240,9 +247,10 @@ PanelWindow {
         snapshot = barEntries.map(e => ({ card: e.card, from: e.from }));
         heldFrame = null;
         const commit = { On: { card: chosen.card.key, then: "Complete" } };
-        if (chosen.from === "pinned") {
-            // A pin lives in another session, so the prompt is opened on it.
-            openPrompt("pins", "", true);
+        if (chosen.from !== "prompt") {
+            // It lives in another session, so the prompt is opened on it.
+            const at = chosen.from === "pinned" ? { providers: "pins", start: "" } : barPreset;
+            openPrompt(at.providers, at.start, true);
             fromBar = true;
             prompt.intent(commit);
             return;
@@ -258,7 +266,14 @@ PanelWindow {
         if (barEntries.length === 0) return;
         const chosen = barEntries[Math.min(barCursor, barEntries.length - 1)];
         if (chosen.from === "pinned") commitGlance(chosen);
-        else prompt.intent({ On: { card: chosen.card.key, then: "Activate" } });
+        else if (chosen.from === "standing") {
+            // Its default is run by the prompt, opened on the same query, so
+            // that whatever it shows next has somewhere to be shown.
+            snapshot = barEntries.map(e => ({ card: e.card, from: e.from }));
+            openPrompt(barPreset.providers, barPreset.start, true);
+            fromBar = true;
+            prompt.intent({ On: { card: chosen.card.key, then: "Activate" } });
+        } else prompt.intent({ On: { card: chosen.card.key, then: "Activate" } });
     }
 
     // An item opened from the bar is the bar's own: it grows from the line it
@@ -371,6 +386,7 @@ PanelWindow {
         if (barring) {
             reportVisible(prompt, current.filter(e => e.from === "prompt"));
             reportVisible(pinned, current.filter(e => e.from === "pinned"));
+            reportVisible(standing, current.filter(e => e.from === "standing"));
         } else {
             reportVisible(prompt, shown);
         }
@@ -451,6 +467,16 @@ PanelWindow {
         role: "Pinned"
         providers: "pins"
         wanted: window.barring
+        onFramed: { window.followBar(); window.reportBars(); }
+    }
+
+    // Listed while the bar is up and no longer, so its leases are too.
+    Session {
+        id: standing
+        role: "Standing"
+        providers: window.barPreset ? window.barPreset.providers || null : null
+        start: window.barPreset ? window.barPreset.start || null : null
+        wanted: window.barring && window.barPreset !== null
         onFramed: { window.followBar(); window.reportBars(); }
     }
 
@@ -650,7 +676,7 @@ PanelWindow {
                     gap: 8
                     Cards {
                         entries: window.heldBarList
-                        onPicked: entry => (entry.from === "pinned" ? pinned : prompt).intent({ On: { card: entry.card.key, then: "Activate" } })
+                        onPicked: entry => (entry.from === "pinned" ? pinned : entry.from === "standing" ? standing : prompt).intent({ On: { card: entry.card.key, then: "Activate" } })
                     }
                 }
 

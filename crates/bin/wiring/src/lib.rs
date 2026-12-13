@@ -161,6 +161,7 @@ fn default_presets() -> Vec<manifold_config::Preset> {
             start: start.to_string(),
             step,
             attach,
+            bar: false,
         },
     )
     .collect()

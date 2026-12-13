@@ -71,6 +71,7 @@ impl Host for Cores {
                 start: preset.start,
                 step: preset.step,
                 attach: preset.attach,
+                bar: preset.bar,
             })
             .collect()
     }

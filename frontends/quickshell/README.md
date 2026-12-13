@@ -42,6 +42,7 @@ providers = "files"   # empty or absent is the default session
 start = "#dir"        # committed as it opens
 step = false          # true begins one result down, as a switcher does
 attach = false        # true is about the window in front (§8.3)
+bar = false           # true puts its first three lines in the bar
 ```
 
 The Ctrl keys the hints show can be moved, or taken away:

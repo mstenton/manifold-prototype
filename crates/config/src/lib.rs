@@ -72,6 +72,8 @@ pub struct Preset {
     pub step: bool,
     /// Be about the window that was in front when it was asked for (§8.3).
     pub attach: bool,
+    /// Its first lines stand in the bar.
+    pub bar: bool,
 }
 
 /// An action the user defined, on subjects of one kind.
@@ -382,7 +384,7 @@ fn strings(value: &Value) -> Option<Vec<String>> {
 fn read_preset(entry: &Value) -> Result<Preset, String> {
     let table = entry.as_table().ok_or("should be a table")?;
     if let Some(extra) = table.keys().find(|key| {
-        !["name", "key", "providers", "start", "step", "attach"].contains(&key.as_str())
+        !["name", "key", "providers", "start", "step", "attach", "bar"].contains(&key.as_str())
     }) {
         return Err(format!("`{extra}` is not a preset key"));
     }
@@ -410,6 +412,7 @@ fn read_preset(entry: &Value) -> Result<Preset, String> {
         start: text("start")?.to_string(),
         step: flag("step")?,
         attach: flag("attach")?,
+        bar: flag("bar")?,
     })
 }
 
@@ -577,6 +580,13 @@ mod tests {
         assert_eq!(config.presets.len(), 1);
         assert_eq!(config.presets[0].start, "#dir");
         assert_eq!(config.problems.len(), 2, "{:?}", config.problems);
+    }
+
+    #[test]
+    fn a_preset_can_stand_in_the_bar() {
+        let config =
+            Config::parse("[[preset]]\nname = \"due\"\nproviders = \"files\"\nbar = true\n");
+        assert!(config.presets[0].bar, "{:?}", config.problems);
     }
 
     #[test]

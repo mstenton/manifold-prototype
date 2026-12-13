@@ -101,6 +101,9 @@ pub enum Role {
     /// pinned (§9.1). Its own role, so it neither replaces the toasts nor is
     /// replaced by the launcher.
     Pinned,
+    /// The bar's lines from a saved query: its own role, so listing it takes
+    /// nobody's screen.
+    Standing,
 }
 
 /// Which Core a session is on: the Providers it asked for, and its role. A
@@ -144,6 +147,8 @@ pub struct Preset {
     pub step: bool,
     /// Say Hello with `attach` (§8.3).
     pub attach: bool,
+    /// Its first lines stand in the bar.
+    pub bar: bool,
 }
 
 /// What a Frontend says.
