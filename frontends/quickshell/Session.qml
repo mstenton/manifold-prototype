@@ -32,8 +32,9 @@ Scope {
     readonly property string path: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/manifold/daemon.sock"
     readonly property int version: 1
 
-    // Keys wait here until the one before has been answered.
-    property var keys: []
+    // Keys and Intents wait here, in the order they were made, until the one
+    // before has been answered.
+    property var queue: []
     property bool working: false
     property bool wantFrame: false
 
@@ -70,8 +71,7 @@ Scope {
 
     function drop() {
         retry.stop();
-        keys = [];
-        pending = [];
+        queue = [];
         working = false;
         wantFrame = false;
         frame = null;
@@ -103,13 +103,20 @@ Scope {
 
     // A key, as the neutral vocabulary says it (crates/vocab/src/key.rs).
     function press(key) {
-        keys.push(key);
+        queue.push({ key: key });
+        pump();
+    }
+
+    // An Intent made without a key (pointing, cycling). It waits for the
+    // session if it is not up yet, so a gesture made as it opens is not lost.
+    function intent(i) {
+        queue.push({ intent: i });
         pump();
     }
 
     function pump() {
         if (working || !ready) return;
-        if (keys.length === 0) {
+        if (queue.length === 0) {
             if (wantFrame) {
                 wantFrame = false;
                 working = true;
@@ -118,20 +125,8 @@ Scope {
             return;
         }
         working = true;
-        send({ Resolve: keys.shift() });
-    }
-
-    // An Intent made without a key (pointing, cycling). It waits for the
-    // session if it is not up yet, so a gesture made as it opens is not lost.
-    function intent(i) {
-        pending.push(i);
-        flush();
-    }
-    property var pending: []
-    function flush() {
-        if (working || !ready || pending.length === 0) { pump(); return; }
-        working = true;
-        send({ Intent: pending.shift() });
+        const next = queue.shift();
+        send(next.key !== undefined ? { Resolve: next.key } : { Intent: next.intent });
     }
 
     function report(cards) {
@@ -148,7 +143,7 @@ Scope {
         if (message.Welcome !== undefined) {
             frame = message.Welcome;
             framed();
-            flush();
+            pump();
         } else if (message.Resolved !== undefined) {
             const intent = message.Resolved;
             if (intent === null) {
@@ -165,12 +160,12 @@ Scope {
             }
             wantFrame = true;
             working = false;
-            flush();
+            pump();
         } else if (message.Frame !== undefined) {
             frame = message.Frame;
             working = false;
             framed();
-            flush();
+            pump();
         } else if (message.Refused !== undefined) {
             failure = message.Refused;
             console.warn("manifold: the daemon refused the " + role + " session: " + failure);
@@ -223,19 +218,19 @@ Scope {
         }
     }
 
-    // A question the daemon never answers must not hold every key behind it
-    // for good: after a while the session asks again for where things are and
-    // carries on, so the next key is heard.
+    // A question the daemon never answers must not hold every key behind it for
+    // good. The answer may still come, and would then be taken for the answer to
+    // the next question, so the connection is given up rather than reused.
     Timer {
         id: watchdog
-        interval: 2000
+        interval: 5000
         running: root.working
         repeat: false
         onTriggered: {
-            console.warn("manifold: the daemon did not answer the " + root.role + " session; carrying on");
-            root.working = false;
-            root.wantFrame = true;
-            root.flush();
+            console.warn("manifold: the daemon did not answer the " + root.role + " session; dropping it");
+            root.ended = true;
+            root.drop();
+            root.gone();
         }
     }
 
