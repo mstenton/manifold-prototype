@@ -22,20 +22,57 @@ States: **done** (committed, with a test or a stated check), **todo**,
 
 | Item | State | Where / note |
 |---|---|---|
-| Leases released at session end | todo | |
-| One config generation per Hello | todo | |
-| Slow client cannot delay others | todo | |
-| Client timeouts and one gesture queue | todo | |
-| Ranking sees new choices | todo | |
-| Bounded external calls | todo | |
-| Stale browser tabs (found 2026-12-14, not in the review) | todo | |
-| Budget script honesty | todo | |
-| Sighting join cost and candidate budget | todo | |
-| Resident growth bounds | todo | |
+| Leases released at session end | done | `139c930` |
+| One config generation per Hello | done | `87e4a78` |
+| Slow client cannot delay others | done | `139c930` |
+| Client timeouts and one gesture queue | done | `a5b950a`, `87fd2ce` |
+| Ranking sees new choices | done | `a56d80a` |
+| Bounded external calls | done | `87fd2ce`; curl already had limits. |
+| Stale launch caches: tabs, clipboard, pass, games, apps, file index (found while working) | done | `3168824` |
+| Budget script honesty | done | `5cb313d` |
+| Quickshell and compositor benchmark | needs a person | Wants an isolated graphical session. |
+| Sighting join cost and candidate budget | no change | 50 results at most, so the join is trivial. A recogniser past the 50th cannot lead: left as is. |
+| Resident growth bounds | done in part | Duplicate names fixed (`8185903`). No cap: a capped Core could be one a toast or pin session holds. Long-run measurement not done. |
 
-## P2, second pass, maintenance
+## P2
 
-Not yet triaged.
+| Item | State | Where / note |
+|---|---|---|
+| Config check | todo | |
+| `[keys]` overrides | todo | |
+| Attached prompt in Quickshell | todo | |
+| Standing query in the bar | todo | |
+| `copy` / `show` for config commands | todo | |
+| Verb-first discovery | todo | |
+
+## Second pass
+
+| Item | State | Where / note |
+|---|---|---|
+| Environment per session, not process-wide | todo | |
+| Async discovery prototype | todo | |
+| Event-driven Hyprland snapshot | todo | |
+| Shared, watched file index | todo | Staleness fixed per launch in `3168824`. |
+| Child reaping, one supervised job | todo | |
+| Caret unit, IME, accessibility, reduced motion | todo | |
+| DBusActivatable and desktop actions | todo | |
+| Notification saves off the read path, Do Not Disturb | todo | |
+| `manifold` command surface | todo | |
+| Declarative extension Provider | todo | |
+| Persisted pins | todo | |
+| Integrations: windows, MPRIS, audio, projects | todo | |
+
+## Maintenance
+
+| Item | State | Where / note |
+|---|---|---|
+| Root and Quickshell README | todo | |
+| Installer and unit agree on the binary directory | todo | |
+| §17 target → test index | todo | |
+| Role graph test uses cargo metadata | todo | |
+| CI | todo | |
+| Split large modules | todo | |
+| Refresh architecture notes | todo | |
 
 ## Waiting on a person
 
