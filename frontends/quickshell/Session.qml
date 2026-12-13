@@ -26,6 +26,9 @@ Scope {
     // What it is now.
     property var frame: null
     readonly property bool ready: frame !== null
+    // Nothing asked is still unanswered, so `frame` is as things stand.
+    // A function: the queue is changed in place, which no binding would see.
+    function settled() { return !working && !wantFrame && queue.length === 0; }
     property bool ended: false
     property string failure: ""
 

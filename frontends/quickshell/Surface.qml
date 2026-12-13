@@ -189,7 +189,6 @@ PanelWindow {
         lowered = !inPlace;
         if (!inPlace) heldFrame = null;
         fromBar = false;
-        armed = false;
         settle.stop();
         prompt.wanted = false;
         prompt.frame = null;
@@ -214,7 +213,6 @@ PanelWindow {
     function openBar() {
         snapshot = null;
         fromBar = false;
-        armed = false;
         lowered = false;
         settle.stop();
         barStart = 0;
@@ -249,7 +247,6 @@ PanelWindow {
         }
         prompt.intent(commit);
         fromBar = true;
-        armed = false;
         mode = "prompt";
     }
 
@@ -267,7 +264,6 @@ PanelWindow {
     // bar again, on the same line and as open or closed as it was. The prompt is
     // only a launcher when nothing was committed from the bar.
     property bool fromBar: false
-    property bool armed: false
     // What the item showed, kept while it closes, so its sections shrink with
     // what they showed in them instead of emptying first.
     property var heldFrame: null
@@ -285,11 +281,13 @@ PanelWindow {
     // What the bar showed, kept while it closes.
     property var heldGlance: []
     onCurrentChanged: if (barring) heldGlance = current
+    // Once everything asked has been answered, a session that was opened on an
+    // item and has nothing committed is not on that item: it was backed out of,
+    // or it had gone before it could be committed. Either way what would show is
+    // the list under the bar, which is not a screen of its own.
     function checkReturn() {
-        if (!fromBar || !prompting || !prompt.frame) return;
-        const committed = prompt.frame.tokens.length - prompt.frame.pinned;
-        if (committed > 0) armed = true;
-        else if (armed) backToBar();
+        if (!fromBar || !prompting || !prompt.frame || !prompt.settled()) return;
+        if (prompt.frame.tokens.length === prompt.frame.pinned) backToBar();
     }
     function backToBar() {
         const line = barCursor, pick = barPick, open = expanded, kept = snapshot;
