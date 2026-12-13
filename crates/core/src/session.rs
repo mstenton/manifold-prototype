@@ -78,6 +78,9 @@ impl Core {
         self.attachment = None;
         self.rooted = None;
         self.last_outcome = None;
+        if let Some(usage) = &mut self.usage {
+            usage.refresh();
+        }
         self.masked_tail.clear();
         self.invocation_unavailable.clear();
         self.invocation_subject_unavailable.clear();

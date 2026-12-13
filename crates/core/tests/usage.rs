@@ -179,3 +179,27 @@ fn an_action_chosen_from_the_menu_counts_for_its_item() {
     assert!(line.ends_with("\tpair\tsteam\tst\n"), "{line:?}");
     std::fs::remove_file(path).unwrap();
 }
+
+/// The daemon keeps a Core, and learns from the choices made since it was
+/// built, its own or another's, when the next session begins.
+#[test]
+fn a_core_that_is_kept_sees_what_has_been_chosen_since() {
+    let path = record("kept");
+    let (mut kept, before) = session(&path, true, true, "st");
+    assert_eq!(before, ["steady", "steam"]);
+
+    choose_second(&path, true, true, "ste");
+    kept.reset_session();
+    for character in "st".chars() {
+        kept.handle_intent(Intent::Insert(character));
+    }
+
+    let after: Vec<String> = kept
+        .render()
+        .cards
+        .iter()
+        .map(|card| card.spec.primary.clone())
+        .collect();
+    assert_eq!(after, ["steam", "steady"]);
+    std::fs::remove_file(path).unwrap();
+}

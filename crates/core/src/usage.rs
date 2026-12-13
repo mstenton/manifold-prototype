@@ -6,12 +6,12 @@
 //! first search that has text to refine, so opening the launcher costs nothing.
 
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     collections::HashMap,
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     os::unix::fs::OpenOptionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -27,6 +27,7 @@ type Choices = HashMap<(String, Vec<u8>), Vec<(u64, String)>>;
 pub(crate) struct Usage {
     path: PathBuf,
     choices: OnceCell<Choices>,
+    read_at: Cell<Option<(u64, std::time::SystemTime)>>,
 }
 
 fn now() -> u64 {
@@ -103,16 +104,35 @@ fn parse(bytes: &[u8], since: u64) -> Choices {
     choices
 }
 
+/// The record's length and time, enough to tell that it has grown.
+fn stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
 impl Usage {
     pub(crate) fn new(path: PathBuf) -> Self {
         Self {
             path,
             choices: OnceCell::new(),
+            read_at: Cell::new(None),
+        }
+    }
+
+    /// Forgets what was read if the file has changed since, so the next look
+    /// includes what this Core, another, or another process has added. Called
+    /// between sessions, not during one: the order under someone's hands does
+    /// not shift.
+    pub(crate) fn refresh(&mut self) {
+        if stamp(&self.path) != self.read_at.get() {
+            self.choices.take();
         }
     }
 
     fn choices(&self) -> &Choices {
         self.choices.get_or_init(|| {
+            // Before the read: a line added in between is seen next time.
+            self.read_at.set(stamp(&self.path));
             let bytes = read(&self.path).unwrap_or_default();
             parse(&bytes, now().saturating_sub(REMEMBERED))
         })
