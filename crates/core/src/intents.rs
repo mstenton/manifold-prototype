@@ -402,7 +402,10 @@ impl Core {
             return IntentOutcome::Continue;
         }
 
-        if self.interaction.layers.top().committed_token().is_none() {
+        // What the session was opened as is not taken off (§8, `begin`).
+        if self.interaction.layers.top().committed_token().is_none()
+            || self.interaction.layers.depth() <= self.floor.max(1)
+        {
             return IntentOutcome::Continue;
         }
 

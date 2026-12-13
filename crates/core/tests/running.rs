@@ -167,3 +167,16 @@ fn a_session_on_one_provider_says_so_and_a_session_on_many_does_not() {
     .unwrap();
     assert_eq!(many.sole_scope(), None);
 }
+
+/// What a session was opened as is its floor on every way back, Left included.
+#[test]
+fn left_does_not_take_off_what_the_session_was_opened_as() {
+    let mut core = core("floor");
+    core.begin("@apps #running");
+
+    core.handle_intent(Intent::TextCursorLeft);
+    core.handle_intent(Intent::DeleteBackward);
+
+    assert_eq!(core.committed_tokens().len(), 2);
+    assert_eq!(primaries(&mut core).len(), 3);
+}
