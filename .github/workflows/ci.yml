@@ -1,0 +1,23 @@
+# The checks that need no desktop. What needs a compositor, a real program or
+# the network stays on the machine that has it (docs/notes/conformance.md).
+name: checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal -c clippy,rustfmt
+      - run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The sandbox needs Landlock ABI 9, which hosted runners' kernels do not
+      # have, so its tests run only locally.
+      - run: cargo test --workspace --locked --exclude manifold-integrator-sandbox
