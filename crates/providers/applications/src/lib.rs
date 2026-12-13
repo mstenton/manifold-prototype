@@ -209,6 +209,11 @@ fn application_item(application: &Application) -> Item {
 }
 
 impl Provider for ApplicationsProvider {
+    fn end_launch(&mut self) {
+        // Something may be installed or removed before the next one.
+        self.entries.take();
+    }
+
     fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
         Some(self)
     }

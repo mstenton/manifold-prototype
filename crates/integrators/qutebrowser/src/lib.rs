@@ -6,11 +6,12 @@ use std::{
     os::unix::{net::UnixStream, process::CommandExt},
     path::PathBuf,
     process::Stdio,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
 
 use manifold_integrator::Integrator;
+use manifold_integrator::PerLaunch;
 use manifold_protocols::{
     BrowserHistoryRequest, BrowserPages, BrowserPagesRequest, BrowserPrepareRequest,
     LaunchBrowserRequest, OpenTarget, OpenUrlRequest, Page, Tab, TabOperation, TabRequest,
@@ -38,8 +39,8 @@ pub struct QutebrowserIntegrator {
     program: String,
     /// When a record of the open tabs was asked for.
     asked: Mutex<Option<(SystemTime, Instant)>>,
-    pages: OnceLock<Arc<BrowserPages>>,
-    history: OnceLock<Arc<Vec<Page>>>,
+    pages: PerLaunch<BrowserPages>,
+    history: PerLaunch<Vec<Page>>,
 }
 
 #[derive(Deserialize)]
@@ -183,8 +184,8 @@ impl QutebrowserIntegrator {
             runtime,
             program: program.to_string(),
             asked: Mutex::new(None),
-            pages: OnceLock::new(),
-            history: OnceLock::new(),
+            pages: PerLaunch::default(),
+            history: PerLaunch::default(),
         }
     }
 
@@ -267,26 +268,25 @@ impl QutebrowserIntegrator {
     }
 
     fn pages(&self) -> Arc<BrowserPages> {
-        Arc::clone(self.pages.get_or_init(|| {
+        self.pages.get_or_read(|| {
             self.prepare();
             let running = self.socket().is_some();
             let read =
                 |name: &str| std::fs::read_to_string(self.config.join(name)).unwrap_or_default();
-            Arc::new(BrowserPages {
+            BrowserPages {
                 running,
                 window_applications: WINDOW_APPLICATIONS.map(String::from).to_vec(),
                 // A record left by a browser that has closed is not open tabs.
                 tabs: if running { self.tabs() } else { Vec::new() },
                 quickmarks: quickmarks(&read("quickmarks")),
                 bookmarks: bookmarks(&read("bookmarks/urls")),
-            })
-        }))
+            }
+        })
     }
 
     fn history(&self) -> Arc<Vec<Page>> {
-        Arc::clone(self.history.get_or_init(|| {
-            Arc::new(read_history(&self.data.join("history.sqlite")).unwrap_or_default())
-        }))
+        self.history
+            .get_or_read(|| read_history(&self.data.join("history.sqlite")).unwrap_or_default())
     }
 
     fn open(&self, url: &str, target: OpenTarget) -> Result<Outcome, Unavailable> {
@@ -334,6 +334,15 @@ impl QutebrowserIntegrator {
 }
 
 impl Integrator for QutebrowserIntegrator {
+    fn end_launch(&self) {
+        self.pages.forget();
+        self.history.forget();
+        // The next launch asks the browser for a record of its tabs again.
+        if let Ok(mut asked) = self.asked.lock() {
+            *asked = None;
+        }
+    }
+
     fn serves(&self) -> Vec<RequestKind> {
         [
             "browser-prepare",
@@ -513,5 +522,21 @@ windows:
         assert!(!pages.running);
         assert!(pages.tabs.is_empty());
         assert_eq!(pages.quickmarks.len(), 1);
+    }
+
+    #[test]
+    fn a_later_launch_reads_the_browser_again() {
+        let root = root("relaunch");
+        fs::write(root.join("config/quickmarks"), "a https://a.example/\n").unwrap();
+        let browser = integrator(&root);
+        assert_eq!(browser.pages().quickmarks.len(), 1);
+        fs::write(
+            root.join("config/quickmarks"),
+            "a https://a.example/\nb https://b.example/\n",
+        )
+        .unwrap();
+        assert_eq!(browser.pages().quickmarks.len(), 1, "once a launch");
+        browser.end_launch();
+        assert_eq!(browser.pages().quickmarks.len(), 2);
     }
 }

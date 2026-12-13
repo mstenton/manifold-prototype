@@ -58,6 +58,12 @@ impl FilesystemIntegrator {
         let collection = collections
             .entry(key(root, exclusion))
             .or_insert_with(|| Collection::start(root.to_path_buf(), Arc::clone(exclusion)));
+        // The text read from the old walk's files goes with it.
+        if collection.refresh(root)
+            && let Ok(mut contents) = self.contents.lock()
+        {
+            contents.remove(&key(root, exclusion));
+        }
         Ok((Arc::clone(&collection.shared), collection.started))
     }
 
@@ -93,9 +99,32 @@ fn key(root: &Path, exclusion: &Arc<dyn FilesystemExclusion>) -> (PathBuf, usize
 }
 
 struct Collection {
-    _exclusion: Arc<dyn FilesystemExclusion>,
+    exclusion: Arc<dyn FilesystemExclusion>,
     started: Instant,
     shared: Arc<SharedSnapshot>,
+    /// A launch has ended since `shared` was walked.
+    stale: bool,
+    /// The walk that will replace it. Until it is complete the old one is
+    /// served, so a new launch does not begin from nothing.
+    next: Option<Arc<SharedSnapshot>>,
+}
+
+impl Collection {
+    /// Moves on to a finished walk, or begins one if this is out of date.
+    /// `true` if what is served has changed.
+    fn refresh(&mut self, root: &Path) -> bool {
+        if let Some(next) = &self.next {
+            if next.snapshot.lock().is_ok_and(|walk| walk.complete) {
+                self.shared = self.next.take().expect("just seen");
+                return true;
+            }
+        } else if self.stale {
+            self.stale = false;
+            self.next =
+                Some(Collection::start(root.to_path_buf(), Arc::clone(&self.exclusion)).shared);
+        }
+        false
+    }
 }
 
 /// The condition variable is signalled once, when the walk finishes.
@@ -106,6 +135,18 @@ struct SharedSnapshot {
 }
 
 impl Integrator for FilesystemIntegrator {
+    fn end_launch(&self) {
+        if let Ok(mut collections) = self.collections.lock() {
+            for collection in collections.values_mut() {
+                collection.stale = true;
+            }
+        }
+        // Files may have been edited without any appearing or going.
+        if let Ok(mut contents) = self.contents.lock() {
+            contents.clear();
+        }
+    }
+
     fn serves(&self) -> Vec<RequestKind> {
         vec![
             RequestKind("delete-file".into()),
@@ -250,7 +291,9 @@ impl Collection {
             .spawn(move || collect(root, policy.as_ref(), worker))
             .expect("filesystem snapshot worker must start");
         Self {
-            _exclusion: exclusion,
+            exclusion,
+            stale: false,
+            next: None,
             started,
             shared,
         }
@@ -504,6 +547,60 @@ mod tests {
         assert_eq!(result, Ok(Outcome::SubjectGone));
         assert!(!file.exists());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The daemon keeps the Integrator, so a walk made for one launch must not
+    /// be what every later one is answered from.
+    #[test]
+    fn a_later_launch_finds_a_file_made_since_without_starting_from_nothing() {
+        struct Everything;
+        impl FilesystemExclusion for Everything {
+            fn excludes(&self, _: &FilesystemEntry) -> bool {
+                false
+            }
+        }
+        let dir = temp_dir("relaunch");
+        fs::write(dir.join("before"), b"").unwrap();
+        let integrator = FilesystemIntegrator::default();
+        let exclusion: Arc<dyn FilesystemExclusion> = Arc::new(Everything);
+        let names = || {
+            let (shared, _) = integrator.collection(&dir, &exclusion).unwrap();
+            let walk = shared
+                .finished
+                .wait_timeout_while(
+                    shared.snapshot.lock().unwrap(),
+                    Duration::from_secs(5),
+                    |walk| !walk.complete,
+                )
+                .unwrap()
+                .0;
+            let mut names: Vec<String> = walk
+                .batches
+                .iter()
+                .flat_map(|batch| batch.entries())
+                .filter_map(|entry| Some(entry.path.file_name()?.to_str()?.to_string()))
+                .filter(|name| name == "before" || name == "after")
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(), ["before"]);
+
+        fs::write(dir.join("after"), b"").unwrap();
+        assert_eq!(names(), ["before"], "one launch sees one walk");
+        integrator.end_launch();
+        assert_eq!(
+            names(),
+            ["before"],
+            "the old walk serves while it is redone"
+        );
+
+        let began = Instant::now();
+        while names() != ["after", "before"] {
+            assert!(began.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

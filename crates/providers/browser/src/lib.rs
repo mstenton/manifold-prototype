@@ -314,6 +314,13 @@ fn modifier_id(name: &str) -> ModifierId {
 }
 
 impl Provider for BrowserProvider {
+    fn end_launch(&mut self) {
+        self.history.take();
+        // The next launch may be from another window.
+        self.attached.take();
+        self.chosen.take();
+    }
+
     fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
         Some(self)
     }

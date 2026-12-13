@@ -81,6 +81,12 @@ impl Core {
         if let Some(usage) = &mut self.usage {
             usage.refresh();
         }
+        for integrator in self.integrators.iter() {
+            integrator.end_launch();
+        }
+        for provider in &mut self.providers {
+            provider.end_launch();
+        }
         self.masked_tail.clear();
         self.invocation_unavailable.clear();
         self.invocation_subject_unavailable.clear();

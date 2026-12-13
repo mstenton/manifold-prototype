@@ -6,10 +6,10 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::OnceLock,
 };
 
 use manifold_integrator::Integrator;
+use manifold_integrator::PerLaunch;
 use manifold_protocols::{
     AddSecretRequest, CopySecretRequest, DeleteSecretRequest, EditSecretRequest,
     OpenSecretUrlRequest, RenameSecretRequest, SecretField, SecretListRequest, SecretStore,
@@ -40,7 +40,7 @@ pub struct PassIntegrator {
     editor: Option<String>,
     /// Prepended to `PATH` for what is run; tests put stand-ins there.
     tools: Option<PathBuf>,
-    listed: OnceLock<SecretStore>,
+    listed: PerLaunch<SecretStore>,
 }
 
 impl PassIntegrator {
@@ -62,7 +62,7 @@ impl PassIntegrator {
                 .ok()
                 .filter(|editor| !editor.trim().is_empty()),
             tools: None,
-            listed: OnceLock::new(),
+            listed: PerLaunch::default(),
         }
     }
 
@@ -72,13 +72,14 @@ impl PassIntegrator {
         }
         Ok(self
             .listed
-            .get_or_init(|| {
+            .get_or_read(|| {
                 let mut entries = Vec::new();
                 let mut modified = std::collections::BTreeMap::new();
                 collect(&self.store, "", &mut entries, &mut modified);
                 entries.sort();
                 SecretStore { entries, modified }
             })
+            .as_ref()
             .clone())
     }
 
@@ -267,6 +268,10 @@ fn entry_name(typed: &str) -> Option<String> {
 }
 
 impl Integrator for PassIntegrator {
+    fn end_launch(&self) {
+        self.listed.forget();
+    }
+
     fn serves(&self) -> Vec<RequestKind> {
         [
             "secret-list",
@@ -379,7 +384,7 @@ mod tests {
             clip_seconds: "0".to_string(),
             editor: None,
             tools: Some(root.join("bin")),
-            listed: OnceLock::new(),
+            listed: PerLaunch::default(),
         }
     }
 

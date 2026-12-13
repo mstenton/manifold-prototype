@@ -90,6 +90,10 @@ pub trait Provider {
         let _ = source;
     }
 
+    /// A launch is over: what this Provider kept of what it was told for it is
+    /// dropped, as an Integrator drops what it read.
+    fn end_launch(&mut self) {}
+
     /// Searches the domain for `query`, under opaque active Modifier
     /// identities. Core forwards them unchanged; the Provider alone matches
     /// the identities it authored (§4.2). A Modifier declared with a

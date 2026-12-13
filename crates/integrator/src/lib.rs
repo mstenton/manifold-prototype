@@ -119,6 +119,38 @@ pub trait Integrator: Send + Sync {
     fn release_lease(&self, lease: &Lease) {
         let _ = lease;
     }
+
+    /// A launch is over. What was read for it and kept is dropped, so that
+    /// the next one sees the world as it then is: the process outlives many
+    /// launches, and "once" never means once per process.
+    fn end_launch(&self) {}
+}
+
+/// Something read at most once per launch, and only if asked for.
+pub struct PerLaunch<T>(std::sync::Mutex<Option<std::sync::Arc<T>>>);
+
+impl<T> Default for PerLaunch<T> {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+}
+
+impl<T> PerLaunch<T> {
+    /// What this launch read, reading it now if it has not.
+    pub fn get_or_read(&self, read: impl FnOnce() -> T) -> std::sync::Arc<T> {
+        let mut held = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::sync::Arc::clone(held.get_or_insert_with(|| std::sync::Arc::new(read())))
+    }
+
+    pub fn forget(&self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
 }
 
 /// The environment programs are started in (§15).

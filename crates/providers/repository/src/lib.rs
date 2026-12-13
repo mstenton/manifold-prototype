@@ -7,8 +7,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use manifold_protocols::{
-    FilesystemEntry, FilesystemExclusion, FilesystemSnapshot, FilesystemSnapshotReadRequest,
-    RepositoryDescription, RepositoryDescriptionRequest,
+    FilesystemBatch, FilesystemEntry, FilesystemExclusion, FilesystemSnapshot,
+    FilesystemSnapshotReadRequest, RepositoryDescription, RepositoryDescriptionRequest,
 };
 use manifold_provider::{
     Presents, Provider, SearchResult, SourceAccess,
@@ -62,6 +62,9 @@ pub struct RepositoryProvider {
 #[derive(Default)]
 struct Described {
     batches: usize,
+    /// The first batch of the snapshot they are counted in. A new walk of the
+    /// files is a different one, and everything is looked at again.
+    walk: Option<Arc<FilesystemBatch>>,
     // `None` records a candidate that could not be described.
     worktrees: BTreeMap<PathBuf, Option<Item>>,
 }
@@ -124,6 +127,13 @@ impl Provider for RepositoryProvider {
             .described
             .lock()
             .expect("repository descriptions mutex poisoned");
+        let walk = snapshot.batches.first();
+        if described.walk.as_ref().map(Arc::as_ptr) != walk.map(Arc::as_ptr) {
+            *described = Described {
+                walk: walk.cloned(),
+                ..Described::default()
+            };
+        }
         for path in candidates(&snapshot, described.batches) {
             described.worktrees.entry(path).or_insert_with_key(|path| {
                 describe_candidate(path, source).map(item_from_description)

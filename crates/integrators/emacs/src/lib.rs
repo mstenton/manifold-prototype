@@ -342,6 +342,13 @@ impl EmacsIntegrator {
 }
 
 impl Integrator for EmacsIntegrator {
+    fn end_launch(&self) {
+        if let (Ok(mut state), Ok(mut agenda)) = (self.state.lock(), self.agenda.lock()) {
+            *state = None;
+            *agenda = None;
+        }
+    }
+
     fn serves(&self) -> Vec<RequestKind> {
         [
             "editor-state",

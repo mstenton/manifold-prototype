@@ -10,10 +10,11 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::OnceLock,
+    sync::Arc,
 };
 
 use manifold_integrator::Integrator;
+use manifold_integrator::PerLaunch;
 use manifold_protocols::{
     Contact, ContactListRequest, ContactOperation, ContactRequest, Game, GameCatalog,
     GameCatalogRequest, GameClient, GameClientRequest, GameCollection, GameCollectionsRequest,
@@ -37,13 +38,13 @@ const ID_BASE: u64 = 76_561_197_960_265_728;
 pub struct SteamIntegrator {
     root: Option<PathBuf>,
     program: Vec<String>,
-    /// Read once: the process lives for one session.
-    games: OnceLock<Vec<Game>>,
-    contacts: OnceLock<Vec<Contact>>,
+    /// Read once a launch.
+    games: PerLaunch<Vec<Game>>,
+    contacts: PerLaunch<Vec<Contact>>,
     /// What costs more to read than the list, and is read only if asked for.
-    catalog: OnceLock<GameCatalog>,
+    catalog: PerLaunch<GameCatalog>,
     /// Groups are cheap and asked for on the home screen.
-    collections: OnceLock<(Vec<GameCollection>, BTreeSet<String>)>,
+    collections: PerLaunch<(Vec<GameCollection>, BTreeSet<String>)>,
     /// Where running processes are listed.
     processes: PathBuf,
 }
@@ -73,10 +74,10 @@ impl SteamIntegrator {
         Self {
             root,
             program,
-            games: OnceLock::new(),
-            contacts: OnceLock::new(),
-            catalog: OnceLock::new(),
-            collections: OnceLock::new(),
+            games: PerLaunch::default(),
+            contacts: PerLaunch::default(),
+            catalog: PerLaunch::default(),
+            collections: PerLaunch::default(),
             processes: PathBuf::from("/proc"),
         }
     }
@@ -88,9 +89,9 @@ impl SteamIntegrator {
         self
     }
 
-    fn games(&self) -> Result<&[Game], Unavailable> {
+    fn games(&self) -> Result<Arc<Vec<Game>>, Unavailable> {
         let root = self.root.as_deref().ok_or(Unavailable::NotInstalled)?;
-        Ok(self.games.get_or_init(|| {
+        Ok(self.games.get_or_read(|| {
             let running = running(&self.processes);
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -106,20 +107,20 @@ impl SteamIntegrator {
         }))
     }
 
-    fn catalog(&self) -> Result<&GameCatalog, Unavailable> {
+    fn catalog(&self) -> Result<Arc<GameCatalog>, Unavailable> {
         let root = self.root.as_deref().ok_or(Unavailable::NotInstalled)?;
         Ok(self
             .catalog
-            .get_or_init(|| read_catalog(root, self.collections_and_hidden(root))))
+            .get_or_read(|| read_catalog(root, &self.collections_and_hidden(root))))
     }
 
-    fn collections_and_hidden(&self, root: &Path) -> &(Vec<GameCollection>, BTreeSet<String>) {
-        self.collections.get_or_init(|| read_collections(root))
+    fn collections_and_hidden(&self, root: &Path) -> Arc<(Vec<GameCollection>, BTreeSet<String>)> {
+        self.collections.get_or_read(|| read_collections(root))
     }
 
-    fn contacts(&self) -> Result<&[Contact], Unavailable> {
+    fn contacts(&self) -> Result<Arc<Vec<Contact>>, Unavailable> {
         let root = self.root.as_deref().ok_or(Unavailable::NotInstalled)?;
-        Ok(self.contacts.get_or_init(|| read_contacts(root)))
+        Ok(self.contacts.get_or_read(|| read_contacts(root)))
     }
 
     /// Hands Steam one of its own links. It starts itself if need be.
@@ -160,6 +161,13 @@ impl SteamIntegrator {
 }
 
 impl Integrator for SteamIntegrator {
+    fn end_launch(&self) {
+        self.games.forget();
+        self.contacts.forget();
+        self.catalog.forget();
+        self.collections.forget();
+    }
+
     fn serves(&self) -> Vec<RequestKind> {
         [
             "game-list",

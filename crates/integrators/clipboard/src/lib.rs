@@ -270,6 +270,12 @@ impl ClipboardIntegrator {
 }
 
 impl Integrator for ClipboardIntegrator {
+    fn end_launch(&self) {
+        if let Ok(mut listed) = self.listed.lock() {
+            *listed = None;
+        }
+    }
+
     fn serves(&self) -> Vec<RequestKind> {
         vec![
             RequestKind("text-copy".into()),
