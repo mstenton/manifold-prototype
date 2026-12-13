@@ -11,4 +11,17 @@ use std::ffi::OsString;
 /// them.
 pub struct RunCommandRequest {
     pub argv: Vec<OsString>,
+    pub then: AfterRun,
+}
+
+/// What becomes of what the program prints (§14). Plain, capped text in every
+/// case: it is never read as a card, an action or a control.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterRun {
+    /// Nothing: it is started for its effect and not waited for.
+    Nothing,
+    /// It is waited for, and what it printed goes on the clipboard.
+    Copy,
+    /// It is waited for, and what it printed is shown under `title`.
+    Show { title: String },
 }

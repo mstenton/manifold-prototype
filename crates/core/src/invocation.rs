@@ -1,6 +1,7 @@
 //! Invocation: offering actions, resolving their arguments, checking premises and performing them through an Integrator (§4, §11).
 
 use super::*;
+use manifold_vocab::CopyTextRequest;
 
 impl Core {
     /// Shows the actions available on the current Subject (§4.4, §9.1,
@@ -718,10 +719,26 @@ impl Core {
                         self.raise(applications);
                         Ok(Outcome::Succeeded)
                     }
+                    Ok(Outcome::Copy(text)) => self.copy(text),
                     outcome => outcome,
                 }
             })
             .collect()
+    }
+
+    /// Puts what an action produced on the clipboard. The action was to copy,
+    /// so this is what says whether it worked.
+    fn copy(&self, text: String) -> Result<Outcome, Unavailable> {
+        let kind = RequestKind("text-copy".into());
+        let integrator = self
+            .integrators
+            .iter()
+            .find(|integrator| integrator.serves().contains(&kind))
+            .ok_or(Unavailable::NotApplicable)?;
+        integrator.invoke(&InvocationRequest {
+            kind,
+            payload: Box::new(CopyTextRequest { text }),
+        })
     }
 
     /// Brings forward the window an action's effect landed in (§11). Whether

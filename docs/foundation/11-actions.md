@@ -24,6 +24,8 @@ This is separate from disposition (§3): disposition says whether an action dism
 
 An action producing something navigable — a search result that is itself a place to browse — reports it as an outcome rather than reaching into the Layer stack itself. An Integrator never manipulates navigation; only Core does, and only in response to what an action's outcome says happened.
 
+The same holds for what an action produces. Text meant for the clipboard is reported as the outcome, and Core asks whoever holds the clipboard ([decision](../decisions/2026-12-14-command-output.md)).
+
 ### 11.2 Action promotion
 
 An Adapter may declare an action promoted into a Selection View section, in addition to offering it in its action Layer. Promotion surfaces an action that already has an Item subject; it is not a mechanism for subjectless actions, and an action without an Item subject is not promotable (§4.4). A player Item makes transport a proper use: its actions can appear directly in a section while the player remains available to open its action Layer. Music no longer does this. Its transport is bound to keys with the player as standing subject (§9.5), which leaves the listing to things the user came to pick.

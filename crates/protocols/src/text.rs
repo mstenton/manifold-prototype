@@ -1,10 +1,5 @@
 use std::path::PathBuf;
 
-/// Put text on the clipboard.
-pub struct CopyTextRequest {
-    pub text: String,
-}
-
 /// Type text into whatever has the keyboard once this session has closed.
 pub struct InsertTextRequest {
     pub text: String,

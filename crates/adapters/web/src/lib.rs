@@ -3,12 +3,12 @@
 
 use manifold_adapter::Adapter;
 use manifold_protocols::{
-    CopyTextRequest, FocusWindowRequest, LaunchBrowserRequest, OpenTarget, OpenUrlRequest,
-    PlayUrlRequest, PlayableUrlRequest, TabOperation, TabRequest,
+    FocusWindowRequest, LaunchBrowserRequest, OpenTarget, OpenUrlRequest, PlayUrlRequest,
+    PlayableUrlRequest, TabOperation, TabRequest,
 };
 use manifold_vocab::{
-    Action, ActionId, Attribute, AttributeName, Disposition, Exposure, Facet, InvocationRequest,
-    Item, Performer, PremiseFailure, PremiseRequest, RequestKind,
+    Action, ActionId, Attribute, AttributeName, CopyTextRequest, Disposition, Exposure, Facet,
+    InvocationRequest, Item, Performer, PremiseFailure, PremiseRequest, RequestKind,
 };
 
 const URL_FACET: &str = "url";

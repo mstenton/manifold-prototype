@@ -2,10 +2,10 @@
 //! it where the person was.
 
 use manifold_adapter::Adapter;
-use manifold_protocols::{CopyTextRequest, InsertTextRequest, RecordUseRequest};
+use manifold_protocols::{InsertTextRequest, RecordUseRequest};
 use manifold_vocab::{
-    Action, ActionId, Attribute, AttributeName, Disposition, Exposure, Facet, InvocationRequest,
-    Item, Performer, RequestKind,
+    Action, ActionId, Attribute, AttributeName, CopyTextRequest, Disposition, Exposure, Facet,
+    InvocationRequest, Item, Performer, RequestKind,
 };
 
 const TEXT_FACET: &str = "text";

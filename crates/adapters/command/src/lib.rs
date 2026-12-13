@@ -14,7 +14,7 @@
 use std::ffi::OsString;
 
 use manifold_adapter::Adapter;
-use manifold_protocols::RunCommandRequest;
+use manifold_protocols::{AfterRun, RunCommandRequest};
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, Disposition, Exposure, InvocationRequest, Item,
     Performer, RequestKind,
@@ -29,6 +29,16 @@ pub struct Spec {
     pub name: String,
     pub kind: String,
     pub argv: Vec<String>,
+    pub then: After,
+}
+
+/// What the file asked to be done with what the command prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum After {
+    #[default]
+    Run,
+    Copy,
+    Show,
 }
 
 pub struct CommandAdapter {
@@ -82,11 +92,18 @@ impl Adapter for CommandAdapter {
             .iter()
             .find(|spec| ActionId::from_str(&format!("{PREFIX}{}", spec.name)) == *action_id)
             .filter(|spec| spec.kind == item.kind)
-            .and_then(|spec| fill(&spec.argv, item))
-            .map(|argv| {
+            .and_then(|spec| Some((spec, fill(&spec.argv, item)?)))
+            .map(|(spec, argv)| {
+                let then = match spec.then {
+                    After::Run => AfterRun::Nothing,
+                    After::Copy => AfterRun::Copy,
+                    After::Show => AfterRun::Show {
+                        title: spec.name.clone(),
+                    },
+                };
                 vec![InvocationRequest {
                     kind: RequestKind("command-run".into()),
-                    payload: Box::new(RunCommandRequest { argv }),
+                    payload: Box::new(RunCommandRequest { argv, then }),
                 }]
             })
             .unwrap_or_default()
@@ -154,11 +171,13 @@ mod tests {
                 name: "Open in Zed".to_string(),
                 kind: "Repository".to_string(),
                 argv: vec!["zed".to_string(), "{path}".to_string()],
+                then: After::Run,
             },
             Spec {
                 name: "Say name".to_string(),
                 kind: "Repository".to_string(),
                 argv: vec!["notify-send".to_string(), "repo: {name}".to_string()],
+                then: After::Run,
             },
         ])
     }

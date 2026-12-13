@@ -41,10 +41,8 @@ fn a_command_is_offered_on_its_kind_and_starts_its_program() {
         std::env::set_var("MANIFOLD_PROVIDER", "counter");
     }
 
-    // `copy` is not available yet, and is reported and left out.
     let problems = manifold_wiring::config_problems();
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].contains("Copy it"), "{problems:?}");
+    assert!(problems.is_empty(), "{problems:?}");
 
     let mut core = manifold_wiring::core();
     manifold_wiring::begin(&mut core);
@@ -57,7 +55,7 @@ fn a_command_is_offered_on_its_kind_and_starts_its_program() {
         .map(|card| card.spec.primary.clone())
         .collect();
     assert!(offered.contains(&"Mark it".to_string()), "{offered:?}");
-    assert!(!offered.contains(&"Copy it".to_string()), "{offered:?}");
+    assert!(offered.contains(&"Copy it".to_string()), "{offered:?}");
 
     let position = offered.iter().position(|name| name == "Mark it").unwrap();
     for _ in 0..position {

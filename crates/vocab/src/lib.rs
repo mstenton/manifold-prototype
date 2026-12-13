@@ -1156,6 +1156,10 @@ pub enum Outcome {
     /// it forward. The identities are the ones windows declare for
     /// themselves (§11).
     ShownIn(Vec<String>),
+    /// The action succeeded and produced this text, which belongs on the
+    /// clipboard. Core asks for that, as it asks for a window to be raised:
+    /// whoever produced the text does not reach the clipboard itself (§5.1).
+    Copy(String),
 }
 
 /// What Core asks, of whoever manages windows, after `Outcome::ShownIn`:
@@ -1164,6 +1168,13 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RaiseApplicationRequest {
     pub applications: Vec<String>,
+}
+
+/// Put `text` on the clipboard. Here, like the request above, because Core
+/// makes it too (after [`Outcome::Copy`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CopyTextRequest {
+    pub text: String,
 }
 
 /// A rectangle in a compositor's logical pixels.

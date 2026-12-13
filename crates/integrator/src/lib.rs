@@ -218,6 +218,9 @@ pub mod environment {
     /// program that hangs costs one reason, not every session (§11.5).
     pub const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
+    /// The most of one stream [`finish`] keeps.
+    pub const MOST_HEARD: u64 = 16 * 1024 * 1024;
+
     /// `Child::wait_with_output`, but the child is killed if it has not
     /// finished within [`ANSWER_WITHIN`], and `TimedOut` is returned.
     pub fn finish(child: std::process::Child) -> std::io::Result<std::process::Output> {
@@ -238,7 +241,10 @@ pub mod environment {
             std::thread::spawn(move || {
                 let mut bytes = Vec::new();
                 if let Some(mut from) = from {
-                    let _ = from.read_to_end(&mut bytes);
+                    // Kept up to a size nothing asked for here would reach; the
+                    // rest is read and thrown away, so the child can finish.
+                    let _ = (&mut from).take(MOST_HEARD).read_to_end(&mut bytes);
+                    let _ = std::io::copy(&mut from, &mut std::io::sink());
                 }
                 let _ = sender.send(bytes);
             });

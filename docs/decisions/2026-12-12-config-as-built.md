@@ -10,7 +10,7 @@
 
 ## Decisions inside it
 
-The user wins on a name collision, and the card shows its origin. Per-Provider settings, when built, are validated against a schema the Provider declares. Commands declare an outcome (run, copy, show); only run is built. `[keys]` is not built.
+The user wins on a name collision, and the card shows its origin. Per-Provider settings, when built, are validated against a schema the Provider declares. Commands declare an outcome (run, copy, show), all built ([command output](2026-12-14-command-output.md)). `[keys]` moves or removes an action's Ctrl key; `[[preset]]` names a way of opening a session.
 
 Full reasoning, the grammar as it is, and what was probed: `docs/notes/config-and-query-language.md`.
 

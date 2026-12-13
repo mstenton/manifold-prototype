@@ -13,11 +13,12 @@ use std::{
 use manifold_integrator::Integrator;
 use manifold_integrator::environment::finish;
 use manifold_protocols::{
-    Clipping, ClippingContent, ClippingListRequest, CopyTextRequest, DeleteClippingRequest,
-    InsertClippingRequest, InsertTextRequest, RestoreClippingRequest,
+    Clipping, ClippingContent, ClippingListRequest, DeleteClippingRequest, InsertClippingRequest,
+    InsertTextRequest, RestoreClippingRequest,
 };
 use manifold_vocab::{
-    InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse, Unavailable,
+    CopyTextRequest, InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse,
+    Unavailable,
 };
 
 /// How long the typist waits for the launcher to be gone and the previous

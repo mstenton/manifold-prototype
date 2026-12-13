@@ -130,6 +130,7 @@ fn answer(
                     secret: prompt.secret.to_string(),
                 },
                 Outcome::ShownIn(applications) => OutcomeWire::ShownIn(applications),
+                Outcome::Copy(text) => OutcomeWire::Copy(text),
             };
             serde_json::to_value(wire).map_err(|_| Unavailable::Failed)
         }

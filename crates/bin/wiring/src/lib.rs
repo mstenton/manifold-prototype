@@ -8,7 +8,7 @@ use manifold_adapter::Adapter;
 use manifold_adapter_application::ApplicationAdapter;
 use manifold_adapter_choice::ChoiceAdapter;
 use manifold_adapter_clipping::ClippingAdapter;
-use manifold_adapter_command::{CommandAdapter, Spec as CommandSpec};
+use manifold_adapter_command::{After, CommandAdapter, Spec as CommandSpec};
 use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_editor::EditorAdapter;
 use manifold_adapter_file::FileAdapter;
@@ -251,20 +251,6 @@ fn vetted(mut config: manifold_config::Config) -> manifold_config::Config {
                 at: format!("preset \"{}\"", preset.name),
                 message: "names a Provider that does not exist".to_string(),
             }));
-        // `copy` and `show` need a way for a command's output to reach the
-        // clipboard or the screen, which does not exist yet. Say so and leave
-        // the command out; running it for its effect instead would do something
-        // the file did not ask for.
-        let (runnable, later): (Vec<_>, Vec<_>) = std::mem::take(&mut config.commands)
-            .into_iter()
-            .partition(|command| command.outcome == manifold_config::Outcome::Run);
-        config.commands = runnable;
-        for command in later {
-            config.problems.push(manifold_config::Problem {
-                at: format!("command \"{}\"", command.name),
-                message: "copy and show are not available yet, so it is not offered".to_string(),
-            });
-        }
         config
     }
 }
@@ -622,6 +608,11 @@ fn build(names: Option<&str>) -> Core {
                 name: command.name.clone(),
                 kind: command.kind.clone(),
                 argv: command.argv.clone(),
+                then: match command.outcome {
+                    manifold_config::Outcome::Run => After::Run,
+                    manifold_config::Outcome::Copy => After::Copy,
+                    manifold_config::Outcome::Show => After::Show,
+                },
             })
             .collect(),
     );

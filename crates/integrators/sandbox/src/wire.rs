@@ -43,6 +43,7 @@ pub enum OutcomeWire {
     SubjectGone,
     NeedsSecret { purpose: String, secret: String },
     ShownIn(Vec<String>),
+    Copy(String),
 }
 
 #[derive(Serialize, Deserialize)]

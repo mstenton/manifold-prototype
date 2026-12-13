@@ -1,4 +1,5 @@
-//! §11: an effect in an already open window is followed by focusing it.
+//! §11: what Core does with an outcome: an effect in an already open window is
+//! followed by focusing it, and text an action produced is put on the clipboard.
 
 use std::sync::{Arc, Mutex};
 
@@ -7,8 +8,9 @@ use manifold_core::{Core, Intent, IntentOutcome};
 use manifold_integrator::Integrator;
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
-    Action, ActionId, Argument, Disposition, Exposure, InvocationRequest, Item, ItemId, ModifierId,
-    Outcome, Performer, PresentationHints, RaiseApplicationRequest, RequestKind, Unavailable,
+    Action, ActionId, Argument, CopyTextRequest, Disposition, Exposure, InvocationRequest, Item,
+    ItemId, ModifierId, Outcome, Performer, PresentationHints, RaiseApplicationRequest,
+    RequestKind, Unavailable,
 };
 
 struct One;
@@ -106,4 +108,47 @@ fn the_window_is_raised_and_failing_to_does_not_fail_the_action() {
 
     // With nothing managing windows the action is no less done.
     assert_eq!(activate(vec![Box::new(Shows)]), IntentOutcome::Exited);
+}
+
+struct Produces;
+
+impl Integrator for Produces {
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![RequestKind("show".into())]
+    }
+
+    fn invoke(&self, _: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        Ok(Outcome::Copy("made".to_string()))
+    }
+}
+
+struct Clipboard(Arc<Mutex<Vec<String>>>);
+
+impl Integrator for Clipboard {
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![RequestKind("text-copy".into())]
+    }
+
+    fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        let request = request
+            .payload
+            .downcast_ref::<CopyTextRequest>()
+            .ok_or(Unavailable::Failed)?;
+        self.0.lock().unwrap().push(request.text.clone());
+        Ok(Outcome::Succeeded)
+    }
+}
+
+#[test]
+fn produced_text_goes_to_the_clipboard_and_without_one_the_action_failed() {
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let outcome = activate(vec![
+        Box::new(Produces),
+        Box::new(Clipboard(Arc::clone(&held))),
+    ]);
+    assert_eq!(*held.lock().unwrap(), ["made"]);
+    assert_eq!(outcome, IntentOutcome::Exited);
+
+    // Copying was the point, so with no clipboard nothing was done.
+    assert_eq!(activate(vec![Box::new(Produces)]), IntentOutcome::Continue);
 }

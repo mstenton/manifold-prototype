@@ -45,7 +45,7 @@ pub use clipboard::{
     Clipping, ClippingContent, ClippingListRequest, DeleteClippingRequest, InsertClippingRequest,
     RestoreClippingRequest,
 };
-pub use command::RunCommandRequest;
+pub use command::{AfterRun, RunCommandRequest};
 pub use content_search::{
     ContentMatch, ContentMatches, ContentSearchRequest, EditPathRequest, ReadsAsText,
 };
@@ -85,6 +85,6 @@ pub use secret::{
 pub use stdin::{STDIN_LINES_REQUEST, STDIN_LINES_SUBSCRIPTION, StdinLines, StdinLinesRequest};
 pub use suggest::SuggestRequest;
 pub use system::SystemFamily;
-pub use text::{CopyTextRequest, InsertTextRequest, RecordUseRequest};
+pub use text::{InsertTextRequest, RecordUseRequest};
 pub use video::{Video, VideoSearch, VideoSearchRequest, VideoThumbnail, VideoThumbnailRequest};
 pub use worktree::WorktreeRequest;
