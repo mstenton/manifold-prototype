@@ -39,6 +39,7 @@ pub struct Config {
     pub disabled: Vec<String>,
     pub searches: Vec<Search>,
     pub commands: Vec<Command>,
+    pub presets: Vec<Preset>,
     /// Everything that was skipped or ignored, in file order.
     pub problems: Vec<Problem>,
 }
@@ -49,6 +50,23 @@ pub struct Config {
 pub struct Search {
     pub name: String,
     pub query: String,
+}
+
+/// A way of opening a session, named once and used by every way in: a key
+/// after the bar, a compositor binding, a script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preset {
+    pub name: String,
+    /// The one character that chooses it from the bar, if any does.
+    pub key: Option<char>,
+    /// What the session searches, comma separated; empty is the default
+    /// session. Whether each names a real Provider is the caller's to check.
+    pub providers: String,
+    /// What it begins with already committed.
+    pub start: String,
+    /// Begin on the second result and not the first: a switcher starts on what
+    /// was in front before this.
+    pub step: bool,
 }
 
 /// An action the user defined, on subjects of one kind.
@@ -169,6 +187,7 @@ impl Config {
                 "search" => config.read_searches(value),
                 "command" => config.read_commands(value),
                 "providers" => config.read_providers(value),
+                "preset" => config.read_presets(value),
                 other => config.problems.push(Problem::new(
                     format!("[{other}]"),
                     "not something this version reads",
@@ -259,6 +278,34 @@ impl Config {
         }
     }
 
+    fn read_presets(&mut self, value: &Value) {
+        let Some(entries) = value.as_array() else {
+            self.problems
+                .push(Problem::new("[[preset]]", "should be written [[preset]]"));
+            return;
+        };
+        for (index, entry) in entries.iter().enumerate() {
+            let label = entry.get("name").and_then(Value::as_str).map_or_else(
+                || format!("preset #{}", index + 1),
+                |n| format!("preset \"{n}\""),
+            );
+            match read_preset(entry) {
+                Err(message) => self.problems.push(Problem::new(label, message)),
+                Ok(preset) if self.presets.iter().any(|p| p.name == preset.name) => {
+                    self.problems
+                        .push(Problem::new(label, "another preset already has this name"));
+                }
+                Ok(preset)
+                    if preset.key.is_some() && self.presets.iter().any(|p| p.key == preset.key) =>
+                {
+                    self.problems
+                        .push(Problem::new(label, "another preset already has this key"));
+                }
+                Ok(preset) => self.presets.push(preset),
+            }
+        }
+    }
+
     fn read_commands(&mut self, value: &Value) {
         let Some(entries) = value.as_array() else {
             self.problems
@@ -288,6 +335,40 @@ fn strings(value: &Value) -> Option<Vec<String>> {
         .iter()
         .map(|item| item.as_str().map(str::to_string))
         .collect()
+}
+
+fn read_preset(entry: &Value) -> Result<Preset, String> {
+    let table = entry.as_table().ok_or("should be a table")?;
+    if let Some(extra) = table
+        .keys()
+        .find(|key| !["name", "key", "providers", "start", "step"].contains(&key.as_str()))
+    {
+        return Err(format!("`{extra}` is not a preset key"));
+    }
+    let text = |key: &str| match table.get(key) {
+        None => Ok(""),
+        Some(value) => value.as_str().ok_or(format!("`{key}` should be text")),
+    };
+    let name = text("name")?;
+    if name.trim().is_empty() {
+        return Err("needs a `name`".to_string());
+    }
+    let mut characters = text("key")?.chars();
+    let key = characters.next();
+    if characters.next().is_some() || key.is_some_and(char::is_control) {
+        return Err("`key` is one character".to_string());
+    }
+    let step = match table.get("step") {
+        None => false,
+        Some(value) => value.as_bool().ok_or("`step` is true or false")?,
+    };
+    Ok(Preset {
+        name: name.to_string(),
+        key,
+        providers: text("providers")?.replace(' ', ""),
+        start: text("start")?.to_string(),
+        step,
+    })
 }
 
 fn read_command(entry: &Value) -> Result<Command, String> {
@@ -430,6 +511,18 @@ mod tests {
         let config = Config::parse("[sandbox]\nallow = \"all\"\n");
         assert_eq!(config.problems.len(), 1);
         assert_eq!(config.problems[0].at, "[sandbox]");
+    }
+
+    #[test]
+    fn a_preset_is_a_name_and_at_most_one_key() {
+        let config = Config::parse(
+            "[[preset]]\nname = \"dirs\"\nkey = \"d\"\nproviders = \"files\"\nstart = \"#dir\"\n\
+             [[preset]]\nname = \"long\"\nkey = \"dd\"\n\
+             [[preset]]\nname = \"taken\"\nkey = \"d\"\n",
+        );
+        assert_eq!(config.presets.len(), 1);
+        assert_eq!(config.presets[0].start, "#dir");
+        assert_eq!(config.problems.len(), 2, "{:?}", config.problems);
     }
 
     #[test]

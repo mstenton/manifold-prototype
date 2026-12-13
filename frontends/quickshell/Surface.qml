@@ -14,7 +14,7 @@ import "logic.js" as Logic
 //   ambient: what Core says is current (the notifications still showing). No
 //            keyboard; clicks outside the pill belong to whatever is beneath.
 //   bar:     after a tap of Super. The pill has the keyboard and waits for a
-//            chord (Chords.qml): one key chooses a mode, space is the standard
+//            chord (a preset's key): one key chooses a mode, space is the standard
 //            prompt, the arrows move through what is current.
 //   prompt:  the pill is the typed prompt of a session (the default one, or a
 //            mode's), drawn from the same frames the Rust launcher drew.
@@ -172,6 +172,15 @@ PanelWindow {
         return out;
     }
 
+    // The ways in that have names, as the daemon last gave them: its defaults
+    // and the config's (§14). A key after the bar and a compositor binding both
+    // choose from these.
+    property var presets: []
+    function openPreset(preset) {
+        openPrompt(preset.providers, preset.start);
+        if (preset.step) prompt.intent("CursorNext");
+    }
+
     // A prompt on these Providers, committing `start` first. Empty is the
     // default session.
     function openPrompt(providers, start, inPlace) {
@@ -304,8 +313,9 @@ PanelWindow {
         if (!cycling) {
             cycling = true;
             openPrompt(providers, start);
-            // The first press shows where it begins; backwards, from the end.
-            if (!forward) prompt.intent("CursorPrevious");
+            // One step from the top: forwards onto what was in front before
+            // this, backwards onto the last.
+            prompt.intent(forward ? "CursorNext" : "CursorPrevious");
             return;
         }
         prompt.intent(forward ? "CursorNext" : "CursorPrevious");
@@ -412,6 +422,10 @@ PanelWindow {
     Session {
         id: ambient
         role: "Toasts"
+        // Up from login, so a binding pressed before the bar was ever opened
+        // finds its preset.
+        learns: true
+        onPresets: list => window.presets = list
         providers: "notifications"
         start: "#toast"
         wanted: true
@@ -436,6 +450,8 @@ PanelWindow {
 
     Session {
         id: prompt
+        learns: true
+        onPresets: list => window.presets = list
         role: "Launcher"
         onFramed: { if (window.prompting && prompt.frame) window.heldFrame = prompt.frame; window.follow(); window.followBar(); window.reportBars(); window.checkReturn(); }
         onGone: window.close()
@@ -462,6 +478,12 @@ PanelWindow {
         function pressed(): void { window.pressed(); }
         function bar(): void { window.typing ? window.close() : window.openBar(); }
         function open(providers: string, start: string): void { window.chording = true; window.openPrompt(providers, start); }
+        function preset(name: string): void {
+            const found = window.presets.find(p => p.name === name);
+            if (!found) return console.warn("manifold: no preset is called " + name);
+            window.chording = true;
+            window.openPreset(found);
+        }
         function close(): void { window.close(); }
         function toggle(): void { window.chording = true; window.prompting ? window.close() : window.openPrompt("", ""); }
     }
@@ -691,9 +713,9 @@ PanelWindow {
                 } else if (code.Named === "Up") {
                     window.moveBar(-1);
                 } else if (code.Char !== undefined) {
-                    const mode = Chords.modes[code.Char];
+                    const mode = window.presets.find(p => p.key === code.Char);
                     if (mode && !key.modifiers.control) {
-                        window.openPrompt(mode.providers, mode.start);
+                        window.openPreset(mode);
                     } else {
                         // Not a chord: the first letter of what is being typed.
                         window.openPrompt("", "");

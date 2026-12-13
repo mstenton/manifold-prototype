@@ -549,3 +549,39 @@ fn a_session_that_names_no_providers_is_the_default_session() {
     }
     assert!(!session.frame().cards.is_empty());
 }
+
+#[test]
+fn the_ways_in_are_the_defaults_and_what_the_config_adds() {
+    use manifold_session::{Reply, Request, wire};
+    use std::io::BufReader;
+    use std::os::unix::fs::PermissionsExt;
+    let daemon = Running::start("presets");
+    let file = daemon.runtime.join("config/manifold/config.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        "[[preset]]\nname = \"folders\"\nkey = \"p\"\nproviders = \"files\"\nstart = \"#dir\"\n\
+         [[preset]]\nname = \"nowhere\"\nproviders = \"nonesuch\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let mut stream = std::os::unix::net::UnixStream::connect(daemon.socket()).unwrap();
+    let mut replies = BufReader::new(stream.try_clone().unwrap());
+    let hello = Request::Hello(Hello {
+        version: VERSION,
+        providers: Some("counter".into()),
+        ..Hello::default()
+    });
+    wire::write(&mut stream, &hello).unwrap();
+    wire::read::<Reply>(&mut replies).unwrap();
+    wire::write(&mut stream, &Request::Presets).unwrap();
+    let Some(Reply::Presets(presets)) = wire::read(&mut replies).unwrap() else {
+        panic!("no presets");
+    };
+    let named = |name: &str| presets.iter().find(|preset| preset.name == name);
+    assert_eq!(named("folders").unwrap().key.as_deref(), Some("p"));
+    assert_eq!(named("pass").unwrap().key, None, "its key was taken");
+    assert!(named("windows").unwrap().step);
+    assert!(named("nowhere").is_none());
+}

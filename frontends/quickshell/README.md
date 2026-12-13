@@ -19,4 +19,20 @@ Install and start: `./scripts/install-daemon` (copies the shell to
 `~/.local/share/manifold/shell` and starts it hardened). The compositor reaches it
 with `quickshell ipc -p ~/.local/share/manifold/shell call manifold <function>`:
 `bar` (the Super tap, toggles), `open <providers> <start>` (empty is the default
-session), `close`, `toggle`. See `docs/decisions/2026-12-12-shell-is-the-frontend.md`.
+session), `preset <name>`, `close`, `toggle`.
+
+A preset is a way in with a name: the bar's chords (Super, then `p`) and a
+compositor binding both choose from the same list. The daemon has `search`,
+`clipboard`, `emoji`, `pass`, `browser`, `music`, `games` and `windows`; the
+config adds to them, and a preset with one of those names replaces it:
+
+```toml
+[[preset]]
+name = "folders"
+key = "d"             # optional: the chord from the bar
+providers = "files"   # empty or absent is the default session
+start = "#dir"        # committed as it opens
+step = false          # true begins one result down, as a switcher does
+```
+
+ See `docs/decisions/2026-12-12-shell-is-the-frontend.md`.

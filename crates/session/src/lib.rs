@@ -129,6 +129,19 @@ pub struct Hello {
     pub environment: Option<Environment>,
 }
 
+/// A way of opening a session, as a Frontend is told of it (§14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preset {
+    pub name: String,
+    /// The one character that chooses it from a bar, if any does.
+    pub key: Option<String>,
+    /// Comma separated; empty is the default session.
+    pub providers: String,
+    pub start: String,
+    /// Begin one result down.
+    pub step: bool,
+}
+
 /// What a Frontend says.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Request {
@@ -141,6 +154,8 @@ pub enum Request {
     /// The current frame, without changing anything.
     Render,
     Visibility(VisibilityReport),
+    /// The ways in that have names.
+    Presets,
 }
 
 /// What Core says back.
@@ -168,6 +183,7 @@ pub enum Reply {
     Changed,
     /// The request was not honoured, and why.
     Refused(String),
+    Presets(Vec<Preset>),
 }
 
 mod client;

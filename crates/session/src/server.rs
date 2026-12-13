@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use manifold_core::{Core, IntentOutcome};
 use manifold_vocab::IntegratorEvent;
 
-use crate::{Frame, Hello, Reply, Request, Role, SessionKey, VERSION, socket, wire};
+use crate::{Frame, Hello, Preset, Reply, Request, Role, SessionKey, VERSION, socket, wire};
 
 /// How many replies may wait for a client before it is taken to have stopped
 /// reading. A client has one question outstanding at a time, and `Changed` is
@@ -46,6 +46,11 @@ pub trait Host {
     /// config can turn some off). Called first, so everything after sees names.
     fn complete(&mut self, hello: &mut Hello) {
         let _ = hello;
+    }
+
+    /// The ways a session can be opened by name (§14).
+    fn presets(&self) -> Vec<Preset> {
+        Vec::new()
     }
 
     /// Starts the session on that Core, after the reset: attach it to the
@@ -441,6 +446,7 @@ fn handle(
         }
         (Request::Hello(_), Some(_)) => Reply::Refused("already begun".into()),
         (_, None) => Reply::Refused("say Hello first".into()),
+        (Request::Presets, Some(_)) => Reply::Presets(host.presets()),
         (request, Some(key)) => {
             if !active.is(key.role, id) {
                 Reply::Refused("this session was replaced by a newer one".into())
@@ -460,7 +466,7 @@ fn handle(
                         core.report_visibility(report);
                         return;
                     }
-                    Request::Hello(_) => unreachable!("matched above"),
+                    Request::Hello(_) | Request::Presets => unreachable!("matched above"),
                 }
             } else {
                 Reply::Refused("the session has no Core".into())

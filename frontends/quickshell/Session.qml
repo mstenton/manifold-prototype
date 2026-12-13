@@ -17,6 +17,9 @@ Scope {
     property var providers: null
     property var start: null
     property var environment: null
+    // Whether each connection asks for the presets, so that what is known of
+    // them is as new as the newest session.
+    property bool learns: false
     // Whether this session should exist. Turning it off drops the connection.
     property bool wanted: false
 
@@ -28,6 +31,8 @@ Scope {
 
     signal framed()
     signal gone()
+    // The ways in that have names, when this session has asked for them.
+    signal presets(var list)
 
     readonly property string path: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/manifold/daemon.sock"
     readonly property int version: 1
@@ -126,7 +131,8 @@ Scope {
         }
         working = true;
         const next = queue.shift();
-        send(next.key !== undefined ? { Resolve: next.key } : { Intent: next.intent });
+        if (next.presets) send("Presets");
+        else send(next.key !== undefined ? { Resolve: next.key } : { Intent: next.intent });
     }
 
     function report(cards) {
@@ -143,6 +149,7 @@ Scope {
         if (message.Welcome !== undefined) {
             frame = message.Welcome;
             framed();
+            if (learns) queue.push({ presets: true });
             pump();
         } else if (message.Resolved !== undefined) {
             const intent = message.Resolved;
@@ -152,6 +159,10 @@ Scope {
             } else {
                 send({ Intent: intent });
             }
+        } else if (message.Presets !== undefined) {
+            working = false;
+            presets(message.Presets);
+            pump();
         } else if (message.Ack !== undefined) {
             if (message.Ack.exited) {
                 ended = true;

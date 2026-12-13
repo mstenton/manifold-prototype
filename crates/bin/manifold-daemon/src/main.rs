@@ -8,7 +8,7 @@ use std::sync::mpsc::channel;
 
 use manifold_core::Core;
 use manifold_session::server::{Host, serve};
-use manifold_session::{Hello, SessionKey, socket};
+use manifold_session::{Hello, Preset, SessionKey, socket};
 
 /// The Core a session is on: its Providers and its role.
 fn key_of(hello: &Hello) -> SessionKey {
@@ -59,6 +59,19 @@ impl Host for Cores {
             .take()
             .unwrap_or_else(manifold_wiring::default_session);
         hello.providers = Some(manifold_wiring::each_once(&named));
+    }
+
+    fn presets(&self) -> Vec<Preset> {
+        manifold_wiring::presets()
+            .into_iter()
+            .map(|preset| Preset {
+                name: preset.name,
+                key: preset.key.map(String::from),
+                providers: preset.providers,
+                start: preset.start,
+                step: preset.step,
+            })
+            .collect()
     }
 
     fn begin(&mut self, hello: &Hello) {

@@ -23,7 +23,7 @@ use manifold_adapter_text::TextAdapter;
 use manifold_adapter_web::{TabAdapter, UrlAdapter};
 use manifold_adapter_window::WindowAdapter;
 use manifold_adapter_workspace::WorkspaceAdapter;
-use manifold_core::{Core, Intent};
+use manifold_core::Core;
 use manifold_integrator::Integrator;
 use manifold_integrator_clipboard::ClipboardIntegrator;
 use manifold_integrator_command::CommandIntegrator;
@@ -135,6 +135,55 @@ fn config() -> std::sync::Arc<manifold_config::Config> {
         .clone()
 }
 
+/// The ways a session can be opened by name: these, and what the config adds.
+/// A preset of the config's with one of these names replaces it, and one with
+/// one of these keys takes the key from it.
+fn default_presets() -> Vec<manifold_config::Preset> {
+    [
+        ("search", Some(' '), "", "", false),
+        ("clipboard", Some('/'), "clipboard", "", false),
+        ("emoji", Some('.'), "emoji", "", false),
+        ("pass", Some('p'), "pass", "", false),
+        ("browser", Some('b'), "browser", "", false),
+        ("music", Some('m'), "music", "", false),
+        ("games", Some('g'), "games", "", false),
+        ("windows", Some('w'), "apps", "#running", true),
+    ]
+    .into_iter()
+    .map(
+        |(name, key, providers, start, step)| manifold_config::Preset {
+            name: name.to_string(),
+            key,
+            providers: providers.to_string(),
+            start: start.to_string(),
+            step,
+        },
+    )
+    .collect()
+}
+
+pub fn presets() -> Vec<manifold_config::Preset> {
+    merge_presets(default_presets(), &config().presets)
+}
+
+fn merge_presets(
+    mut presets: Vec<manifold_config::Preset>,
+    theirs: &[manifold_config::Preset],
+) -> Vec<manifold_config::Preset> {
+    for added in theirs {
+        for preset in &mut presets {
+            if preset.key == added.key {
+                preset.key = None;
+            }
+        }
+        match presets.iter_mut().find(|preset| preset.name == added.name) {
+            Some(preset) => *preset = added.clone(),
+            None => presets.push(added.clone()),
+        }
+    }
+    presets
+}
+
 /// Whether the config file changed since it was read, and if so reads it again.
 /// A daemon asks before it begins a session and rebuilds its Cores when this is
 /// true, so editing the file applies on the next launch with nothing to restart
@@ -159,6 +208,18 @@ fn load_config() -> std::sync::Arc<manifold_config::Config> {
         let mut config = manifold_config::Config::load();
         let (_, problems) = global_without(&config.disabled);
         config.problems.extend(problems);
+        let (presets, unknown): (Vec<_>, Vec<_>) = std::mem::take(&mut config.presets)
+            .into_iter()
+            .partition(|preset| {
+                preset.providers.is_empty() || check_providers(&preset.providers).is_ok()
+            });
+        config.presets = presets;
+        config
+            .problems
+            .extend(unknown.into_iter().map(|preset| manifold_config::Problem {
+                at: format!("preset \"{}\"", preset.name),
+                message: "names a Provider that does not exist".to_string(),
+            }));
         // `copy` and `show` need a way for a command's output to reach the
         // clipboard or the screen, which does not exist yet. Say so and leave
         // the command out; running it for its effect instead would do something
@@ -334,10 +395,6 @@ pub fn begin_with(core: &mut Core, names: Option<&str>, start: Option<&str>) {
         None => start.clone(),
     };
     core.begin(&expression);
-    if start.split_whitespace().any(|token| token == "#running") {
-        let _ = core.render();
-        core.handle_intent(Intent::CursorDown);
-    }
 }
 
 /// Where the notification history is sealed: state, like the usage record.
