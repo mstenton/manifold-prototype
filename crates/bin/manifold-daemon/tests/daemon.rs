@@ -217,6 +217,41 @@ fn editing_the_config_applies_on_the_next_launch_with_nothing_to_restart() {
     );
 }
 
+/// The default session's Providers are the config's to say, so the first launch
+/// after an edit must not be completed from the file as it was (§14).
+#[test]
+fn the_first_default_launch_after_an_edit_uses_the_edited_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let daemon = Running::start("redefault");
+    let file = daemon.runtime.join("config/manifold/config.toml");
+    // `#cpu` commits to a chip only where the system Provider is there.
+    let knows_cpu = || {
+        let mut session = RemoteSession::connect(
+            &daemon.socket(),
+            Hello {
+                version: VERSION,
+                providers: None,
+                ..Hello::default()
+            },
+        )
+        .unwrap();
+        for character in "#cpu ".chars() {
+            session.handle_intent(Intent::Insert(character));
+        }
+        !session.frame().tokens.is_empty()
+    };
+    assert!(
+        knows_cpu(),
+        "the system Provider is part of the default session"
+    );
+
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "[providers]\ndisable = [\"system\"]\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    assert!(!knows_cpu(), "and is gone on the very next launch");
+}
+
 #[test]
 fn a_program_is_started_in_the_launchers_environment_and_not_the_daemons() {
     use std::os::unix::fs::PermissionsExt;

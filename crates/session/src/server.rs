@@ -37,7 +37,7 @@ pub trait Host {
     /// Says in full what `hello` leaves to the host: a session that names no
     /// Providers is the default one, whose Providers are the host's to know (the
     /// config can turn some off). Called first, so everything after sees names.
-    fn complete(&self, hello: &mut Hello) {
+    fn complete(&mut self, hello: &mut Hello) {
         let _ = hello;
     }
 

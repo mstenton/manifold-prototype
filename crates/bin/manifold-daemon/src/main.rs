@@ -21,7 +21,10 @@ fn key_of(hello: &Hello) -> SessionKey {
 /// One Core per session key, built the first time it is asked for and kept.
 #[derive(Default)]
 struct Cores {
-    by_key: HashMap<SessionKey, Core>,
+    by_key: HashMap<SessionKey, (u64, Core)>,
+    /// Which reading of the config file is current. A Core built from an older
+    /// one serves the session it has and is built again for the next.
+    config: u64,
 }
 
 impl Host for Cores {
@@ -32,27 +35,32 @@ impl Host for Cores {
             .providers
             .as_deref()
             .ok_or("a session names its Providers")?;
-        // The file was edited: every Core was built from the old one.
-        if manifold_wiring::reload_config() {
-            self.by_key.clear();
-        }
         let key = key_of(hello);
-        if !self.by_key.contains_key(&key) {
+        if self
+            .by_key
+            .get(&key)
+            .is_none_or(|(config, _)| *config != self.config)
+        {
             manifold_wiring::check_providers(names)?;
             self.by_key
-                .insert(key.clone(), manifold_wiring::core_for(names));
+                .insert(key.clone(), (self.config, manifold_wiring::core_for(names)));
         }
-        Ok(self.by_key.get_mut(&key).expect("just built"))
+        Ok(&mut self.by_key.get_mut(&key).expect("just built").1)
     }
 
-    fn complete(&self, hello: &mut Hello) {
+    /// Read once for the whole Hello, so the Providers it defaults to and the
+    /// Core built for them come from the same file (§14).
+    fn complete(&mut self, hello: &mut Hello) {
+        if manifold_wiring::reload_config() {
+            self.config += 1;
+        }
         if hello.providers.is_none() {
             hello.providers = Some(manifold_wiring::default_session());
         }
     }
 
     fn begin(&mut self, hello: &Hello) {
-        let Some(core) = self.by_key.get_mut(&key_of(hello)) else {
+        let Some((_, core)) = self.by_key.get_mut(&key_of(hello)) else {
             return;
         };
         // Programs started for this session start in the launcher's environment.
@@ -72,7 +80,7 @@ impl Host for Cores {
     }
 
     fn core(&mut self, key: &SessionKey) -> Option<&mut Core> {
-        self.by_key.get_mut(key)
+        self.by_key.get_mut(key).map(|(_, core)| core)
     }
 }
 
