@@ -7,6 +7,9 @@ to show. Today:
 - **ambient**: what Core says is current (the notifications still showing, from
   the `@notifications #toast` session). No keyboard; clicks outside the pill pass
   through; clicking a card acts on it.
+- **bar**: the clock, then what is pinned and what is waiting, a few lines of
+  each. The arrows move through them, Down past the last opens the whole list,
+  Enter or Tab commits a line into the prompt, and a preset's key opens it.
 - **prompt**: the pill takes the keyboard and is the typed prompt (the default
   session), drawn from the same frames the Rust launcher gets.
 
