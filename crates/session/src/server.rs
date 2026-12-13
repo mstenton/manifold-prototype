@@ -65,8 +65,14 @@ enum Message {
     Connected(u64, UnixStream),
     Request(u64, Request),
     Gone(u64),
-    Event(SessionKey, IntegratorEvent),
+    /// From the Core that was the `u64`th to be built for that key.
+    Event(SessionKey, u64, IntegratorEvent),
 }
+
+/// How many Cores each key has had. A replaced Core's backends can still be
+/// talking, and a lease is named by what it is on and not by which Core holds
+/// it, so what they say would land on the successor.
+type Generations = HashMap<SessionKey, u64>;
 
 /// The sending half of one client's connection. Writing is its own thread's
 /// work: a client that does not read must not hold up the Core thread, which
@@ -150,6 +156,7 @@ pub fn serve(
     let mut connections: HashMap<u64, Connection> = HashMap::new();
     // The connection that has each role's screen; a new Hello of that role takes it over.
     let mut active = Active::default();
+    let mut generations = Generations::new();
     watch_the_core_thread();
 
     loop {
@@ -182,9 +189,10 @@ pub fn serve(
             Some(Message::Gone(id)) => {
                 end(id, host, &mut connections, &mut active);
             }
-            Some(Message::Event(key, event)) => {
+            Some(Message::Event(key, generation, event)) => {
                 stage(1);
-                let moved = host.core(&key).is_some_and(|core| core.handle_event(event));
+                let current = generations.get(&key) == Some(&generation);
+                let moved = current && host.core(&key).is_some_and(|core| core.handle_event(event));
                 // Only the session on that Core is owed a frame.
                 if moved
                     && let Some(id) = active.of(key.role)
@@ -195,7 +203,15 @@ pub fn serve(
             }
             Some(Message::Request(id, request)) => {
                 stage(5);
-                handle(id, request, host, &mut connections, &mut active, &messages);
+                handle(
+                    id,
+                    request,
+                    host,
+                    &mut connections,
+                    &mut active,
+                    &messages,
+                    &mut generations,
+                );
             }
         }
         // Live re-runs of every session that has a screen.
@@ -373,6 +389,7 @@ fn handle(
     connections: &mut HashMap<u64, Connection>,
     active: &mut Active,
     messages: &Sender<Message>,
+    generations: &mut Generations,
 ) {
     let session = connections.get(&id).and_then(|c| c.session.clone());
     let reply = match (request, session) {
@@ -413,9 +430,13 @@ fn handle(
                     if let Some(events) = core.take_event_receiver() {
                         let messages = messages.clone();
                         let key = key.clone();
+                        let generation = generations.entry(key.clone()).or_default();
+                        *generation += 1;
+                        let generation = *generation;
                         std::thread::spawn(move || {
                             for event in events {
-                                if messages.send(Message::Event(key.clone(), event)).is_err() {
+                                let message = Message::Event(key.clone(), generation, event);
+                                if messages.send(message).is_err() {
                                     break;
                                 }
                             }

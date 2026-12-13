@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{
-    Arc,
-    atomic::{AtomicIsize, Ordering},
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering},
     mpsc::{Sender, channel},
 };
 use std::time::{Duration, Instant};
@@ -18,8 +18,9 @@ use manifold_session::{
     Hello, RemoteSession, Request, Role, Session, SessionKey, VERSION, socket, wire,
 };
 use manifold_vocab::{
-    InvocationRequest, Item, ItemId, Lease, LiveOrdering, LiveResultSet, ModifierId, Outcome,
-    PresentationHints, Registrations, RequestKind, SubscriptionName, Unavailable,
+    IntegratorEvent, InvocationRequest, Item, ItemId, Lease, LeaseElement, LiveOrdering,
+    LiveResultSet, ModifierId, Outcome, PresentationHints, Registrations, RequestKind,
+    SubscriptionName, Unavailable,
 };
 
 struct Live;
@@ -196,5 +197,142 @@ fn a_client_that_does_not_read_delays_nobody_else() {
         began.elapsed() < Duration::from_millis(1000),
         "{:?}",
         began.elapsed()
+    );
+}
+
+type Senders = Arc<Mutex<Vec<Sender<IntegratorEvent>>>>;
+
+/// [`Live`], counting how often it is asked.
+struct Counted(Arc<AtomicUsize>);
+
+impl Provider for Counted {
+    fn arranges(&self) -> Option<&dyn Arranges> {
+        Some(&Live)
+    }
+    fn search(&self, q: &str, m: &[ModifierId], source: &dyn SourceAccess) -> SearchResult {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Live.search(q, m, source)
+    }
+}
+
+/// Keeps what it is given to speak with.
+struct Talks(Senders);
+
+impl Integrator for Talks {
+    fn serves(&self) -> Vec<RequestKind> {
+        Vec::new()
+    }
+    fn invoke(&self, _: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        Err(Unavailable::NotApplicable)
+    }
+    fn subscriptions(&self) -> Vec<SubscriptionName> {
+        vec![SubscriptionName("ticks".into())]
+    }
+    fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
+        self.0.lock().unwrap().push(sender);
+    }
+}
+
+/// Builds the Core again when told the config moved, as the daemon does.
+struct Replacing {
+    by_key: HashMap<SessionKey, Core>,
+    searches: Arc<AtomicUsize>,
+    senders: Senders,
+    replace: Arc<AtomicBool>,
+}
+
+impl Host for Replacing {
+    fn open(&mut self, hello: &Hello) -> Result<&mut Core, String> {
+        let key = SessionKey {
+            providers: hello.providers.clone(),
+            role: hello.role,
+        };
+        if self.replace.swap(false, Ordering::SeqCst) {
+            self.by_key.remove(&key);
+        }
+        Ok(self.by_key.entry(key).or_insert_with(|| {
+            Core::new(
+                vec![Box::new(Counted(self.searches.clone()))],
+                Vec::new(),
+                vec![Box::new(Talks(self.senders.clone()))],
+            )
+            .unwrap()
+        }))
+    }
+    fn begin(&mut self, _: &Hello) {}
+    fn core(&mut self, key: &SessionKey) -> Option<&mut Core> {
+        self.by_key.get_mut(key)
+    }
+}
+
+/// A Core's backends outlive it for a while. What they still say is not said
+/// to the Core that took its place, though its leases have the same names.
+#[test]
+fn a_replaced_cores_backends_are_not_heard() {
+    let searches = Arc::new(AtomicUsize::new(0));
+    let senders = Senders::default();
+    let replace = Arc::new(AtomicBool::new(false));
+
+    let dir = std::env::temp_dir().join(format!("manifold-life-replaced-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("manifold/daemon.sock");
+    let listener = socket::listen(&socket).unwrap();
+    let (_stop, stopped) = channel();
+    let (counted, kept, stale) = (searches.clone(), senders.clone(), replace.clone());
+    std::thread::spawn(move || {
+        let mut cores = Replacing {
+            by_key: HashMap::new(),
+            searches: counted,
+            senders: kept,
+            replace: stale,
+        };
+        serve(listener, &mut cores, &stopped).unwrap();
+    });
+
+    let connect = || {
+        let mut session = RemoteSession::connect(&socket, hello(Role::Launcher)).unwrap();
+        let first = session.frame().cards[0].key.clone();
+        session.report_visibility(VisibilityReport {
+            cards: [first].into(),
+            context_panel: false,
+        });
+        session.handle_intent(Intent::CursorDown);
+        session
+    };
+    let first = connect();
+    drop(first);
+    replace.store(true, Ordering::SeqCst);
+    let mut second = connect();
+    wait_until("both Cores were built", || {
+        senders.lock().unwrap().len() == 2
+    });
+    second.frame();
+    let before = searches.load(Ordering::SeqCst);
+    let tick = |generation: usize| {
+        let lease = Lease {
+            element: LeaseElement::SelectionView,
+            subscription: SubscriptionName("ticks".into()),
+        };
+        let _ = senders.lock().unwrap()[generation].send(IntegratorEvent::Invalidate(lease));
+    };
+
+    // A re-run happens at the next frame, so one is asked for.
+    tick(0);
+    std::thread::sleep(Duration::from_millis(600));
+    second.frame();
+    assert_eq!(
+        searches.load(Ordering::SeqCst),
+        before,
+        "the old one was heard"
+    );
+
+    // The same words from the present one are.
+    tick(1);
+    std::thread::sleep(Duration::from_millis(600));
+    second.frame();
+    assert!(
+        searches.load(Ordering::SeqCst) > before,
+        "the listing was not run again"
     );
 }
