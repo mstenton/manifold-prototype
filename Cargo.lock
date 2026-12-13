@@ -1988,6 +1988,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-adapter-player"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-adapter-query"
 version = "0.1.0"
 dependencies = [
@@ -2312,6 +2321,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-mpris"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-protocols",
+ "manifold-vocab",
+ "zbus",
+]
+
+[[package]]
 name = "manifold-integrator-mpv"
 version = "0.1.0"
 dependencies = [
@@ -2553,6 +2572,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-provider-players"
+version = "0.1.0"
+dependencies = [
+ "manifold-protocols",
+ "manifold-provider",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-provider-repository"
 version = "0.1.0"
 dependencies = [
@@ -2659,6 +2687,7 @@ dependencies = [
  "manifold-adapter-media",
  "manifold-adapter-notification",
  "manifold-adapter-pin",
+ "manifold-adapter-player",
  "manifold-adapter-query",
  "manifold-adapter-repository",
  "manifold-adapter-secret",
@@ -2679,6 +2708,7 @@ dependencies = [
  "manifold-integrator-git",
  "manifold-integrator-hyprland",
  "manifold-integrator-mpd",
+ "manifold-integrator-mpris",
  "manifold-integrator-mpv",
  "manifold-integrator-notifications",
  "manifold-integrator-pass",
@@ -2704,6 +2734,7 @@ dependencies = [
  "manifold-provider-notifications",
  "manifold-provider-pass",
  "manifold-provider-pins",
+ "manifold-provider-players",
  "manifold-provider-repository",
  "manifold-provider-saved",
  "manifold-provider-stdin",

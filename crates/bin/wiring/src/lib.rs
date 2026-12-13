@@ -16,6 +16,7 @@ use manifold_adapter_game::{ContactAdapter, GameAdapter, GamePlaceAdapter};
 use manifold_adapter_media::{MediaAdapter, MusicLibraryAdapter};
 use manifold_adapter_notification::NotificationAdapter;
 use manifold_adapter_pin::PinAdapter;
+use manifold_adapter_player::PlayerAdapter;
 use manifold_adapter_query::QueryAdapter;
 use manifold_adapter_repository::RepositoryAdapter;
 use manifold_adapter_secret::SecretAdapter;
@@ -32,6 +33,7 @@ use manifold_integrator_emacs::EmacsIntegrator;
 use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
 use manifold_integrator_mpd::MpdIntegrator;
+use manifold_integrator_mpris::MprisIntegrator;
 use manifold_integrator_mpv::MpvIntegrator;
 use manifold_integrator_notifications::NotificationsIntegrator;
 use manifold_integrator_pass::PassIntegrator;
@@ -54,6 +56,7 @@ use manifold_provider_music::MusicProvider;
 use manifold_provider_notifications::NotificationsProvider;
 use manifold_provider_pass::PassProvider;
 use manifold_provider_pins::PinsProvider;
+use manifold_provider_players::PlayersProvider;
 use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
 use manifold_provider_system::SystemProvider;
@@ -68,7 +71,7 @@ const FIRST_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(
 
 /// The global session. Order only breaks ties between equal weights (§10.6).
 /// Domains that must be addressed are here so that `@` can reach them (§8.5).
-const GLOBAL: &str = "apps,workspaces,games,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,system,web,yt";
+const GLOBAL: &str = "apps,workspaces,games,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,players,system,web,yt";
 
 /// A pipe or redirected file is content to choose from (§7.2). A terminal, or
 /// the `/dev/null` a key binding supplies, is not.
@@ -147,6 +150,7 @@ fn default_presets() -> Vec<manifold_config::Preset> {
         ("pass", Some('p'), "pass", "", false, false),
         ("browser", Some('b'), "browser", "", false, false),
         ("music", Some('m'), "music", "", false, false),
+        ("players", Some('o'), "players", "", false, false),
         ("games", Some('g'), "games", "", false, false),
         ("windows", Some('w'), "apps", "#running", true, false),
         // About the window in front: for a compositor binding.
@@ -485,6 +489,7 @@ pub const PROVIDERS: &[&str] = &[
     "clipboard",
     "notifications",
     "pins",
+    "players",
     "browser",
     "pass",
     "web",
@@ -562,6 +567,7 @@ fn build(names: Option<&str>) -> Core {
                 "clipboard" => Box::new(ClipboardProvider),
                 "notifications" => Box::new(NotificationsProvider),
                 "pins" => Box::new(PinsProvider::new(pin_book())),
+                "players" => Box::new(PlayersProvider),
                 "browser" => Box::new(BrowserProvider::from_environment()),
                 "pass" => Box::new(PassProvider::default()),
                 "web" => Box::new(SearchProvider::web()),
@@ -637,6 +643,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(GameAdapter),
         Box::new(ContactAdapter),
         Box::new(GamePlaceAdapter),
+        Box::new(PlayerAdapter),
         Box::new(EditorAdapter),
         Box::new(ChoiceAdapter),
     ];
@@ -650,7 +657,7 @@ fn build(names: Option<&str>) -> Core {
     // never asks a window question, a web search or a video, and each of those
     // is a process of its own that costs a spawn, confinement and a handshake
     // before the session can open. It does not start them (§1.2).
-    const LIVE_ONLY: &[&str] = &["notifications", "pins", "system", "music"];
+    const LIVE_ONLY: &[&str] = &["notifications", "pins", "players", "system", "music"];
     let live_only =
         names.is_some_and(|names| names.split(',').all(|name| LIVE_ONLY.contains(&name)));
     let mut integrators: Vec<Box<dyn Integrator>> = vec![
@@ -667,6 +674,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(QutebrowserIntegrator::from_environment()),
         Box::new(SteamIntegrator::from_environment()),
         Box::new(EmacsIntegrator::default()),
+        Box::new(MprisIntegrator::default()),
         Box::new(StdoutIntegrator::new(chosen())),
     ];
     if !live_only {
@@ -799,7 +807,7 @@ mod config_tests {
         assert!(problems.is_empty());
         assert_eq!(
             session,
-            "apps,workspaces,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,system,web"
+            "apps,workspaces,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,players,system,web"
         );
     }
 

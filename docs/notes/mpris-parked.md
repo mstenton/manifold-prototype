@@ -1,5 +1,10 @@
 # MPRIS for music: parked
 
+**Taken up in part, 2026-12-14.** MPRIS players are a listing of their own
+(`players`), each with play/pause and skip aimed at it by bus name. The music
+panel, queue and library are still MPD's and do not follow them, so the open
+question below is still open.
+
 Pulling now-playing and transport from any player over MPRIS, not just MPD.
 Judged sensible; parked before any code. Nothing here is built.
 

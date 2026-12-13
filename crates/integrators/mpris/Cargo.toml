@@ -1,0 +1,10 @@
+[package]
+name = "manifold-integrator-mpris"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-integrator = { path = "../../integrator" }
+manifold-protocols = { path = "../../protocols" }
+manifold-vocab = { path = "../../vocab" }
+zbus = { version = "4", default-features = true }

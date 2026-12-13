@@ -1,0 +1,9 @@
+[package]
+name = "manifold-adapter-player"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-adapter = { path = "../../adapter" }
+manifold-protocols = { path = "../../protocols" }
+manifold-vocab = { path = "../../vocab" }

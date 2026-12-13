@@ -32,6 +32,9 @@ manifold-core = { path = "../../core" }
 manifold-integrator = { path = "../../integrator" }
 manifold-integrator-clipboard = { path = "../../integrators/clipboard" }
 manifold-integrator-notifications = { path = "../../integrators/notifications" }
+manifold-integrator-mpris = { path = "../../integrators/mpris" }
+manifold-adapter-player = { path = "../../adapters/player" }
+manifold-provider-players = { path = "../../providers/players" }
 manifold-integrator-command = { path = "../../integrators/command" }
 manifold-integrator-duckduckgo = { path = "../../integrators/duckduckgo" }
 manifold-integrator-youtube = { path = "../../integrators/youtube" }

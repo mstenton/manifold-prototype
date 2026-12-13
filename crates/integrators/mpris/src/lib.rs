@@ -1,0 +1,339 @@
+//! MPRIS over the session bus: which players there are, what each is doing,
+//! and one told to do something (§5.1).
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    mpsc::{Sender, channel},
+};
+use std::time::Duration;
+
+use manifold_integrator::Integrator;
+use manifold_protocols::{Player, PlayerCommand, PlayerCommandRequest, PlayerListRequest};
+use manifold_vocab::{
+    IntegratorEvent, InvocationRequest, Lease, Outcome, RequestKind, SourceRequest, SourceResponse,
+    SubscriptionName, Unavailable,
+};
+use zbus::blocking::{Connection, MessageIterator};
+use zbus::zvariant::{OwnedValue, Value};
+
+const CHANGED: &str = "players.changed";
+const PREFIX: &str = "org.mpris.MediaPlayer2.";
+/// Stands for whichever player was last used: it would list that one twice.
+const PROXY: &str = "org.mpris.MediaPlayer2.playerctld";
+const PATH: &str = "/org/mpris/MediaPlayer2";
+const ROOT: &str = "org.mpris.MediaPlayer2";
+const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+/// A player that does not answer must not hold the Core thread (§1.2).
+const ANSWER_WITHIN: Duration = Duration::from_millis(750);
+
+type Properties = HashMap<String, OwnedValue>;
+
+/// Runs `ask` on a thread of its own and waits only so long. One that never
+/// returns is left behind.
+fn within<T: Send + 'static>(
+    ask: impl FnOnce() -> Result<T, Unavailable> + Send + 'static,
+) -> Result<T, Unavailable> {
+    let (answer, answered) = channel();
+    std::thread::spawn(move || {
+        let _ = answer.send(ask());
+    });
+    answered
+        .recv_timeout(ANSWER_WITHIN)
+        .unwrap_or(Err(Unavailable::TimedOut))
+}
+
+fn bus() -> Result<Connection, Unavailable> {
+    static BUS: OnceLock<Option<Connection>> = OnceLock::new();
+    BUS.get_or_init(|| Connection::session().ok())
+        .clone()
+        .ok_or(Unavailable::NotRunning)
+}
+
+fn properties(bus: &Connection, name: &str, interface: &str) -> Option<Properties> {
+    bus.call_method(
+        Some(name),
+        PATH,
+        Some("org.freedesktop.DBus.Properties"),
+        "GetAll",
+        &(interface),
+    )
+    .ok()?
+    .body()
+    .deserialize()
+    .ok()
+}
+
+fn text(properties: &Properties, key: &str) -> String {
+    match properties.get(key).map(|value| &**value) {
+        Some(Value::Str(text)) => text.to_string(),
+        // `xesam:artist` is a list.
+        Some(Value::Array(list)) => list
+            .iter()
+            .filter_map(|item| match item {
+                Value::Str(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => String::new(),
+    }
+}
+
+fn flag(properties: &Properties, key: &str) -> bool {
+    matches!(properties.get(key).map(|v| &**v), Some(Value::Bool(true)))
+}
+
+/// What a player's two sets of properties say about it.
+fn player(id: &str, root: &Properties, state: &Properties) -> Player {
+    let metadata: Properties = state
+        .get("Metadata")
+        .and_then(|value| value.try_clone().ok())
+        .and_then(|value| Properties::try_from(value).ok())
+        .unwrap_or_default();
+    let name = text(root, "Identity");
+    Player {
+        name: if name.is_empty() {
+            id.trim_start_matches(PREFIX).to_string()
+        } else {
+            name
+        },
+        id: id.to_string(),
+        playing: text(state, "PlaybackStatus") == "Playing",
+        title: text(&metadata, "xesam:title"),
+        artist: text(&metadata, "xesam:artist"),
+        can_next: flag(state, "CanGoNext"),
+        can_previous: flag(state, "CanGoPrevious"),
+    }
+}
+
+fn players() -> Result<Vec<Player>, Unavailable> {
+    let bus = bus()?;
+    within(move || {
+        let names: Vec<String> = bus
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "ListNames",
+                &(),
+            )
+            .and_then(|reply| reply.body().deserialize())
+            .map_err(|_| Unavailable::Failed)?;
+        let mut found: Vec<Player> = names
+            .iter()
+            .filter(|name| name.starts_with(PREFIX) && name.as_str() != PROXY)
+            .filter_map(|name| {
+                let state = properties(&bus, name, PLAYER)?;
+                let root = properties(&bus, name, ROOT).unwrap_or_default();
+                Some(player(name, &root, &state))
+            })
+            .collect();
+        // What is playing first, and otherwise an order that holds still.
+        found.sort_by(|a, b| b.playing.cmp(&a.playing).then_with(|| a.id.cmp(&b.id)));
+        Ok(found)
+    })
+}
+
+fn command(request: &PlayerCommandRequest) -> Result<Outcome, Unavailable> {
+    if !request.id.starts_with(PREFIX) {
+        return Err(Unavailable::NotApplicable);
+    }
+    let method = match request.command {
+        PlayerCommand::PlayPause => "PlayPause",
+        PlayerCommand::Next => "Next",
+        PlayerCommand::Previous => "Previous",
+    };
+    let (bus, id) = (bus()?, request.id.clone());
+    within(move || {
+        bus.call_method(Some(id.as_str()), PATH, Some(PLAYER), method, &())
+            .map(|_| Outcome::Succeeded)
+            .map_err(|_| Unavailable::NotRunning)
+    })
+}
+
+/// Who wants to hear that the players changed. One watch for the process,
+/// however many Cores there are.
+#[derive(Default)]
+struct Subscriber {
+    sender: Mutex<Option<Sender<IntegratorEvent>>>,
+    leases: Mutex<BTreeSet<Lease>>,
+}
+
+static SUBSCRIBERS: Mutex<Vec<std::sync::Weak<Subscriber>>> = Mutex::new(Vec::new());
+
+fn changed() {
+    SUBSCRIBERS.lock().expect("subscribers").retain(|held| {
+        let Some(subscriber) = held.upgrade() else {
+            return false;
+        };
+        if let Some(sender) = subscriber.sender.lock().expect("sender").as_ref() {
+            for lease in subscriber.leases.lock().expect("leases").iter() {
+                let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
+            }
+        }
+        true
+    });
+}
+
+/// What the bus says when a player changes, comes or goes.
+const RULES: [&str; 2] = [
+    "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',\
+     path='/org/mpris/MediaPlayer2'",
+    "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',\
+     arg0namespace='org.mpris.MediaPlayer2'",
+];
+
+/// Starts listening, once, when something is first listed live.
+fn watch() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        for rule in RULES {
+            std::thread::spawn(move || {
+                let Ok(bus) = bus() else {
+                    return;
+                };
+                let Ok(signals) = MessageIterator::for_match_rule(rule, &bus, None) else {
+                    return;
+                };
+                for _ in signals.flatten() {
+                    changed();
+                }
+            });
+        }
+    });
+}
+
+#[derive(Default)]
+pub struct MprisIntegrator {
+    subscriber: Arc<Subscriber>,
+}
+
+impl Integrator for MprisIntegrator {
+    fn serves(&self) -> Vec<RequestKind> {
+        ["player-list", "player-command"]
+            .iter()
+            .map(|name| RequestKind(name.to_string()))
+            .collect()
+    }
+
+    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        if !request.payload.is::<PlayerListRequest>() {
+            return Err(Unavailable::Failed);
+        }
+        Ok(SourceResponse {
+            payload: Box::new(players()?),
+        })
+    }
+
+    fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        command(
+            request
+                .payload
+                .downcast_ref::<PlayerCommandRequest>()
+                .ok_or(Unavailable::Failed)?,
+        )
+    }
+
+    fn subscriptions(&self) -> Vec<SubscriptionName> {
+        vec![SubscriptionName(CHANGED.to_string())]
+    }
+
+    fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
+        *self.subscriber.sender.lock().expect("sender") = Some(sender);
+    }
+
+    fn grant_lease(&self, lease: &Lease) {
+        if lease.subscription.0 != CHANGED {
+            return;
+        }
+        let mut leases = self.subscriber.leases.lock().expect("leases");
+        if leases.is_empty() {
+            let mut all = SUBSCRIBERS.lock().expect("subscribers");
+            let mine = Arc::downgrade(&self.subscriber);
+            if !all.iter().any(|held| held.ptr_eq(&mine)) {
+                all.push(mine);
+            }
+        }
+        leases.insert(lease.clone());
+        watch();
+    }
+
+    fn release_lease(&self, lease: &Lease) {
+        self.subscriber.leases.lock().expect("leases").remove(lease);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn properties_of(pairs: Vec<(&str, Value<'static>)>) -> Properties {
+        pairs
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value.try_into().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn a_player_is_read_from_its_properties() {
+        let metadata: HashMap<String, Value<'static>> = [
+            ("xesam:title".to_string(), Value::from("Song")),
+            ("xesam:artist".to_string(), Value::from(vec!["One", "Two"])),
+        ]
+        .into();
+        let read = player(
+            "org.mpris.MediaPlayer2.thing",
+            &Properties::new(),
+            &properties_of(vec![
+                ("PlaybackStatus", Value::from("Playing")),
+                ("CanGoNext", Value::from(true)),
+                ("Metadata", Value::from(metadata)),
+            ]),
+        );
+        assert_eq!(read.name, "thing");
+        assert!(read.playing && read.can_next && !read.can_previous);
+        assert_eq!(
+            (read.title.as_str(), read.artist.as_str()),
+            ("Song", "One, Two")
+        );
+    }
+
+    #[test]
+    fn only_a_player_is_told_anything() {
+        let request = PlayerCommandRequest {
+            id: "org.freedesktop.systemd1".into(),
+            command: PlayerCommand::PlayPause,
+        };
+        assert_eq!(command(&request), Err(Unavailable::NotApplicable));
+    }
+
+    #[test]
+    #[ignore = "needs a session bus"]
+    fn the_players_here_are_listed() {
+        let found = players().unwrap();
+        eprintln!("{} players", found.len());
+    }
+
+    #[test]
+    #[ignore = "needs a session bus"]
+    fn a_player_arriving_is_heard() {
+        use manifold_vocab::LeaseElement;
+        let integrator = MprisIntegrator::default();
+        let (sender, events) = channel();
+        integrator.set_event_sender(sender);
+        integrator.grant_lease(&Lease {
+            element: LeaseElement::SelectionView,
+            subscription: SubscriptionName(CHANGED.to_string()),
+        });
+        // Time for the watch to be listening.
+        std::thread::sleep(Duration::from_millis(300));
+        let _named = zbus::blocking::connection::Builder::session()
+            .unwrap()
+            .name("org.mpris.MediaPlayer2.manifoldtest")
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(events.recv_timeout(Duration::from_secs(3)).is_ok());
+    }
+}
