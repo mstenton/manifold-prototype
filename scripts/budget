@@ -54,13 +54,16 @@ def launches(binary, provider):
         env["MANIFOLD_PROVIDER"] = provider
     rows = []
     for _ in range(LAUNCHES):
-        out = run(binary, "--ignored", "--nocapture", env=env, stdin=subprocess.DEVNULL,
-                  capture_output=True, text=True).stdout
-        for line in out.splitlines():
+        done = run(binary, "--ignored", "--nocapture", env=env, stdin=subprocess.DEVNULL,
+                   capture_output=True, text=True)
+        if done.returncode != 0:
+            sys.exit(f"the latency test failed for {provider or 'global'}:\n{done.stderr}")
+        for line in done.stdout.splitlines():
             if line.startswith("SAMPLE"):
                 rows.append({k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)})
-    if not rows:
-        sys.exit(f"no sample from {provider or 'global'}")
+    # A launch that says nothing is not a fast one.
+    if len(rows) != LAUNCHES:
+        sys.exit(f"{len(rows)} of {LAUNCHES} samples from {provider or 'global'}")
     return {k: statistics.median(r[k] for r in rows) for k in rows[0]}
 
 
@@ -79,8 +82,9 @@ def window_first_frame():
 
     def once(stop_daemon):
         if stop_daemon:
+            # A daemon still up would be measured as a cold one.
             run("systemctl", "--user", "stop", "manifold-daemon.service",
-                capture_output=True)
+                check=True, capture_output=True)
         before = time.time()
         err = run(binary, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                   stderr=subprocess.PIPE, text=True).stderr
@@ -90,29 +94,50 @@ def window_first_frame():
             return (int(epoch.group(1)) / 1e6 - before) * 1000 + float(frame.group(1))
         return None
 
-    warm = [t for t in [once(False) for _ in range(15)][2:] if t is not None]
-    cold = [t for t in (once(True) for _ in range(9)) if t is not None]
-    if not warm or not cold:
-        sys.exit("no first frame measured: is a Wayland session running, and the daemon installed?")
+    warm = [once(False) for _ in range(15)][2:]
+    cold = [once(True) for _ in range(9)]
+    if None in warm or None in cold:
+        sys.exit("a first frame was not measured: is a Wayland session running, "
+                 "and the daemon installed?")
     return statistics.median(warm), statistics.median(cold)
 
 
 def main():
     failed = []
     binary = latency_binary()
-    print(f"{'':12}" + "".join(f"{k:>14}" for k in ("construct", "first_frame", "cold_a", "warm_fire")) + "   (µs, median)")
+    keys = ("construct", "first_frame", "cold_a", "warm_fire", "warm_sys")
+    revision = run("git", "describe", "--always", "--dirty",
+                   check=True, capture_output=True, text=True).stdout.strip()
+    print(f"measuring {revision}")
+    selective = {}
+    print(f"{'':12}" + "".join(f"{k:>14}" for k in keys) + "   (µs, median)")
     for name, limits in [("global", GLOBAL)] + [(p, PROVIDER) for p in PROVIDERS]:
         got = launches(binary, None if name == "global" else name)
         cells = []
-        for key in ("construct", "first_frame", "cold_a", "warm_fire"):
-            value, limit = got.get(key, 0), limits.get(key)
+        if name == "global":
+            selective = {k: v for k, v in got.items() if k.startswith(("warm_rare", "warm_size", "warm_not", "warm_largest"))}
+        for key in keys:
+            value, limit = got.get(key), limits.get(key)
+            if value is None:
+                if limit is not None:
+                    failed.append(f"{name} {key}: not measured")
+                cells.append(f"{'-':>11}   ")
+                continue
             over = limit is not None and value > limit
             if over:
                 failed.append(f"{name} {key}: {value:.0f} µs over {limit} µs")
             cells.append(f"{value:>11.0f}{'!' if over else ' '}  ")
         print(f"{name:12}" + "".join(f"{c:>14}" for c in cells))
+    # Recorded and not yet gated: there is no settled baseline to gate against.
+    print("selective queries, µs: " + ", ".join(f"{k[5:]} {v:.0f}" for k, v in selective.items()))
     if "--window" in sys.argv:
         warm, cold = window_first_frame()
+        # The renderer is built from here; the daemon it talks to is whichever
+        # was last installed, so say when that was.
+        daemon = os.path.expanduser("~/.cargo/bin/manifold-daemon")
+        if os.path.exists(daemon):
+            installed = time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(daemon)))
+            print(f"daemon installed {installed}; renderer built from {revision}")
         for label, ms, limit in (("warm", warm, WINDOW_FIRST_FRAME_MS), ("cold", cold, WINDOW_COLD_FIRST_FRAME_MS)):
             over = ms > limit
             print(f"window first frame, {label} daemon (exec to frame callback, global, empty): "
