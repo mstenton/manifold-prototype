@@ -12,11 +12,11 @@ States: **done** (committed, with a test or a stated check), **todo**,
 | Fresh premise check at invocation | done | `03991b5` |
 | Per-member outcomes | done | `1aca96f` |
 | Bar: floor on every retreat, no key fall-through | done | `64b9a43`, `1aeee3d` |
-| Bar: selection by identity, one return destination | done in part | Selection and targeted actions done (`0b78e28`, `1aeee3d`). Return still counts chips (`checkReturn`). |
+| Bar: selection by identity, one return destination | done | `0b78e28`, `1aeee3d`; return no longer depends on having seen a chip. |
 | Keyboard ownership, modifier handling | done in part | Meta/Alt dropped, expanded bar times out. `OnDemand` focus needs a person at the screen. |
 | Lone Super tap via compositor | needs a person | Changes your `hyprland.lua` and needs real key presses. |
 | Summon: first frame without waiting for data | done | `84020bb`. Not measured: needs the compositor benchmark. |
-| Presets as data, shared unavailability words | done in part | Words shared (`logic.js`). Presets are todo. |
+| Presets as data, shared unavailability words | done | `logic.js`; `[[preset]]` and `preset <name>`. |
 
 ## P1
 
@@ -38,8 +38,8 @@ States: **done** (committed, with a test or a stated check), **todo**,
 
 | Item | State | Where / note |
 |---|---|---|
-| Config check | todo | |
-| `[keys]` overrides | todo | |
+| Config check | done | `manifold config check` |
+| `[keys]` overrides | done | Ctrl keys for actions, by name. |
 | Attached prompt in Quickshell | todo | |
 | Standing query in the bar | todo | |
 | `copy` / `show` for config commands | todo | |
@@ -57,7 +57,7 @@ States: **done** (committed, with a test or a stated check), **todo**,
 | Caret unit, IME, accessibility, reduced motion | todo | |
 | DBusActivatable and desktop actions | todo | |
 | Notification saves off the read path, Do Not Disturb | todo | |
-| `manifold` command surface | todo | |
+| `manifold` command surface | done in part | `config check`, `doctor`. No `open`/`choose`: the shell ipc and `manifold-wayland` do those. |
 | Declarative extension Provider | todo | |
 | Persisted pins | todo | |
 | Integrations: windows, MPRIS, audio, projects | todo | |
