@@ -37,6 +37,7 @@ manifold-adapter-workspace = { path = "../adapters/workspace" }
 manifold-adapter-window = { path = "../adapters/window" }
 manifold-desktop-entry = { path = "../desktop-entry" }
 manifold-provider-emoji = { path = "../providers/emoji" }
+manifold-provider-notifications = { path = "../providers/notifications" }
 manifold-provider-web = { path = "../providers/web" }
 manifold-adapter-web = { path = "../adapters/web" }
 manifold-integrator-youtube = { path = "../integrators/youtube" }

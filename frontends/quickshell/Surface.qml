@@ -427,7 +427,7 @@ PanelWindow {
         learns: true
         onPresets: list => window.presets = list
         providers: "notifications"
-        start: "#toast"
+        start: window.quiet ? "#toast #critical" : "#toast"
         wanted: true
         onFramed: window.reportVisible(ambient, window.barring ? [] : window.current)
         onGone: reconnect.restart()
@@ -438,6 +438,12 @@ PanelWindow {
         interval: 3000
         onTriggered: { ambient.wanted = false; ambient.wanted = true; }
     }
+
+    // Do not disturb: only what is critical is shown unasked. Nothing is lost,
+    // since the history is the daemon's and the bar lists all of it. A session
+    // says what it starts with once, so it is opened again.
+    property bool quiet: false
+    onQuietChanged: { ambient.wanted = false; ambient.wanted = true; }
 
     // What is pinned, listed while the bar is up and no longer.
     Session {
@@ -483,6 +489,11 @@ PanelWindow {
             if (!found) return console.warn("manifold: no preset is called " + name);
             window.chording = true;
             window.openPreset(found);
+        }
+        // "on", "off", or anything else to change over. Answers with what it is.
+        function quiet(mode: string): string {
+            window.quiet = mode === "on" ? true : mode === "off" ? false : !window.quiet;
+            return window.quiet ? "on" : "off";
         }
         function close(): void { window.close(); }
         function toggle(): void { window.chording = true; window.prompting ? window.close() : window.openPrompt("", ""); }
@@ -551,6 +562,22 @@ PanelWindow {
                     width: parent.width
                     height: visible ? 28 : 0
                     SystemClock { id: clock; precision: SystemClock.Minutes }
+                    // Said where the time is, so quiet is not mistaken for
+                    // nothing having happened.
+                    Text {
+                        renderType: Text.NativeRendering
+                        anchors.left: parent.left
+                        anchors.leftMargin: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: window.quiet
+                        text: "\uf1f6"
+                        textFormat: Text.PlainText
+                        color: Theme.muted
+                        font.family: Theme.family
+                        font.pixelSize: 14
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: "Do not disturb"
+                    }
                     Text {
                         renderType: Text.NativeRendering
                         font.hintingPreference: Font.PreferFullHinting

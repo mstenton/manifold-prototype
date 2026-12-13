@@ -19,7 +19,11 @@ Install and start: `./scripts/install-daemon` (copies the shell to
 `~/.local/share/manifold/shell` and starts it hardened). The compositor reaches it
 with `quickshell ipc -p ~/.local/share/manifold/shell call manifold <function>`:
 `bar` (the Super tap, toggles), `open <providers> <start>` (empty is the default
-session), `preset <name>`, `close`, `toggle`.
+session), `preset <name>`, `quiet on|off|toggle`, `close`, `toggle`.
+
+`quiet` is do not disturb: only critical notifications appear unasked, a
+crossed bell sits beside the clock, and the bar still lists everything that is
+waiting. It lasts until the shell is restarted.
 
 A preset is a way in with a name: the bar's chords (Super, then `p`) and a
 compositor binding both choose from the same list. The daemon has `search`,

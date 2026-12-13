@@ -2117,6 +2117,7 @@ dependencies = [
  "manifold-provider-files",
  "manifold-provider-games",
  "manifold-provider-music",
+ "manifold-provider-notifications",
  "manifold-provider-system",
  "manifold-provider-values",
  "manifold-provider-web",
