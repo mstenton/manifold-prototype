@@ -23,7 +23,8 @@ session), `preset <name>`, `close`, `toggle`.
 
 A preset is a way in with a name: the bar's chords (Super, then `p`) and a
 compositor binding both choose from the same list. The daemon has `search`,
-`clipboard`, `emoji`, `pass`, `browser`, `music`, `games` and `windows`; the
+`clipboard`, `emoji`, `pass`, `browser`, `music`, `games`, `windows` and `here` (about the window in front,
+with no key: bind `preset here` in the compositor); the
 config adds to them, and a preset with one of those names replaces it:
 
 ```toml
@@ -33,6 +34,7 @@ key = "d"             # optional: the chord from the bar
 providers = "files"   # empty or absent is the default session
 start = "#dir"        # committed as it opens
 step = false          # true begins one result down, as a switcher does
+attach = false        # true is about the window in front (§8.3)
 ```
 
 The Ctrl keys the hints show can be moved, or taken away:

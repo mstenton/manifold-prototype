@@ -177,13 +177,13 @@ PanelWindow {
     // choose from these.
     property var presets: []
     function openPreset(preset) {
-        openPrompt(preset.providers, preset.start);
+        openPrompt(preset.providers, preset.start, false, preset.attach);
         if (preset.step) prompt.intent("CursorNext");
     }
 
     // A prompt on these Providers, committing `start` first. Empty is the
     // default session.
-    function openPrompt(providers, start, inPlace) {
+    function openPrompt(providers, start, inPlace, attach) {
         // From the bar's own item it opens where the bar is; as a launcher it
         // moves down to where the eye is.
         lowered = !inPlace;
@@ -195,6 +195,7 @@ PanelWindow {
         scrollStart = 0;
         prompt.providers = providers === "" ? null : providers;
         prompt.start = start === "" ? null : start;
+        prompt.attach = attach === true;
         prompt.environment = session.environmentOf();
         prompt.wanted = true;
         window.mode = "prompt";
@@ -223,6 +224,7 @@ PanelWindow {
         prompt.frame = null;
         prompt.providers = "notifications";
         prompt.start = null;
+        prompt.attach = false;
         prompt.environment = session.environmentOf();
         // The mode first: the pinned session is wanted while barring.
         window.mode = "bar";

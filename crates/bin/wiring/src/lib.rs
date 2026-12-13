@@ -141,23 +141,26 @@ fn config() -> std::sync::Arc<manifold_config::Config> {
 /// one of these keys takes the key from it.
 fn default_presets() -> Vec<manifold_config::Preset> {
     [
-        ("search", Some(' '), "", "", false),
-        ("clipboard", Some('/'), "clipboard", "", false),
-        ("emoji", Some('.'), "emoji", "", false),
-        ("pass", Some('p'), "pass", "", false),
-        ("browser", Some('b'), "browser", "", false),
-        ("music", Some('m'), "music", "", false),
-        ("games", Some('g'), "games", "", false),
-        ("windows", Some('w'), "apps", "#running", true),
+        ("search", Some(' '), "", "", false, false),
+        ("clipboard", Some('/'), "clipboard", "", false, false),
+        ("emoji", Some('.'), "emoji", "", false, false),
+        ("pass", Some('p'), "pass", "", false, false),
+        ("browser", Some('b'), "browser", "", false, false),
+        ("music", Some('m'), "music", "", false, false),
+        ("games", Some('g'), "games", "", false, false),
+        ("windows", Some('w'), "apps", "#running", true, false),
+        // About the window in front: for a compositor binding.
+        ("here", None, "", "", false, true),
     ]
     .into_iter()
     .map(
-        |(name, key, providers, start, step)| manifold_config::Preset {
+        |(name, key, providers, start, step, attach)| manifold_config::Preset {
             name: name.to_string(),
             key,
             providers: providers.to_string(),
             start: start.to_string(),
             step,
+            attach,
         },
     )
     .collect()

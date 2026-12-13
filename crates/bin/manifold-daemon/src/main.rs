@@ -70,6 +70,7 @@ impl Host for Cores {
                 providers: preset.providers,
                 start: preset.start,
                 step: preset.step,
+                attach: preset.attach,
             })
             .collect()
     }

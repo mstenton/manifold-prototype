@@ -70,6 +70,8 @@ pub struct Preset {
     /// Begin on the second result and not the first: a switcher starts on what
     /// was in front before this.
     pub step: bool,
+    /// Be about the window that was in front when it was asked for (§8.3).
+    pub attach: bool,
 }
 
 /// An action the user defined, on subjects of one kind.
@@ -379,10 +381,9 @@ fn strings(value: &Value) -> Option<Vec<String>> {
 
 fn read_preset(entry: &Value) -> Result<Preset, String> {
     let table = entry.as_table().ok_or("should be a table")?;
-    if let Some(extra) = table
-        .keys()
-        .find(|key| !["name", "key", "providers", "start", "step"].contains(&key.as_str()))
-    {
+    if let Some(extra) = table.keys().find(|key| {
+        !["name", "key", "providers", "start", "step", "attach"].contains(&key.as_str())
+    }) {
         return Err(format!("`{extra}` is not a preset key"));
     }
     let text = |key: &str| match table.get(key) {
@@ -398,16 +399,17 @@ fn read_preset(entry: &Value) -> Result<Preset, String> {
     if characters.next().is_some() || key.is_some_and(char::is_control) {
         return Err("`key` is one character".to_string());
     }
-    let step = match table.get("step") {
-        None => false,
-        Some(value) => value.as_bool().ok_or("`step` is true or false")?,
+    let flag = |key: &str| match table.get(key) {
+        None => Ok(false),
+        Some(value) => value.as_bool().ok_or(format!("`{key}` is true or false")),
     };
     Ok(Preset {
         name: name.to_string(),
         key,
         providers: text("providers")?.replace(' ', ""),
         start: text("start")?.to_string(),
-        step,
+        step: flag("step")?,
+        attach: flag("attach")?,
     })
 }
 

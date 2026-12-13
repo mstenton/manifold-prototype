@@ -140,6 +140,8 @@ pub struct Preset {
     pub start: String,
     /// Begin one result down.
     pub step: bool,
+    /// Say Hello with `attach` (§8.3).
+    pub attach: bool,
 }
 
 /// What a Frontend says.

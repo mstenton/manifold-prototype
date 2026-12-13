@@ -17,6 +17,8 @@ Scope {
     property var providers: null
     property var start: null
     property var environment: null
+    // Whether the session is about the window in front of it (§8.3).
+    property bool attach: false
     // Whether each connection asks for the presets, so that what is known of
     // them is as new as the newest session.
     property bool learns: false
@@ -103,7 +105,7 @@ Scope {
             role: role,
             providers: providers,
             start: start,
-            attach: false,
+            attach: attach,
             initial_query: null,
             environment: environment
         } });
