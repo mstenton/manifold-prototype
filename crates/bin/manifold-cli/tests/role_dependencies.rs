@@ -15,78 +15,6 @@ enum Role {
     Vocab,
 }
 
-fn closing_delimiter(input: &str, start: usize, open: u8, close: u8) -> usize {
-    let bytes = input.as_bytes();
-    let mut depth = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-
-    for (index, byte) in bytes.iter().enumerate().skip(start) {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if *byte == b'\\' {
-                escaped = true;
-            } else if *byte == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-
-        match *byte {
-            b'"' => in_string = true,
-            byte if byte == open => depth += 1,
-            byte if byte == close => {
-                depth -= 1;
-                if depth == 0 {
-                    return index;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    panic!("unterminated metadata JSON delimiter");
-}
-
-fn packages(metadata: &str) -> Vec<&str> {
-    let start = metadata
-        .find("\"packages\":[")
-        .expect("cargo metadata must contain packages")
-        + "\"packages\":".len();
-    let end = closing_delimiter(metadata, start, b'[', b']');
-    let array = &metadata[start + 1..end];
-    let mut packages = Vec::new();
-    let mut offset = 0;
-
-    while let Some(start) = array[offset..].find('{') {
-        let start = offset + start;
-        let end = closing_delimiter(array, start, b'{', b'}');
-        packages.push(&array[start..=end]);
-        offset = end + 1;
-    }
-
-    packages
-}
-
-fn string_fields(object: &str, name: &str) -> Vec<String> {
-    let field = format!("\"{name}\":\"");
-    let mut values = Vec::new();
-    let mut offset = 0;
-
-    while let Some(start) = object[offset..].find(&field) {
-        let start = offset + start + field.len();
-        let end = object[start..]
-            .find('"')
-            .map(|end| start + end)
-            .expect("cargo metadata string must close");
-        values.push(object[start..end].to_string());
-        offset = end + 1;
-    }
-
-    values
-}
-
 fn role(manifest_directory: &Path, workspace_root: &Path) -> Option<Role> {
     let crate_directory = manifest_directory
         .strip_prefix(workspace_root.join("crates"))
@@ -119,23 +47,35 @@ fn role_dependencies_preserve_the_declared_boundaries() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let metadata = String::from_utf8(output.stdout).expect("cargo metadata must be UTF-8 JSON");
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("cargo metadata is JSON");
+    // Every edge to a workspace crate, whatever it is for: a dependency only the
+    // tests have is still a way for one role to reach another.
     let mut graph: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
-    for package in packages(&metadata) {
-        let manifest_path = string_fields(package, "manifest_path")
-            .into_iter()
-            .next()
-            .expect("each metadata package must have a manifest path");
-        let manifest_directory = PathBuf::from(manifest_path)
-            .parent()
-            .expect("a manifest path must have a parent")
-            .to_path_buf();
-        let dependencies = string_fields(package, "path")
-            .into_iter()
+    for package in metadata["packages"].as_array().expect("packages") {
+        let manifest_directory = Path::new(
+            package["manifest_path"]
+                .as_str()
+                .expect("a package has a manifest"),
+        )
+        .parent()
+        .expect("a manifest path has a parent")
+        .to_path_buf();
+        let dependencies = package["dependencies"]
+            .as_array()
+            .expect("dependencies")
+            .iter()
+            .filter_map(|dependency| dependency["path"].as_str())
             .map(PathBuf::from)
             .collect();
         graph.insert(manifest_directory, dependencies);
     }
+    assert!(
+        graph
+            .keys()
+            .any(|directory| role(directory, workspace_root).is_some()),
+        "no crate has a role: the layout has moved and this checks nothing"
+    );
 
     for (source, dependencies) in &graph {
         let Some(source_role) = role(source, workspace_root) else {
