@@ -90,8 +90,12 @@ impl EmacsIntegrator {
             .args(before)
             .args(arguments)
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .and_then(manifold_integrator::environment::finish)
             .map_err(|error| match error.kind() {
+                ErrorKind::TimedOut => Unavailable::TimedOut,
                 ErrorKind::NotFound => Unavailable::NotInstalled,
                 _ => Unavailable::Failed,
             })?;

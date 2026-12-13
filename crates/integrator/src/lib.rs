@@ -213,6 +213,68 @@ pub mod environment {
 
     /// A command for `program`, in the session's environment. Use this and not
     /// `Command::new`, so a program is never started in the daemon's.
+    /// How long a program asked for an answer may take. The Core thread waits
+    /// for these, so it is well inside the daemon's ten-second watchdog: a
+    /// program that hangs costs one reason, not every session (§11.5).
+    pub const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// `Child::wait_with_output`, but the child is killed if it has not
+    /// finished within [`ANSWER_WITHIN`], and `TimedOut` is returned.
+    pub fn finish(child: std::process::Child) -> std::io::Result<std::process::Output> {
+        finish_within(child, ANSWER_WITHIN)
+    }
+
+    fn finish_within(
+        mut child: std::process::Child,
+        limit: std::time::Duration,
+    ) -> std::io::Result<std::process::Output> {
+        use std::io::Read;
+        use std::sync::mpsc::{Receiver, channel};
+        use std::time::{Duration, Instant};
+
+        // Drained as it runs, or a child with much to say would never finish.
+        fn drain(from: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+            let (sender, receiver) = channel();
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                if let Some(mut from) = from {
+                    let _ = from.read_to_end(&mut bytes);
+                }
+                let _ = sender.send(bytes);
+            });
+            receiver
+        }
+
+        drop(child.stdin.take());
+        let stdout = drain(child.stdout.take());
+        let stderr = drain(child.stderr.take());
+        let deadline = Instant::now() + limit;
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let mut pause = Duration::from_micros(100);
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if left().is_zero() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(Duration::from_millis(5));
+        };
+        // Something the child started may still hold the pipes open.
+        let read = |from: Receiver<Vec<u8>>| {
+            from.recv_timeout(left())
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))
+        };
+        Ok(std::process::Output {
+            status,
+            stdout: read(stdout)?,
+            stderr: read(stderr)?,
+        })
+    }
+
     pub fn command(program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
         if let Some(variables) = SESSION.read().expect("environment lock").as_ref() {
@@ -254,6 +316,26 @@ pub mod environment {
                 .unwrap();
             set(None);
             assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "yes gone");
+        }
+
+        #[test]
+        fn a_program_that_hangs_is_killed_and_one_that_talks_is_heard() {
+            use std::process::Stdio;
+            use std::time::{Duration, Instant};
+            let mut shell = std::process::Command::new("sh");
+            shell.stdout(Stdio::piped()).stderr(Stdio::null());
+            let child = shell.args(["-c", "exec sleep 30"]).spawn().unwrap();
+            let began = Instant::now();
+            let hung = finish_within(child, Duration::from_millis(100)).unwrap_err();
+            assert_eq!(hung.kind(), std::io::ErrorKind::TimedOut);
+            assert!(began.elapsed() < Duration::from_secs(5));
+
+            let child = std::process::Command::new("sh")
+                .args(["-c", "head -c 1000000 /dev/zero"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            assert_eq!(finish(child).unwrap().stdout.len(), 1_000_000);
         }
 
         #[test]

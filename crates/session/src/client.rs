@@ -5,7 +5,8 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::Duration;
 use std::time::Instant;
 
 use manifold_core::{Intent, IntentOutcome, Key, VisibilityReport};
@@ -39,6 +40,10 @@ impl std::fmt::Display for Connect {
 }
 
 impl std::error::Error for Connect {}
+
+/// How long the daemon may take to answer. A healthy one takes milliseconds;
+/// this is for one that is stuck, whose watchdog then restarts it.
+const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 
 pub struct RemoteSession {
     stream: UnixStream,
@@ -81,7 +86,7 @@ impl RemoteSession {
         };
         let answer = wire::write(&mut writing, &Request::Hello(hello))
             .map_err(|error| Connect::Broken(error.to_string()))
-            .map(|()| inbox.recv());
+            .map(|()| inbox.recv_timeout(ANSWER_WITHIN));
         // A connection that did not begin leaves no reader waiting on it.
         if !matches!(answer, Ok(Ok(Reply::Welcome(_)))) {
             let _ = writing.shutdown(std::net::Shutdown::Both);
@@ -99,6 +104,9 @@ impl RemoteSession {
             }),
             Ok(Reply::Refused(why)) => Err(Connect::Refused(why)),
             Ok(other) => Err(Connect::Broken(format!("unexpected {other:?}"))),
+            Err(RecvTimeoutError::Timeout) => {
+                Err(Connect::Broken("it did not answer in time".into()))
+            }
             Err(_) => Err(Connect::Broken("the connection closed".into())),
         }
     }
@@ -113,8 +121,11 @@ impl RemoteSession {
             self.broken = true;
             return None;
         }
-        match self.replies.recv() {
+        match self.replies.recv_timeout(ANSWER_WITHIN) {
+            // A late answer would be taken for the next question's, so one
+            // that does not come in time ends the session.
             Ok(Reply::Refused(_)) | Err(_) => {
+                let _ = self.stream.shutdown(std::net::Shutdown::Both);
                 self.broken = true;
                 None
             }

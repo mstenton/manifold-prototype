@@ -11,6 +11,7 @@ use std::{
 };
 
 use manifold_integrator::Integrator;
+use manifold_integrator::environment::finish;
 use manifold_protocols::{
     Clipping, ClippingContent, ClippingListRequest, CopyTextRequest, DeleteClippingRequest,
     InsertClippingRequest, InsertTextRequest, RestoreClippingRequest,
@@ -128,8 +129,10 @@ impl ClipboardIntegrator {
         let output = command(&self.history)?
             .args(["-preview-width", PREVIEW_CHARACTERS, "list"])
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .output()
+            .spawn()
+            .and_then(finish)
             .map_err(unavailable)?;
         if !output.status.success() {
             return Err(Unavailable::Failed);
@@ -206,7 +209,7 @@ impl ClipboardIntegrator {
             .map_err(unavailable)?;
         // The listed form of an entry: its id, a tab, and anything.
         feed(&mut child, format!("{id}\t\n").as_bytes())?;
-        let output = child.wait_with_output().map_err(unavailable)?;
+        let output = finish(child).map_err(unavailable)?;
         if !output.status.success() {
             return Err(Unavailable::Failed);
         }
@@ -230,9 +233,10 @@ impl ClipboardIntegrator {
             .spawn()
             .map_err(unavailable)?;
         feed(&mut child, bytes)?;
-        match child.wait() {
-            Ok(status) if status.success() => Ok(Outcome::Succeeded),
-            _ => Err(Unavailable::Failed),
+        match finish(child) {
+            Ok(done) if done.status.success() => Ok(Outcome::Succeeded),
+            Ok(_) => Err(Unavailable::Failed),
+            Err(error) => Err(unavailable(error)),
         }
     }
 

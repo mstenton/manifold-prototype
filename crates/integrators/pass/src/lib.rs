@@ -130,7 +130,13 @@ impl PassIntegrator {
             // A gpg that has already given up reports it in its status.
             let _ = writeln!(stdin, "{passphrase}");
         }
-        let opened = child.wait().map_err(|_| Unavailable::Failed)?.success();
+        let opened = manifold_integrator::environment::finish(child)
+            .map_err(|error| match error.kind() {
+                ErrorKind::TimedOut => Unavailable::TimedOut,
+                _ => Unavailable::Failed,
+            })?
+            .status
+            .success();
         match (opened, passphrase) {
             (true, _) => then(),
             (false, None) => Ok(Outcome::NeedsSecret(UNLOCK)),
