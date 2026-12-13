@@ -159,6 +159,9 @@ struct IgnorePolicy {
     baseline: Option<ignore::gitignore::Gitignore>,
     excluded: Vec<PathBuf>,
     per_volume_trash: Option<std::ffi::OsString>,
+    /// The baseline's own bytes. With the root, all that two policies of one
+    /// process can differ by.
+    made_from: Vec<u8>,
     // The walk asks from several threads at once, and nearly every question
     // finds its directory already read: many readers, rare writers.
     by_directory: RwLock<HashMap<PathBuf, Arc<Vec<ignore::gitignore::Gitignore>>>>,
@@ -166,8 +169,10 @@ struct IgnorePolicy {
 
 impl IgnorePolicy {
     fn load(root: &Path) -> io::Result<Self> {
+        let mut made_from = Vec::new();
         let baseline = match write_default_ignore()? {
             Some(path) => {
+                made_from = fs::read(&path)?;
                 let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
                 builder.add(path);
                 Some(builder.build().map_err(io::Error::other)?)
@@ -179,6 +184,7 @@ impl IgnorePolicy {
             baseline,
             excluded: [cache_home(), trash_home()].into_iter().flatten().collect(),
             per_volume_trash: per_volume_trash(),
+            made_from,
             by_directory: RwLock::default(),
         })
     }
@@ -213,6 +219,10 @@ impl IgnorePolicy {
 }
 
 impl FilesystemExclusion for IgnorePolicy {
+    fn made_from(&self) -> Option<&[u8]> {
+        Some(&self.made_from)
+    }
+
     fn excludes(&self, entry: &FilesystemEntry) -> bool {
         if self
             .excluded

@@ -38,13 +38,37 @@ const BATCH_SIZE: usize = 1_024;
 /// every core crowds that out and finishes barely sooner (§1.2).
 const WALK_THREADS: usize = 4;
 
+/// Which walk: its root, and the policy it was walked under.
+type Key = (PathBuf, Policy);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Policy {
+    /// Said by the policy itself, so any that says the same is served by it.
+    MadeFrom(Vec<u8>),
+    /// Otherwise the one object. `Collection` holds it, so the address cannot
+    /// be reused while the key exists.
+    At(usize),
+}
+
+type Collections = Mutex<HashMap<Key, Collection>>;
+/// A content index, and the walk whose files it read.
+type Text = (Arc<SharedSnapshot>, Arc<content::ContentIndex>);
+
+/// The walks any Core may read (§4, §15). A walk of a home directory is a
+/// hundred megabytes and seconds of work, and a daemon has several Cores.
+/// Only those a policy can name go here, so what is held is bounded by the
+/// roots and policies there are, and not by how many Cores have been.
+static SHARED: std::sync::LazyLock<Collections> = std::sync::LazyLock::new(Collections::default);
+
 #[derive(Default)]
 pub struct FilesystemIntegrator {
-    /// Keyed by root and by the address of the policy. `Collection` holds the
-    /// policy, so that address cannot be reused while the key exists.
-    collections: Mutex<HashMap<(PathBuf, usize), Collection>>,
-    /// The text of a collection's files, by the same key.
-    contents: Mutex<HashMap<(PathBuf, usize), Arc<content::ContentIndex>>>,
+    /// Walks under a policy that is like no other.
+    own: Collections,
+    /// The shared ones this Core has read, which are the ones its launch ending
+    /// makes out of date: another surface closing says nothing about them.
+    read: Mutex<std::collections::HashSet<Key>>,
+    /// The text of a collection's files, and the walk it was read from.
+    contents: Mutex<HashMap<Key, Text>>,
 }
 
 impl FilesystemIntegrator {
@@ -54,16 +78,22 @@ impl FilesystemIntegrator {
         root: &Path,
         exclusion: &Arc<dyn FilesystemExclusion>,
     ) -> Result<(Arc<SharedSnapshot>, Instant), Unavailable> {
-        let mut collections = self.collections.lock().map_err(|_| Unavailable::Failed)?;
+        let key = key(root, exclusion);
+        let held = match key.1 {
+            Policy::MadeFrom(_) => {
+                self.read
+                    .lock()
+                    .map_err(|_| Unavailable::Failed)?
+                    .insert(key.clone());
+                &*SHARED
+            }
+            Policy::At(_) => &self.own,
+        };
+        let mut collections = held.lock().map_err(|_| Unavailable::Failed)?;
         let collection = collections
-            .entry(key(root, exclusion))
+            .entry(key)
             .or_insert_with(|| Collection::start(root.to_path_buf(), Arc::clone(exclusion)));
-        // The text read from the old walk's files goes with it.
-        if collection.refresh(root)
-            && let Ok(mut contents) = self.contents.lock()
-        {
-            contents.remove(&key(root, exclusion));
-        }
+        collection.refresh(root);
         Ok((Arc::clone(&collection.shared), collection.started))
     }
 
@@ -72,18 +102,23 @@ impl FilesystemIntegrator {
         request: &ContentSearchRequest,
     ) -> Result<SourceResponse, Unavailable> {
         let (snapshot, _) = self.collection(&request.root, &request.exclusion)?;
-        let index = Arc::clone(
-            self.contents
-                .lock()
-                .map_err(|_| Unavailable::Failed)?
+        let index = {
+            let mut contents = self.contents.lock().map_err(|_| Unavailable::Failed)?;
+            let start = || {
+                Arc::new(content::ContentIndex::start(
+                    Arc::clone(&snapshot),
+                    Arc::clone(&request.admits),
+                ))
+            };
+            let (walked, index) = contents
                 .entry(key(&request.root, &request.exclusion))
-                .or_insert_with(|| {
-                    Arc::new(content::ContentIndex::start(
-                        snapshot,
-                        Arc::clone(&request.admits),
-                    ))
-                }),
-        );
+                .or_insert_with(|| (Arc::clone(&snapshot), start()));
+            // The text read from an old walk's files goes with it.
+            if !Arc::ptr_eq(walked, &snapshot) {
+                (*walked, *index) = (Arc::clone(&snapshot), start());
+            }
+            Arc::clone(index)
+        };
         let deadline = index.started + request.wait;
         Ok(SourceResponse {
             payload: Box::new(index.search(&request.query, request.limit, deadline)),
@@ -91,11 +126,12 @@ impl FilesystemIntegrator {
     }
 }
 
-fn key(root: &Path, exclusion: &Arc<dyn FilesystemExclusion>) -> (PathBuf, usize) {
-    (
-        root.to_path_buf(),
-        Arc::as_ptr(exclusion).cast::<()>() as usize,
-    )
+fn key(root: &Path, exclusion: &Arc<dyn FilesystemExclusion>) -> Key {
+    let policy = match exclusion.made_from() {
+        Some(bytes) => Policy::MadeFrom(bytes.to_vec()),
+        None => Policy::At(Arc::as_ptr(exclusion).cast::<()>() as usize),
+    };
+    (root.to_path_buf(), policy)
 }
 
 struct Collection {
@@ -111,19 +147,16 @@ struct Collection {
 
 impl Collection {
     /// Moves on to a finished walk, or begins one if this is out of date.
-    /// `true` if what is served has changed.
-    fn refresh(&mut self, root: &Path) -> bool {
+    fn refresh(&mut self, root: &Path) {
         if let Some(next) = &self.next {
             if next.snapshot.lock().is_ok_and(|walk| walk.complete) {
                 self.shared = self.next.take().expect("just seen");
-                return true;
             }
         } else if self.stale {
             self.stale = false;
             self.next =
                 Some(Collection::start(root.to_path_buf(), Arc::clone(&self.exclusion)).shared);
         }
-        false
     }
 }
 
@@ -136,9 +169,16 @@ struct SharedSnapshot {
 
 impl Integrator for FilesystemIntegrator {
     fn end_launch(&self) {
-        if let Ok(mut collections) = self.collections.lock() {
-            for collection in collections.values_mut() {
+        if let Ok(mut own) = self.own.lock() {
+            for collection in own.values_mut() {
                 collection.stale = true;
+            }
+        }
+        if let (Ok(mut read), Ok(mut shared)) = (self.read.lock(), SHARED.lock()) {
+            for key in read.drain() {
+                if let Some(collection) = shared.get_mut(&key) {
+                    collection.stale = true;
+                }
             }
         }
         // Files may have been edited without any appearing or going.
@@ -947,5 +987,45 @@ mod tests {
         });
 
         assert_eq!(result, Err(Unavailable::Failed));
+    }
+
+    /// A policy that says what it is made from, excluding nothing.
+    struct Named(&'static [u8]);
+
+    impl FilesystemExclusion for Named {
+        fn excludes(&self, _: &manifold_protocols::FilesystemEntry) -> bool {
+            false
+        }
+        fn made_from(&self) -> Option<&[u8]> {
+            Some(self.0)
+        }
+    }
+
+    #[test]
+    fn two_cores_alike_walk_a_root_once() {
+        let root = std::env::temp_dir().join(format!("manifold-shared-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (one, two) = (
+            FilesystemIntegrator::default(),
+            FilesystemIntegrator::default(),
+        );
+        let walk = |integrator: &FilesystemIntegrator, made_from| {
+            let policy: Arc<dyn FilesystemExclusion> = Arc::new(Named(made_from));
+            integrator.collection(&root, &policy).unwrap().0
+        };
+        let first = walk(&one, b"same");
+        assert!(Arc::ptr_eq(&first, &walk(&two, b"same")));
+        assert!(!Arc::ptr_eq(&first, &walk(&two, b"other")));
+
+        // A Core that never read it does not make it out of date.
+        let idle = FilesystemIntegrator::default();
+        idle.end_launch();
+        let held = SHARED.lock().unwrap();
+        let key = (root.clone(), Policy::MadeFrom(b"same".to_vec()));
+        assert!(!held[&key].stale);
+        drop(held);
+        one.end_launch();
+        assert!(SHARED.lock().unwrap()[&key].stale);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

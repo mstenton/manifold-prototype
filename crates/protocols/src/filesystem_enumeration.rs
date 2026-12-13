@@ -33,6 +33,12 @@ pub struct Measure {
 /// about.
 pub trait FilesystemExclusion: Send + Sync {
     fn excludes(&self, entry: &FilesystemEntry) -> bool;
+    /// What this policy is made from, where that says everything about what it
+    /// excludes: two of one root that answer alike may share a walk. `None`
+    /// is a policy like no other.
+    fn made_from(&self) -> Option<&[u8]> {
+        None
+    }
 }
 
 impl<F> FilesystemExclusion for F
