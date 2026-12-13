@@ -378,9 +378,9 @@ impl Core {
             // since `performer` is a value this function receives, not
             // one it controls.
             Performer::Core(_) => vec![Err(Unavailable::NotApplicable)],
-            Performer::Integrator => match self.premises_hold(action) {
-                true => self.invoke_via_integrator(adapter, &action.id, subject, argument),
-                false => vec![Err(Unavailable::NotApplicable)],
+            Performer::Integrator => match self.fresh_premises(action) {
+                Ok(()) => self.invoke_via_integrator(adapter, &action.id, subject, argument),
+                Err(reason) => vec![Err(reason)],
             },
         };
 
@@ -653,20 +653,17 @@ impl Core {
         }
     }
 
-    /// Whether `action` may be offered or invoked right now (§6.1,
-    /// §11.1): trivially `true` for an action with no premise —
-    /// `FileAdapter`'s copy and delete, whose only condition is the facet
-    /// match already performed to bid at all — and otherwise whatever
-    /// `probe` answers, with a probe error folded into "does not hold"
-    /// rather than propagated: at both checkpoints, an unanswerable
-    /// premise and a premise that answered false mean the same thing to
-    /// the caller — this action is not available — even though `probe`
-    /// itself keeps the two distinguishable via `Result` for whoever
-    /// wants the reason.
-    pub(crate) fn premises_hold(&mut self, action: &Action) -> bool {
-        self.check_premises(action)
-            .iter()
-            .all(|(_, result)| matches!(result, Ok(true)))
+    /// §6.1's second checkpoint: every premise asked again of the world,
+    /// never answered from what offering cached, since it may have changed in
+    /// between. A premise that cannot be asked keeps its own reason (§11.5).
+    fn fresh_premises(&mut self, action: &Action) -> Result<(), Unavailable> {
+        for request in &action.premises {
+            self.probe_cache.remove(request);
+            if !self.probe(request)? {
+                return Err(Unavailable::NotApplicable);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn check_premises(
