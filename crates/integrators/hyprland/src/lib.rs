@@ -146,14 +146,33 @@ pub fn codecs() -> Vec<manifold_integrator_sandbox::Codec> {
 /// compositor to reach.
 pub fn manifest() -> Option<manifold_integrator_sandbox::Manifest> {
     let runtime = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
-    Some(manifold_integrator_sandbox::Manifest {
+    ensure_socket_directory(&runtime);
+    Some(manifest_in(runtime))
+}
+
+/// The confinement grants a directory, not a name: the rule is attached to what
+/// is there when the worker confines itself, and a directory made later is not
+/// covered. The daemon starts at login, which can be before the compositor, so
+/// the directory is made here if it is missing. The compositor uses one that is
+/// already there.
+///
+/// Failure is ignored: the worker then reaches no compositor, as it would have.
+fn ensure_socket_directory(runtime: &std::path::Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    let _ = std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(runtime.join("hypr"));
+}
+
+fn manifest_in(runtime: std::path::PathBuf) -> manifold_integrator_sandbox::Manifest {
+    manifold_integrator_sandbox::Manifest {
         read: ["/usr", "/bin", "/lib", "/lib64", "/etc"]
             .map(std::path::PathBuf::from)
             .to_vec(),
         write: Vec::new(),
         connect: Vec::new(),
         sockets: vec![runtime.join("hypr")],
-    })
+    }
 }
 
 /// The window with the keyboard, placed on its own monitor. An empty
@@ -243,6 +262,17 @@ fn windows(json: &str) -> Result<Vec<Window>, Unavailable> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_socket_directory_is_there_to_be_granted_before_the_compositor_is() {
+        let runtime = std::env::temp_dir().join(format!("manifold-hypr-{}", std::process::id()));
+        std::fs::create_dir_all(&runtime).unwrap();
+        ensure_socket_directory(&runtime);
+        assert!(runtime.join("hypr").is_dir());
+        // A second worker finds it there, and that is not a failure.
+        ensure_socket_directory(&runtime);
+        std::fs::remove_dir_all(&runtime).unwrap();
+    }
 
     #[test]
     fn mapped_clients_are_listed_most_recently_focused_first() {
