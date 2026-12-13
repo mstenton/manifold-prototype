@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
 import Quickshell.Wayland
+import "logic.js" as Logic
 
 // The one surface. It is not a toast corner and a bar and a launcher: it is a
 // single control surface reflecting Manifold, and it changes shape as what
@@ -40,6 +41,8 @@ PanelWindow {
     // out into the list. The two sessions each have a Cursor of their own; the
     // one that shows is this, so the entries carry it in place of theirs.
     property int barCursor: 0
+    // Which item that line is, so a list that changes under it keeps it.
+    property var barPick: null
     property bool expanded: false
     // What the bar listed when an item was opened from it. Coming back shows this
     // at once, so the bar is there as the item closes and not after, and the line
@@ -94,7 +97,9 @@ PanelWindow {
     readonly property int targetWidth: prompting || (barring && expanded) ? Theme.width : (current.length > 0 ? 400 : 240)
 
     function followBar() {
-        barCursor = Math.max(0, Math.min(barCursor, barEntries.length - 1));
+        const at = Logic.follow(barEntries, barPick, barCursor);
+        barCursor = at.index;
+        barPick = at.pick;
         if (barCursor < barStart) barStart = barCursor;
         else if (barCursor >= barStart + barLines) barStart = barCursor - barLines + 1;
         barStart = Math.max(0, Math.min(barStart, Math.max(0, barEntries.length - barLines)));
@@ -112,6 +117,7 @@ PanelWindow {
         }
         barCursor = Math.max(0, Math.min(barCursor + delta, barEntries.length - 1));
         const entry = barEntries[barCursor];
+        barPick = Logic.pickOf(entry);
         if (entry.from === "prompt") prompt.intent({ PointAt: entry.card.key });
         followBar();
     }
@@ -158,10 +164,9 @@ PanelWindow {
         if (!frame) return [];
         if (!frame.sections || frame.sections.length === 0) return frame.cards.map(c => ({ card: c, heading: "", note: "" }));
         const out = [];
-        const why = { NotInstalled: "not installed", NotRunning: "not running", Disabled: "disabled", TimedOut: "timed out", Failed: "failed", NotApplicable: "not applicable" };
         for (const section of frame.sections) {
             if (section.cards.length === 0 && section.unavailable)
-                out.push({ card: null, heading: section.heading || "", note: "unavailable: " + (why[section.unavailable] || "") });
+                out.push({ card: null, heading: section.heading || "", note: "unavailable: " + Logic.why(section.unavailable) });
             section.cards.forEach((c, i) => out.push({ card: c, heading: i === 0 && section.heading ? section.heading : "", note: "" }));
         }
         return out;
@@ -205,6 +210,7 @@ PanelWindow {
         settle.stop();
         barStart = 0;
         barCursor = 0;
+        barPick = null;
         expanded = false;
         prompt.wanted = false;
         prompt.frame = null;
@@ -224,21 +230,27 @@ PanelWindow {
         const chosen = entry || barEntries[Math.min(barCursor, barEntries.length - 1)];
         snapshot = barEntries.map(e => ({ card: e.card, from: e.from }));
         heldFrame = null;
-        const tab = { code: { Named: "Tab" }, modifiers: { control: false } };
+        const commit = { On: { card: chosen.card.key, then: "Complete" } };
         if (chosen.from === "pinned") {
-            // A pin lives in another session, so the prompt is opened on it, with
-            // the line pointed at and then committed.
+            // A pin lives in another session, so the prompt is opened on it.
             openPrompt("pins", "", true);
             fromBar = true;
-            prompt.intent({ PointAt: chosen.card.key });
-            prompt.press(tab);
+            prompt.intent(commit);
             return;
         }
-        prompt.intent({ PointAt: chosen.card.key });
+        prompt.intent(commit);
         fromBar = true;
         armed = false;
         mode = "prompt";
-        prompt.press(tab);
+    }
+
+    // Enter on the bar's line: its default action, or its actions. A pin has
+    // nothing to run by default, so it opens as Tab does.
+    function activateGlance() {
+        if (barEntries.length === 0) return;
+        const chosen = barEntries[Math.min(barCursor, barEntries.length - 1)];
+        if (chosen.from === "pinned") commitGlance(chosen);
+        else prompt.intent({ On: { card: chosen.card.key, then: "Activate" } });
     }
 
     // An item opened from the bar is the bar's own: it grows from the line it
@@ -271,9 +283,10 @@ PanelWindow {
         else if (armed) backToBar();
     }
     function backToBar() {
-        const line = barCursor, open = expanded, kept = snapshot;
+        const line = barCursor, pick = barPick, open = expanded, kept = snapshot;
         openBar();
         snapshot = kept;
+        barPick = pick;
         barCursor = line;
         expanded = open;
     }
@@ -579,10 +592,7 @@ PanelWindow {
                     gap: window.typing ? 8 : 0
                     Cards {
                         entries: window.heldPromptList
-                        onPicked: entry => {
-                            prompt.intent({ PointAt: entry.card.key });
-                            prompt.intent("Activate");
-                        }
+                        onPicked: entry => prompt.intent({ On: { card: entry.card.key, then: "Activate" } })
                     }
                 }
 
@@ -591,11 +601,7 @@ PanelWindow {
                     gap: 8
                     Cards {
                         entries: window.heldBarList
-                        onPicked: entry => {
-                            const sess = entry.from === "pinned" ? pinned : prompt;
-                            sess.intent({ PointAt: entry.card.key });
-                            sess.intent("Activate");
-                        }
+                        onPicked: entry => (entry.from === "pinned" ? pinned : prompt).intent({ On: { card: entry.card.key, then: "Activate" } })
                     }
                 }
 
@@ -605,10 +611,7 @@ PanelWindow {
                     Cards {
                         entries: window.heldToastList
                         highlighted: false
-                        onPicked: entry => {
-                            ambient.intent({ PointAt: entry.card.key });
-                            ambient.intent("Activate");
-                        }
+                        onPicked: entry => ambient.intent({ On: { card: entry.card.key, then: "Activate" } })
                     }
                 }
 
@@ -641,11 +644,11 @@ PanelWindow {
         // The bar is waited in only a while; the keyboard is not kept for it.
         Timer {
             id: idle
-            interval: 6000
             // The bar lets go by itself. So does anything open whose session is
             // not up (the daemon restarted, or has not answered): with no frame
             // there is nothing for a key to act on, and it must not stay.
-            running: (window.barring && !window.expanded) || (window.typing && !prompt.ready)
+            interval: window.expanded ? 20000 : 6000
+            running: window.barring || (window.typing && !prompt.ready)
             repeat: false
             onTriggered: window.close()
         }
@@ -655,10 +658,14 @@ PanelWindow {
             anchors.fill: parent
             focus: window.typing
             Keys.onPressed: event => {
-                const key = keyOf(event);
-                if (!key) return;
+                const keys = Logic.keysOf(event.key, event.text, event.modifiers);
+                if (keys.length === 0) return;
                 idle.restart();
                 event.accepted = true;
+                for (const key of keys) handle(key);
+            }
+
+            function handle(key) {
                 // Escape never depends on the daemon: with no session to ask,
                 // it closes here, so the shell can always be got out of.
                 if (key.code.Named === "Escape" && window.typing && !prompt.ready) { window.close(); return; }
@@ -667,64 +674,32 @@ PanelWindow {
                 else chord(key);
             }
 
-            // In the bar a key is a chord, an arrow in what is current, or the
-            // start of typing.
+            // In the bar a key is a chord, a move in what is current, or the
+            // start of typing. Any other key does nothing: the session behind
+            // the bar is not on screen, so no key goes to it unnamed.
             function chord(key) {
                 const code = key.code;
                 if (code.Named === "Escape") {
                     // The list closes back to the bar before the bar closes.
                     if (window.expanded) { window.expanded = false; window.followBar(); } else window.close();
-                    return;
-                }
-                if (code.Named === "Tab") { window.commitGlance(null); return; }
-                if (code.Named === "Enter" && window.barEntries.length > 0
-                    && window.barEntries[Math.min(window.barCursor, window.barEntries.length - 1)].from === "pinned") {
-                    // A pin has nothing to run by default: Enter opens it, as Tab does.
+                } else if (code.Named === "Tab" || code.Named === "Right") {
                     window.commitGlance(null);
-                    return;
+                } else if (code.Named === "Enter") {
+                    window.activateGlance();
+                } else if (code.Named === "Down") {
+                    window.moveBar(1);
+                } else if (code.Named === "Up") {
+                    window.moveBar(-1);
+                } else if (code.Char !== undefined) {
+                    const mode = Chords.modes[code.Char];
+                    if (mode && !key.modifiers.control) {
+                        window.openPrompt(mode.providers, mode.start);
+                    } else {
+                        // Not a chord: the first letter of what is being typed.
+                        window.openPrompt("", "");
+                        prompt.press(key);
+                    }
                 }
-                if (code.Named === "Down") { window.moveBar(1); return; }
-                if (code.Named === "Up") { window.moveBar(-1); return; }
-                if (code.Named !== undefined) {
-                    prompt.press(key);
-                    return;
-                }
-                const mode = Chords.modes[code.Char];
-                if (mode && !key.modifiers.control) {
-                    window.openPrompt(mode.providers, mode.start);
-                } else {
-                    // Not a chord: it is the first letter of what is being typed.
-                    window.openPrompt("", "");
-                    prompt.press(key);
-                }
-            }
-
-            function keyOf(event) {
-                const named = {};
-                named[Qt.Key_Up] = "Up";
-                named[Qt.Key_Down] = "Down";
-                named[Qt.Key_Left] = "Left";
-                named[Qt.Key_Right] = "Right";
-                named[Qt.Key_Return] = "Enter";
-                named[Qt.Key_Enter] = "Enter";
-                named[Qt.Key_Escape] = "Escape";
-                named[Qt.Key_Tab] = "Tab";
-                named[Qt.Key_Backspace] = "Backspace";
-                const control = (event.modifiers & Qt.ControlModifier) !== 0;
-                let code;
-                if (named[event.key] !== undefined) {
-                    code = { Named: named[event.key] };
-                } else if (control && event.key >= Qt.Key_A && event.key <= Qt.Key_Z) {
-                    // A chord reads the key itself; the text of Ctrl+A is a control byte.
-                    code = { Char: String.fromCharCode(event.key).toLowerCase() };
-                } else if (control && event.key === Qt.Key_Space) {
-                    code = { Char: " " };
-                } else if (event.text.length > 0 && event.text.charCodeAt(0) >= 32 && event.text.charCodeAt(0) !== 127) {
-                    code = { Char: event.text[0] };
-                } else {
-                    return null;
-                }
-                return { code: code, modifiers: { control: control } };
             }
         }
     }

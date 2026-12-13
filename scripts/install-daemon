@@ -30,8 +30,8 @@ systemctl --user disable --now manifold-toasts.service 2>/dev/null || true
 command rm -f "$unit_dir/manifold-toasts.service"
 shell_dir="${XDG_DATA_HOME:-$HOME/.local/share}/manifold/shell"
 mkdir -p "$shell_dir"
-command rm -f "$shell_dir"/*.qml "$shell_dir"/qmldir
-install -m 0644 frontends/quickshell/*.qml frontends/quickshell/qmldir "$shell_dir/"
+command rm -f "$shell_dir"/*.qml "$shell_dir"/*.js "$shell_dir"/qmldir
+install -m 0644 frontends/quickshell/*.qml frontends/quickshell/*.js frontends/quickshell/qmldir "$shell_dir/"
 install -m 0755 scripts/manifold-shell "$HOME/.local/bin/manifold-shell"
 # A running shell has the old files; start it again on the new ones.
 systemctl --user stop manifold-shell.service 2>/dev/null || true

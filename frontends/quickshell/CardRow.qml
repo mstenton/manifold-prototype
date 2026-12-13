@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Effects
+import "logic.js" as Logic
 
 // One card, drawn from what it declares: a glyph or picture or graph, the
 // primary line and the supporting lines, its markers and gauges. Never from what
@@ -73,13 +74,9 @@ Item {
         const found = spec && spec.supporting_matches ? spec.supporting_matches.filter(m => m[0] === index).map(m => m[1]) : [];
         return found;
     }
-    function reason(name) {
-        const words = { NotInstalled: "not installed", NotRunning: "not running", Disabled: "disabled", TimedOut: "timed out", Failed: "failed", NotApplicable: "not applicable" };
-        return words[name] || "";
-    }
     readonly property string markerText: {
         const list = spec && spec.markers ? spec.markers.slice() : [];
-        if (unavailable) list.push("unavailable: " + reason(card.unavailable));
+        if (unavailable) list.push("unavailable: " + Logic.why(card.unavailable));
         return list.join(" ");
     }
 
