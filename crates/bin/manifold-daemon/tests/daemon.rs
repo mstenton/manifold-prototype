@@ -102,6 +102,18 @@ fn a_name_that_is_not_a_provider_is_refused_and_does_not_end_the_daemon() {
 }
 
 #[test]
+fn a_provider_named_twice_is_served_once_and_does_not_end_the_daemon() {
+    let daemon = Running::start("twice");
+    let mut session = daemon.connect("system,counter,system").unwrap();
+    for character in "#cpu ".chars() {
+        session.handle_intent(Intent::Insert(character));
+    }
+    assert_eq!(session.frame().tokens.len(), 1);
+    assert!(!session.ended());
+    assert!(daemon.connect("counter").is_ok(), "it is still there");
+}
+
+#[test]
 fn the_socket_and_its_directory_are_closed_to_everyone_else() {
     use std::os::unix::fs::PermissionsExt;
     let daemon = Running::start("modes");

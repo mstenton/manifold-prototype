@@ -54,9 +54,11 @@ impl Host for Cores {
         if manifold_wiring::reload_config() {
             self.config += 1;
         }
-        if hello.providers.is_none() {
-            hello.providers = Some(manifold_wiring::default_session());
-        }
+        let named = hello
+            .providers
+            .take()
+            .unwrap_or_else(manifold_wiring::default_session);
+        hello.providers = Some(manifold_wiring::each_once(&named));
     }
 
     fn begin(&mut self, hello: &Hello) {

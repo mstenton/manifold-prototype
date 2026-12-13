@@ -401,6 +401,18 @@ pub fn check_providers(names: &str) -> Result<(), String> {
     }
 }
 
+/// Each name once, where it was first given. Two of one Provider would claim
+/// the same scope twice, which ends the process at construction.
+pub fn each_once(names: &str) -> String {
+    let mut once: Vec<&str> = Vec::new();
+    for name in names.split(',') {
+        if !once.contains(&name) {
+            once.push(name);
+        }
+    }
+    once.join(",")
+}
+
 /// Core for the named Providers and no piped content, as the daemon builds it.
 /// Reads nothing from this process's environment but the config.
 pub fn core_for(names: &str) -> Core {
@@ -424,7 +436,7 @@ fn build(names: Option<&str>) -> Core {
                 }
             }
         }
-        all.join(",")
+        each_once(&all.join(","))
     });
     let names = expanded.as_deref();
     // Piped content is read from the first moment, on a thread of its own, so
