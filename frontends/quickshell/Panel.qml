@@ -77,9 +77,9 @@ Item {
         // track's art, a game's cover, an image or any later panel that has one.
         Tint { id: tint; path: art.status === Image.Ready ? well.file : "" }
         property color glowColor: tint.rgb ? Theme.rgba(Theme.calmed(tint.rgb), 255) : "transparent"
-        Behavior on glowColor { ColorAnimation { duration: 450 } }
+        Behavior on glowColor { ColorAnimation { duration: Theme.still ? 0 : 450 } }
         property real glowStrength: tint.rgb && !root.headingOnly ? 1 : 0
-        Behavior on glowStrength { NumberAnimation { duration: 450 } }
+        Behavior on glowStrength { NumberAnimation { duration: Theme.still ? 0 : 450 } }
 
         Rectangle {
             id: halo

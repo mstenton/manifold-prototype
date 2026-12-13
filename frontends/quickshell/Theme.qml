@@ -1,5 +1,6 @@
 pragma Singleton
 import QtQuick
+import Quickshell
 
 // One place for the look, so the shell's single surface and everything in it
 // agree. These are the Wayland Frontend's own colours (theme.rs), restated.
@@ -23,9 +24,13 @@ QtObject {
     readonly property int width: 600
     readonly property string timeFormat: "HH:mm"
     readonly property int mostCards: 6
-    readonly property int animate: 130
+    // Set MANIFOLD_REDUCED_MOTION where the shell is started and nothing moves
+    // or pulses: every change is simply there. When things are drawn is the
+    // same either way.
+    readonly property bool still: !!Quickshell.env("MANIFOLD_REDUCED_MOTION")
+    readonly property int animate: still ? 0 : 130
     // The bar growing into a prompt is the largest movement there is.
-    readonly property int grow: 140
+    readonly property int grow: still ? 0 : 140
     function status(level) {
         switch (level) {
         case "Good": return "#8cc890";

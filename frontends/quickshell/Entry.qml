@@ -88,6 +88,7 @@ Rectangle {
                 radius: 1
                 color: Theme.text
                 SequentialAnimation on opacity {
+                    running: !Theme.still
                     loops: Animation.Infinite
                     NumberAnimation { to: 0.2; duration: 500 }
                     NumberAnimation { to: 1.0; duration: 500 }
@@ -126,7 +127,7 @@ Rectangle {
         font.family: Theme.family
         font.pixelSize: Theme.smallSize
         SequentialAnimation on opacity {
-            running: parent.visible
+            running: parent.visible && !Theme.still
             loops: Animation.Infinite
             NumberAnimation { to: 0.35; duration: 700; easing.type: Easing.InOutSine }
             NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }

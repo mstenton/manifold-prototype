@@ -49,3 +49,6 @@ next = ""
 not given to anything (§1.1).
 
  See `docs/decisions/2026-12-12-shell-is-the-frontend.md`.
+
+`MANIFOLD_REDUCED_MOTION=1` in the environment `manifold-shell` is started from
+turns movement and pulsing off.

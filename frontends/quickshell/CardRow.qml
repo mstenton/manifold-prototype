@@ -15,6 +15,13 @@ Item {
     // A line that is not a card: why a section has none.
     property string note: ""
     signal picked()
+    // For a screen reader: the row is one item, its lines and why it cannot be
+    // used.
+    Accessible.role: note === "" ? Accessible.ListItem : Accessible.StaticText
+    Accessible.name: spec ? [spec.primary].concat(supporting).join(", ") : note
+    Accessible.description: unavailable ? Logic.why(card.unavailable) : ""
+    Accessible.selected: !!(card && card.cursor)
+    Accessible.onPressAction: picked()
     // Where this row's body is, said whenever the Cursor is on it, so the one
     // highlight can slide there.
     signal cursorAt(real y, real h)
@@ -130,7 +137,7 @@ Item {
         height: root.bodyHeight
         radius: Theme.radius - 2
         color: hover.hovered && root.note === "" ? Theme.raised : "transparent"
-        Behavior on color { ColorAnimation { duration: 120 } }
+        Behavior on color { ColorAnimation { duration: Theme.still ? 0 : 120 } }
 
         // A wash of colour from the left edge: the picture's own colour, calmed,
         // or for a row with only a glyph that glyph's kind, more faintly.
