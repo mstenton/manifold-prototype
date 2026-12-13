@@ -5333,3 +5333,83 @@ fn a_selection_commits_as_one_chip_that_counts_its_subjects() {
     };
     assert_eq!(chip.label, "2 items");
 }
+
+/// Marks each of `names` and opens the actions for the set.
+fn select_and_show_actions(core: &mut Core, frontend: &mut RecordingFrontend, names: &[&str]) {
+    for name in names {
+        move_cursor_to_item_labelled(core, frontend, name);
+        core.handle_intent(Intent::ToggleSelection);
+        let presentation = core.render();
+        frontend.present(presentation.entry, presentation.cards);
+    }
+    core.handle_intent(Intent::ShowActions);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+}
+
+fn card_named(core: &mut Core, name: &str) -> Option<(bool, Option<Unavailable>)> {
+    core.render()
+        .cards
+        .iter()
+        .find(|card| card.spec.primary == name)
+        .map(|card| (card.selected, card.unavailable.clone()))
+}
+
+/// §17: four files selected, one gone while the destination is being chosen.
+#[test]
+fn a_copy_of_four_with_one_gone_places_three_and_names_only_the_fourth() {
+    let dir = ScratchDir::new("copy-four-one-gone");
+    let names = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    for name in names {
+        std::fs::write(dir.path.join(name), name).unwrap();
+    }
+    std::fs::create_dir(dir.path.join("destdir")).unwrap();
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+
+    select_and_show_actions(&mut core, &mut frontend, &names);
+    move_cursor_to_bid_labelled(&mut core, "Copy");
+    core.handle_intent(Intent::Activate);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+    move_cursor_to_item_labelled(&mut core, &mut frontend, "destdir");
+    std::fs::remove_file(dir.path.join("b.txt")).unwrap();
+    core.handle_intent(Intent::Activate);
+
+    for name in ["a.txt", "c.txt", "d.txt"] {
+        assert!(dir.path.join("destdir").join(name).exists(), "{name}");
+        // Done, so no longer marked and nothing to say about it.
+        assert_eq!(card_named(&mut core, name), Some((false, None)), "{name}");
+    }
+    assert!(!dir.path.join("destdir/b.txt").exists());
+    assert_eq!(core.last_outcome(), Some(&Err(Unavailable::NotApplicable)));
+}
+
+/// Only what was removed leaves the listing; what could not be stays, marked.
+#[test]
+fn a_delete_that_half_succeeds_removes_only_what_it_deleted() {
+    let dir = ScratchDir::new("delete-half");
+    std::fs::write(dir.path.join("a.txt"), b"a").unwrap();
+    std::fs::write(dir.path.join("b.txt"), b"b").unwrap();
+    let (mut core, mut frontend) = core_for_real_copy(&dir.path);
+    let presentation = core.render();
+    frontend.present(presentation.entry, presentation.cards);
+
+    select_and_show_actions(&mut core, &mut frontend, &["a.txt", "b.txt"]);
+    move_cursor_to_bid_labelled(&mut core, "Delete");
+    activate_delete(&mut core);
+    // Replaced by a directory, which a file delete will not remove.
+    std::fs::remove_file(dir.path.join("b.txt")).unwrap();
+    std::fs::create_dir(dir.path.join("b.txt")).unwrap();
+    confirm_delete(&mut core);
+
+    assert!(!dir.path.join("a.txt").exists());
+    assert!(
+        card_named(&mut core, "a.txt").is_none(),
+        "gone from the list"
+    );
+    let (selected, reason) = card_named(&mut core, "b.txt").expect("still listed");
+    assert!(selected);
+    assert_eq!(reason, Some(Unavailable::NotApplicable));
+}

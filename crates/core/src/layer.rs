@@ -855,6 +855,18 @@ impl Layer {
     /// non-Item card does nothing, the same way backspace on an empty tail
     /// does nothing: the operation has no meaning there, not a meaning
     /// that failed.
+    fn deselect(&mut self, keys: &[CardKey]) {
+        let (LayerKind::Scope { selection, .. }
+        | LayerKind::Item { selection, .. }
+        | LayerKind::Confirmation { selection, .. }
+        | LayerKind::Inspection { selection, .. }) = &mut self.kind;
+        for key in keys {
+            if selection.contains(key) {
+                selection.toggle(key.clone());
+            }
+        }
+    }
+
     fn toggle_selection(&mut self) {
         match &mut self.kind {
             LayerKind::Scope {
@@ -1185,6 +1197,11 @@ impl LayerStack {
         }
         let index = self.stack.len() - 2;
         self.stack.get_mut(index)
+    }
+
+    /// Unmarks `keys` in the top Layer's Selection (§4.4).
+    pub(crate) fn deselect(&mut self, keys: &[CardKey]) {
+        self.top_mut().deselect(keys);
     }
 
     pub fn toggle_selection(&mut self) {

@@ -370,6 +370,9 @@ impl Core {
         subject: &[Item],
         argument: Option<Argument<'_>>,
     ) -> IntentOutcome {
+        // On a set whose Adapter makes one request for each member, each is
+        // asked for by itself, so that its outcome is known to be its own.
+        let each = self.acts_per_member(adapter, &action.id, subject, argument);
         let outcomes = match action.performer {
             // No second `Performer::Core` effect exists yet (§9.1's
             // `CoreEffect` is a closed set of one variant, carried out
@@ -379,11 +382,30 @@ impl Core {
             // one it controls.
             Performer::Core(_) => vec![Err(Unavailable::NotApplicable)],
             Performer::Integrator => match self.fresh_premises(action) {
+                Ok(()) if each => subject
+                    .iter()
+                    .flat_map(|item| {
+                        let one = std::slice::from_ref(item);
+                        self.invoke_via_integrator(adapter, &action.id, one, argument)
+                    })
+                    .collect(),
                 Ok(()) => self.invoke_via_integrator(adapter, &action.id, subject, argument),
                 Err(reason) => vec![Err(reason)],
             },
         };
 
+        if each && outcomes.len() == subject.len() {
+            let failed = outcomes.iter().filter(|outcome| outcome.is_err()).count();
+            if failed > 0 && failed < outcomes.len() {
+                return self.settle_partial(subject, outcomes);
+            }
+        }
+        // Each member's own reason, where they are known apart.
+        let reasons: Vec<Option<Unavailable>> = if each && outcomes.len() == subject.len() {
+            outcomes.iter().map(|o| o.clone().err()).collect()
+        } else {
+            Vec::new()
+        };
         let outcome = aggregate_outcome(outcomes);
         // Before the Layers unwind, while the listing it came from is there.
         if matches!(outcome, Ok(Outcome::Succeeded)) {
@@ -441,9 +463,10 @@ impl Core {
         if let Some(Err(reason)) = &self.last_outcome {
             self.invocation_unavailable
                 .insert((adapter, action.id.clone()), reason.clone());
-            for item in subject {
+            for (index, item) in subject.iter().enumerate() {
+                let own = reasons.get(index).cloned().flatten();
                 self.invocation_subject_unavailable
-                    .insert(item.identity.clone(), reason.clone());
+                    .insert(item.identity.clone(), own.unwrap_or_else(|| reason.clone()));
             }
         }
         match action.disposition {
@@ -456,6 +479,71 @@ impl Core {
             }
             Disposition::DismissOnSuccess => IntentOutcome::Continue,
         }
+    }
+
+    /// Whether `adapter` answers this set with one request for each member
+    /// (§4.4). Zipping four files is one request and is not; deleting them is.
+    fn acts_per_member(
+        &self,
+        adapter: usize,
+        action_id: &ActionId,
+        subject: &[Item],
+        argument: Option<Argument<'_>>,
+    ) -> bool {
+        let Some(adapter) = self.adapters.get(adapter) else {
+            return false;
+        };
+        subject.len() > 1
+            && adapter.invoke(action_id, subject, argument).len() == subject.len()
+            && subject.iter().all(|item| {
+                adapter
+                    .invoke(action_id, std::slice::from_ref(item), argument)
+                    .len()
+                    == 1
+            })
+    }
+
+    /// Some members were acted on and some were not (§4.4, §11.5). The Layers
+    /// unwind to the listing, what is gone leaves it, what failed says why on
+    /// its own card, and only the failures stay selected, so that trying again
+    /// does not repeat what already happened.
+    fn settle_partial(
+        &mut self,
+        subject: &[Item],
+        outcomes: Vec<Result<Outcome, Unavailable>>,
+    ) -> IntentOutcome {
+        let mut done = Vec::new();
+        let mut gone = Vec::new();
+        let mut first = None;
+        for (item, outcome) in subject.iter().zip(outcomes) {
+            match outcome {
+                Ok(outcome) => {
+                    if outcome == Outcome::SubjectGone {
+                        gone.push(item.clone());
+                    }
+                    done.push(item.clone());
+                }
+                Err(reason) => {
+                    first.get_or_insert_with(|| reason.clone());
+                    self.invocation_subject_unavailable
+                        .insert(item.identity.clone(), reason);
+                }
+            }
+        }
+        self.record_choice(&done);
+        self.evict_probe_cache();
+        self.unwind_invocation_layers();
+        if !gone.is_empty() {
+            self.evict_relations_for(&gone);
+            self.pop_layers_for_vanished_subject(&gone);
+        }
+        let done: Vec<CardKey> = done
+            .into_iter()
+            .map(|item| CardKey::Item(item.identity))
+            .collect();
+        self.interaction.layers.deselect(&done);
+        self.last_outcome = first.map(Err);
+        IntentOutcome::Continue
     }
 
     /// Pops every Layer pushed to construct the invocation that just

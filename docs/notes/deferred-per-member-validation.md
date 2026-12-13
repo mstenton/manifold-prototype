@@ -1,5 +1,7 @@
 # Deferred: per-member validation (§17 stage-one target)
 
+**Built 2026-12-14** (§4.4): Core asks an Adapter once per member when it makes one request each, so every outcome has an owner. What follows is the reasoning while it was deferred.
+
 ## What the target asks for
 
 §17's first stage-one conformance target:
