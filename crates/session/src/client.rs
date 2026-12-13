@@ -79,9 +79,14 @@ impl RemoteSession {
             version: VERSION,
             ..hello
         };
-        wire::write(&mut writing, &Request::Hello(hello))
-            .map_err(|error| Connect::Broken(error.to_string()))?;
-        match inbox.recv() {
+        let answer = wire::write(&mut writing, &Request::Hello(hello))
+            .map_err(|error| Connect::Broken(error.to_string()))
+            .map(|()| inbox.recv());
+        // A connection that did not begin leaves no reader waiting on it.
+        if !matches!(answer, Ok(Ok(Reply::Welcome(_)))) {
+            let _ = writing.shutdown(std::net::Shutdown::Both);
+        }
+        match answer? {
             Ok(Reply::Welcome(first)) => Ok(Self {
                 cursor: first.cursor.clone(),
                 empty: first.tail.is_empty(),
@@ -115,6 +120,14 @@ impl RemoteSession {
             }
             Ok(reply) => Some(reply),
         }
+    }
+}
+
+/// The reader thread holds the socket too, so letting go of this is not enough
+/// to close it: the daemon is told, and holds nothing for a session that is over.
+impl Drop for RemoteSession {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 }
 

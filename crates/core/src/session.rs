@@ -106,7 +106,7 @@ impl Core {
         self.reminded = false;
         // Not `visibility = default` alone: the leases it held must be let go.
         self.visibility = VisibilityReport::default();
-        self.refresh_leases();
+        self.release_leases();
     }
 
     pub fn attachment(&self) -> Option<&Attachment> {

@@ -3,20 +3,27 @@
 //!
 //! Core is single-threaded by design (§9.1) and nothing here changes that: a
 //! reader thread per connection only turns bytes into [`Request`]s and sends
-//! them in. All answers are written from the owning thread, with a timeout, so
-//! a client that stops reading is dropped and never stalls anyone else.
+//! them in, and a writer thread per connection only sends replies out. The
+//! owning thread never waits on a client: one that stops reading fills its own
+//! queue and is dropped.
 
 use std::collections::HashMap;
 use std::io::BufReader;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 use manifold_core::{Core, IntentOutcome};
 use manifold_vocab::IntegratorEvent;
 
 use crate::{Frame, Hello, Reply, Request, Role, SessionKey, VERSION, socket, wire};
+
+/// How many replies may wait for a client before it is taken to have stopped
+/// reading. A client has one question outstanding at a time, and `Changed` is
+/// not queued twice, so a healthy one is never near it.
+const OUTBOX: usize = 16;
 
 /// How long a client may take to accept a reply before it is dropped.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -56,8 +63,15 @@ enum Message {
     Event(SessionKey, IntegratorEvent),
 }
 
+/// The sending half of one client's connection. Writing is its own thread's
+/// work: a client that does not read must not hold up the Core thread, which
+/// every other session waits on (§1.2). Dropping this lets that thread send
+/// what is queued and then close.
 struct Connection {
     stream: UnixStream,
+    outbox: SyncSender<Reply>,
+    /// A `Changed` is queued and not yet written; another would say the same.
+    changed: Arc<AtomicBool>,
     /// The session key once it has said Hello.
     session: Option<SessionKey>,
 }
@@ -156,17 +170,12 @@ pub fn serve(
         match message {
             None => {}
             Some(Message::Connected(id, stream)) => {
-                connections.insert(
-                    id,
-                    Connection {
-                        stream,
-                        session: None,
-                    },
-                );
+                if let Some(connection) = Connection::new(id, stream, &messages) {
+                    connections.insert(id, connection);
+                }
             }
             Some(Message::Gone(id)) => {
-                connections.remove(&id);
-                active.clear(id);
+                end(id, host, &mut connections, &mut active);
             }
             Some(Message::Event(key, event)) => {
                 stage(1);
@@ -176,7 +185,7 @@ pub fn serve(
                     && let Some(id) = active.of(key.role)
                     && connections.get(&id).and_then(|c| c.session.as_ref()) == Some(&key)
                 {
-                    send(&mut connections, id, &Reply::Changed, &mut active);
+                    send(id, Reply::Changed, host, &mut connections, &mut active);
                 }
             }
             Some(Message::Request(id, request)) => {
@@ -192,7 +201,7 @@ pub fn serve(
                 && let Some(core) = host.core(&key)
                 && core.run_due_live_reruns()
             {
-                send(&mut connections, id, &Reply::Changed, &mut active);
+                send(id, Reply::Changed, host, &mut connections, &mut active);
             }
         }
     }
@@ -245,14 +254,77 @@ fn read_loop(id: u64, stream: UnixStream, messages: Sender<Message>) {
     }
 }
 
-fn send(connections: &mut HashMap<u64, Connection>, id: u64, reply: &Reply, active: &mut Active) {
-    let Some(connection) = connections.get_mut(&id) else {
+impl Connection {
+    fn new(id: u64, stream: UnixStream, messages: &Sender<Message>) -> Option<Self> {
+        let mut writing = stream.try_clone().ok()?;
+        let (outbox, queued) = sync_channel::<Reply>(OUTBOX);
+        let changed = Arc::new(AtomicBool::new(false));
+        let written = Arc::clone(&changed);
+        let messages = messages.clone();
+        std::thread::spawn(move || {
+            for reply in queued {
+                // Cleared before writing, so a change made while this one is
+                // on its way is said again.
+                if matches!(reply, Reply::Changed) {
+                    written.store(false, Ordering::SeqCst);
+                }
+                if wire::write(&mut writing, &reply).is_err() {
+                    let _ = messages.send(Message::Gone(id));
+                    break;
+                }
+            }
+            let _ = writing.shutdown(std::net::Shutdown::Both);
+        });
+        Some(Self {
+            stream,
+            outbox,
+            changed,
+            session: None,
+        })
+    }
+}
+
+fn send(
+    id: u64,
+    reply: Reply,
+    host: &mut dyn Host,
+    connections: &mut HashMap<u64, Connection>,
+    active: &mut Active,
+) {
+    let Some(connection) = connections.get(&id) else {
         return;
     };
-    if wire::write(&mut connection.stream, reply).is_err() {
+    if matches!(reply, Reply::Changed) && connection.changed.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if connection.outbox.try_send(reply).is_err() {
+        // It has stopped reading: closed now, which also ends its writer.
         let _ = connection.stream.shutdown(std::net::Shutdown::Both);
-        connections.remove(&id);
+        end(id, host, connections, active);
+    }
+}
+
+/// A connection is over. If it had a screen, what its Core held live for that
+/// screen is let go (§6.2, §9.1); what the Core has learned is kept.
+fn end(
+    id: u64,
+    host: &mut dyn Host,
+    connections: &mut HashMap<u64, Connection>,
+    active: &mut Active,
+) {
+    let Some(connection) = connections.remove(&id) else {
+        return;
+    };
+    let Some(key) = connection.session else {
+        return;
+    };
+    // A replaced connection no longer has the screen: its Core, if it is the
+    // same one, now belongs to the newer session.
+    if active.is(key.role, id) {
         active.clear(id);
+        if let Some(core) = host.core(&key) {
+            core.reset_session();
+        }
     }
 }
 
@@ -306,10 +378,9 @@ fn handle(
                     "this is protocol version {VERSION}; the client speaks {}",
                     hello.version
                 ));
-                send(connections, id, &reply, active);
-                if let Some(connection) = connections.remove(&id) {
-                    let _ = connection.stream.shutdown(std::net::Shutdown::Both);
-                }
+                send(id, reply, host, connections, active);
+                // Dropped, its writer sends the refusal and closes.
+                connections.remove(&id);
                 return;
             }
             stage(2);
@@ -352,8 +423,13 @@ fn handle(
                     if let Some(previous) = active.take(hello.role, id)
                         && previous != id
                         && let Some(old) = connections.remove(&previous)
+                        && let Some(theirs) = old.session.clone()
+                        && theirs != key
+                        && let Some(core) = host.core(&theirs)
                     {
-                        let _ = old.stream.shutdown(std::net::Shutdown::Both);
+                        // A different Core: nothing else will reset it until
+                        // it is asked for again.
+                        core.reset_session();
                     }
                     if let Some(connection) = connections.get_mut(&id) {
                         connection.session = Some(key);
@@ -391,5 +467,5 @@ fn handle(
             }
         }
     };
-    send(connections, id, &reply, active);
+    send(id, reply, host, connections, active);
 }

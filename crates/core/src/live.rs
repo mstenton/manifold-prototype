@@ -128,13 +128,7 @@ impl Core {
             }
         }
         for lease in held.difference(&desired) {
-            for integrator in self
-                .integrators
-                .iter()
-                .filter(|integrator| integrator.serves_subscription(&lease.subscription))
-            {
-                integrator.release_lease(lease);
-            }
+            self.release(lease);
         }
         self.leases = wanted;
         // The context panel's last values outlive its lease. Leaving a Layer
@@ -146,6 +140,32 @@ impl Core {
         self.bound_values.retain(|(lease, _), _| {
             desired.contains(lease) || lease.element == LeaseElement::ContextPanel
         });
+    }
+
+    fn release(&self, lease: &Lease) {
+        for integrator in self
+            .integrators
+            .iter()
+            .filter(|integrator| integrator.serves_subscription(&lease.subscription))
+        {
+            integrator.release_lease(lease);
+        }
+    }
+
+    /// Lets go of everything, and takes nothing: there is no screen. Deciding
+    /// afresh would take a whole listing's lease straight back, since that one
+    /// waits on nothing being shown (§7.1).
+    pub(crate) fn release_leases(&mut self) {
+        for (element, subscriptions) in std::mem::take(&mut self.leases) {
+            for subscription in subscriptions {
+                self.release(&Lease {
+                    element: element.clone(),
+                    subscription,
+                });
+            }
+        }
+        self.bound_values
+            .retain(|(lease, _), _| lease.element == LeaseElement::ContextPanel);
     }
 
     /// Whether the Provider at `author` contributes to the listing the top
