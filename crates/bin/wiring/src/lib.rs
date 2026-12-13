@@ -205,8 +205,19 @@ pub fn reload_config() -> bool {
 }
 
 fn load_config() -> std::sync::Arc<manifold_config::Config> {
+    let config = vetted(manifold_config::Config::load());
+    // Also said where a terminal can see it: a launcher started by a key
+    // binding has nowhere to print, and the card is only found by typing
+    // `config` or listing `@searches`.
+    for problem in &config.problems {
+        eprintln!("manifold config: {}", problem.say());
+    }
+    std::sync::Arc::new(config)
+}
+
+/// `config` with what only this build can judge taken out and reported.
+fn vetted(mut config: manifold_config::Config) -> manifold_config::Config {
     {
-        let mut config = manifold_config::Config::load();
         let (_, problems) = global_without(&config.disabled);
         config.problems.extend(problems);
         let (keys, fixed): (Vec<_>, Vec<_>) = std::mem::take(&mut config.keys)
@@ -251,14 +262,39 @@ fn load_config() -> std::sync::Arc<manifold_config::Config> {
                 message: "copy and show are not available yet, so it is not offered".to_string(),
             });
         }
-        // Also said where a terminal can see it: a launcher started by a key
-        // binding has nowhere to print, and the card is only found by typing
-        // `config` or listing `@searches`.
-        for problem in &config.problems {
-            eprintln!("manifold config: {}", problem.say());
-        }
-        std::sync::Arc::new(config)
+        config
     }
+}
+
+/// Everything wrong with the config file as it is now, one line each: what
+/// `vetted` finds, and each saved search Core cannot read (§12.5). Nothing is
+/// run and nothing searched.
+pub fn check_config() -> Vec<String> {
+    let config = vetted(manifold_config::Config::load());
+    let mut problems: Vec<String> = config
+        .problems
+        .iter()
+        .map(manifold_config::Problem::say)
+        .collect();
+    if !config.searches.is_empty() {
+        // The default session's Modifiers are what a saved search may use.
+        let core = core_for(&global_without(&config.disabled).0);
+        for search in &config.searches {
+            if let Err(found) = core.saved_search(&search.query) {
+                problems.extend(
+                    found
+                        .into_iter()
+                        .map(|problem| format!("search \"{}\": {}", search.name, problem.say())),
+                );
+            }
+        }
+    }
+    problems
+}
+
+/// The default session's Providers, for what reports on them.
+pub fn default_providers() -> Vec<String> {
+    default_session().split(',').map(str::to_string).collect()
 }
 
 /// What was skipped or ignored in the configuration, one line each, for a

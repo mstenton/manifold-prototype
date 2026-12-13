@@ -5,6 +5,7 @@
 # have no way to tell).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+cargo install --path crates/bin/manifold --locked
 cargo install --path crates/bin/manifold-wayland --locked
 cargo install --path crates/bin/manifold-daemon --locked
 cargo install --path crates/bin/manifold-youtube-worker --locked

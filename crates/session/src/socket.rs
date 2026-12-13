@@ -41,6 +41,19 @@ pub fn prepare(socket: &Path) -> io::Result<()> {
     check_directory(dir, getuid().as_raw())
 }
 
+/// Whether a daemon of this user answers on `socket`, saying nothing to it. A
+/// socket unit starts one in answering.
+pub fn reachable(socket: &Path) -> io::Result<()> {
+    let stream = std::os::unix::net::UnixStream::connect(socket)?;
+    match is_me(&stream)? {
+        true => Ok(()),
+        false => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "it belongs to another user",
+        )),
+    }
+}
+
 /// Listens at `socket`, which no one else can reach: the directory is private
 /// (checked), and the socket itself is made 0600 on top of that. A socket left
 /// by a daemon that died is replaced; one that something answers on is not.
