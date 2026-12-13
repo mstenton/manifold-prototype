@@ -26,6 +26,16 @@ pub struct DesktopEntry {
     pub icon: Option<String>,
     /// The class its windows announce, where the entry says.
     pub window_class: Option<String>,
+    /// The other ways it says it can be started ("New Window"), in its order.
+    pub actions: Vec<DesktopAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopAction {
+    /// The name of its group, by which it is found again.
+    pub id: String,
+    pub name: String,
+    pub command: Vec<String>,
 }
 
 /// The application directories, most preferred first.
@@ -89,18 +99,20 @@ pub fn load(path: &Path, desktop: &str) -> Option<DesktopEntry> {
 }
 
 fn parse(path: &Path, text: &str, desktop: &str) -> Option<DesktopEntry> {
-    let mut keys = HashMap::new();
-    let mut in_main = false;
+    let mut groups: HashMap<&str, HashMap<&str, String>> = HashMap::new();
+    let mut group = None;
     for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_main = line == "[Desktop Entry]";
-        } else if in_main
+        if let Some(named) = line.strip_prefix('[') {
+            group = named.strip_suffix(']');
+        } else if let Some(group) = group
             && !line.starts_with('#')
             && let Some((key, value)) = line.split_once('=')
         {
+            let keys = groups.entry(group).or_default();
             keys.insert(key.trim(), unescape(value.trim()));
         }
     }
+    let keys = groups.remove("Desktop Entry")?;
     let get = |key: &str| keys.get(key).map(String::as_str);
     let flag = |key: &str| get(key) == Some("true");
     let listed = |key: &str| {
@@ -120,8 +132,27 @@ fn parse(path: &Path, text: &str, desktop: &str) -> Option<DesktopEntry> {
         return None;
     }
     let name = get("Name")?.to_string();
+    // An action that cannot be read is left out, and the application is not.
+    let actions = get("Actions")
+        .unwrap_or_default()
+        .split(';')
+        .filter(|id| !id.is_empty())
+        .filter_map(|id| {
+            let keys = groups.get(format!("Desktop Action {id}").as_str())?;
+            let name = keys.get("Name")?;
+            let command = command(keys.get("Exec")?, name, get("Icon"), path)?;
+            // Both travel as lines of one attribute, so neither may break one.
+            let plain = |text: &str| !text.contains(['\t', '\n', '\r']);
+            (plain(id) && plain(name)).then(|| DesktopAction {
+                id: id.to_string(),
+                name: name.clone(),
+                command,
+            })
+        })
+        .collect();
     let command = command(get("Exec")?, &name, get("Icon"), path)?;
     Some(DesktopEntry {
+        actions,
         path: path.to_path_buf(),
         generic_name: get("GenericName").map(str::to_string),
         keywords: get("Keywords")
@@ -318,5 +349,27 @@ mod tests {
         assert_eq!(icons.find("other"), None);
         assert_eq!(icons.find("../thing"), None);
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn an_entry_offers_the_actions_it_can_describe() {
+        let entry = parse(
+            Path::new("/x/editor.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Editor\nExec=editor %F\n\
+             Actions=new;broken;absent;\n\
+             [Desktop Action new]\nName=New Window\nExec=editor --new-window\n\
+             [Desktop Action broken]\nName=No command\n",
+            "",
+        )
+        .unwrap();
+        assert_eq!(entry.command, ["editor"]);
+        assert_eq!(
+            entry.actions,
+            [DesktopAction {
+                id: "new".into(),
+                name: "New Window".into(),
+                command: vec!["editor".into(), "--new-window".into()],
+            }]
+        );
     }
 }

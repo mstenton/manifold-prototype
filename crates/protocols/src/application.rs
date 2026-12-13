@@ -3,6 +3,8 @@ use std::path::PathBuf;
 /// Start the application a desktop entry describes.
 pub struct LaunchApplicationRequest {
     pub entry: PathBuf,
+    /// One of the entry's own actions, by its id; none starts it plainly.
+    pub action: Option<String>,
 }
 
 /// Open a terminal with its shell in a directory.

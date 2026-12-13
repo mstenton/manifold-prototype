@@ -43,8 +43,13 @@ impl Integrator for ProcessIntegrator {
             .map(|v| v.to_string_lossy().into_owned())
             .ok_or(std::env::VarError::NotPresent)
             .unwrap_or_default();
-        let entry = manifold_desktop_entry::load(&request.entry, &desktop)
+        let mut entry = manifold_desktop_entry::load(&request.entry, &desktop)
             .ok_or(Unavailable::NotInstalled)?;
+        // Found again in the file as it is now, like the rest of the entry.
+        if let Some(wanted) = &request.action {
+            let action = entry.actions.iter().find(|action| &action.id == wanted);
+            entry.command = action.ok_or(Unavailable::NotApplicable)?.command.clone();
+        }
         let argv = argv(
             &entry,
             manifold_integrator::environment::var("TERMINAL")
@@ -130,6 +135,7 @@ mod tests {
 
     fn entry(command: &str, terminal: bool) -> DesktopEntry {
         DesktopEntry {
+            actions: Vec::new(),
             icon: None,
             window_class: None,
             path: "/apps/a.desktop".into(),

@@ -28,6 +28,8 @@ const LAUNCHABLE_FACET: &str = "launchable";
 const WINDOW_FACET: &str = "window";
 /// Narrows the list to what is open, and nothing that would open another.
 const RUNNING_MODIFIER: &str = "apps:running";
+/// The entry's own actions, `id<TAB>name` to a line.
+const ACTIONS_ATTRIBUTE: &str = "desktop-actions";
 const ENTRY_ATTRIBUTE: &str = "desktop-entry";
 const LINK_ATTRIBUTE: &str = "launch-link";
 const ID_ATTRIBUTE: &str = "window-id";
@@ -199,6 +201,17 @@ fn application_item(application: &Application) -> Item {
             visual: icon_visual(application.icon.as_ref()),
         },
     };
+    if !entry.actions.is_empty() {
+        let lines: Vec<String> = entry
+            .actions
+            .iter()
+            .map(|action| format!("{}\t{}", action.id, action.name))
+            .collect();
+        item.attributes.insert(
+            AttributeName::new(ACTIONS_ATTRIBUTE),
+            Attribute::Text(lines.join("\n")),
+        );
+    }
     if let Some(link) = shortcut_link(entry) {
         item.attributes.insert(
             AttributeName::new(LINK_ATTRIBUTE),
@@ -238,6 +251,7 @@ impl Provider for ApplicationsProvider {
             ],
             attribute_names: vec![
                 (AttributeName::new(ENTRY_ATTRIBUTE), AttributeShape::Path),
+                (AttributeName::new(ACTIONS_ATTRIBUTE), AttributeShape::Text),
                 (AttributeName::new(ID_ATTRIBUTE), AttributeShape::Text),
                 (AttributeName::new(TITLE_ATTRIBUTE), AttributeShape::Text),
                 (AttributeName::new(CLASS_ATTRIBUTE), AttributeShape::Text),
