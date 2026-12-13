@@ -59,6 +59,7 @@ use manifold_provider_stdin::StdinProvider;
 use manifold_provider_system::SystemProvider;
 use manifold_provider_values::ValuesProvider;
 use manifold_provider_web::SearchProvider;
+use manifold_vocab::{ActionId, Key};
 
 /// How long the first frame waits for piped input to finish. The first
 /// hundred milliseconds are the budget (§1.2); the Wayland first frame costs
@@ -208,6 +209,22 @@ fn load_config() -> std::sync::Arc<manifold_config::Config> {
         let mut config = manifold_config::Config::load();
         let (_, problems) = global_without(&config.disabled);
         config.problems.extend(problems);
+        let (keys, fixed): (Vec<_>, Vec<_>) = std::mem::take(&mut config.keys)
+            .into_iter()
+            .partition(|(_, key)| {
+                key.is_none_or(|key| {
+                    !manifold_core::Bindings::is_fixed(&Key::char(key).with_control())
+                })
+            });
+        config.keys = keys;
+        config.problems.extend(
+            fixed
+                .into_iter()
+                .map(|(action, _)| manifold_config::Problem {
+                    at: format!("[keys] {action}"),
+                    message: "that key already means something everywhere".to_string(),
+                }),
+        );
         let (presets, unknown): (Vec<_>, Vec<_>) = std::mem::take(&mut config.presets)
             .into_iter()
             .partition(|preset| {
@@ -651,6 +668,12 @@ fn build(names: Option<&str>) -> Core {
     core.add_bang("yt", "yt");
     core.add_fallback("web", "Search the web", "\u{f0ac}");
     core.add_fallback("yt", "Search YouTube", "\u{f167}");
+    core.set_key_overrides(config().keys.iter().map(|(action, key)| {
+        (
+            ActionId::from_str(action),
+            key.map(|key| Key::char(key).with_control()),
+        )
+    }));
     core
 }
 

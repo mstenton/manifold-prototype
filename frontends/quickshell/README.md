@@ -35,4 +35,15 @@ start = "#dir"        # committed as it opens
 step = false          # true begins one result down, as a switcher does
 ```
 
+The Ctrl keys the hints show can be moved, or taken away:
+
+```toml
+[keys]
+play = "ctrl+y"   # the action's name in its Adapter; "" for no key
+next = ""
+```
+
+`ctrl+a`, `ctrl+space` and the navigation keys mean the same everywhere and are
+not given to anything (§1.1).
+
  See `docs/decisions/2026-12-12-shell-is-the-frontend.md`.

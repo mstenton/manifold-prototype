@@ -116,6 +116,8 @@ pub struct Core {
     /// Frontend has reserved for itself. Starts with no reservations —
     /// a Frontend declares its own after construction, via `reserve_key`.
     bindings: Bindings,
+    /// The keys the configuration gives actions, or takes from them (§14).
+    key_overrides: BTreeMap<ActionId, Option<Key>>,
     /// What the last invocation reported (§11's last paragraph, §11.5): a
     /// resolved default action Core could not carry out, or a bid action
     /// invoked from an action Layer. `None` until `invoke_action` runs for
@@ -433,6 +435,7 @@ impl Core {
             constructed_at,
             interaction: Interaction::new(),
             bindings: Bindings::new(),
+            key_overrides: BTreeMap::new(),
             last_outcome: None,
             masked_tail: String::new(),
             invocation_unavailable: BTreeMap::new(),

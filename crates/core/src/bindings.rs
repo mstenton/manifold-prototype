@@ -79,6 +79,12 @@ impl Bindings {
         Self::default()
     }
 
+    /// Whether `key` means one thing everywhere (§1.1), so nothing else may
+    /// have it.
+    pub fn is_fixed(key: &Key) -> bool {
+        fixed_binding(key).is_some()
+    }
+
     /// Declares a key a Frontend needs for its own purposes — an escape
     /// hatch, not an action (§9.5's example: a terminal Frontend that
     /// already uses a chord for something else). Core resolves suggested

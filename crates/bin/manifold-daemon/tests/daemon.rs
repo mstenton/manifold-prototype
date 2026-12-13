@@ -576,8 +576,13 @@ fn the_ways_in_are_the_defaults_and_what_the_config_adds() {
     wire::write(&mut stream, &hello).unwrap();
     wire::read::<Reply>(&mut replies).unwrap();
     wire::write(&mut stream, &Request::Presets).unwrap();
-    let Some(Reply::Presets(presets)) = wire::read(&mut replies).unwrap() else {
-        panic!("no presets");
+    // A value pushed meanwhile is not the answer.
+    let presets = loop {
+        match wire::read::<Reply>(&mut replies).unwrap() {
+            Some(Reply::Presets(presets)) => break presets,
+            Some(Reply::Changed) => {}
+            other => panic!("no presets: {other:?}"),
+        }
     };
     let named = |name: &str| presets.iter().find(|preset| preset.name == name);
     assert_eq!(named("folders").unwrap().key.as_deref(), Some("p"));

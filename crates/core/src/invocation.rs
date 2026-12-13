@@ -899,18 +899,29 @@ impl Core {
                 }),
             _ => None,
         };
-        let suggestions: Vec<_> = match subject {
-            Some(subject) => self
-                .offered_actions_for(std::slice::from_ref(&subject))
-                .into_iter()
-                .filter_map(|(adapter, action)| match action.exposure {
-                    Exposure::Shortcut(key) => Some((key, (adapter, action, subject.clone()))),
-                    _ => None,
-                })
-                .collect(),
+        let offered = match &subject {
+            Some(subject) => self.offered_actions_for(std::slice::from_ref(subject)),
             None => Vec::new(),
         };
-        self.bindings.assign(suggestions)
+        // What the person asked for is offered to the table first, so a
+        // suggestion wanting the same key is the one that goes without.
+        let (mut chosen, mut suggested) = (Vec::new(), Vec::new());
+        for (adapter, action) in offered {
+            let Some(subject) = subject.clone() else {
+                break;
+            };
+            match self.key_overrides.get(&action.id) {
+                Some(Some(key)) => chosen.push((*key, (adapter, action, subject))),
+                Some(None) => {}
+                None => {
+                    if let Exposure::Shortcut(key) = action.exposure {
+                        suggested.push((key, (adapter, action, subject)));
+                    }
+                }
+            }
+        }
+        chosen.append(&mut suggested);
+        self.bindings.assign(chosen)
     }
 
     pub(crate) fn invoke_shortcut(&mut self, key: Key) -> IntentOutcome {

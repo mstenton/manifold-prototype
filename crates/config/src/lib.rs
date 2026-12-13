@@ -40,6 +40,9 @@ pub struct Config {
     pub searches: Vec<Search>,
     pub commands: Vec<Command>,
     pub presets: Vec<Preset>,
+    /// Actions, by name, and the character each is bound to with Control;
+    /// `None` takes an action's key away.
+    pub keys: Vec<(String, Option<char>)>,
     /// Everything that was skipped or ignored, in file order.
     pub problems: Vec<Problem>,
 }
@@ -188,6 +191,7 @@ impl Config {
                 "command" => config.read_commands(value),
                 "providers" => config.read_providers(value),
                 "preset" => config.read_presets(value),
+                "keys" => config.read_keys(value),
                 other => config.problems.push(Problem::new(
                     format!("[{other}]"),
                     "not something this version reads",
@@ -275,6 +279,42 @@ impl Config {
                 name: name.to_string(),
                 query: query.to_string(),
             });
+        }
+    }
+
+    fn read_keys(&mut self, value: &Value) {
+        let Some(table) = value.as_table() else {
+            self.problems
+                .push(Problem::new("[keys]", "should be a table"));
+            return;
+        };
+        for (action, value) in table {
+            let label = || format!("[keys] {action}");
+            let key = match value.as_str() {
+                Some("") => None,
+                text => {
+                    let mut rest = text
+                        .and_then(|text| text.strip_prefix("ctrl+"))
+                        .unwrap_or_default()
+                        .chars();
+                    match (rest.next(), rest.next()) {
+                        (Some(key), None) if !key.is_control() => Some(key),
+                        _ => {
+                            self.problems.push(Problem::new(
+                                label(),
+                                "should be `ctrl+` and one character, or empty for no key",
+                            ));
+                            continue;
+                        }
+                    }
+                }
+            };
+            if key.is_some() && self.keys.iter().any(|(_, taken)| *taken == key) {
+                self.problems
+                    .push(Problem::new(label(), "another action already has this key"));
+                continue;
+            }
+            self.keys.push((action.clone(), key));
         }
     }
 
@@ -511,6 +551,18 @@ mod tests {
         let config = Config::parse("[sandbox]\nallow = \"all\"\n");
         assert_eq!(config.problems.len(), 1);
         assert_eq!(config.problems[0].at, "[sandbox]");
+    }
+
+    #[test]
+    fn a_key_is_control_and_one_character() {
+        let config = Config::parse(
+            "[keys]\nplay = \"ctrl+y\"\nnext = \"\"\nstop = \"y\"\nprevious = \"ctrl+y\"\n",
+        );
+        assert_eq!(
+            config.keys,
+            [("next".to_string(), None), ("play".to_string(), Some('y'))]
+        );
+        assert_eq!(config.problems.len(), 2, "{:?}", config.problems);
     }
 
     #[test]

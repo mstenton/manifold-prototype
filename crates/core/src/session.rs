@@ -208,6 +208,16 @@ impl Core {
             .push((scope.to_string(), label.to_string(), glyph.to_string()));
     }
 
+    /// Moves actions' suggested keys to the ones asked for, `None` leaving an
+    /// action without one (§9.5, §14). A key with a fixed meaning is not
+    /// taken from it: see [`Bindings::is_fixed`](crate::Bindings::is_fixed).
+    pub fn set_key_overrides(
+        &mut self,
+        overrides: impl IntoIterator<Item = (ActionId, Option<Key>)>,
+    ) {
+        self.key_overrides = overrides.into_iter().collect();
+    }
+
     /// What `key` means (§9.5, §1.1): the fixed table, followed by
     /// suggested bindings resolved around Frontend reservations. `None`
     /// is a legitimate answer — an unbound key, or a non-fixed key the

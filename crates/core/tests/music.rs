@@ -913,6 +913,17 @@ fn the_player_is_driven_from_the_hint_bar_and_is_not_a_row() {
     assert_eq!(hints(&mut core), ["Ctrl+P Play", "Ctrl+N Next"]);
     // Previous is not relevant, so its key means nothing.
     assert_eq!(core.resolve_key(Key::char('b').with_control()), None);
+
+    // The person's keys win over the suggested ones, and may take one away
+    // (§14). Here `play` is moved onto what `next` suggests, so `next` goes
+    // without.
+    core.set_key_overrides([(
+        ActionId::from_str("play"),
+        Some(Key::char('n').with_control()),
+    )]);
+    assert_eq!(hints(&mut core), ["Ctrl+N Play"]);
+    core.set_key_overrides([(ActionId::from_str("play"), None)]);
+    assert_eq!(hints(&mut core), ["Ctrl+N Next"]);
 }
 
 #[test]
