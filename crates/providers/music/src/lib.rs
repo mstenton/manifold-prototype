@@ -1677,4 +1677,34 @@ mod tests {
         assert_eq!(standing[0].facets, item_for_player().facets);
         assert!(MusicProvider::new().standing(&Now(None)).is_empty());
     }
+
+    /// §17: matched by what music is, never by having a path. A track whose
+    /// file is known here says where it is, for sighting it as that file, and
+    /// still does not claim the `path` facet.
+    #[test]
+    fn no_music_item_claims_a_path() {
+        let track = |file| MusicTrack {
+            id: "album/song.flac".to_string(),
+            title: "Song".to_string(),
+            artist: Some("Aria".to_string()),
+            album: Some("Dawn".to_string()),
+            year: None,
+            duration_seconds: Some(180),
+            file,
+        };
+        let path = manifold_vocab::Facet("path".to_string());
+        for item in [
+            item_for_track(track(None), "library"),
+            item_for_track(track(Some("/music/song.flac".into())), "queue"),
+            item_for_player(),
+        ] {
+            assert!(!item.facets.contains(&path), "{}", item.kind);
+        }
+        assert!(
+            item_for_track(track(None), "library")
+                .attributes
+                .values()
+                .all(|value| !matches!(value, manifold_vocab::Attribute::Path(_)))
+        );
+    }
 }

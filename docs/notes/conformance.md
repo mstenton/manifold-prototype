@@ -15,7 +15,7 @@ Run all of it with `cargo test --workspace --locked`.
 | Lua file in a worktree, four capabilities, deduplicated by id | parts: `a_file_inside_a_worktree_is_offered_the_repository_action` (recording), `a_directory_item_receives_bids_from_both_capabilities` (`core/src/tests.rs`) | **no test with four capabilities and a shared id** |
 | Git action only after the worktree premise, bid on `path` | `a_file_inside_a_worktree_…`, `a_file_outside_any_worktree_…`, `several_cards_in_one_directory_resolve_the_premise_without_one_probe_per_card` | none (fixture git) |
 | Copy destination through the selection arm, no Provider named | `activating_copy_pushes_a_pending_layer_listing_only_items_with_both_required_facets`; `core/tests/invocation_routing.rs`; role graph `manifold-cli/tests/role_dependencies.rs` | none |
-| Delete confirmed, revalidated just before | `activating_delete_pushes_confirmation_without_deleting`, `core/tests/invocation.rs` `a_premise_that_changed_since_the_offer_stops_the_invocation_and_says_why` | **the revalidation test does not go through a confirmation** |
+| Delete confirmed, revalidated just before | `activating_delete_pushes_confirmation_without_deleting`, `core/tests/invocation.rs` `a_premise_that_changed_since_the_offer_stops_the_invocation_and_says_why`, `confirming_does_not_stand_in_for_the_check_before_invocation` | none |
 | Same file by typing and by navigating | — (closest: `the_action_layers_subject_is_the_same_whichever_path_opened_it`, which compares two ways of opening actions) | **not covered** |
 | Controls by typing; `:quit` dismisses | `colon_lists_the_sigil_addressable_control_and_a_partial_token_filters_it`, `tab_on_quit_completes_and_dismisses_in_one_press` | none |
 | One line in the terminal, identical through stdin | `frontends/raw` row tests; `wiring/tests/choose.rs` | **no comparison of the two, none of trailing accessories** |
@@ -30,10 +30,10 @@ Run all of it with `cargo test --workspace --locked`.
 | Offered then withdrawn when MPD stops | `core/tests/playback.rs` `transport_is_routed_by_serves_and_rechecked_before_invocation` | fixture, not MPD |
 | Unavailable action shows its reason | `core/tests/music.rs` `unreachable_library_actions_remain_offered_with_a_reason` | none |
 | Transport promoted above the queue | `core/tests/playback.rs` `cursor_traverses_cards_in_their_section_render_order` | fixture; the shipped music surface binds keys instead (§11.2) |
-| Play does not dismiss | `core/src/tests.rs` `stay_never_exits` | **nothing asserts that `play` declares Stay** |
+| Play does not dismiss | `adapters/media` `declares_four_staying_transport_actions_…`, `library_actions_stay_and_play_is_default_only_for_tracks`; `core/src/tests.rs` `stay_never_exits` | none |
 | Live queue re-runs, anchored, order unchanged | `a_live_rerun_keeps_existing_order_and_inserts_new_items_at_their_rank`, `a_live_rerun_reanchors_cursor_and_shrinks_selection` | fixture, not MPD |
 | Two tracks: queue offered, transport withheld | `core/tests/music.rs` `two_selected_tracks_offer_library_actions_and_withhold_transport` | none |
-| Three facets, no Provider carrying `path` | `core/tests/music.rs` (MPD items carry none) | **no test says so outright** |
+| Three facets, no Provider carrying `path` | `providers/music` `no_music_item_claims_a_path` | none |
 
 ## Needs the real thing
 

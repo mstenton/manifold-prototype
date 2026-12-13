@@ -11,8 +11,8 @@ use manifold_core::{Core, Intent};
 use manifold_integrator::Integrator;
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_vocab::{
-    Action, ActionId, Disposition, Exposure, InvocationRequest, Item, ItemId, ModifierId, Outcome,
-    Performer, PremiseFailure, PremiseRequest, RequestKind, Unavailable,
+    Action, ActionId, ArgumentRequirement, Disposition, Exposure, InvocationRequest, Item, ItemId,
+    ModifierId, Outcome, Performer, PremiseFailure, PremiseRequest, RequestKind, Unavailable,
 };
 
 struct One;
@@ -33,7 +33,8 @@ impl Provider for One {
     }
 }
 
-struct Guarded;
+/// One guarded action, which may ask to be confirmed first.
+struct Guarded(Option<ArgumentRequirement>);
 
 impl Adapter for Guarded {
     fn actions(&self, _: &[Item]) -> Vec<Action> {
@@ -50,7 +51,7 @@ impl Adapter for Guarded {
                 (),
             )],
             unavailable: None,
-            argument: None,
+            argument: self.0.clone(),
         }]
     }
 
@@ -106,7 +107,7 @@ fn a_premise_that_changed_since_the_offer_stops_the_invocation_and_says_why() {
     let reached = Arc::new(AtomicUsize::new(0));
     let mut core = Core::new(
         vec![Box::new(One)],
-        vec![Box::new(Guarded)],
+        vec![Box::new(Guarded(None))],
         vec![Box::new(World {
             holds: Arc::clone(&holds),
             reached: Arc::clone(&reached),
@@ -118,6 +119,38 @@ fn a_premise_that_changed_since_the_offer_stops_the_invocation_and_says_why() {
     core.render();
 
     holds.store(false, Ordering::SeqCst);
+    core.handle_intent(Intent::Activate);
+
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
+    assert_eq!(core.last_outcome(), Some(&Err(Unavailable::NotRunning)));
+}
+
+/// §11.4: what was confirmed is checked again when it is confirmed, not only
+/// when it was offered or chosen.
+#[test]
+fn confirming_does_not_stand_in_for_the_check_before_invocation() {
+    let holds = Arc::new(AtomicBool::new(true));
+    let reached = Arc::new(AtomicUsize::new(0));
+    let mut core = Core::new(
+        vec![Box::new(One)],
+        vec![Box::new(Guarded(Some(ArgumentRequirement::Confirmation)))],
+        vec![Box::new(World {
+            holds: Arc::clone(&holds),
+            reached: Arc::clone(&reached),
+        })],
+    )
+    .unwrap();
+    core.render();
+    core.handle_intent(Intent::ShowActions);
+    core.render();
+    core.handle_intent(Intent::Activate);
+    core.render();
+    assert_eq!(reached.load(Ordering::SeqCst), 0, "not yet confirmed");
+
+    holds.store(false, Ordering::SeqCst);
+    // The preferred control is Cancel, so Confirm is one step down.
+    core.handle_intent(Intent::CursorDown);
+    core.render();
     core.handle_intent(Intent::Activate);
 
     assert_eq!(reached.load(Ordering::SeqCst), 0);
