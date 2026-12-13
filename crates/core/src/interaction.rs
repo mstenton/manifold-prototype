@@ -31,6 +31,13 @@ pub enum Intent {
     /// and keys act through the same ones. A card no longer presented is
     /// ignored.
     PointAt(CardKey),
+    /// `then`, applied to `card`, only if it is still presented: the two in one
+    /// turn, so a card that has gone takes its Intent with it rather than
+    /// leaving it to act on whatever the Cursor was on before.
+    On {
+        card: CardKey,
+        then: Box<Intent>,
+    },
     CursorDown,
     CursorUp,
     /// The next card, and from the last the first: a gesture made by holding a
@@ -565,7 +572,8 @@ impl Interaction {
             | Intent::TextCursorLeft
             | Intent::TextCursorRight
             | Intent::Shortcut(_)
-            | Intent::PointAt(_) => {}
+            | Intent::PointAt(_)
+            | Intent::On { .. } => {}
         }
     }
 }

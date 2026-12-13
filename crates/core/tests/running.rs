@@ -3,13 +3,15 @@
 
 use std::fs;
 
+use manifold_adapter_window::WindowAdapter;
 use manifold_core::{Core, Intent, IntentOutcome};
 use manifold_desktop_entry::Icons;
 use manifold_integrator::Integrator;
 use manifold_protocols::Window;
 use manifold_provider_applications::ApplicationsProvider;
 use manifold_vocab::{
-    InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse, Unavailable,
+    CardKey, InvocationRequest, ItemId, Outcome, RequestKind, SourceRequest, SourceResponse,
+    Unavailable,
 };
 
 /// A window system with three windows open, newest first.
@@ -53,7 +55,7 @@ fn core(name: &str) -> Core {
     let provider = ApplicationsProvider::new(vec![dir], Icons::new(Vec::new(), None, Vec::new()));
     Core::new(
         vec![Box::new(provider)],
-        Vec::new(),
+        vec![Box::new(WindowAdapter)],
         vec![Box::new(Windows)],
     )
     .unwrap()
@@ -179,4 +181,27 @@ fn left_does_not_take_off_what_the_session_was_opened_as() {
 
     assert_eq!(core.committed_tokens().len(), 2);
     assert_eq!(primaries(&mut core).len(), 3);
+}
+
+/// A Frontend that points and acts says both at once, so a row that went while
+/// it was being tapped cannot pass its Intent to the row under the Cursor.
+#[test]
+fn an_intent_for_a_card_that_has_gone_does_nothing() {
+    let mut core = core("on");
+    core.begin("@apps #running");
+    core.render();
+    let gone = CardKey::Item(ItemId::from_str("window:0x9"));
+    let outcome = core.handle_intent(Intent::On {
+        card: gone,
+        then: Box::new(Intent::Activate),
+    });
+    assert_eq!(outcome, IntentOutcome::Continue);
+    assert_eq!(core.last_outcome(), None);
+
+    let shown = core.render().cards[2].key.clone();
+    core.handle_intent(Intent::On {
+        card: shown.clone(),
+        then: Box::new(Intent::ShowActions),
+    });
+    assert!(primaries(&mut core).contains(&"Focus".to_string()));
 }

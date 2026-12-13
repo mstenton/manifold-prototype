@@ -2097,6 +2097,7 @@ dependencies = [
  "manifold-adapter-media",
  "manifold-adapter-repository",
  "manifold-adapter-web",
+ "manifold-adapter-window",
  "manifold-adapter-workspace",
  "manifold-desktop-entry",
  "manifold-frontend",

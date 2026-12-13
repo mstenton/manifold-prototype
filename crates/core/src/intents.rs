@@ -47,6 +47,13 @@ impl Core {
                 }
                 IntentOutcome::Continue
             }
+            Intent::On { card, then } => {
+                if !self.presented_cards.iter().any(|shown| shown.key == card) {
+                    return IntentOutcome::Continue;
+                }
+                self.interaction.layers.top_mut().cursor_mut().place(card);
+                return self.handle_intent(*then);
+            }
             Intent::Activate => self.activate(),
             Intent::Shortcut(key) => self.invoke_shortcut(key),
             Intent::ShowActions => self.show_actions(),
