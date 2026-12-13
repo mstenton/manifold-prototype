@@ -87,19 +87,9 @@ PanelWindow {
     property var heldToastList: []
     onToastListChanged: if (toastList.length > 0) heldToastList = toastList
     // Nothing is drawn until there is something to show: a notification, or the
-    // bar or prompt having been asked for.
-    // The bar waits for what it lists, a moment at most, so it opens once, at
-    // the size it will be, and not as a pill that grows a line at a time as each
-    // session answers.
-    property bool waited: false
-    // It opens when both sessions have answered and what they list has stopped
-    // changing for a moment (their cards follow their first frame), or when
-    // 200 ms have gone, whichever is first.
-    readonly property bool barKnown: !barring || waited
-    Timer { id: patience; interval: 200; onTriggered: window.waited = true }
-    Timer { id: quiet; interval: 16; onTriggered: if (pinned.ready && prompt.ready) window.waited = true }
-    onLiveEntriesChanged: if (barring && !waited) quiet.restart()
-    readonly property bool open: typing ? barKnown : current.length > 0
+    // bar or prompt having been asked for. Asked for, it is drawn at once, with
+    // the clock; what it lists arrives beneath as each session answers (§1.2).
+    readonly property bool open: typing || current.length > 0
     readonly property bool wide: open
     readonly property int targetWidth: prompting || (barring && expanded) ? Theme.width : (current.length > 0 ? 400 : 240)
 
@@ -197,33 +187,16 @@ PanelWindow {
         window.mode = "prompt";
     }
 
-    // The bar is the time and the notifications that are waiting: the prompt's
-    // session on the notifications Provider, with nothing committed.
-    // Super going down is not yet a tap: it may be the start of a chord. But
-    // a tap is the commonest thing it is, and the bar's sessions take longer to
-    // answer than a tap does to finish, so they are brought up on the press,
-    // out of sight, and the release only has to show them. A press that turns
-    // out to be a chord, or to go nowhere, lets them go again.
-    property bool warm: false
-    function prewarm() {
+    // Super going down is not yet a tap: it may be the start of a chord, so
+    // nothing is opened until it comes up. A session opened here would take the
+    // place of one of its role that someone is using.
+    function pressed() {
         // A press begins a new gesture: whatever chord the last one was is over.
         chording = false;
-        if (typing) return;
-        warm = true;
-        warmth.restart();
-        if (!prompt.wanted) {
-            prompt.providers = "notifications";
-            prompt.start = null;
-            prompt.environment = session.environmentOf();
-            prompt.wanted = true;
-        }
-    }
-    Timer {
-        id: warmth
-        interval: 1500
-        onTriggered: { window.warm = false; if (!window.typing) prompt.wanted = false; }
     }
 
+    // The bar is the time and the notifications that are waiting: the prompt's
+    // session on the notifications Provider, with nothing committed.
     function openBar() {
         snapshot = null;
         fromBar = false;
@@ -233,24 +206,14 @@ PanelWindow {
         barStart = 0;
         barCursor = 0;
         expanded = false;
-        // Already up from the press: keep it, and open at once if it has answered.
-        const kept = warm && !typing && prompt.wanted && prompt.providers === "notifications";
-        if (!kept) {
-            prompt.wanted = false;
-            prompt.frame = null;
-            prompt.providers = "notifications";
-            prompt.start = null;
-            prompt.environment = session.environmentOf();
-            prompt.wanted = true;
-        }
-        waited = kept && pinned.ready && prompt.ready;
-        patience.restart();
-        quiet.restart();
-        // The mode first: the pinned session is wanted while warm or barring,
-        // and must not be let go between the two.
+        prompt.wanted = false;
+        prompt.frame = null;
+        prompt.providers = "notifications";
+        prompt.start = null;
+        prompt.environment = session.environmentOf();
+        // The mode first: the pinned session is wanted while barring.
         window.mode = "bar";
-        warm = false;
-        warmth.stop();
+        prompt.wanted = true;
     }
 
     // Tab on the bar's notification: the same session becomes the prompt, with
@@ -366,8 +329,6 @@ PanelWindow {
     property bool chording: false
 
     function close() {
-        warm = false;
-        warmth.stop();
         snapshot = null;
         cycling = false;
         fromBar = false;
@@ -400,8 +361,13 @@ PanelWindow {
         id: session
         // The environment programs started for the prompt run in is this
         // process's: the compositor's, as it was when the shell began (§15).
+        // It does not change while the shell runs, so it is encoded once.
+        property var encoded: null
         function environmentOf() {
-            const text = environ.text();
+            if (encoded === null) encoded = encode(environ.text());
+            return encoded;
+        }
+        function encode(text) {
             const out = [];
             for (const pair of text.split("\0")) {
                 const at = pair.indexOf("=");
@@ -451,7 +417,7 @@ PanelWindow {
         id: pinned
         role: "Pinned"
         providers: "pins"
-        wanted: window.barring || window.warm
+        wanted: window.barring
         onFramed: { window.followBar(); window.reportBars(); }
     }
 
@@ -470,7 +436,7 @@ PanelWindow {
         appid: "manifold"
         name: "super"
         description: "A tap of Super opens the bar"
-        onPressed: window.prewarm()
+        onPressed: window.pressed()
         onReleased: window.released()
     }
 
@@ -480,7 +446,7 @@ PanelWindow {
         target: "manifold"
         function cycle(providers: string, start: string, forward: bool): void { window.chording = true; window.cycle(providers, start, forward); }
         function released(): void { window.released(); }
-        function pressed(): void { window.prewarm(); }
+        function pressed(): void { window.pressed(); }
         function bar(): void { window.typing ? window.close() : window.openBar(); }
         function open(providers: string, start: string): void { window.chording = true; window.openPrompt(providers, start); }
         function close(): void { window.close(); }
@@ -499,10 +465,11 @@ PanelWindow {
         // From nothing outwards: closed it has no size, and it opens in both
         // directions at once from its top centre, round until it has room to be
         // less so.
-        Behavior on goalWidth { NumberAnimation { duration: Theme.grow; easing.type: Easing.OutQuart } }
+        // Asked for, it appears at its size; a toast still grows into view.
+        Behavior on goalWidth { enabled: pill.height >= 40 || !window.typing; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutQuart } }
         // It grows from nothing and shrinks to nothing itself; between those its
         // sections open and close by their own heights, and it follows them.
-        Behavior on goalHeight { enabled: pill.height < 40 || !window.open; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutQuart } }
+        Behavior on goalHeight { enabled: (pill.height < 40 && !window.typing) || !window.open; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutQuart } }
         // It travels only when it is already there; opening, it appears in place.
         Behavior on goalTop { enabled: pill.height > 24; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
         width: Math.round(goalWidth)
@@ -538,7 +505,7 @@ PanelWindow {
                 spacing: 0
                 readonly property bool settled: pill.height >= 40 && window.open
                 opacity: window.open ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: window.open ? Theme.grow : Theme.animate; easing.type: Easing.InQuad } }
+                Behavior on opacity { enabled: !window.typing; NumberAnimation { duration: window.open ? Theme.grow : Theme.animate; easing.type: Easing.InQuad } }
 
                 // The bar: the time, and the few things worth a glance.
                 Item {
