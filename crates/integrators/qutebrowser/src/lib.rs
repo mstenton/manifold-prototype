@@ -14,10 +14,11 @@ use manifold_integrator::Integrator;
 use manifold_integrator::PerLaunch;
 use manifold_protocols::{
     BrowserHistoryRequest, BrowserPages, BrowserPagesRequest, BrowserPrepareRequest,
-    LaunchBrowserRequest, OpenTarget, OpenUrlRequest, Page, Tab, TabOperation, TabRequest,
+    LaunchBrowserRequest, OpenTarget, Page, PlaceUrlRequest, Tab, TabOperation, TabRequest,
 };
 use manifold_vocab::{
-    InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse, Unavailable,
+    InvocationRequest, Outcome, PremiseRequest, RequestKind, SourceRequest, SourceResponse,
+    Unavailable,
 };
 use serde::Deserialize;
 
@@ -351,12 +352,21 @@ impl Integrator for QutebrowserIntegrator {
             "browser-prepare",
             "browser-pages",
             "browser-history",
-            "url-open",
+            "url-place",
             "tab-operate",
             "browser-launch",
         ]
         .map(|kind| RequestKind(kind.into()))
         .into()
+    }
+
+    fn probes(&self) -> Vec<RequestKind> {
+        vec![RequestKind("url-placeable".into())]
+    }
+
+    /// Somewhere to open into means a browser that is running.
+    fn probe(&self, _: &PremiseRequest) -> Result<bool, Unavailable> {
+        Ok(self.socket().is_some())
     }
 
     fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
@@ -382,7 +392,7 @@ impl Integrator for QutebrowserIntegrator {
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
         let payload = &request.payload;
-        if let Some(request) = payload.downcast_ref::<OpenUrlRequest>() {
+        if let Some(request) = payload.downcast_ref::<PlaceUrlRequest>() {
             return self.open(&request.url, request.target);
         }
         if let Some(request) = payload.downcast_ref::<TabRequest>() {
@@ -438,6 +448,23 @@ windows:
       url: https://two.example/
       title: Two
 ";
+
+    #[test]
+    fn there_is_somewhere_to_open_into_only_while_the_browser_runs() {
+        let root = root("placeable");
+        let browser = integrator(&root);
+        let ask = || {
+            browser.probe(&PremiseRequest::new(
+                RequestKind("url-placeable".into()),
+                manifold_vocab::PremiseFailure::NotRelevant,
+                manifold_protocols::PlaceableUrlRequest,
+            ))
+        };
+        assert_eq!(ask(), Ok(false));
+        let _listening = UnixListener::bind(root.join("run/ipc-test")).unwrap();
+        assert_eq!(ask(), Ok(true));
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn a_session_gives_each_tab_the_page_it_is_showing() {

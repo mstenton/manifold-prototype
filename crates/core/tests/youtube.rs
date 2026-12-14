@@ -179,7 +179,7 @@ fn a_video_offers_what_an_address_offers_and_plays_by_default() {
         .iter()
         .map(|card| card.spec.primary.as_str())
         .collect();
-    for wanted in ["Open", "Copy URL", "Open in new window"] {
+    for wanted in ["Open", "Copy URL"] {
         assert!(labels.contains(&wanted), "{wanted} in {labels:?}");
     }
     // The panel is the video's: its name and what is known of it.

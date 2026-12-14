@@ -3,8 +3,8 @@
 
 use manifold_adapter::Adapter;
 use manifold_protocols::{
-    FocusWindowRequest, LaunchBrowserRequest, OpenTarget, OpenUrlRequest, PlayUrlRequest,
-    PlayableUrlRequest, TabOperation, TabRequest,
+    FocusWindowRequest, LaunchBrowserRequest, OpenTarget, OpenUrlRequest, PlaceUrlRequest,
+    PlaceableUrlRequest, PlayUrlRequest, PlayableUrlRequest, TabOperation, TabRequest,
 };
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, CopyTextRequest, Disposition, Exposure, Facet,
@@ -84,14 +84,35 @@ fn request(kind: &str, payload: impl std::any::Any + Send + Sync) -> InvocationR
     }
 }
 
-fn opening(url: &str, target: OpenTarget) -> InvocationRequest {
+fn opening(url: &str) -> InvocationRequest {
     request(
         "url-open",
         OpenUrlRequest {
             url: url.to_string(),
+        },
+    )
+}
+
+fn placing(url: &str, target: OpenTarget) -> InvocationRequest {
+    request(
+        "url-place",
+        PlaceUrlRequest {
+            url: url.to_string(),
             target,
         },
     )
+}
+
+/// An action that says where in a browser to open, offered only while there is
+/// one to say it to.
+fn placed(id: &str, label: &str, glyph: &str) -> Action {
+    let mut action = action(id, label, glyph);
+    action.premises = vec![PremiseRequest::new(
+        RequestKind("url-placeable".into()),
+        PremiseFailure::NotRelevant,
+        PlaceableUrlRequest,
+    )];
+    action
 }
 
 pub struct UrlAdapter;
@@ -106,7 +127,7 @@ impl Adapter for UrlAdapter {
         if subject.is_empty() || !subject.iter().all(|item| url(item).is_some()) {
             return Vec::new();
         }
-        let mut actions = vec![action(OPEN_WINDOW, "Open in new window", "\u{f2d0}")];
+        let mut actions = vec![placed(OPEN_WINDOW, "Open in new window", "\u{f2d0}")];
         // Copying one clipping is already offered; several addresses joined
         // one to a line is not.
         if !matches!(subject, [item] if has(item, CLIPPING_FACET)) {
@@ -116,7 +137,7 @@ impl Adapter for UrlAdapter {
         if !subject.iter().any(|item| has(item, TAB_FACET)) {
             actions.push(action(OPEN, "Open", "\u{f08e}"));
             if subject.len() == 1 {
-                actions.push(action(OPEN_HERE, "Open here", "\u{f061}"));
+                actions.push(placed(OPEN_HERE, "Open here", "\u{f061}"));
             }
         }
         // Whether anything can play an address is asked of whoever would
@@ -165,16 +186,17 @@ impl Adapter for UrlAdapter {
                 })
                 .collect();
         }
-        let target = if is(OPEN) {
-            OpenTarget::NewTab
-        } else if is(OPEN_HERE) {
+        if is(OPEN) {
+            return urls.into_iter().map(opening).collect();
+        }
+        let target = if is(OPEN_HERE) {
             OpenTarget::CurrentTab
         } else if is(OPEN_WINDOW) {
             OpenTarget::NewWindow
         } else {
             return Vec::new();
         };
-        urls.into_iter().map(|url| opening(url, target)).collect()
+        urls.into_iter().map(|url| placing(url, target)).collect()
     }
 
     fn default_for_kinds(&self) -> Vec<(String, ActionId)> {
@@ -219,7 +241,7 @@ impl Adapter for TabAdapter {
             return subject
                 .iter()
                 .filter_map(url)
-                .map(|url| opening(url, OpenTarget::NewTab))
+                .map(|url| placing(url, OpenTarget::NewTab))
                 .collect();
         }
         let operation = if is(FOCUS_TAB) {

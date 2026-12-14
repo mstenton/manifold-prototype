@@ -49,10 +49,21 @@ pub enum OpenTarget {
     NewWindow,
 }
 
+/// Open an address in whatever the desktop opens addresses with.
 pub struct OpenUrlRequest {
+    pub url: String,
+}
+
+/// Open an address in a particular place in a browser that can be told where.
+pub struct PlaceUrlRequest {
     pub url: String,
     pub target: OpenTarget,
 }
+
+/// Premise: is there a running browser that can be told where to open? Ordered
+/// and cloneable because Core keys its premise cache on the value (§6.2).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PlaceableUrlRequest;
 
 /// Play what is at an address, in a media player rather than a browser.
 pub struct PlayUrlRequest {

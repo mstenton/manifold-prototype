@@ -1,12 +1,18 @@
 //! Starting programs (§4, §5.1): applications, terminals, and whatever the
-//! desktop opens a file with.
+//! desktop opens a file or an address with.
 
 use std::{os::unix::process::CommandExt, process::Stdio};
 
 use manifold_desktop_entry::DesktopEntry;
 use manifold_integrator::Integrator;
-use manifold_protocols::{LaunchApplicationRequest, OpenPathRequest, OpenTerminalRequest};
+use manifold_protocols::{
+    LaunchApplicationRequest, OpenPathRequest, OpenTerminalRequest, OpenUrlRequest,
+};
 use manifold_vocab::{InvocationRequest, Outcome, RequestKind, Unavailable};
+
+/// How long the question of which browser is the default may take. It decides
+/// only what is brought forward, so it is not worth waiting long for.
+const LOOKUP: std::time::Duration = std::time::Duration::from_millis(500);
 
 pub struct ProcessIntegrator;
 
@@ -15,6 +21,7 @@ impl Integrator for ProcessIntegrator {
         vec![
             RequestKind("application-launch".into()),
             RequestKind("path-open".into()),
+            RequestKind("url-open".into()),
             RequestKind("terminal-open".into()),
         ]
     }
@@ -22,6 +29,9 @@ impl Integrator for ProcessIntegrator {
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
         if let Some(request) = request.payload.downcast_ref::<OpenPathRequest>() {
             return open(&request.path);
+        }
+        if let Some(request) = request.payload.downcast_ref::<OpenUrlRequest>() {
+            return browse(&request.url);
         }
         if let Some(request) = request.payload.downcast_ref::<OpenTerminalRequest>() {
             let words = manifold_desktop_entry::terminal(
@@ -67,8 +77,70 @@ fn open(path: &std::path::Path) -> Result<Outcome, Unavailable> {
     if !path.exists() {
         return Err(Unavailable::NotApplicable);
     }
+    desktop_open(path.as_os_str())
+}
+
+/// Opens an address in the default browser, and says which windows are its own
+/// so that it can be brought forward: a running browser cannot do that itself.
+fn browse(url: &str) -> Result<Outcome, Unavailable> {
+    let address = address(url).ok_or(Unavailable::NotApplicable)?;
+    // Asked before the browser is started, and not needed to start it.
+    let windows = default_browser().map(|entry| window_names(&entry));
+    desktop_open(address.as_ref())?;
+    Ok(windows.map_or(Outcome::Succeeded, Outcome::ShownIn))
+}
+
+/// The address as `xdg-open` takes it. It reads a bare `example.com` as a file
+/// name, which a kept bookmark may well be, so one with no scheme is given one.
+fn address(url: &str) -> Option<String> {
+    const WITHOUT_SLASHES: [&str; 5] = ["about:", "data:", "file:", "magnet:", "mailto:"];
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let has_scheme =
+        url.contains("://") || WITHOUT_SLASHES.iter().any(|scheme| url.starts_with(scheme));
+    Some(if has_scheme {
+        url.to_string()
+    } else {
+        format!("https://{url}")
+    })
+}
+
+/// The desktop entry that handles web addresses, such as `firefox.desktop`.
+fn default_browser() -> Option<String> {
+    let child = manifold_integrator::environment::command("xdg-mime")
+        .args(["query", "default", "x-scheme-handler/https"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let out = manifold_integrator::environment::finish_within(child, LOOKUP).ok()?;
+    let entry = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (!entry.is_empty()).then_some(entry)
+}
+
+/// What a window of that entry may call itself: the entry's name, the last part
+/// of a reverse-domain one, and whatever the entry says its windows are.
+fn window_names(entry: &str) -> Vec<String> {
+    let stem = entry.strip_suffix(".desktop").unwrap_or(entry);
+    let mut names = vec![stem.to_string()];
+    if let Some((_, last)) = stem.rsplit_once('.') {
+        names.push(last.to_string());
+    }
+    names.extend(
+        manifold_desktop_entry::application_dirs()
+            .iter()
+            .find_map(|dir| manifold_desktop_entry::load(&dir.join(entry), ""))
+            .and_then(|entry| entry.window_class),
+    );
+    names
+}
+
+fn desktop_open(target: &std::ffi::OsStr) -> Result<Outcome, Unavailable> {
     manifold_integrator::environment::command("xdg-open")
-        .arg(path)
+        .arg(target)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -160,6 +232,33 @@ mod tests {
             ["foot", "top"]
         );
         assert_eq!(argv(&top, None, |_| false), Err(Unavailable::NotInstalled));
+    }
+
+    #[test]
+    fn an_address_without_a_scheme_is_not_taken_for_a_file() {
+        assert_eq!(
+            address("example.com/a"),
+            Some("https://example.com/a".into())
+        );
+        assert_eq!(
+            address("localhost:8080"),
+            Some("https://localhost:8080".into())
+        );
+        assert_eq!(address("http://a.example"), Some("http://a.example".into()));
+        assert_eq!(
+            address("mailto:a@b.example"),
+            Some("mailto:a@b.example".into())
+        );
+        assert_eq!(address("-h"), Some("https://-h".into()), "never an option");
+        assert_eq!(address("  "), None);
+    }
+
+    #[test]
+    fn a_browser_window_is_known_by_more_than_one_name() {
+        assert_eq!(
+            window_names("org.example.nonesuch.desktop"),
+            ["org.example.nonesuch", "nonesuch"]
+        );
     }
 
     #[test]

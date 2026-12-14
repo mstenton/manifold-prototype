@@ -41,8 +41,8 @@ pub use application::{
 };
 pub use browser::{
     BrowserHistoryRequest, BrowserPages, BrowserPagesRequest, BrowserPrepareRequest,
-    LaunchBrowserRequest, OpenPathRequest, OpenTarget, OpenUrlRequest, Page, PlayUrlRequest,
-    PlayableUrlRequest, Tab, TabOperation, TabRequest,
+    LaunchBrowserRequest, OpenPathRequest, OpenTarget, OpenUrlRequest, Page, PlaceUrlRequest,
+    PlaceableUrlRequest, PlayUrlRequest, PlayableUrlRequest, Tab, TabOperation, TabRequest,
 };
 pub use choose::{CHOOSE_REQUEST, ChooseRequest};
 pub use clipboard::{
