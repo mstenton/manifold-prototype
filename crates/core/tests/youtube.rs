@@ -52,13 +52,23 @@ fn core_answering(answer: Result<Vec<Video>, Unavailable>) -> (Core, Searches) {
         Arc::new(|_, _| false),
         std::env::temp_dir().join("manifold-core-youtube-none"),
     );
-    let core = Core::new(
-        vec![Box::new(SearchProvider::youtube())],
+    let core = video_core(integrator);
+    (core, Searches { asked, text })
+}
+
+fn video_core(integrator: YoutubeIntegrator) -> Core {
+    let mut core = Core::new(
+        vec![Box::new(SearchProvider::new(
+            "https://general.example/?q={query}".into(),
+            false,
+            Some("https://www.youtube.com/results?search_query={query}"),
+        ))],
         vec![Box::new(UrlAdapter)],
         vec![Box::new(integrator)],
     )
     .unwrap();
-    (core, Searches { asked, text })
+    core.begin("@web #youtube");
+    core
 }
 
 fn primaries(core: &mut Core) -> Vec<String> {
@@ -219,12 +229,7 @@ fn cards_are_shown_before_their_pictures_and_keep_their_shape_when_they_land() {
         }),
         directory.clone(),
     );
-    let mut core = Core::new(
-        vec![Box::new(SearchProvider::youtube())],
-        vec![Box::new(UrlAdapter)],
-        vec![Box::new(integrator)],
-    )
-    .unwrap();
+    let mut core = video_core(integrator);
     let events = core.take_event_receiver().expect("one receiver");
     core.set_buffer("rust");
     core.render();

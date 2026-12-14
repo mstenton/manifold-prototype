@@ -131,6 +131,7 @@ fn answer(
                 },
                 Outcome::ShownIn(applications) => OutcomeWire::ShownIn(applications),
                 Outcome::Copy(text) => OutcomeWire::Copy(text),
+                Outcome::OpenUrl(url) => OutcomeWire::OpenUrl(url),
             };
             serde_json::to_value(wire).map_err(|_| Unavailable::Failed)
         }

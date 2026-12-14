@@ -43,11 +43,12 @@ pub use browser::{
     BrowserHistoryRequest, BrowserPages, BrowserPagesRequest, BrowserPrepareRequest,
     LaunchBrowserRequest, OpenPathRequest, OpenTarget, OpenUrlRequest, Page, PlaceUrlRequest,
     PlaceableUrlRequest, PlayUrlRequest, PlayableUrlRequest, Tab, TabOperation, TabRequest,
+    search_url,
 };
 pub use choose::{CHOOSE_REQUEST, ChooseRequest};
 pub use clipboard::{
     Clipping, ClippingContent, ClippingListRequest, DeleteClippingRequest, InsertClippingRequest,
-    RestoreClippingRequest,
+    RestoreClippingRequest, SearchClippingRequest,
 };
 pub use command::{AfterRun, RunCommandRequest};
 pub use content_search::{

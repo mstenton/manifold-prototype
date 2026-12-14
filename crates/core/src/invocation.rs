@@ -1,6 +1,7 @@
 //! Invocation: offering actions, resolving their arguments, checking premises and performing them through an Integrator (§4, §11).
 
 use super::*;
+use manifold_protocols::OpenUrlRequest;
 use manifold_vocab::CopyTextRequest;
 
 impl Core {
@@ -703,42 +704,36 @@ impl Core {
 
         requests
             .iter()
-            .map(|request| {
-                if self.registry.lookup_request_kind(&request.kind).is_err() {
-                    return Err(Unavailable::NotApplicable);
-                }
-                let Some(integrator) = self
-                    .integrators
-                    .iter()
-                    .find(|integrator| integrator.serves().contains(&request.kind))
-                else {
-                    return Err(Unavailable::NotApplicable);
-                };
-                match integrator.invoke(request) {
-                    Ok(Outcome::ShownIn(applications)) => {
-                        self.raise(applications);
-                        Ok(Outcome::Succeeded)
-                    }
-                    Ok(Outcome::Copy(text)) => self.copy(text),
-                    outcome => outcome,
-                }
+            .map(|request| match self.invoke_request(request)? {
+                Outcome::Copy(text) => self.invoke_request(&InvocationRequest {
+                    kind: RequestKind("text-copy".into()),
+                    payload: Box::new(CopyTextRequest { text }),
+                }),
+                Outcome::OpenUrl(url) => self.invoke_request(&InvocationRequest {
+                    kind: RequestKind("url-open".into()),
+                    payload: Box::new(OpenUrlRequest { url }),
+                }),
+                outcome => Ok(outcome),
             })
             .collect()
     }
 
-    /// Puts what an action produced on the clipboard. The action was to copy,
-    /// so this is what says whether it worked.
-    fn copy(&self, text: String) -> Result<Outcome, Unavailable> {
-        let kind = RequestKind("text-copy".into());
+    fn invoke_request(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        if self.registry.lookup_request_kind(&request.kind).is_err() {
+            return Err(Unavailable::NotApplicable);
+        }
         let integrator = self
             .integrators
             .iter()
-            .find(|integrator| integrator.serves().contains(&kind))
+            .find(|integrator| integrator.serves().contains(&request.kind))
             .ok_or(Unavailable::NotApplicable)?;
-        integrator.invoke(&InvocationRequest {
-            kind,
-            payload: Box::new(CopyTextRequest { text }),
-        })
+        match integrator.invoke(request)? {
+            Outcome::ShownIn(applications) => {
+                self.raise(applications);
+                Ok(Outcome::Succeeded)
+            }
+            outcome => Ok(outcome),
+        }
     }
 
     /// Brings forward the window an action's effect landed in (§11). Whether

@@ -552,7 +552,9 @@ fn aggregate_outcome(outcomes: Vec<Result<Outcome, Unavailable>>) -> Result<Outc
             Err(reason) => return Err(reason),
             Ok(Outcome::SubjectGone) => any_subject_gone = true,
             // Already acted on where the request was made.
-            Ok(Outcome::Succeeded | Outcome::ShownIn(_) | Outcome::Copy(_)) => {}
+            Ok(
+                Outcome::Succeeded | Outcome::ShownIn(_) | Outcome::Copy(_) | Outcome::OpenUrl(_),
+            ) => {}
             Ok(Outcome::NeedsSecret(prompt)) => return Ok(Outcome::NeedsSecret(prompt)),
         }
     }

@@ -44,6 +44,7 @@ pub enum OutcomeWire {
     NeedsSecret { purpose: String, secret: String },
     ShownIn(Vec<String>),
     Copy(String),
+    OpenUrl(String),
 }
 
 #[derive(Serialize, Deserialize)]

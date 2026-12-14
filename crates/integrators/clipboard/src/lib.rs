@@ -14,7 +14,7 @@ use manifold_integrator::Integrator;
 use manifold_integrator::environment::finish;
 use manifold_protocols::{
     Clipping, ClippingContent, ClippingListRequest, DeleteClippingRequest, InsertClippingRequest,
-    InsertTextRequest, RestoreClippingRequest,
+    InsertTextRequest, RestoreClippingRequest, SearchClippingRequest, search_url,
 };
 use manifold_vocab::{
     CopyTextRequest, InvocationRequest, Outcome, RequestKind, SourceRequest, SourceResponse,
@@ -290,6 +290,7 @@ impl Integrator for ClipboardIntegrator {
             RequestKind("clipping-restore".into()),
             RequestKind("clipping-insert".into()),
             RequestKind("clipping-delete".into()),
+            RequestKind("clipping-search".into()),
         ]
     }
 
@@ -317,6 +318,18 @@ impl Integrator for ClipboardIntegrator {
         }
         if let Some(request) = request.payload.downcast_ref::<DeleteClippingRequest>() {
             return self.delete(&request.id);
+        }
+        if let Some(request) = request.payload.downcast_ref::<SearchClippingRequest>() {
+            // Decode only on invocation; the listing carries a shortened
+            // preview, and offering the action must not send or read the text.
+            let bytes = self.on_entry("decode", &request.id)?;
+            let query = std::str::from_utf8(&bytes)
+                .map_err(|_| Unavailable::NotApplicable)?
+                .trim();
+            if query.is_empty() || query.len() > MOST_TYPED_BYTES {
+                return Err(Unavailable::NotApplicable);
+            }
+            return Ok(Outcome::OpenUrl(search_url(&request.template, query)));
         }
         Err(Unavailable::Failed)
     }
@@ -373,6 +386,20 @@ esac
         integrator.copy(&restored).unwrap();
         let held = std::fs::read_to_string(dir.join("held")).unwrap();
         assert_eq!(held, "whole content of 2");
+
+        let outcome = integrator.invoke(&InvocationRequest {
+            kind: RequestKind("clipping-search".into()),
+            payload: Box::new(SearchClippingRequest {
+                id: entries[0].id.clone(),
+                template: "https://example.com/?q={query}".into(),
+            }),
+        });
+        assert_eq!(
+            outcome,
+            Ok(Outcome::OpenUrl(
+                "https://example.com/?q=whole%20content%20of%202".into()
+            )),
+        );
 
         assert_eq!(integrator.delete("2"), Ok(Outcome::SubjectGone));
         assert_eq!(integrator.list().unwrap().len(), 1);

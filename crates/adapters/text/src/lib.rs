@@ -2,7 +2,7 @@
 //! it where the person was.
 
 use manifold_adapter::Adapter;
-use manifold_protocols::{InsertTextRequest, RecordUseRequest};
+use manifold_protocols::{InsertTextRequest, OpenUrlRequest, RecordUseRequest, search_url};
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, CopyTextRequest, Disposition, Exposure, Facet,
     InvocationRequest, Item, Performer, RequestKind,
@@ -14,8 +14,20 @@ const TEXT_ATTRIBUTE: &str = "text";
 const RECENT_ATTRIBUTE: &str = "recent-list";
 const COPY_ACTION: &str = "copy-text";
 const INSERT_ACTION: &str = "insert-text";
+const SEARCH_ACTION: &str = "search-web";
 
-pub struct TextAdapter;
+#[derive(Default)]
+pub struct TextAdapter {
+    search_template: Option<String>,
+}
+
+impl TextAdapter {
+    pub fn new(search_template: Option<&str>) -> Self {
+        Self {
+            search_template: search_template.map(str::to_string),
+        }
+    }
+}
 
 fn text(item: &Item) -> Option<&str> {
     if !item.facets.contains(&Facet(TEXT_FACET.to_string())) {
@@ -46,10 +58,17 @@ impl Adapter for TextAdapter {
         if subject.is_empty() || !subject.iter().all(|item| text(item).is_some()) {
             return Vec::new();
         }
-        vec![
+        let mut actions = vec![
             action(COPY_ACTION, "Copy", "\u{f0c5}"),
             action(INSERT_ACTION, "Insert", "\u{f11c}"),
-        ]
+        ];
+        if self.search_template.is_some()
+            && let [item] = subject
+            && text(item).is_some_and(|text| !text.trim().is_empty())
+        {
+            actions.push(action(SEARCH_ACTION, "Search the web", "\u{f0ac}"));
+        }
+        actions
     }
 
     /// Several items are one piece of text, concatenated in the order given:
@@ -60,6 +79,19 @@ impl Adapter for TextAdapter {
         subject: &[Item],
         _argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
+        if action_id == &ActionId::from_str(SEARCH_ACTION) {
+            if let (Some(template), [item]) = (&self.search_template, subject)
+                && let Some(query) = text(item).map(str::trim).filter(|text| !text.is_empty())
+            {
+                return vec![InvocationRequest {
+                    kind: RequestKind("url-open".into()),
+                    payload: Box::new(OpenUrlRequest {
+                        url: search_url(template, query),
+                    }),
+                }];
+            }
+            return Vec::new();
+        }
         let combined: String = subject.iter().filter_map(text).collect();
         let request = if action_id == &ActionId::from_str(COPY_ACTION) {
             InvocationRequest {
@@ -125,7 +157,7 @@ mod tests {
 
     #[test]
     fn using_a_remembered_item_also_records_it() {
-        let requests = TextAdapter.invoke(
+        let requests = TextAdapter::default().invoke(
             &ActionId::from_str(INSERT_ACTION),
             &[item("a", "A", true), item("b", "B", false)],
             None,

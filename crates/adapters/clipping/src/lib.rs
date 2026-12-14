@@ -3,7 +3,9 @@
 //! and whoever keeps the history supplies the whole of it when asked.
 
 use manifold_adapter::Adapter;
-use manifold_protocols::{DeleteClippingRequest, InsertClippingRequest, RestoreClippingRequest};
+use manifold_protocols::{
+    DeleteClippingRequest, InsertClippingRequest, RestoreClippingRequest, SearchClippingRequest,
+};
 use manifold_vocab::{
     Action, ActionId, Attribute, AttributeName, Disposition, Exposure, Facet, InvocationRequest,
     Item, Performer, RequestKind,
@@ -16,8 +18,24 @@ const ID_ATTRIBUTE: &str = "clipping-id";
 const COPY_ACTION: &str = "copy-clipping";
 const INSERT_ACTION: &str = "insert-clipping";
 const DELETE_ACTION: &str = "delete-clipping";
+const SEARCH_ACTION: &str = "search-web";
 
-pub struct ClippingAdapter;
+#[derive(Default)]
+pub struct ClippingAdapter {
+    search_template: Option<String>,
+}
+
+impl ClippingAdapter {
+    pub fn new(search_template: Option<&str>) -> Self {
+        Self {
+            search_template: search_template.map(str::to_string),
+        }
+    }
+}
+
+fn is_text(item: &Item) -> bool {
+    item.facets.contains(&Facet(TYPABLE_FACET.to_string()))
+}
 
 fn clipping_id(item: &Item) -> Option<&str> {
     if !item.facets.contains(&Facet(CLIPPING_FACET.to_string())) {
@@ -60,13 +78,21 @@ impl Adapter for ClippingAdapter {
             "\u{f0c5}",
             Disposition::DismissOnSuccess,
         )];
-        if item.facets.contains(&Facet(TYPABLE_FACET.to_string())) {
+        if is_text(item) {
             actions.push(action(
                 INSERT_ACTION,
                 "Insert",
                 "\u{f11c}",
                 Disposition::DismissOnSuccess,
             ));
+            if self.search_template.is_some() {
+                actions.push(action(
+                    SEARCH_ACTION,
+                    "Search the web",
+                    "\u{f0ac}",
+                    Disposition::DismissOnSuccess,
+                ));
+            }
         }
         actions.push(delete);
         actions
@@ -78,6 +104,21 @@ impl Adapter for ClippingAdapter {
         subject: &[Item],
         _argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
+        if action_id == &ActionId::from_str(SEARCH_ACTION) {
+            if let (Some(template), [item]) = (&self.search_template, subject)
+                && is_text(item)
+                && let Some(id) = clipping_id(item)
+            {
+                return vec![InvocationRequest {
+                    kind: RequestKind("clipping-search".into()),
+                    payload: Box::new(SearchClippingRequest {
+                        id: id.to_string(),
+                        template: template.clone(),
+                    }),
+                }];
+            }
+            return Vec::new();
+        }
         subject
             .iter()
             .filter_map(clipping_id)

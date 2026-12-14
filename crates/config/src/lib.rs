@@ -9,9 +9,9 @@
 //! 2. **A bad entry costs that entry.** Each entry is validated on its own and
 //!    skipped with a [`Problem`] saying where and why; the rest still loads. A
 //!    file that is not valid TOML at all yields the default and one problem.
-//! 3. **No key widens anything.** There is nothing here for a permission, a
-//!    host, a root or a check. A command names its program as data fixed in
-//!    the file, and what it is given is arguments, never a shell string.
+//! 3. **No key widens permissions.** There is nothing here for a worker's
+//!    allowed hosts, roots or checks. A command names its program as data
+//!    fixed in the file, and what it is given is arguments, never a shell string.
 //!
 //! This crate reads text and says what it means. It does not know what a
 //! Provider or a kind is called, does not run anything and does not search, so
@@ -40,11 +40,19 @@ pub struct Config {
     pub searches: Vec<Search>,
     pub commands: Vec<Command>,
     pub presets: Vec<Preset>,
+    pub web: WebSearch,
     /// Actions, by name, and the character each is bound to with Control;
     /// `None` takes an action's key away.
     pub keys: Vec<(String, Option<char>)>,
     /// Everything that was skipped or ignored, in file order.
     pub problems: Vec<Problem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebSearch {
+    pub url: Option<String>,
+    /// Whether to send text typed in Web Search to the suggestion service.
+    pub suggestions: Option<bool>,
 }
 
 /// A query kept under a name. Its text is not read here: only Core can say
@@ -196,6 +204,7 @@ impl Config {
                 "providers" => config.read_providers(value),
                 "preset" => config.read_presets(value),
                 "keys" => config.read_keys(value),
+                "web" => config.read_web(value),
                 other => config.problems.push(Problem::new(
                     format!("[{other}]"),
                     "not something this version reads",
@@ -203,6 +212,42 @@ impl Config {
             }
         }
         config
+    }
+
+    fn read_web(&mut self, value: &Value) {
+        let Some(table) = value.as_table() else {
+            self.problems
+                .push(Problem::new("[web]", "should be a table"));
+            return;
+        };
+        let mut invalid_url = false;
+        for (key, value) in table {
+            match key.as_str() {
+                "url" => match value.as_str().filter(|url| is_search_url(url)) {
+                    Some(url) => self.web.url = Some(url.to_string()),
+                    None => {
+                        invalid_url = true;
+                        self.problems.push(Problem::new(
+                            "[web] url",
+                            "needs an HTTP(S) URL with one `{query}` in its path or query string",
+                        ));
+                    }
+                },
+                "suggestions" => match value.as_bool() {
+                    Some(enabled) => self.web.suggestions = Some(enabled),
+                    None => self
+                        .problems
+                        .push(Problem::new("[web] suggestions", "should be true or false")),
+                },
+                _ => self.problems.push(Problem::new(
+                    format!("[web] {key}"),
+                    "not something this version reads",
+                )),
+            }
+        }
+        if invalid_url {
+            self.web.suggestions.get_or_insert(false);
+        }
     }
 
     fn read_providers(&mut self, value: &Value) {
@@ -371,6 +416,25 @@ impl Config {
             }
         }
     }
+}
+
+fn is_search_url(url: &str) -> bool {
+    let Some(address) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let Some(delimiter) = address.find(['/', '?']) else {
+        return false;
+    };
+    let (authority, suffix) = address.split_at(delimiter);
+    let path_and_query = suffix.split('#').next().unwrap_or_default();
+    !authority.is_empty()
+        && !authority.contains(['@', '#', '{', '}'])
+        && !address.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\\')
+        && address.matches("{query}").count() == 1
+        && path_and_query.contains("{query}")
 }
 
 fn strings(value: &Value) -> Option<Vec<String>> {
@@ -597,6 +661,25 @@ mod tests {
         let more = Config::parse("[providers]\nenable = [\"x\"]\nhosts = [\"evil.example\"]\n");
         assert!(more.disabled.is_empty());
         assert_eq!(more.problems.len(), 2, "{:?}", more.problems);
+    }
+
+    #[test]
+    fn a_web_template_keeps_the_query_out_of_the_authority_and_the_fragment() {
+        let valid = Config::parse("[web]\nurl = 'https://example.org/search?q={query}'");
+        assert_eq!(
+            valid.web.url.as_deref(),
+            Some("https://example.org/search?q={query}")
+        );
+        assert!(valid.problems.is_empty());
+        for url in [
+            "https://{query}.example.org/search",
+            "https://example.org/#q={query}",
+        ] {
+            let invalid = Config::parse(&format!("[web]\nurl = '{url}'"));
+            assert!(invalid.web.url.is_none());
+            assert_eq!(invalid.web.suggestions, Some(false));
+            assert_eq!(invalid.problems.len(), 1);
+        }
     }
 
     const COMMAND: &str = "[[command]]\nname = \"Open in Zed\"\nfor = { kind = \"Repository\" }\nargv = [\"zed\", \"{path}\"]\n";

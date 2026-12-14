@@ -73,8 +73,11 @@ const FIRST_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(
 
 /// The global session. Order only breaks ties between equal weights (§10.6).
 /// Domains that must be addressed are here so that `@` can reach them (§8.5).
-const GLOBAL: &str = "apps,workspaces,games,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,players,system,web,yt";
+const GLOBAL: &str = "apps,workspaces,games,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,players,system,web";
 const LEGACY_OUTPUTS: &str = "outputs";
+const LEGACY_YOUTUBE: &str = "yt";
+const DEFAULT_SEARCH_URL: &str = "https://duckduckgo.com/?q={query}";
+const YOUTUBE_SEARCH_URL: &str = "https://www.youtube.com/results?search_query={query}";
 
 /// A pipe or redirected file is content to choose from (§7.2). A terminal, or
 /// the `/dev/null` a key binding supplies, is not.
@@ -313,7 +316,7 @@ fn global_without(disabled: &[String]) -> (String, Vec<manifold_config::Problem>
     let mut problems = Vec::new();
     let known: Vec<_> = GLOBAL.split(',').collect();
     for name in disabled {
-        if !known.contains(&name.as_str()) {
+        if name != LEGACY_YOUTUBE && !known.contains(&name.as_str()) {
             problems.push(manifold_config::Problem {
                 at: "[providers] disable".to_string(),
                 message: format!("`{name}` is not in the default session"),
@@ -443,10 +446,10 @@ pub fn begin_with(core: &mut Core, names: Option<&str>, start: Option<&str>) {
     let start = start.unwrap_or_default();
     // Older launchers named the outputs Provider directly. Keep that
     // invocation opening the same picker, through System's new filter (§8).
-    let start = if names == Some(LEGACY_OUTPUTS) {
-        format!("#audio {start}")
-    } else {
-        start.to_string()
+    let start = match names {
+        Some(LEGACY_OUTPUTS) => format!("#audio {start}"),
+        Some(LEGACY_YOUTUBE) => format!("#youtube {start}"),
+        _ => start.to_string(),
     };
     let expression = match scope {
         Some(scope) => format!("{scope} {start}"),
@@ -504,7 +507,6 @@ pub const PROVIDERS: &[&str] = &[
     "browser",
     "pass",
     "web",
-    "yt",
     "saved",
 ];
 
@@ -513,7 +515,7 @@ pub const PROVIDERS: &[&str] = &[
 pub fn check_providers(names: &str) -> Result<(), String> {
     match names
         .split(',')
-        .find(|name| *name != LEGACY_OUTPUTS && !PROVIDERS.contains(name))
+        .find(|name| ![LEGACY_OUTPUTS, LEGACY_YOUTUBE].contains(name) && !PROVIDERS.contains(name))
     {
         Some(name) => Err(format!("unrecognised provider: {name}")),
         None => Ok(()),
@@ -545,16 +547,17 @@ pub fn core_for(names: &str) -> Core {
 const LIVE_PROVIDERS: &[&str] = &["system", "music"];
 
 fn build(names: Option<&str>) -> Core {
+    let configuration = config();
+    let explicit_youtube =
+        names.is_some_and(|names| names.split(',').any(|name| name == LEGACY_YOUTUBE));
     // A session on the pins carries what can be pinned, after them.
     let expanded = names.map(|names| {
         let mut all: Vec<&str> = names
             .split(',')
-            .map(|name| {
-                if name == LEGACY_OUTPUTS {
-                    "system"
-                } else {
-                    name
-                }
+            .map(|name| match name {
+                LEGACY_OUTPUTS => "system",
+                LEGACY_YOUTUBE => "web",
+                _ => name,
             })
             .collect();
         if all.contains(&"pins") {
@@ -567,6 +570,24 @@ fn build(names: Option<&str>) -> Core {
         each_once(&all.join(","))
     });
     let names = expanded.as_deref();
+    let has_web = names.is_some_and(|names| names.split(',').any(|name| name == "web"));
+    let search_url = configuration
+        .web
+        .url
+        .as_deref()
+        .unwrap_or(DEFAULT_SEARCH_URL);
+    let suggestions = configuration
+        .web
+        .suggestions
+        .unwrap_or(configuration.web.url.is_none());
+    let youtube = explicit_youtube
+        || !configuration
+            .disabled
+            .iter()
+            .any(|name| name == LEGACY_YOUTUBE);
+    let text_search = (has_web
+        || names.is_some() && !configuration.disabled.iter().any(|name| name == "web"))
+    .then_some(search_url);
     // Piped content is read from the first moment, on a thread of its own, so
     // that the rest of construction overlaps with the read (§1.2).
     let stdin = names.is_none().then(StdinIntegrator::from_stdin);
@@ -593,8 +614,11 @@ fn build(names: Option<&str>) -> Core {
                 "players" => Box::new(PlayersProvider),
                 "browser" => Box::new(BrowserProvider::from_environment()),
                 "pass" => Box::new(PassProvider::default()),
-                "web" => Box::new(SearchProvider::web()),
-                "yt" => Box::new(SearchProvider::youtube()),
+                "web" => Box::new(SearchProvider::new(
+                    search_url.to_string(),
+                    suggestions,
+                    youtube.then_some(YOUTUBE_SEARCH_URL),
+                )),
                 "saved" => Box::new(saved()),
                 _ => {
                     eprintln!("unrecognised provider: {name}");
@@ -648,8 +672,8 @@ fn build(names: Option<&str>) -> Core {
     );
     let mut adapters: Vec<Box<dyn Adapter>> = vec![
         Box::new(ApplicationAdapter),
-        Box::new(TextAdapter),
-        Box::new(ClippingAdapter),
+        Box::new(TextAdapter::new(text_search)),
+        Box::new(ClippingAdapter::new(text_search)),
         Box::new(NotificationAdapter),
         Box::new(PinAdapter),
         Box::new(SecretAdapter),
@@ -704,8 +728,12 @@ fn build(names: Option<&str>) -> Core {
     ];
     if !live_only {
         integrators.push(hyprland_worker());
-        integrators.push(duckduckgo_worker());
-        integrators.push(youtube_worker());
+        if has_web && suggestions {
+            integrators.push(duckduckgo_worker());
+        }
+        if has_web && youtube {
+            integrators.push(youtube_worker());
+        }
     }
     if has_commands {
         integrators.push(Box::new(CommandIntegrator));
@@ -726,12 +754,7 @@ fn build(names: Option<&str>) -> Core {
         core.record_usage_in(record);
     }
     core.use_pins(pin_book());
-    // A session without one of these scopes simply never offers it.
     core.add_value_provider(Box::new(ValuesProvider));
-    core.add_bang("web", "web");
-    core.add_bang("yt", "yt");
-    core.add_fallback("web", "Search the web", "\u{f0ac}");
-    core.add_fallback("yt", "Search YouTube", "\u{f167}");
     core.set_key_overrides(config().keys.iter().map(|(action, key)| {
         (
             ActionId::from_str(action),

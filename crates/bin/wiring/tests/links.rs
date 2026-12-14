@@ -22,7 +22,7 @@ fn menu(
     query: &str,
 ) -> Vec<String> {
     let adapters: Vec<Box<dyn Adapter>> = vec![
-        Box::new(ClippingAdapter),
+        Box::new(ClippingAdapter::default()),
         Box::new(UrlAdapter),
         Box::new(TabAdapter),
     ];

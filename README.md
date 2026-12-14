@@ -34,6 +34,21 @@ printf 'one\ntwo\n' | manifold-wayland
 `manifold-raw` prints what a session holds in a terminal, building its own Core.
 `manifold-cli` is the first terminal Frontend, over files and music only.
 
+### Web search
+
+- **Search the web for …** at the end of a global listing opens the results in
+  your browser when activated. Typing in the global launcher sends no web query.
+- In `@web`, type `#` to choose a source. `@web #youtube rust iterators` lists
+  playable videos. `@web rust iterators` offers a browser handoff and, when
+  enabled, general web query suggestions.
+- On a text clipping or another item carrying text, open its actions and choose
+  **Search the web** to search for that text. For clippings the action uses the
+  original text rather than the preview.
+
+`@web #youtube` replaces `@yt`; Web Search no longer defines `!web` or `!yt`.
+An existing `[providers] disable = ["yt"]` still disables YouTube search in
+the default session.
+
 ## Configure
 
 `~/.config/manifold/config.toml`, read again on the next launch.
@@ -43,6 +58,10 @@ the rest applies. A file others can write is not read.
 ```toml
 [providers]
 disable = ["games"]
+
+[web]
+url = "https://duckduckgo.com/?q={query}"  # optional browser results URL
+suggestions = false                      # DuckDuckGo suggestions in @web
 
 [[search]]                  # a saved query, by name (no @scope in it)
 name = "lua folders"
@@ -64,6 +83,10 @@ bar = false                 # true: its first lines stand in the bar
 [keys]
 play = "ctrl+y"
 ```
+
+With no `[web]` settings, results open in DuckDuckGo and suggestions are enabled.
+Setting `url` turns off suggestions unless you explicitly enable them.
+Suggestions go to DuckDuckGo regardless of the browser results URL.
 
 ## Where things are
 

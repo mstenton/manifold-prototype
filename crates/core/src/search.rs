@@ -3,10 +3,7 @@
 use super::*;
 
 impl Core {
-    /// The offers a global search ends with, each with the scope Modifier it
-    /// commits. Core authors these cards; they are never ranked against
-    /// results and never cut by the result budget.
-    pub(crate) fn fallback_cards(&self) -> Vec<(Modifier, Modifier)> {
+    fn global_offer_text(&self) -> Option<&str> {
         let layers = &self.interaction.layers;
         let query = layers.top().tail().buffer().trim();
         if layers.depth() > 1
@@ -18,8 +15,34 @@ impl Core {
             || self.suggestions().is_some()
             || self.sigil_controls().is_some()
         {
+            return None;
+        }
+        Some(query)
+    }
+
+    /// Local query offers are ordinary items and resolve actions as such (§4.3).
+    pub(crate) fn query_offers(&self) -> Vec<(usize, Item)> {
+        let Some(query) = self.global_offer_text() else {
+            return Vec::new();
+        };
+        self.providers
+            .iter()
+            .enumerate()
+            .filter_map(|(author, provider)| {
+                Some((author, provider.arranges()?.query_offer(query)?))
+            })
+            .collect()
+    }
+
+    /// The offers a global search ends with, each with the scope Modifier it
+    /// commits. Core authors these cards (§12).
+    pub(crate) fn fallback_cards(&self) -> Vec<(Modifier, Modifier)> {
+        if self.fallbacks.is_empty() {
             return Vec::new();
         }
+        let Some(query) = self.global_offer_text() else {
+            return Vec::new();
+        };
         self.fallbacks
             .iter()
             .filter_map(|(scope, label, glyph)| {

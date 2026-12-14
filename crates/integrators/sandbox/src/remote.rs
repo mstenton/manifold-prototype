@@ -432,6 +432,7 @@ impl Integrator for Remote {
             OutcomeWire::SubjectGone => Ok(Outcome::SubjectGone),
             OutcomeWire::ShownIn(applications) => Ok(Outcome::ShownIn(applications)),
             OutcomeWire::Copy(text) => Ok(Outcome::Copy(text)),
+            OutcomeWire::OpenUrl(url) => Ok(Outcome::OpenUrl(url)),
             OutcomeWire::NeedsSecret { purpose, secret } => {
                 Ok(Outcome::NeedsSecret(SecretPrompt {
                     purpose: interned(purpose).ok_or(Unavailable::Failed)?,

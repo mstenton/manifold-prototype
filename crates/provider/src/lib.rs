@@ -342,6 +342,13 @@ pub trait Relates {
 /// A capability of a [`Provider`], returned from [`Provider::arranges`]. Every method has a default,
 /// so an implementation states only what it has.
 pub trait Arranges {
+    /// A local item offered after an unscoped search, outside its result budget.
+    /// No source access: this offers an action on the query without sending it.
+    fn query_offer(&self, query: &str) -> Option<Item> {
+        let _ = query;
+        None
+    }
+
     /// Declares the sections this Provider may assign its cards to (§9.2).
     /// Providers that declare none retain the unheaded default section.
     fn sections(&self) -> Vec<Section> {

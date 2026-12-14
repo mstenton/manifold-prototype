@@ -1,18 +1,26 @@
-//! Searching a site (§4): the typed text, as the address of that site's
-//! results. Nothing is fetched to make that; what opens it is whatever opens
-//! any address (§4.2). The web search also lists suggested texts, which
-//! arrive after the keystroke that asked for them (§7.1).
+//! Web search (§4.6): one scope, with a local browser handoff and opt-in
+//! source selection. Suggestions and videos arrive through the usual live
+//! listing (§7.1).
+
+use std::cell::Cell;
 
 use manifold_protocols::{
     SuggestRequest, Video, VideoSearch, VideoSearchRequest, VideoThumbnail, VideoThumbnailRequest,
+    search_url,
 };
-use manifold_provider::{Presents, Provider, SearchResult, SourceAccess, score::Used};
+use manifold_provider::{
+    Completes, Presents, Provider, SearchResult, SigilCandidate, SourceAccess, score::Used,
+};
 use manifold_vocab::{
     Attribute, AttributeName, AttributeShape, CardVisual, Detail, Facet, FacetContract, Item,
-    ItemId, LiveOrdering, LiveResultSet, ModifierId, PresentationHints, Registrations, RequestKind,
-    ScopeName, Section, SectionId, SourceRequest, SubscriptionName, Unavailable, VisualProminence,
+    ItemId, LiveOrdering, LiveResultSet, Modifier, ModifierId, PresentationHints, Registrations,
+    RequestKind, ScopeName, Section, SectionId, SourceRequest, SubscriptionName, Unavailable,
+    VisualProminence,
 };
 
+const SCOPE: &str = "web";
+const WEB_GLYPH: &str = "\u{f0ac}";
+const VIDEO_GLYPH: &str = "\u{f167}";
 const URL: &str = "url";
 const VIDEO_FACET: &str = "video";
 const VIDEO_ID: &str = "video-id";
@@ -21,7 +29,9 @@ const VIDEO_CHANNEL: &str = "video-channel";
 const VIDEO_LENGTH: &str = "video-length";
 const VIDEO_VIEWS: &str = "video-views";
 const VIDEO_PUBLISHED: &str = "video-published";
-const SUGGESTIONS_SECTION: &str = "web:results";
+const OFFER_SECTION: &str = "web:offer";
+const SUGGESTIONS_SECTION: &str = "web:suggestions";
+const VIDEO_SECTION: &str = "web:videos";
 const SUBSCRIPTION: &str = "search-suggestions";
 const VIDEO_SUBSCRIPTION: &str = "video-search";
 const PICTURE_SUBSCRIPTION: &str = "video-thumbnail";
@@ -29,55 +39,42 @@ const PICTURE_SUBSCRIPTION: &str = "video-thumbnail";
 /// a site, and not for a letter or two on the way to what was meant.
 const VIDEO_MIN_CHARS: usize = 3;
 
-/// One site that can be searched, under its own scope.
+/// Sources are qualifiers within this domain (§8.1).
+const SOURCE_CHOICES: [(&str, &str, &str); 2] = [
+    ("web:general", "#general-web", "General web"),
+    ("web:youtube", "#youtube", "YouTube"),
+];
+
 pub struct SearchProvider {
-    scope: &'static str,
-    /// What the card says before the text: "Search the web".
-    label: &'static str,
-    glyph: &'static str,
-    /// The results address, up to where the encoded text goes.
-    results: &'static str,
+    results: String,
     suggests: bool,
-    /// Lists videos under the typed text, as they arrive.
-    videos: bool,
+    video_results: Option<&'static str>,
+    awaiting_videos: Cell<bool>,
 }
 
 impl SearchProvider {
-    pub fn web() -> Self {
+    pub fn new(results: String, suggests: bool, video_results: Option<&'static str>) -> Self {
         Self {
-            scope: "web",
-            label: "Search the web",
-            glyph: "\u{f0ac}",
-            results: "https://duckduckgo.com/?q=",
-            suggests: true,
-            videos: false,
+            results,
+            suggests,
+            video_results,
+            awaiting_videos: Cell::default(),
         }
     }
 
-    pub fn youtube() -> Self {
-        Self {
-            scope: "yt",
-            label: "Search YouTube",
-            glyph: "\u{f167}",
-            results: "https://www.youtube.com/results?search_query=",
-            suggests: false,
-            videos: true,
-        }
-    }
-
-    /// A card that opens the results for `text`, showing `primary`.
-    fn page(&self, identity: String, text: &str, primary: String) -> Item {
-        let url = format!("{}{}", self.results, encode(text));
+    /// The browser handoff is a Page, so its default comes from the URL
+    /// capability (§4.3), even when offered at the global prompt.
+    fn page(identity: &str, url: String, primary: String, glyph: &str) -> Item {
         Item {
-            identity: ItemId::from_str(&identity),
+            identity: ItemId::from_str(identity),
             kind: "Page".to_string(),
             facets: [Facet(URL.to_string())].into(),
             attributes: [(AttributeName::new(URL), Attribute::Text(url))].into(),
-            provenance: self.scope.to_string(),
+            provenance: SCOPE.to_string(),
             presentation_hints: PresentationHints {
                 found_in: None,
                 gauges: Default::default(),
-                glyph: self.glyph.to_string(),
+                glyph: glyph.to_string(),
                 primary,
                 supporting: Vec::new(),
                 bound_slots: Vec::new(),
@@ -86,12 +83,8 @@ impl SearchProvider {
             },
         }
     }
-}
-
-impl SearchProvider {
-    /// Whether the typed text is worth sending to the site.
-    fn worth_asking(&self, text: &str) -> bool {
-        self.videos && text.chars().count() >= VIDEO_MIN_CHARS
+    fn general_page(&self, id: &str, query: &str, primary: String) -> Item {
+        Self::page(id, search_url(&self.results, query), primary, WEB_GLYPH)
     }
 
     /// One result as a card: its title, who made it and how long it runs, and
@@ -127,11 +120,11 @@ impl SearchProvider {
                 .extend(value.map(|value| (AttributeName::new(name), Attribute::Text(value))));
         }
         Item {
-            identity: ItemId::from_str(&format!("{}:video:{}", self.scope, video.id)),
+            identity: ItemId::from_str(&format!("web:video:{}", video.id)),
             kind: "Video".to_string(),
             facets: [Facet(URL.to_string()), Facet(VIDEO_FACET.to_string())].into(),
             attributes: attributes.into_iter().collect(),
-            provenance: self.scope.to_string(),
+            provenance: SCOPE.to_string(),
             presentation_hints: PresentationHints {
                 found_in: None,
                 gauges: Default::default(),
@@ -203,24 +196,37 @@ fn suggestions(source: &dyn SourceAccess, text: &str) -> Result<Vec<String>, Una
         .map_err(|_| Unavailable::Failed)
 }
 
-/// Percent-encodes everything but the characters RFC 3986 calls unreserved.
-fn encode(text: &str) -> String {
-    text.bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                char::from(byte).to_string()
-            }
-            _ => format!("%{byte:02X}"),
-        })
-        .collect()
+/// One destination per query. Conflicting qualifiers don't send the query
+/// anywhere. Core forwards the Provider's own qualifier IDs (§4.2).
+fn video_route(modifiers: &[ModifierId]) -> Result<bool, Unavailable> {
+    if modifiers.is_empty() {
+        return Ok(false);
+    }
+    let general = ModifierId::from_str(SOURCE_CHOICES[0].0);
+    let youtube = ModifierId::from_str(SOURCE_CHOICES[1].0);
+    if modifiers.iter().all(|id| id == &general) {
+        return Ok(false);
+    }
+    if modifiers.iter().all(|id| id == &youtube) {
+        return Ok(true);
+    }
+    Err(Unavailable::NotApplicable)
 }
 
 impl Provider for SearchProvider {
+    fn end_launch(&mut self) {
+        self.awaiting_videos.set(false);
+    }
+
     fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
         Some(self)
     }
 
     fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
+    }
+
+    fn completes(&self) -> Option<&dyn Completes> {
         Some(self)
     }
 
@@ -245,21 +251,16 @@ impl Provider for SearchProvider {
                 (AttributeName::new(VIDEO_VIEWS), AttributeShape::Text),
                 (AttributeName::new(VIDEO_PUBLISHED), AttributeShape::Text),
             ],
-            scope: Some(ScopeName(self.scope.to_string())),
-            scope_card: Some(manifold_vocab::ScopeCard::new(
-                self.glyph,
-                self.label.strip_prefix("Search ").unwrap_or(self.label),
-            )),
+            scope: Some(ScopeName(SCOPE.to_string())),
+            scope_card: Some(manifold_vocab::ScopeCard::new(WEB_GLYPH, "Web Search")),
             // Any text matches a search of it, so it waits to be asked (§8.5).
             addressed_only: true,
             ..Registrations::default()
         }
     }
 
-    fn awaiting(&self, query: &str, source: &dyn SourceAccess) -> Option<String> {
-        let text = query.trim();
-        (self.worth_asking(text) && matches!(videos(source, text), Ok(VideoSearch::Searching)))
-            .then(|| "YouTube".to_string())
+    fn awaiting(&self, _: &str, _: &dyn SourceAccess) -> Option<String> {
+        self.awaiting_videos.get().then(|| "YouTube".to_string())
     }
 
     fn presents(&self) -> Option<&dyn Presents> {
@@ -272,31 +273,81 @@ impl Provider for SearchProvider {
         modifiers: &[ModifierId],
         source: &dyn SourceAccess,
     ) -> SearchResult {
+        self.awaiting_videos.set(false);
         let text = query.trim();
-        if text.is_empty() || !modifiers.is_empty() {
+        if text.is_empty() {
             return SearchResult::default();
         }
-        let mut typed = self.page(
-            format!("{}:typed", self.scope),
-            text,
-            format!("{} for {text}", self.label),
-        );
-        let found = if self.suggests {
-            suggestions(source, text)
-        } else {
-            Ok(Vec::new())
+        let items = match video_route(modifiers) {
+            Ok(false) => self.search_general(text, source),
+            Ok(true) => {
+                let Some(template) = self.video_results else {
+                    return SearchResult {
+                        items: Vec::new(),
+                        reason: Some(Unavailable::Disabled),
+                    };
+                };
+                self.search_videos(template, text, source)
+            }
+            Err(reason) => {
+                return SearchResult {
+                    items: Vec::new(),
+                    reason: Some(reason),
+                };
+            }
         };
-        let found = found.unwrap_or_else(|reason| {
-            typed.presentation_hints.supporting = vec![format!("Suggestions {}", reason.text())];
+        SearchResult {
+            items,
+            reason: None,
+        }
+    }
+}
+
+impl SearchProvider {
+    fn search_general(&self, text: &str, source: &dyn SourceAccess) -> Vec<Item> {
+        let mut typed = self.general_page("web:typed", text, format!("Search the web for {text}"));
+        let found = if self.suggests {
+            suggestions(source, text).unwrap_or_else(|reason| {
+                typed.presentation_hints.supporting =
+                    vec![format!("Suggestions {}", reason.text())];
+                Vec::new()
+            })
+        } else {
             Vec::new()
-        });
-        // Videos are asked for only once enough is typed to be worth sending,
-        // and are what has arrived: a search that is still going is said by
-        // `awaiting` and not by an empty list (§5.10).
-        let listed = if self.worth_asking(text) {
+        };
+        let mut items = vec![typed];
+        items.extend(
+            found
+                .into_iter()
+                .filter(|suggestion| !suggestion.eq_ignore_ascii_case(text))
+                .map(|suggestion| {
+                    self.general_page(
+                        &format!("web:suggested:{suggestion}"),
+                        &suggestion,
+                        suggestion.clone(),
+                    )
+                }),
+        );
+        items
+    }
+
+    fn search_videos(&self, template: &str, text: &str, source: &dyn SourceAccess) -> Vec<Item> {
+        let mut typed = Self::page(
+            "web:video-query",
+            search_url(template, text),
+            format!("Search YouTube for {text}"),
+            VIDEO_GLYPH,
+        );
+        // The handoff is available immediately, even while the videos arrive (§7.1).
+        let found = if text.chars().count() >= VIDEO_MIN_CHARS {
             match videos(source, text) {
                 Ok(VideoSearch::Found(found)) => found,
-                Ok(VideoSearch::Searching) => Vec::new(),
+                Ok(VideoSearch::Searching) => {
+                    // Report the state of this answer (§7.1) without asking
+                    // a second time and racing the result that just arrived.
+                    self.awaiting_videos.set(true);
+                    Vec::new()
+                }
                 Err(reason) => {
                     typed.presentation_hints.supporting = vec![format!("Videos {}", reason.text())];
                     Vec::new()
@@ -305,24 +356,40 @@ impl Provider for SearchProvider {
         } else {
             Vec::new()
         };
-        let mut items = vec![typed];
-        items.extend(listed.iter().map(|video| self.video(video)));
-        items.extend(
-            found
-                .into_iter()
-                .filter(|suggestion| !suggestion.eq_ignore_ascii_case(text))
-                .map(|suggestion| {
-                    self.page(
-                        format!("{}:suggested:{suggestion}", self.scope),
-                        &suggestion,
-                        suggestion.clone(),
-                    )
-                }),
-        );
-        SearchResult {
-            items,
-            reason: None,
-        }
+        std::iter::once(typed)
+            .chain(found.iter().map(|video| self.video(video)))
+            .collect()
+    }
+}
+
+impl Completes for SearchProvider {
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        SOURCE_CHOICES
+            .into_iter()
+            .filter(|(_, label, _)| label[1..].starts_with(partial))
+            .map(|(id, label, title)| {
+                let mut modifier = Modifier::new(ModifierId::from_str(id), label, WEB_GLYPH);
+                modifier.title = Some(title.to_string());
+                SigilCandidate::Modifier(modifier)
+            })
+            .collect()
+    }
+}
+
+fn section(id: &str, heading: &str, holds_in_search: bool) -> Section {
+    Section {
+        id: SectionId(id.to_string()),
+        heading: heading.to_string(),
+        holds_in_search,
+    }
+}
+
+fn live(section: &str, subscription: &str) -> LiveResultSet {
+    LiveResultSet {
+        section: Some(SectionId(section.to_string())),
+        subscription: SubscriptionName(subscription.to_string()),
+        // The typed card remains first; it can change to report a failure.
+        ordering: LiveOrdering::Volatile,
     }
 }
 
@@ -332,51 +399,59 @@ impl manifold_provider::Ranks for SearchProvider {
         None
     }
     fn weight(&self, item: &Item, _: &str, _: Used) -> i64 {
-        i64::from(item.identity == ItemId::from_str(&format!("{}:typed", self.scope)))
+        i64::from(
+            item.identity == ItemId::from_str("web:typed")
+                || item.identity == ItemId::from_str("web:video-query"),
+        )
     }
 }
 
 impl manifold_provider::Arranges for SearchProvider {
+    fn query_offer(&self, query: &str) -> Option<Item> {
+        let query = query.trim();
+        (!query.is_empty())
+            .then(|| self.general_page("web:offer", query, format!("Search the web for {query}")))
+    }
+
     fn sections(&self) -> Vec<Section> {
-        if !self.suggests && !self.videos {
-            return Vec::new();
-        }
-        vec![Section {
-            id: SectionId(SUGGESTIONS_SECTION.to_string()),
-            heading: if self.videos { "Videos" } else { "Web" }.to_string(),
-            holds_in_search: false,
-        }]
+        vec![
+            section(OFFER_SECTION, "Web Search", true),
+            section(SUGGESTIONS_SECTION, "Web", false),
+            section(VIDEO_SECTION, "Videos", false),
+        ]
     }
-    /// The typed text's own card is in the section too, so there is something
-    /// to hold the lease before any suggestion exists.
-    fn section_for(&self, _: &Item) -> Option<SectionId> {
-        (self.suggests || self.videos).then(|| SectionId(SUGGESTIONS_SECTION.to_string()))
+
+    fn search_failure_section(&self) -> Option<SectionId> {
+        Some(SectionId(VIDEO_SECTION.to_string()))
     }
+
+    fn section_for(&self, item: &Item) -> Option<SectionId> {
+        let section = if item.identity == ItemId::from_str("web:offer") {
+            OFFER_SECTION
+        } else if item.kind == "Video" || item.identity == ItemId::from_str("web:video-query") {
+            VIDEO_SECTION
+        } else {
+            SUGGESTIONS_SECTION
+        };
+        Some(SectionId(section.to_string()))
+    }
+
     fn live_result_sets(&self) -> Vec<LiveResultSet> {
-        if !self.suggests && !self.videos {
-            return Vec::new();
+        let mut sets = Vec::new();
+        if self.suggests {
+            sets.push(live(SUGGESTIONS_SECTION, SUBSCRIPTION));
         }
-        // Volatile so that the first card can say what went wrong. The order
-        // is the typed text and then the site's, so no row moves.
-        vec![LiveResultSet {
-            section: Some(SectionId(SUGGESTIONS_SECTION.to_string())),
-            subscription: SubscriptionName(
-                if self.videos {
-                    VIDEO_SUBSCRIPTION
-                } else {
-                    SUBSCRIPTION
-                }
-                .to_string(),
-            ),
-            ordering: LiveOrdering::Volatile,
-        }]
+        if self.video_results.is_some() {
+            sets.push(live(VIDEO_SECTION, VIDEO_SUBSCRIPTION));
+        }
+        sets
     }
 }
 
 impl Presents for SearchProvider {
     /// What a result says of itself beyond the line it is listed on.
     fn details(&self, item: &Item, _: &dyn SourceAccess) -> Vec<Detail> {
-        if item.provenance != self.scope || !item.facets.contains(&Facet(VIDEO_FACET.to_string())) {
+        if item.provenance != SCOPE || !item.facets.contains(&Facet(VIDEO_FACET.to_string())) {
             return Vec::new();
         }
         [
@@ -410,7 +485,7 @@ impl Presents for SearchProvider {
             Some(Attribute::Text(text)) => Some(text.clone()),
             _ => None,
         };
-        if item.provenance != self.scope {
+        if item.provenance != SCOPE {
             return Ok(None);
         }
         let (Some(id), Some(url)) = (text(VIDEO_ID), text(VIDEO_PICTURE)) else {
@@ -428,8 +503,8 @@ impl Presents for SearchProvider {
     }
 
     fn picture_subscription(&self) -> Option<SubscriptionName> {
-        self.videos
-            .then(|| SubscriptionName(PICTURE_SUBSCRIPTION.to_string()))
+        self.video_results
+            .map(|_| SubscriptionName(PICTURE_SUBSCRIPTION.to_string()))
     }
 }
 
@@ -437,6 +512,18 @@ impl Presents for SearchProvider {
 mod tests {
     use super::*;
     use manifold_vocab::SourceResponse;
+
+    fn provider() -> SearchProvider {
+        SearchProvider::new(
+            "https://duckduckgo.com/?q={query}".into(),
+            true,
+            Some("https://www.youtube.com/results?search_query={query}"),
+        )
+    }
+
+    fn youtube() -> [ModifierId; 1] {
+        [ModifierId::from_str("web:youtube")]
+    }
 
     struct Nothing;
 
@@ -459,7 +546,7 @@ mod tests {
     #[test]
     fn suggestions_follow_the_typed_text_and_a_failure_is_said() {
         let primaries = |source: &dyn SourceAccess| -> Vec<String> {
-            SearchProvider::web()
+            provider()
                 .search("rust", &[], source)
                 .items
                 .into_iter()
@@ -471,12 +558,12 @@ mod tests {
             ["Search the web for rust", "rust lang"]
         );
 
-        let failed = SearchProvider::web().search("rust", &[], &Nothing);
+        let failed = provider().search("rust", &[], &Nothing);
         assert_eq!(
             failed.items[0].presentation_hints.supporting,
             ["Suggestions not applicable"]
         );
-        let youtube = SearchProvider::youtube().search("rust", &[], &Suggests);
+        let youtube = provider().search("rust", &youtube(), &Suggests);
         assert_eq!(youtube.items.len(), 1);
     }
 
@@ -544,9 +631,9 @@ mod tests {
 
     #[test]
     fn a_video_search_that_is_still_going_is_awaited_and_not_taken_for_empty() {
-        let provider = SearchProvider::youtube();
+        let provider = provider();
         let source = Videos::saying(Ok(VideoSearch::Searching));
-        let found = provider.search("rust", &[], &source);
+        let found = provider.search("rust", &youtube(), &source);
         // The typed text's own card is there at once, so Enter never waits.
         assert_eq!(primaries(&found), ["Search YouTube for rust"]);
         assert_eq!(
@@ -555,32 +642,33 @@ mod tests {
         );
 
         let source = Videos::saying(Ok(VideoSearch::Found(vec![video("abc", "One")])));
-        let found = provider.search("rust", &[], &source);
+        let found = provider.search("rust", &youtube(), &source);
         assert_eq!(primaries(&found), ["Search YouTube for rust", "One"]);
         assert_eq!(provider.awaiting("rust", &source), None);
         // Found of nothing is an answer, which `awaiting` does not mistake for
         // one that is still coming.
         let nothing = Videos::saying(Ok(VideoSearch::Found(Vec::new())));
+        provider.search("rust", &youtube(), &nothing);
         assert_eq!(provider.awaiting("rust", &nothing), None);
     }
 
     #[test]
     fn nothing_is_sent_for_text_too_short_to_be_worth_a_search() {
-        let provider = SearchProvider::youtube();
+        let provider = provider();
         let source = Videos::saying(Ok(VideoSearch::Searching));
-        assert_eq!(primaries(&provider.search("ru", &[], &source)).len(), 1);
+        assert_eq!(
+            primaries(&provider.search("ru", &youtube(), &source)).len(),
+            1
+        );
         assert_eq!(provider.awaiting("ru", &source), None);
         assert_eq!(source.asked.load(std::sync::atomic::Ordering::Relaxed), 0);
-        // Only the video search is asked of the source by the web search too.
-        let web = SearchProvider::web();
-        assert_eq!(web.awaiting("rust", &source), None);
     }
 
     #[test]
     fn a_failed_video_search_is_said_on_the_typed_card_and_is_not_awaited() {
-        let provider = SearchProvider::youtube();
+        let provider = provider();
         let source = Videos::saying(Err(Unavailable::TimedOut));
-        let found = provider.search("rust", &[], &source);
+        let found = provider.search("rust", &youtube(), &source);
         assert_eq!(found.items.len(), 1);
         assert_eq!(
             found.items[0].presentation_hints.supporting,
@@ -591,9 +679,9 @@ mod tests {
 
     #[test]
     fn a_video_is_a_card_with_its_facts_an_address_to_open_and_a_picture_to_wait_for() {
-        let provider = SearchProvider::youtube();
+        let provider = provider();
         let source = Videos::saying(Ok(VideoSearch::Found(vec![video("abc", "One")])));
-        let found = provider.search("rust", &[], &source);
+        let found = provider.search("rust", &youtube(), &source);
         let card = &found.items[1];
         assert_eq!(card.kind, "Video");
         assert!(card.facets.contains(&Facet(URL.to_string())));
@@ -663,16 +751,11 @@ mod tests {
 
     #[test]
     fn the_text_is_encoded_into_the_results_address() {
-        let found = SearchProvider::web().search(" !w a&b c# é ", &[], &Nothing);
+        let found = provider().search(" !w a&b c# é ", &[], &Nothing);
         assert_eq!(
             found.items[0].attributes[&AttributeName::new(URL)],
             Attribute::Text("https://duckduckgo.com/?q=%21w%20a%26b%20c%23%20%C3%A9".to_string())
         );
-        assert!(
-            SearchProvider::web()
-                .search("  ", &[], &Nothing)
-                .items
-                .is_empty()
-        );
+        assert!(provider().search("  ", &[], &Nothing).items.is_empty());
     }
 }

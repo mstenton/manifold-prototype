@@ -30,6 +30,12 @@ pub struct InsertClippingRequest {
     pub id: String,
 }
 
+/// Use a kept text entry, whole, to produce a search address (§11).
+pub struct SearchClippingRequest {
+    pub id: String,
+    pub template: String,
+}
+
 pub struct DeleteClippingRequest {
     pub id: String,
 }

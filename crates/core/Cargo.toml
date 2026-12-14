@@ -8,6 +8,7 @@ manifold-vocab = { path = "../vocab" }
 manifold-provider = { path = "../provider" }
 manifold-adapter = { path = "../adapter" }
 manifold-integrator = { path = "../integrator" }
+manifold-protocols = { path = "../protocols" }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
@@ -21,7 +22,6 @@ manifold-provider-files = { path = "../providers/files" }
 manifold-provider-values = { path = "../providers/values" }
 manifold-frontend = { path = "../frontend" }
 manifold-frontend-recording = { path = "../frontends/recording" }
-manifold-protocols = { path = "../protocols" }
 manifold-provider-music = { path = "../providers/music" }
 manifold-adapter-game = { path = "../adapters/game" }
 manifold-provider-system = { path = "../providers/system" }

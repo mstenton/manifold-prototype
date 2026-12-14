@@ -456,6 +456,9 @@ impl Core {
                             {
                                 shown.sort_by(|(_, a), (_, b)| order.compare(a, b));
                             }
+                            if modifiers.is_empty() {
+                                shown.extend(self.query_offers());
+                            }
                             shown
                         }
                     }

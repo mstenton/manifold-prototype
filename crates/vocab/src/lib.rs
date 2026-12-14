@@ -1160,6 +1160,9 @@ pub enum Outcome {
     /// clipboard. Core asks for that, as it asks for a window to be raised:
     /// whoever produced the text does not reach the clipboard itself (§5.1).
     Copy(String),
+    /// The action produced an address to open. Core routes it to the usual
+    /// URL handler (§11), so its producer needn't know about the browser.
+    OpenUrl(String),
 }
 
 /// What Core asks, of whoever manages windows, after `Outcome::ShownIn`:

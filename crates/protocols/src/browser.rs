@@ -54,6 +54,21 @@ pub struct OpenUrlRequest {
     pub url: String,
 }
 
+/// Fill a search URL template with a single URL-encoded query value.
+pub fn search_url(template: &str, query: &str) -> String {
+    use std::fmt::Write;
+
+    let mut encoded = String::with_capacity(query.len());
+    for byte in query.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    template.replace("{query}", &encoded)
+}
+
 /// Open an address in a particular place in a browser that can be told where.
 pub struct PlaceUrlRequest {
     pub url: String,
