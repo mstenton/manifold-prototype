@@ -10,7 +10,7 @@ use std::{
     io::{ErrorKind, Write},
     process::Stdio,
     sync::{Arc, Condvar, Mutex, mpsc::Sender},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use manifold_integrator::Integrator;
@@ -24,13 +24,19 @@ const SUBSCRIPTION: &str = "search-suggestions";
 /// How long the text must stand still before it is sent anywhere.
 const PAUSE: Duration = Duration::from_millis(150);
 const TIME_LIMIT_SECONDS: &str = "2";
+/// Answers kept. Typing makes many, the worker outlives every launch, and what
+/// was typed is not to be held for longer than it is useful.
+const KEPT: usize = 32;
+/// How long a failure is believed: the same text asked again after this is
+/// tried again, and not told the old failure for as long as the daemon runs.
+const FAILURE_STANDS: Duration = Duration::from_secs(30);
 
 type Answer = Result<Vec<String>, Unavailable>;
 type Fetch = dyn Fn(&str) -> Answer + Send + Sync;
 
 #[derive(Default)]
 struct State {
-    answers: BTreeMap<String, Answer>,
+    answers: BTreeMap<String, (Instant, Answer)>,
     /// The newest unanswered text. Older ones are abandoned, never queued.
     wanted: Option<String>,
     working: bool,
@@ -160,7 +166,10 @@ fn work(shared: &Shared, fetch: &Fetch) {
             return;
         };
         state = next;
-        state.answers.insert(text.clone(), answer);
+        if state.answers.len() >= KEPT {
+            state.answers.clear();
+        }
+        state.answers.insert(text.clone(), (Instant::now(), answer));
         if state.wanted.as_ref() == Some(&text) {
             state.wanted = None;
         }
@@ -183,8 +192,12 @@ impl DuckDuckGoIntegrator {
 
     fn known(&self, text: &str) -> Answer {
         let mut state = self.shared.state.lock().map_err(|_| Unavailable::Failed)?;
-        if let Some(answer) = state.answers.get(text) {
-            let answer = answer.clone();
+        let held = state
+            .answers
+            .get(text)
+            .filter(|(when, answer)| answer.is_ok() || when.elapsed() < FAILURE_STANDS)
+            .map(|(_, answer)| answer.clone());
+        if let Some(answer) = held {
             state.wanted = None;
             return answer;
         }
@@ -271,6 +284,28 @@ mod tests {
         events.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(integrator.known("rus"), Ok(vec!["rus more".to_string()]));
         assert_eq!(*sent.lock().unwrap(), ["rus"]);
+    }
+
+    #[test]
+    fn a_failure_is_asked_again_once_it_is_old() {
+        let integrator = DuckDuckGoIntegrator::with(Arc::new(|_: &str| Ok(Vec::new())));
+        let failed = |age: Duration| {
+            (
+                Instant::now().checked_sub(age).unwrap(),
+                Err(Unavailable::Failed),
+            )
+        };
+        {
+            let mut state = integrator.shared.state.lock().unwrap();
+            state
+                .answers
+                .insert("new".to_string(), failed(Duration::ZERO));
+            state
+                .answers
+                .insert("old".to_string(), failed(FAILURE_STANDS));
+        }
+        assert_eq!(integrator.known("new"), Err(Unavailable::Failed));
+        assert_eq!(integrator.known("old"), Ok(Vec::new()), "asked again");
     }
 
     #[test]
