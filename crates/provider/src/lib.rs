@@ -466,6 +466,11 @@ pub trait Browses {
         let _ = conditions;
         self.search_within(container, query, modifiers, source, limit)
     }
+    /// What the container listing that just answered is still waiting for (§7.1).
+    fn awaiting_children(&self, container: &Item) -> Option<String> {
+        let _ = container;
+        None
+    }
     /// How `item` — one this Provider emitted — commits into the Entry
     /// (§12.3, §12.4). Asked lazily, at the moment Core actually commits
     /// a token (drilling into a container is the only case built today),

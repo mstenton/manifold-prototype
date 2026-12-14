@@ -579,15 +579,16 @@ fn build(names: Option<&str>) -> Core {
     let credential = has_web
         .then(manifold_config::Config::path)
         .flatten()
-        .map(|config| config.with_file_name("brave-search-key"))
-        .filter(|path| {
-            configuration.web.suggestions.unwrap_or_else(|| {
-                configuration.web.url.is_none()
-                    && path
-                        .symlink_metadata()
-                        .is_ok_and(|metadata| metadata.is_file())
-            })
-        });
+        .map(|config| config.with_file_name("brave-search-key"));
+    let inline_results = credential.as_ref().is_some_and(|path| {
+        path.symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+    });
+    let suggestions = credential.is_some()
+        && configuration
+            .web
+            .suggestions
+            .unwrap_or(configuration.web.url.is_none() && inline_results);
     let youtube = explicit_youtube
         || !configuration
             .disabled
@@ -622,11 +623,14 @@ fn build(names: Option<&str>) -> Core {
                 "players" => Box::new(PlayersProvider),
                 "browser" => Box::new(BrowserProvider::from_environment()),
                 "pass" => Box::new(PassProvider::default()),
-                "web" => Box::new(SearchProvider::new(
-                    search_url.to_string(),
-                    credential.is_some(),
-                    youtube.then_some(YOUTUBE_SEARCH_URL),
-                )),
+                "web" => Box::new(
+                    SearchProvider::new(
+                        search_url.to_string(),
+                        suggestions,
+                        youtube.then_some(YOUTUBE_SEARCH_URL),
+                    )
+                    .with_inline_results(inline_results),
+                ),
                 "saved" => Box::new(saved()),
                 _ => {
                     eprintln!("unrecognised provider: {name}");
@@ -736,7 +740,9 @@ fn build(names: Option<&str>) -> Core {
     ];
     if !live_only {
         integrators.push(hyprland_worker());
-        if let Some(credential) = credential {
+        if (inline_results || suggestions)
+            && let Some(credential) = credential
+        {
             integrators.push(brave_worker(credential));
         }
         if has_web && youtube {
@@ -805,8 +811,8 @@ fn brave_worker(credential: PathBuf) -> Box<dyn Integrator> {
         binary: "manifold-brave-worker",
         codecs: manifold_integrator_brave::codecs(),
         allowed: manifold_integrator_brave::allowed(),
-        kinds: &["search-suggest"],
-        subscriptions: &["search-suggestions"],
+        kinds: &["search-suggest", "web-search"],
+        subscriptions: &["search-suggestions", "web-search"],
         session_environment: false,
         credential_file: Some(credential),
     })

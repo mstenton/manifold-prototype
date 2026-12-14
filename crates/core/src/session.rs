@@ -91,7 +91,6 @@ impl Core {
         self.invocation_unavailable.clear();
         self.invocation_subject_unavailable.clear();
         self.search_unavailable.clear();
-        self.awaiting.clear();
         self.busy = None;
         self.folded.clear();
         self.borrowed.clear();

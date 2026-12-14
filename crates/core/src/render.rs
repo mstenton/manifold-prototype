@@ -32,6 +32,7 @@ impl Core {
     }
 
     pub(crate) fn presentation(&mut self, timings: QueryTimings) -> Presentation<'_> {
+        self.refresh_busy();
         self.presented_panel = self.context_panel();
         self.apply_bound_values();
         self.presented_sections = self.section_presentation();
@@ -391,13 +392,20 @@ impl Core {
             match self.interaction.layers.top().container() {
                 Some(container) => {
                     let result = self.children_of(container, &query, &modifiers);
-                    // A container's listing is not waiting on a search.
-                    self.awaiting.clear();
-                    self.refresh_busy();
+                    let mut awaiting = BTreeMap::new();
                     self.search_unavailable.clear();
                     let Some((author, result)) = result else {
+                        self.interaction.layers.top_mut().awaiting.clear();
                         return Vec::new();
                     };
+                    if result.reason.is_none()
+                        && let Some(waiting) = self.providers[author]
+                            .browses()
+                            .and_then(|browses| browses.awaiting_children(container))
+                    {
+                        awaiting.insert(author, waiting);
+                    }
+                    self.interaction.layers.top_mut().awaiting = awaiting;
                     if let Some(reason) = result.reason {
                         let section = self.providers[author]
                             .arranges()
@@ -437,6 +445,7 @@ impl Core {
                     && self.interaction.layers.top().pending_argument().is_none() =>
                 {
                     self.search_unavailable.clear();
+                    self.interaction.layers.top_mut().awaiting.clear();
                     Vec::new()
                 }
                 None => {
@@ -509,10 +518,12 @@ impl Core {
                         let section = provider.arranges().and_then(|a| a.search_failure_section());
                         (section, reason)
                     });
-                    let waiting = if notice.is_none() && container.is_none() {
-                        provider.awaiting(&query, &source)
-                    } else {
-                        None
+                    let waiting = match (notice.is_none(), container) {
+                        (true, Some(container)) => provider
+                            .browses()
+                            .and_then(|browses| browses.awaiting_children(container)),
+                        (true, None) => provider.awaiting(&query, &source),
+                        _ => None,
                     };
                     live_notices.push((author, notice, waiting));
                     let ordering = self
@@ -534,12 +545,12 @@ impl Core {
                     Some(notice) => self.search_unavailable.insert(author, notice),
                     None => self.search_unavailable.remove(&author),
                 };
+                let awaiting = &mut self.interaction.layers.top_mut().awaiting;
                 match waiting {
-                    Some(waiting) => self.awaiting.insert(author, waiting),
-                    None => self.awaiting.remove(&author),
+                    Some(waiting) => awaiting.insert(author, waiting),
+                    None => awaiting.remove(&author),
                 };
             }
-            self.refresh_busy();
         }
         let live_previous_keys = live_items
             .as_ref()

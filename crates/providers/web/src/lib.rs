@@ -2,20 +2,21 @@
 //! source selection. Suggestions and videos arrive through the usual live
 //! listing (§7.1).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use manifold_protocols::{
     SuggestRequest, Video, VideoSearch, VideoSearchRequest, VideoThumbnail, VideoThumbnailRequest,
-    search_url,
+    WEB_SEARCH, WebResult, WebSearch, WebSearchRequest, search_url,
 };
 use manifold_provider::{
-    Completes, Presents, Provider, SearchResult, SigilCandidate, SourceAccess, score::Used,
+    Browses, Completes, Presents, Provider, SearchResult, SigilCandidate, SourceAccess,
+    score::{Used, matched},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, CardVisual, Detail, Facet, FacetContract, Item,
-    ItemId, LiveOrdering, LiveResultSet, Modifier, ModifierId, PresentationHints, Registrations,
-    RequestKind, ScopeName, Section, SectionId, SourceRequest, SubscriptionName, Unavailable,
-    VisualProminence,
+    Attribute, AttributeName, AttributeShape, CardKey, CardVisual, CommittedToken,
+    CommittedTokenKind, Detail, Facet, FacetContract, Item, ItemId, LiveOrdering, LiveResultSet,
+    Modifier, ModifierId, PresentationHints, Registrations, RequestKind, ScopeName, Section,
+    SectionId, SourceRequest, SubscriptionName, Unavailable, VisualProminence,
 };
 
 const SCOPE: &str = "web";
@@ -31,6 +32,9 @@ const VIDEO_VIEWS: &str = "video-views";
 const VIDEO_PUBLISHED: &str = "video-published";
 const OFFER_SECTION: &str = "web:offer";
 const SUGGESTIONS_SECTION: &str = "web:suggestions";
+const RESULTS_SECTION: &str = "web:pages";
+const WEB_QUERY: &str = "web-query";
+const WEB_SNIPPET: &str = "web-snippet";
 const VIDEO_SECTION: &str = "web:videos";
 const SUBSCRIPTION: &str = "search-suggestions";
 const VIDEO_SUBSCRIPTION: &str = "video-search";
@@ -50,6 +54,14 @@ pub struct SearchProvider {
     suggests: bool,
     video_results: Option<&'static str>,
     awaiting_videos: Cell<bool>,
+    inline_results: bool,
+    web_snapshot: RefCell<Option<WebSnapshot>>,
+    awaiting_pages: Cell<bool>,
+}
+
+struct WebSnapshot {
+    query: String,
+    answer: Result<Vec<WebResult>, Unavailable>,
 }
 
 impl SearchProvider {
@@ -59,7 +71,15 @@ impl SearchProvider {
             suggests,
             video_results,
             awaiting_videos: Cell::default(),
+            inline_results: false,
+            web_snapshot: RefCell::default(),
+            awaiting_pages: Cell::default(),
         }
+    }
+
+    pub fn with_inline_results(mut self, enabled: bool) -> Self {
+        self.inline_results = enabled;
+        self
     }
 
     /// The browser handoff is a Page, so its default comes from the URL
@@ -85,6 +105,17 @@ impl SearchProvider {
     }
     fn general_page(&self, id: &str, query: &str, primary: String) -> Item {
         Self::page(id, search_url(&self.results, query), primary, WEB_GLYPH)
+    }
+
+    fn general_choice(&self, id: &str, query: &str, primary: String) -> Item {
+        let mut item = self.general_page(id, query, primary);
+        if self.inline_results {
+            item.kind = "Container".into();
+            item.facets = [Facet("container".into())].into();
+            item.attributes =
+                [(AttributeName::new(WEB_QUERY), Attribute::Text(query.into()))].into();
+        }
+        item
     }
 
     /// One result as a card: its title, who made it and how long it runs, and
@@ -196,6 +227,28 @@ fn suggestions(source: &dyn SourceAccess, text: &str) -> Result<Vec<String>, Una
         .map_err(|_| Unavailable::Failed)
 }
 
+fn web_pages(source: &dyn SourceAccess, text: &str) -> Result<WebSearch, Unavailable> {
+    source
+        .source(&SourceRequest {
+            kind: RequestKind(WEB_SEARCH.into()),
+            payload: Box::new(WebSearchRequest { text: text.into() }),
+        })?
+        .payload
+        .downcast::<WebSearch>()
+        .map(|found| *found)
+        .map_err(|_| Unavailable::Failed)
+}
+
+fn submitted_query(item: &Item) -> Option<&str> {
+    if item.provenance != SCOPE {
+        return None;
+    }
+    match item.attributes.get(&AttributeName::new(WEB_QUERY)) {
+        Some(Attribute::Text(text)) => Some(text),
+        _ => None,
+    }
+}
+
 /// One destination per query. Conflicting qualifiers don't send the query
 /// anywhere. Core forwards the Provider's own qualifier IDs (§4.2).
 fn video_route(modifiers: &[ModifierId]) -> Result<bool, Unavailable> {
@@ -216,6 +269,8 @@ fn video_route(modifiers: &[ModifierId]) -> Result<bool, Unavailable> {
 impl Provider for SearchProvider {
     fn end_launch(&mut self) {
         self.awaiting_videos.set(false);
+        self.awaiting_pages.set(false);
+        self.web_snapshot.get_mut().take();
     }
 
     fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
@@ -230,6 +285,10 @@ impl Provider for SearchProvider {
         Some(self)
     }
 
+    fn browses(&self) -> Option<&dyn Browses> {
+        self.inline_results.then_some(self)
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: vec![
@@ -241,6 +300,7 @@ impl Provider for SearchProvider {
                     },
                 ),
                 (Facet(VIDEO_FACET.to_string()), FacetContract::None),
+                (Facet("container".into()), FacetContract::None),
             ],
             attribute_names: vec![
                 (AttributeName::new(URL), AttributeShape::Text),
@@ -250,6 +310,8 @@ impl Provider for SearchProvider {
                 (AttributeName::new(VIDEO_LENGTH), AttributeShape::Text),
                 (AttributeName::new(VIDEO_VIEWS), AttributeShape::Text),
                 (AttributeName::new(VIDEO_PUBLISHED), AttributeShape::Text),
+                (AttributeName::new(WEB_QUERY), AttributeShape::Text),
+                (AttributeName::new(WEB_SNIPPET), AttributeShape::Text),
             ],
             scope: Some(ScopeName(SCOPE.to_string())),
             scope_card: Some(manifold_vocab::ScopeCard::new(WEB_GLYPH, "Web Search")),
@@ -305,7 +367,8 @@ impl Provider for SearchProvider {
 
 impl SearchProvider {
     fn search_general(&self, text: &str, source: &dyn SourceAccess) -> Vec<Item> {
-        let mut typed = self.general_page("web:typed", text, format!("Search the web for {text}"));
+        let mut typed =
+            self.general_choice("web:typed", text, format!("Search the web for {text}"));
         let found = if self.suggests {
             suggestions(source, text).unwrap_or_else(|reason| {
                 typed.presentation_hints.supporting =
@@ -321,7 +384,7 @@ impl SearchProvider {
                 .into_iter()
                 .filter(|suggestion| !suggestion.eq_ignore_ascii_case(text))
                 .map(|suggestion| {
-                    self.general_page(
+                    self.general_choice(
                         &format!("web:suggested:{suggestion}"),
                         &suggestion,
                         suggestion.clone(),
@@ -359,6 +422,103 @@ impl SearchProvider {
         std::iter::once(typed)
             .chain(found.iter().map(|video| self.video(video)))
             .collect()
+    }
+}
+
+impl Browses for SearchProvider {
+    fn commit(&self, item: &Item) -> Option<CommittedToken> {
+        let query = submitted_query(item)?;
+        self.web_snapshot.borrow_mut().take();
+        Some(CommittedToken {
+            key: CardKey::Item(item.identity.clone()),
+            label: query.into(),
+            glyph: WEB_GLYPH.into(),
+            kind: CommittedTokenKind::Container,
+        })
+    }
+
+    fn awaiting_children(&self, _: &Item) -> Option<String> {
+        self.awaiting_pages.get().then(|| "Brave".into())
+    }
+
+    fn search_within(
+        &self,
+        container: &Item,
+        filter: &str,
+        _: &[ModifierId],
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        let text = submitted_query(container)?;
+        self.awaiting_pages.set(false);
+        let mut browser = self.general_page("web:browser", text, "Open results in browser".into());
+        let mut snapshot = self.web_snapshot.borrow_mut();
+        if snapshot.as_ref().is_none_or(|held| held.query != text) {
+            let answer = match web_pages(source, text) {
+                Ok(WebSearch::Searching) => {
+                    self.awaiting_pages.set(true);
+                    None
+                }
+                Ok(WebSearch::Found(pages)) => Some(Ok(pages)),
+                Err(reason) => Some(Err(reason)),
+            };
+            *snapshot = answer.map(|answer| WebSnapshot {
+                query: text.into(),
+                answer,
+            });
+        }
+        let mut items = Vec::new();
+        if let Some(held) = snapshot.as_ref() {
+            match &held.answer {
+                Ok(pages) => {
+                    if pages.is_empty() {
+                        browser
+                            .presentation_hints
+                            .supporting
+                            .push("No web results".into());
+                    }
+                    items.extend(
+                        pages
+                            .iter()
+                            .filter(|page| {
+                                filter.is_empty()
+                                    || [page.title.as_str(), &page.url, &page.snippet]
+                                        .iter()
+                                        .any(|value| matched(value, filter) > 0)
+                            })
+                            .take(limit.saturating_sub(1))
+                            .map(|page| {
+                                let mut item = Self::page(
+                                    &format!("web:page:{}", page.url),
+                                    page.url.clone(),
+                                    page.title.clone(),
+                                    WEB_GLYPH,
+                                );
+                                item.attributes.insert(
+                                    AttributeName::new(WEB_SNIPPET),
+                                    Attribute::Text(page.snippet.clone()),
+                                );
+                                item.presentation_hints.supporting.push(page.url.clone());
+                                if !page.snippet.is_empty() {
+                                    item.presentation_hints
+                                        .supporting
+                                        .push(page.snippet.clone());
+                                }
+                                item
+                            }),
+                    );
+                }
+                Err(reason) => browser
+                    .presentation_hints
+                    .supporting
+                    .push(format!("Web results {}", reason.text())),
+            }
+        }
+        items.insert(0, browser);
+        Some(SearchResult {
+            items,
+            reason: None,
+        })
     }
 }
 
@@ -417,6 +577,7 @@ impl manifold_provider::Arranges for SearchProvider {
         vec![
             section(OFFER_SECTION, "Web Search", true),
             section(SUGGESTIONS_SECTION, "Web", false),
+            section(RESULTS_SECTION, "Web results", false),
             section(VIDEO_SECTION, "Videos", false),
         ]
     }
@@ -428,6 +589,12 @@ impl manifold_provider::Arranges for SearchProvider {
     fn section_for(&self, item: &Item) -> Option<SectionId> {
         let section = if item.identity == ItemId::from_str("web:offer") {
             OFFER_SECTION
+        } else if item.identity == ItemId::from_str("web:browser")
+            || item
+                .attributes
+                .contains_key(&AttributeName::new(WEB_SNIPPET))
+        {
+            RESULTS_SECTION
         } else if item.kind == "Video" || item.identity == ItemId::from_str("web:video-query") {
             VIDEO_SECTION
         } else {
@@ -441,10 +608,27 @@ impl manifold_provider::Arranges for SearchProvider {
         if self.suggests {
             sets.push(live(SUGGESTIONS_SECTION, SUBSCRIPTION));
         }
+        if self.inline_results {
+            sets.push(LiveResultSet {
+                section: None,
+                subscription: SubscriptionName(WEB_SEARCH.into()),
+                ordering: LiveOrdering::Volatile,
+            });
+        }
         if self.video_results.is_some() {
             sets.push(live(VIDEO_SECTION, VIDEO_SUBSCRIPTION));
         }
         sets
+    }
+
+    fn watches_listing(
+        &self,
+        subscription: &SubscriptionName,
+        _: &manifold_vocab::Conditions,
+        _: bool,
+        container: Option<&Item>,
+    ) -> bool {
+        subscription.0 == WEB_SEARCH && container.and_then(submitted_query).is_some()
     }
 }
 

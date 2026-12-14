@@ -190,8 +190,7 @@ impl Core {
             })
             .collect();
         self.search_unavailable = searched_unavailable;
-        self.awaiting = awaited;
-        self.refresh_busy();
+        self.interaction.layers.top_mut().awaiting = awaited;
         // Stable sorting keeps a Provider's deterministic fallback intact when
         // weights tie, while Core remains the owner of the final sequence.
         let refining = !typed.is_empty();
@@ -238,7 +237,7 @@ impl Core {
     /// `busy` from `awaiting`: the names of what is still coming, once each.
     pub(crate) fn refresh_busy(&mut self) {
         let mut names: Vec<&str> = Vec::new();
-        for name in self.awaiting.values() {
+        for name in self.interaction.layers.top().awaiting.values() {
             if !names.contains(&name.as_str()) {
                 names.push(name);
             }

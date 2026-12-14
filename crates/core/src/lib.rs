@@ -134,12 +134,7 @@ pub struct Core {
     invocation_unavailable: BTreeMap<(usize, ActionId), Unavailable>,
     invocation_subject_unavailable: BTreeMap<ItemId, Unavailable>,
     search_unavailable: BTreeMap<usize, (Option<SectionId>, Unavailable)>,
-    /// Which Providers are still waiting for an answer to the query they were
-    /// last asked, and what each calls it (§7.1). Kept by author because an
-    /// answer that lands re-runs only its own Provider, which must be able to
-    /// clear its own entry and no one else's.
-    awaiting: BTreeMap<usize, String>,
-    /// What the entry shows trailing the query: `awaiting`, as text. `None`
+    /// The top Layer's wait note as shown in the Entry (§7.1). `None`
     /// when everything has arrived.
     busy: Option<String>,
     /// Answered premises (§6.1, §6.2), keyed by the exact `PremiseRequest`
@@ -441,7 +436,6 @@ impl Core {
             invocation_unavailable: BTreeMap::new(),
             invocation_subject_unavailable: BTreeMap::new(),
             search_unavailable: BTreeMap::new(),
-            awaiting: BTreeMap::new(),
             busy: None,
             probe_cache: BTreeMap::new(),
             relation_cache: BTreeMap::new(),

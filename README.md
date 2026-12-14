@@ -38,9 +38,10 @@ printf 'one\ntwo\n' | manifold-wayland
 
 - **Search the web for …** at the end of a global listing opens the results in
   your browser when activated. Typing in the global launcher sends no web query.
-- In `@web`, type `#` to choose a source. `@web #youtube rust iterators` lists
-  playable videos. `@web rust iterators` offers a browser handoff and, when
-  enabled, general web query suggestions.
+- In `@web`, press Enter on the typed query or a suggestion to fetch Brave
+  result cards. Open, copy, or select the result URLs as usual, or choose
+  **Open results in browser**. Typing in the results list filters it locally.
+  `@web #youtube rust iterators` lists playable videos.
 - On a text clipping or another item carrying text, open its actions and choose
   **Search the web** to search for that text. For clippings the action uses the
   original text rather than the preview.
@@ -84,12 +85,14 @@ bar = false                 # true: its first lines stand in the bar
 play = "ctrl+y"
 ```
 
-The default browser results page is Brave Search. To enable Brave Autosuggest,
+The default browser results page is Brave Search. To enable inline results and Autosuggest,
 save a [Brave API key](https://api-dashboard.search.brave.com/register) in
 `~/.config/manifold/brave-search-key` (or `$XDG_CONFIG_HOME/manifold/brave-search-key`)
 with mode `0600`, then restart `manifold-daemon.service`. Without a key, the
 browser handoff still works. Setting a custom `url` leaves suggestions off
 unless you set `suggestions = true`; the suggestion service is always Brave.
+If Web Search and Autosuggest are on separate plans, put the Web Search key
+on the first line and the Autosuggest key on the second.
 
 ## Where things are
 

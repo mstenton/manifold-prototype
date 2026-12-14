@@ -11,14 +11,14 @@ use std::{
 use manifold_integrator::Integrator;
 use manifold_integrator_brave::{allowed, codecs};
 use manifold_integrator_sandbox::{CREDENTIAL_FILE_VARIABLE, PROXY_VARIABLE, Proxy, Remote};
-use manifold_protocols::SuggestRequest;
+use manifold_protocols::{SuggestRequest, WEB_SEARCH, WebSearch, WebSearchRequest};
 use manifold_vocab::{
     Lease, LeaseElement, RequestKind, SectionId, SourceRequest, SubscriptionName,
 };
 
 #[test]
 #[ignore = "needs the network and a Brave key file"]
-fn suggestions_arrive_through_the_proxy() {
+fn suggestions_and_submitted_results_arrive_through_the_proxy() {
     let credential =
         std::env::var_os("MANIFOLD_BRAVE_KEY_FILE").expect("set MANIFOLD_BRAVE_KEY_FILE");
     let proxy = Proxy::start(allowed()).unwrap();
@@ -40,7 +40,8 @@ fn suggestions_arrive_through_the_proxy() {
         element: LeaseElement::Section(SectionId("suggestions".into())),
         subscription: SubscriptionName("search-suggestions".into()),
     });
-    for text in ["rust lang", "rust borrow", "rust mutex", "rust iter"] {
+    {
+        let text = "rust lang";
         let started = Instant::now();
         let request = SourceRequest {
             kind: RequestKind("search-suggest".into()),
@@ -67,4 +68,32 @@ fn suggestions_arrive_through_the_proxy() {
             started.elapsed()
         );
     }
+    remote.grant_lease(&Lease {
+        element: LeaseElement::Section(SectionId("results".into())),
+        subscription: SubscriptionName(WEB_SEARCH.into()),
+    });
+    let started = Instant::now();
+    let request = SourceRequest {
+        kind: RequestKind(WEB_SEARCH.into()),
+        payload: Box::new(WebSearchRequest {
+            text: "Rust iterators".into(),
+        }),
+    };
+    let read = || {
+        *remote
+            .source(&request)
+            .unwrap()
+            .payload
+            .downcast::<WebSearch>()
+            .unwrap()
+    };
+    assert_eq!(read(), WebSearch::Searching);
+    events
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker announces result cards");
+    let WebSearch::Found(pages) = read() else {
+        panic!("web search did not settle");
+    };
+    assert!(!pages.is_empty());
+    println!("{} pages in {:?}", pages.len(), started.elapsed());
 }

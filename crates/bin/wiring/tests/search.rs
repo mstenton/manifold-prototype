@@ -3,18 +3,20 @@
 use std::sync::{Arc, Mutex};
 
 use manifold_adapter_clipping::ClippingAdapter;
+use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_web::UrlAdapter;
 use manifold_core::{Core, Intent};
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    Clipping, ClippingContent, OpenUrlRequest, SearchClippingRequest, VideoSearch, search_url,
+    Clipping, ClippingContent, OpenUrlRequest, SearchClippingRequest, VideoSearch, WEB_SEARCH,
+    WebResult, WebSearch, WebSearchRequest, search_url,
 };
 use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_provider_clipboard::ClipboardProvider;
 use manifold_provider_web::SearchProvider;
 use manifold_vocab::{
-    InvocationRequest, Item, ItemId, ModifierId, Outcome, PresentationHints, RequestKind,
-    SourceRequest, SourceResponse, SubscriptionName, Unavailable,
+    IntegratorEvent, InvocationRequest, Item, ItemId, Lease, LeaseElement, ModifierId, Outcome,
+    PresentationHints, RequestKind, SourceRequest, SourceResponse, SubscriptionName, Unavailable,
 };
 
 const RESULTS: &str = "https://search.example/?q={query}";
@@ -23,6 +25,8 @@ const RESULTS: &str = "https://search.example/?q={query}";
 struct Calls {
     sources: Vec<String>,
     opened: Vec<String>,
+    web_queries: Vec<String>,
+    pages_ready: bool,
 }
 
 struct WebServices(Arc<Mutex<Calls>>);
@@ -35,6 +39,7 @@ impl Integrator for WebServices {
             "video-search",
             "clipping-list",
             "clipping-search",
+            WEB_SEARCH,
         ]
         .into_iter()
         .map(|kind| RequestKind(kind.into()))
@@ -47,6 +52,26 @@ impl Integrator for WebServices {
         let payload: Box<dyn std::any::Any + Send + Sync> = match request.kind.0.as_str() {
             "search-suggest" => Box::new(Vec::<String>::new()),
             "video-search" => Box::new(VideoSearch::Found(Vec::new())),
+            WEB_SEARCH => {
+                let query = request.payload.downcast_ref::<WebSearchRequest>().unwrap();
+                calls.web_queries.push(query.text.clone());
+                Box::new(if calls.pages_ready {
+                    WebSearch::Found(vec![
+                        WebResult {
+                            title: "Rust iterators".into(),
+                            url: "https://example.org/iterators".into(),
+                            snippet: "An iterator guide".into(),
+                        },
+                        WebResult {
+                            title: "Rust error handling".into(),
+                            url: "https://example.org/errors".into(),
+                            snippet: String::new(),
+                        },
+                    ])
+                } else {
+                    WebSearch::Searching
+                })
+            }
             "clipping-list" => Box::new(vec![Clipping {
                 id: "1".into(),
                 preview: "Rust error…".into(),
@@ -59,10 +84,15 @@ impl Integrator for WebServices {
     }
 
     fn subscriptions(&self) -> Vec<SubscriptionName> {
-        ["search-suggestions", "video-search", "video-thumbnail"]
-            .into_iter()
-            .map(|name| SubscriptionName(name.into()))
-            .collect()
+        [
+            "search-suggestions",
+            "video-search",
+            "video-thumbnail",
+            WEB_SEARCH,
+        ]
+        .into_iter()
+        .map(|name| SubscriptionName(name.into()))
+        .collect()
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
@@ -106,12 +136,81 @@ fn search_core(calls: &Arc<Mutex<Calls>>, video_results: Option<&'static str>) -
     Core::new(
         vec![
             Box::new(Local),
-            Box::new(SearchProvider::new(RESULTS.into(), true, video_results)),
+            Box::new(
+                SearchProvider::new(RESULTS.into(), true, video_results).with_inline_results(true),
+            ),
         ],
-        vec![Box::new(UrlAdapter)],
+        vec![Box::new(UrlAdapter), Box::new(ContainerAdapter)],
         vec![Box::new(WebServices(Arc::clone(calls)))],
     )
     .unwrap()
+}
+
+#[test]
+fn enter_submits_the_query_then_results_can_be_filtered_and_opened() {
+    let calls = Arc::new(Mutex::new(Calls::default()));
+    let mut core = search_core(&calls, None);
+    core.begin("@web");
+    core.set_buffer("rust");
+    assert!(calls.lock().unwrap().web_queries.is_empty());
+
+    core.handle_intent(Intent::Activate);
+    let frame = core.render();
+    assert_eq!(frame.entry.busy, Some("searching Brave…"));
+    assert!(
+        frame
+            .cards
+            .iter()
+            .any(|card| card.spec.primary == "Open results in browser")
+    );
+    assert_eq!(calls.lock().unwrap().web_queries, ["rust"]);
+
+    calls.lock().unwrap().pages_ready = true;
+    assert!(core.handle_event(IntegratorEvent::Invalidate(Lease {
+        element: LeaseElement::SelectionView,
+        subscription: SubscriptionName(WEB_SEARCH.into()),
+    })));
+    std::thread::sleep(
+        core.next_live_rerun()
+            .unwrap()
+            .saturating_duration_since(std::time::Instant::now()),
+    );
+    let frame = core.render();
+    assert_eq!(frame.entry.busy, None);
+    assert!(
+        frame
+            .cards
+            .iter()
+            .any(|card| card.spec.primary == "Rust iterators")
+    );
+    let frame = core.set_buffer("iterators");
+    assert!(
+        !frame
+            .cards
+            .iter()
+            .any(|card| card.spec.primary == "Rust error handling")
+    );
+    assert_eq!(calls.lock().unwrap().web_queries, ["rust", "rust"]);
+    core.handle_intent(Intent::CursorDown);
+    core.handle_intent(Intent::Activate);
+    assert_eq!(
+        calls.lock().unwrap().opened,
+        ["https://example.org/iterators"]
+    );
+}
+
+#[test]
+fn leaving_an_outstanding_web_search_restores_the_query_without_its_wait_note() {
+    let calls = Arc::new(Mutex::new(Calls::default()));
+    let mut core = search_core(&calls, None);
+    core.begin("@web");
+    core.set_buffer("rust");
+    core.handle_intent(Intent::Activate);
+    assert_eq!(core.render().entry.busy, Some("searching Brave…"));
+    core.handle_intent(Intent::Back);
+    let frame = core.render();
+    assert_eq!(frame.entry.tail, "rust");
+    assert_eq!(frame.entry.busy, None);
 }
 
 #[test]

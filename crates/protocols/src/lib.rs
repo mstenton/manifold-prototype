@@ -33,6 +33,7 @@ mod suggest;
 mod system;
 mod text;
 mod video;
+mod web_search;
 mod worktree;
 
 pub use application::{
@@ -92,4 +93,5 @@ pub use suggest::SuggestRequest;
 pub use system::SystemFamily;
 pub use text::{InsertTextRequest, RecordUseRequest};
 pub use video::{Video, VideoSearch, VideoSearchRequest, VideoThumbnail, VideoThumbnailRequest};
+pub use web_search::{WEB_SEARCH, WebResult, WebSearch, WebSearchRequest};
 pub use worktree::WorktreeRequest;

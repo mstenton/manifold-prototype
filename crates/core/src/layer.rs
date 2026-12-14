@@ -220,11 +220,14 @@ pub enum LayerKind {
 #[derive(Debug, Clone)]
 pub struct Layer {
     kind: LayerKind,
+    /// Providers still answering this listing (§7.1); stays with it on Back.
+    pub(crate) awaiting: BTreeMap<usize, String>,
 }
 
 impl Layer {
     fn scope() -> Self {
         Self {
+            awaiting: BTreeMap::new(),
             kind: LayerKind::Scope {
                 items: Vec::new(),
                 promoted_actions: Vec::new(),
@@ -258,6 +261,7 @@ impl Layer {
         pending: Option<PendingArgument>,
     ) -> Self {
         Self {
+            awaiting: BTreeMap::new(),
             kind: LayerKind::Scope {
                 items: Vec::new(),
                 promoted_actions: Vec::new(),
@@ -284,6 +288,7 @@ impl Layer {
     /// forward unchanged.
     fn scope_pending(pending: PendingArgument) -> Self {
         Self {
+            awaiting: BTreeMap::new(),
             kind: LayerKind::Scope {
                 items: Vec::new(),
                 promoted_actions: Vec::new(),
@@ -310,6 +315,7 @@ impl Layer {
     ) -> Self {
         let (related, relations) = Relations::of(related);
         Self {
+            awaiting: BTreeMap::new(),
             kind: LayerKind::Item {
                 subject,
                 actions,
@@ -327,6 +333,7 @@ impl Layer {
 
     fn new_confirmation(pending: PendingArgument, prompt: String) -> Self {
         Self {
+            awaiting: BTreeMap::new(),
             kind: LayerKind::Confirmation {
                 pending,
                 prompt,
@@ -1056,6 +1063,7 @@ impl LayerStack {
         pending: Option<PendingArgument>,
     ) {
         self.stack.push(Layer {
+            awaiting: BTreeMap::new(),
             kind: LayerKind::Scope {
                 items: Vec::new(),
                 promoted_actions: Vec::new(),
