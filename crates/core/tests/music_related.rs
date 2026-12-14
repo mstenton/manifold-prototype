@@ -262,11 +262,20 @@ fn returning_to_the_player_panel_shows_its_last_values_not_its_fallback() {
         element: LeaseElement::ContextPanel,
         subscription: SubscriptionName("music.mpd.player".to_string()),
     };
-    assert!(core.bind_value(BindValue {
-        lease,
-        field: "title".to_string(),
-        value: Ok("Playing Now".to_string()),
-    }));
+    let (send, events) = std::sync::mpsc::channel();
+    let batch = manifold_vocab::PendingValues::default();
+    for title in ["Earlier", "Playing Now"] {
+        batch.publish(
+            &send,
+            BindValue {
+                lease: lease.clone(),
+                field: "title".to_string(),
+                value: Ok(title.to_string()),
+            },
+        );
+    }
+    assert!(core.handle_event(events.try_recv().unwrap()));
+    assert!(events.try_recv().is_err());
     assert_eq!(
         core.render()
             .panel

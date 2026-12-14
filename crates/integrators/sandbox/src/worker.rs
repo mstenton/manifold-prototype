@@ -8,8 +8,8 @@ use std::{
 
 use manifold_integrator::Integrator;
 use manifold_vocab::{
-    IntegratorEvent, InvocationRequest, Lease, LeaseElement, Outcome, RequestKind, SourceRequest,
-    SubscriptionName, Unavailable,
+    BindValue, IntegratorEvent, InvocationRequest, Lease, LeaseElement, Outcome, RequestKind,
+    SectionId, SourceRequest, SubscriptionName, Unavailable,
 };
 
 use crate::{
@@ -46,15 +46,33 @@ pub fn serve(
     {
         let say = say.clone();
         std::thread::spawn(move || {
+            let send_value = |bound: BindValue| {
+                // A generation is echoed only from the lease that produced it.
+                if let LeaseElement::Section(id) = bound.lease.element
+                    && let Ok(generation) = id.0.parse()
+                {
+                    say(&FromWorker::Value {
+                        name: bound.lease.subscription.0,
+                        generation,
+                        field: bound.field,
+                        value: bound.value,
+                    });
+                }
+            };
             for event in raised {
-                if let IntegratorEvent::Invalidate(lease) = event {
-                    say(&FromWorker::Announce(lease.subscription.0));
+                match event {
+                    IntegratorEvent::Invalidate(lease) => {
+                        say(&FromWorker::Announce(lease.subscription.0))
+                    }
+                    IntegratorEvent::BindValue(value) => send_value(value),
+                    IntegratorEvent::Latest(batch) => batch.drain().for_each(&send_value),
                 }
             }
         });
     }
 
     say(&FromWorker::Hello {
+        generations: true,
         serves: integrator.serves().into_iter().map(|kind| kind.0).collect(),
         probes: integrator.probes().into_iter().map(|kind| kind.0).collect(),
         subscriptions: integrator
@@ -64,6 +82,7 @@ pub fn serve(
             .collect(),
     });
 
+    let mut watches = BTreeMap::new();
     let lease_of = |name: String| Lease {
         element: LeaseElement::SelectionView,
         subscription: SubscriptionName(name),
@@ -86,7 +105,18 @@ pub fn serve(
                 }));
             }
             ToWorker::Grant(name) => integrator.grant_lease(&lease_of(name)),
-            ToWorker::Release(name) => integrator.release_lease(&lease_of(name)),
+            ToWorker::Watch { name, generation } => {
+                let lease = Lease {
+                    element: LeaseElement::Section(SectionId(generation.to_string())),
+                    subscription: SubscriptionName(name.clone()),
+                };
+                integrator.grant_lease(&lease);
+                watches.insert(name, lease);
+            }
+            ToWorker::Release(name) => {
+                let lease = watches.remove(&name).unwrap_or_else(|| lease_of(name));
+                integrator.release_lease(&lease);
+            }
             ToWorker::Call {
                 id,
                 op,

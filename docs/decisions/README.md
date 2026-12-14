@@ -31,3 +31,4 @@ Decisions moved out of the foundation on 2026-12-12 carry the date they first ap
 | 2026-12-14 | [A panel may picture several windows, and a relation may be volatile](2026-12-14-workspaces.md) | §3, §9.4, §13.3 |
 | 2026-12-14 | [An action may produce text for the clipboard](2026-12-14-command-output.md) | §11.1, §14 |
 | 2026-12-14 | [A worker may hold one credential file](2026-12-14-worker-credential.md) | §15 |
+| 2026-12-15 | [Coalesce replaceable worker values within a lease](2026-12-15-worker-values.md) | §6.2, §15 |

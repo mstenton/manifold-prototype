@@ -20,6 +20,8 @@ mod path_bytes {
     }
 }
 
+mod pending;
+pub use pending::PendingValues;
 mod conditions;
 pub use conditions::{Conditions, Integers, Order, Predicate, Subject, Superseded, Words};
 mod key;
@@ -407,6 +409,8 @@ pub struct BindValue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntegratorEvent {
     BindValue(BindValue),
+    /// A coalesced delivery of the same bound values (§6.2).
+    Latest(PendingValues),
     Invalidate(Lease),
 }
 

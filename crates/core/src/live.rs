@@ -217,6 +217,13 @@ impl Core {
     pub fn handle_event(&mut self, event: IntegratorEvent) -> bool {
         match event {
             IntegratorEvent::BindValue(value) => self.bind_value(value),
+            IntegratorEvent::Latest(batch) => {
+                let mut changed = false;
+                for value in batch.drain() {
+                    changed |= self.bind_value(value);
+                }
+                changed
+            }
             IntegratorEvent::Invalidate(lease) => self.invalidate(lease),
         }
     }

@@ -9,12 +9,14 @@ use std::sync::{Mutex, mpsc::Sender};
 use manifold_integrator::Integrator;
 use manifold_integrator_sandbox::{Codec, Manifest, serve};
 use manifold_vocab::{
-    IntegratorEvent, InvocationRequest, Lease, Outcome, PremiseRequest, RequestKind, SecretPrompt,
-    SourceRequest, SourceResponse, SubscriptionName, Unavailable,
+    BindValue, IntegratorEvent, InvocationRequest, Lease, Outcome, PendingValues, PremiseRequest,
+    RequestKind, SecretPrompt, SourceRequest, SourceResponse, SubscriptionName, Unavailable,
 };
 
 struct Echo {
     sender: Mutex<Option<Sender<IntegratorEvent>>>,
+    held: Mutex<Option<Lease>>,
+    values: PendingValues,
     allowed: String,
     secret: String,
     elsewhere: String,
@@ -33,6 +35,14 @@ impl Integrator for Echo {
             .downcast_ref::<String>()
             .ok_or(Unavailable::Failed)?;
         match text.as_str() {
+            "interrupt" => {
+                let file = format!("{}/invoked", self.allowed);
+                if std::path::Path::new(&file).exists() {
+                    std::fs::write(format!("{}/replayed", self.allowed), b"x").unwrap();
+                }
+                std::fs::write(file, b"x").unwrap();
+                std::process::exit(7);
+            }
             "secret" => Ok(Outcome::NeedsSecret(SecretPrompt {
                 purpose: "Unlock",
                 secret: "passphrase",
@@ -59,6 +69,41 @@ impl Integrator for Echo {
             .payload
             .downcast_ref::<String>()
             .ok_or(Unavailable::Failed)?;
+        if text == "watching" {
+            return Ok(SourceResponse {
+                payload: Box::new(self.held.lock().unwrap().is_some().to_string()),
+            });
+        }
+        if text == "burst" || text == "failure" {
+            let sender = self.sender.lock().unwrap().as_ref().unwrap().clone();
+            let lease = self.held.lock().unwrap().clone().unwrap();
+            let values = self.values.clone();
+            if text == "burst" {
+                std::thread::spawn(move || {
+                    for n in 1..=50_000 {
+                        values.publish(
+                            &sender,
+                            BindValue {
+                                lease: lease.clone(),
+                                field: "level".into(),
+                                value: Ok(n.to_string()),
+                            },
+                        );
+                    }
+                });
+            } else {
+                sender
+                    .send(IntegratorEvent::BindValue(BindValue {
+                        lease,
+                        field: "level".into(),
+                        value: Err(Unavailable::TimedOut),
+                    }))
+                    .unwrap();
+            }
+            return Ok(SourceResponse {
+                payload: Box::new(text.clone()),
+            });
+        }
         if text == "env" {
             let seen = manifold_integrator::environment::var("MANIFOLD_FORWARDED")
                 .map_or("none".to_string(), |v| v.to_string_lossy().into_owned());
@@ -86,7 +131,10 @@ impl Integrator for Echo {
         })
     }
     fn subscriptions(&self) -> Vec<SubscriptionName> {
-        vec![SubscriptionName("echo.changed".into())]
+        vec![
+            SubscriptionName("echo.changed".into()),
+            SubscriptionName("level".into()),
+        ]
     }
     fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
         *self.sender.lock().unwrap() = Some(sender);
@@ -94,7 +142,25 @@ impl Integrator for Echo {
     fn grant_lease(&self, lease: &Lease) {
         // Granting is how a test asks for an event back.
         if let Some(sender) = self.sender.lock().unwrap().as_ref() {
-            let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
+            if lease.subscription.0 == "level" {
+                assert!(self.held.lock().unwrap().replace(lease.clone()).is_none());
+                self.values.publish(
+                    sender,
+                    BindValue {
+                        lease: lease.clone(),
+                        field: "level".into(),
+                        value: Ok("0".into()),
+                    },
+                );
+            } else {
+                let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
+            }
+        }
+    }
+    fn release_lease(&self, lease: &Lease) {
+        if lease.subscription.0 == "level" {
+            assert_eq!(self.held.lock().unwrap().take().as_ref(), Some(lease));
+            self.values.forget(lease);
         }
     }
 }
@@ -115,6 +181,8 @@ fn main() {
     };
     let echo = Echo {
         sender: Mutex::new(None),
+        held: Mutex::default(),
+        values: PendingValues::default(),
         allowed,
         secret: var("SECRET_FILE"),
         elsewhere: var("WRITE_ELSEWHERE"),

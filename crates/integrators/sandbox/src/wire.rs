@@ -61,6 +61,10 @@ pub enum ToWorker {
     Environment(Option<Vec<(Vec<u8>, Vec<u8>)>>),
     /// Somebody wants to hear about this subscription.
     Grant(String),
+    Watch {
+        name: String,
+        generation: u64,
+    },
     Release(String),
 }
 
@@ -71,6 +75,8 @@ pub enum FromWorker {
         serves: Vec<String>,
         probes: Vec<String>,
         subscriptions: Vec<String>,
+        #[serde(default)]
+        generations: bool,
     },
     Reply {
         id: u64,
@@ -78,6 +84,12 @@ pub enum FromWorker {
     },
     /// Everyone holding a lease on this subscription should look again.
     Announce(String),
+    Value {
+        name: String,
+        generation: u64,
+        field: String,
+        value: Result<String, Unavailable>,
+    },
 }
 
 pub fn write<T: Serialize>(to: &mut impl Write, message: &T) -> std::io::Result<()> {

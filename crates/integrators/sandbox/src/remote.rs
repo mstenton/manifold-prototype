@@ -14,8 +14,8 @@ use std::{
 
 use manifold_integrator::Integrator;
 use manifold_vocab::{
-    IntegratorEvent, InvocationRequest, Lease, Outcome, PremiseRequest, RequestKind, SecretPrompt,
-    SourceRequest, SourceResponse, SubscriptionName, Unavailable,
+    BindValue, IntegratorEvent, InvocationRequest, Lease, Outcome, PendingValues, PremiseRequest,
+    RequestKind, SecretPrompt, SourceRequest, SourceResponse, SubscriptionName, Unavailable,
 };
 
 use crate::{
@@ -42,6 +42,7 @@ struct Hello {
     serves: Vec<String>,
     probes: Vec<String>,
     subscriptions: Vec<String>,
+    generations: bool,
 }
 
 /// What one holder of the worker has asked of it: the leases it holds and where
@@ -50,7 +51,13 @@ struct Hello {
 #[derive(Default)]
 struct Shared {
     leases: Mutex<BTreeSet<Lease>>,
+    batch: PendingValues,
     sender: Mutex<Option<Sender<IntegratorEvent>>>,
+}
+
+struct Watch {
+    generation: u64,
+    fields: BTreeMap<String, Result<String, Unavailable>>,
 }
 
 /// One worker process.
@@ -58,6 +65,7 @@ struct Live {
     to: Mutex<ChildStdin>,
     child: Mutex<Child>,
     pending: Pending,
+    watches: Mutex<BTreeMap<String, Watch>>,
     gone: AtomicBool,
     /// Which environment this worker has been given.
     environment_sent: AtomicU64,
@@ -112,6 +120,7 @@ fn spawn(spec: &Spec, home: Home) -> Result<(Arc<Live>, Hello), String> {
         to: Mutex::new(to),
         child: Mutex::new(child),
         pending: Mutex::new(HashMap::new()),
+        watches: Mutex::default(),
         gone: AtomicBool::new(false),
         environment_sent: AtomicU64::new(u64::MAX),
     });
@@ -124,11 +133,13 @@ fn spawn(spec: &Spec, home: Home) -> Result<(Arc<Live>, Hello), String> {
                 serves,
                 probes,
                 subscriptions,
+                generations,
             }) => {
                 let _ = hello_in.send(Hello {
                     serves,
                     probes,
                     subscriptions,
+                    generations,
                 });
             }
             _ => {
@@ -145,6 +156,16 @@ fn spawn(spec: &Spec, home: Home) -> Result<(Arc<Live>, Hello), String> {
                         let _ = waiting.send(result);
                     }
                 }
+                FromWorker::Value {
+                    name,
+                    generation,
+                    field,
+                    value,
+                } => {
+                    if let Some(inner) = home.get().and_then(Weak::upgrade) {
+                        inner.value(&reading, &name, generation, field, value);
+                    }
+                }
                 FromWorker::Announce(name) => {
                     if let Some(inner) = home.get().and_then(Weak::upgrade) {
                         announce_to_all(&inner, &name);
@@ -159,6 +180,8 @@ fn spawn(spec: &Spec, home: Home) -> Result<(Arc<Live>, Hello), String> {
             pending.clear();
         }
         if let Some(inner) = home.get().and_then(Weak::upgrade) {
+            // No stale display during the supervisor backoff.
+            inner.disconnected(&reading);
             Inner::restart(&inner);
         }
     });
@@ -191,13 +214,11 @@ impl Inner {
                     Ok((live, _)) => {
                         // It has to hear what is wanted again, and everyone
                         // holding it has to look again: what it knew is gone.
-                        let held: BTreeSet<String> = inner.held_subscriptions();
-                        for name in &held {
-                            Inner::say(&live, &ToWorker::Grant(name.clone()));
-                        }
                         if let Ok(mut slot) = inner.live.lock() {
                             *slot = live;
                         }
+                        inner.reconcile();
+                        let held = inner.held_subscriptions();
                         inner.restarting.store(false, Ordering::SeqCst);
                         for name in &held {
                             announce_to_all(&inner, name);
@@ -211,6 +232,88 @@ impl Inner {
                 }
             }
         });
+    }
+
+    /// Serialize changes in pipe order. Snapshot the current demand *after*
+    /// taking the writer, then release all state locks before transport I/O.
+    fn reconcile(&self) {
+        let live = self.live.lock().unwrap().clone();
+        let mut writer = live.to.lock().unwrap();
+        let held = self.held_subscriptions();
+        let mut messages = Vec::new();
+        {
+            let mut watches = live.watches.lock().unwrap();
+            watches.retain(|name, _| {
+                if held.contains(name) {
+                    return true;
+                }
+                messages.push(ToWorker::Release(name.clone()));
+                false
+            });
+            for name in held {
+                if watches.contains_key(&name) {
+                    continue;
+                }
+                let generation = self.next.fetch_add(1, Ordering::SeqCst);
+                watches.insert(
+                    name.clone(),
+                    Watch {
+                        generation,
+                        fields: BTreeMap::new(),
+                    },
+                );
+                messages.push(if self.hello.generations {
+                    ToWorker::Watch { name, generation }
+                } else {
+                    ToWorker::Grant(name)
+                });
+            }
+        }
+        for message in messages {
+            if wire::write(&mut *writer, &message).is_err() {
+                break;
+            }
+        }
+    }
+
+    fn value(
+        &self,
+        live: &Live,
+        name: &str,
+        generation: u64,
+        field: String,
+        value: Result<String, Unavailable>,
+    ) {
+        // A compromised worker cannot grow the cache by inventing fields.
+        if field.len() > 128 || value.as_ref().is_ok_and(|s| s.len() > 4096) {
+            return;
+        }
+        let mut watches = live.watches.lock().unwrap();
+        let Some(watch) = watches.get_mut(name) else {
+            return;
+        };
+        if generation != watch.generation
+            || watch.fields.get(&field) == Some(&value)
+            || (watch.fields.len() >= 32 && !watch.fields.contains_key(&field))
+        {
+            return;
+        }
+        watch.fields.insert(field.clone(), value.clone());
+        for holder in self.holders() {
+            holder.deliver(name, &field, &value, None);
+        }
+    }
+
+    fn disconnected(&self, live: &Live) {
+        let mut watches = live.watches.lock().unwrap();
+        for (name, watch) in watches.iter_mut() {
+            for (field, value) in &mut watch.fields {
+                *value = Err(Unavailable::Failed);
+                for holder in self.holders() {
+                    holder.deliver(name, field, value, None);
+                }
+            }
+        }
     }
 
     fn call(
@@ -359,20 +462,41 @@ impl Drop for Remote {
     /// A holder that goes (its Core was rebuilt) lets go of what only it held, so
     /// the worker is not left producing for no one.
     fn drop(&mut self) {
-        let mine: BTreeSet<String> = self
-            .mine
-            .leases
-            .lock()
-            .map(|leases| leases.iter().map(|l| l.subscription.0.clone()).collect())
-            .unwrap_or_default();
-        if let Ok(mut leases) = self.mine.leases.lock() {
-            leases.clear();
-        }
-        let still = self.inner.held_subscriptions();
-        if let Ok(live) = self.inner.live.lock() {
-            for name in mine.difference(&still) {
-                Inner::say(&live, &ToWorker::Release(name.clone()));
+        let leases = std::mem::take(&mut *self.mine.leases.lock().unwrap());
+        if !leases.is_empty() {
+            for lease in leases {
+                self.mine.batch.forget(&lease);
             }
+            self.inner.reconcile();
+        }
+    }
+}
+
+impl Shared {
+    fn deliver(
+        &self,
+        name: &str,
+        field: &str,
+        value: &Result<String, Unavailable>,
+        only: Option<&Lease>,
+    ) {
+        let leases = self.leases.lock().unwrap();
+        let sender = self.sender.lock().unwrap();
+        let Some(sender) = sender.as_ref() else {
+            return;
+        };
+        for lease in leases
+            .iter()
+            .filter(|l| l.subscription.0 == name && only.is_none_or(|wanted| wanted == *l))
+        {
+            self.batch.publish(
+                sender,
+                BindValue {
+                    lease: lease.clone(),
+                    field: field.into(),
+                    value: value.clone(),
+                },
+            );
         }
     }
 }
@@ -498,32 +622,24 @@ impl Integrator for Remote {
     }
 
     fn grant_lease(&self, lease: &Lease) {
-        // The worker holds one lease for each subscription, so it is told when
-        // the first is wanted and when the last is let go; two cards on one
-        // subscription are not two leases there.
-        // Across every holder: the worker keeps one lease per subscription.
-        let first = !self
-            .inner
-            .held_subscriptions()
-            .contains(&lease.subscription.0);
-        if let Ok(mut leases) = self.mine.leases.lock() {
-            leases.insert(lease.clone());
+        if !self.mine.leases.lock().unwrap().insert(lease.clone()) {
+            return;
         }
-        if first && let Ok(live) = self.inner.live.lock() {
-            Inner::say(&live, &ToWorker::Grant(lease.subscription.0.clone()));
+        // A later holder gets the current state without a second backend tap.
+        let live = self.inner.live.lock().unwrap().clone();
+        if let Some(watch) = live.watches.lock().unwrap().get(&lease.subscription.0) {
+            for (field, value) in &watch.fields {
+                self.mine
+                    .deliver(&lease.subscription.0, field, value, Some(lease));
+            }
         }
+        self.inner.reconcile();
     }
 
     fn release_lease(&self, lease: &Lease) {
-        if let Ok(mut leases) = self.mine.leases.lock() {
-            leases.remove(lease);
-        }
-        let last = !self
-            .inner
-            .held_subscriptions()
-            .contains(&lease.subscription.0);
-        if last && let Ok(live) = self.inner.live.lock() {
-            Inner::say(&live, &ToWorker::Release(lease.subscription.0.clone()));
+        if self.mine.leases.lock().unwrap().remove(lease) {
+            self.mine.batch.forget(lease);
+            self.inner.reconcile();
         }
     }
 }

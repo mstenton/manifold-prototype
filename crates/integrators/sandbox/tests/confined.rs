@@ -268,3 +268,129 @@ fn the_session_environment_reaches_only_a_worker_that_was_given_it() {
     assert_eq!(ask(&given, "env").unwrap(), "changed");
     manifold_integrator::environment::set(None);
 }
+
+fn level(element: LeaseElement) -> Lease {
+    Lease {
+        element,
+        subscription: SubscriptionName("level".into()),
+    }
+}
+
+fn read_level(
+    events: &std::sync::mpsc::Receiver<IntegratorEvent>,
+    expected: &Lease,
+) -> Result<String, Unavailable> {
+    loop {
+        if let IntegratorEvent::Latest(batch) = events.recv_timeout(Duration::from_secs(4)).unwrap()
+        {
+            let mut drained = batch.drain();
+            let item = drained.next().unwrap();
+            assert_eq!(&item.lease, expected);
+            assert_eq!(item.field, "level");
+            assert!(drained.next().is_none());
+            return item.value;
+        }
+    }
+}
+
+#[test]
+fn a_stalled_holder_gets_one_latest_value_and_does_not_delay_controls() {
+    let remote = worker(&dirs("pressure"), 1).unwrap();
+    let second = remote.another();
+    let (tx, events) = channel();
+    let (slow_tx, slow) = channel();
+    remote.set_event_sender(tx);
+    second.set_event_sender(slow_tx);
+    let a = level(LeaseElement::ContextPanel);
+    let b = level(LeaseElement::SelectionView);
+    remote.grant_lease(&a);
+    assert_eq!(read_level(&events, &a).unwrap(), "0");
+    second.grant_lease(&b);
+    assert_eq!(read_level(&slow, &b).unwrap(), "0");
+    assert_eq!(ask(&remote, "failure").unwrap(), "failure");
+    assert_eq!(read_level(&events, &a), Err(Unavailable::TimedOut));
+    ask(&remote, "burst").unwrap();
+    let mut times = Vec::new();
+    let started = std::time::Instant::now();
+    loop {
+        let value = read_level(&events, &a).unwrap();
+        let now = std::time::Instant::now();
+        assert!(matches!(
+            remote.invoke(&InvocationRequest {
+                kind: RequestKind("shout".into()),
+                payload: Box::new("control".to_string())
+            }),
+            Ok(Outcome::ShownIn(_))
+        ));
+        times.push(now.elapsed());
+        if value == "50000" {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+    times.sort();
+    eprintln!(
+        "50000 samples, {} commands, median {:?}, max {:?}",
+        times.len(),
+        times[times.len() / 2],
+        times.last().unwrap()
+    );
+    assert_eq!(read_level(&slow, &b).unwrap(), "50000");
+    assert!(slow.try_recv().is_err());
+    drop(remote);
+    assert_eq!(ask(&second, "watching").unwrap(), "true");
+    second.release_lease(&b);
+    assert_eq!(ask(&second, "watching").unwrap(), "false");
+}
+
+#[test]
+fn churn_discards_old_values_and_restart_never_replays_an_interrupted_action() {
+    let dirs = dirs("churn");
+    let remote = worker(&dirs, 1).unwrap();
+    let (tx, events) = channel();
+    remote.set_event_sender(tx);
+    let lease = level(LeaseElement::SelectionView);
+    for _ in 0..100 {
+        remote.grant_lease(&lease);
+        remote.release_lease(&lease);
+    }
+    assert_eq!(ask(&remote, "watching").unwrap(), "false");
+    for event in events.try_iter() {
+        let IntegratorEvent::Latest(batch) = event else {
+            panic!()
+        };
+        assert_eq!(batch.drain().count(), 0);
+    }
+    remote.grant_lease(&lease);
+    assert_eq!(read_level(&events, &lease).unwrap(), "0");
+    ask(&remote, "burst").unwrap();
+    let _ = read_level(&events, &lease);
+    remote.release_lease(&lease);
+    remote.grant_lease(&lease);
+    assert_eq!(ask(&remote, "watching").unwrap(), "true");
+    // A cancelled wakeup may still be queued. Observe the next snapshot.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let event = events
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .unwrap();
+        if let IntegratorEvent::Latest(batch) = event
+            && let Some(bound) = batch.drain().next()
+        {
+            assert_eq!(bound.value.unwrap(), "0");
+            break;
+        }
+    }
+    assert!(matches!(
+        remote.invoke(&InvocationRequest {
+            kind: RequestKind("shout".into()),
+            payload: Box::new("interrupt".to_string())
+        }),
+        Err(Unavailable::Failed)
+    ));
+    assert_eq!(read_level(&events, &lease), Err(Unavailable::Failed));
+    assert_eq!(read_level(&events, &lease).unwrap(), "0");
+    assert_eq!(ask(&remote, "watching").unwrap(), "true");
+    assert!(dirs.allowed.join("invoked").exists());
+    assert!(!dirs.allowed.join("replayed").exists());
+}
