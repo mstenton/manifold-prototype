@@ -149,7 +149,7 @@ impl Core {
                     Some(section.heading.clone()),
                     Vec::new(),
                     self.search_unavailable
-                        .iter()
+                        .values()
                         .find(|(id, _)| id.as_ref() == Some(&section.id))
                         .map(|(_, reason)| reason.clone()),
                 )
@@ -174,7 +174,7 @@ impl Core {
                 cards: default,
                 unavailable: self
                     .search_unavailable
-                    .iter()
+                    .values()
                     .find(|(id, _)| id.is_none())
                     .map(|(_, reason)| reason.clone()),
             });
@@ -367,7 +367,6 @@ impl Core {
         modifiers.retain(|modifier| !self.is_scope_modifier(modifier));
         let needs_search = self.interaction.layers.top().needs_search(&buffer);
         let live_authors = std::mem::take(&mut self.live_rerun_authors);
-        let live_asked = live_authors.clone();
         // The search itself only borrows `self.providers` (through
         // `search_all`/`children_of`) and `self.interaction.layers`
         // (through `top().container()`) — both shared borrows, so they
@@ -382,6 +381,7 @@ impl Core {
                 Some(container) => {
                     // A container's listing is not waiting on a search.
                     self.awaiting.clear();
+                    self.search_unavailable.clear();
                     self.children_of(container, &query, &modifiers)
                 }
                 // Global is a prompt, not a landing page: at more than
@@ -410,6 +410,7 @@ impl Core {
                     && modifiers.is_empty()
                     && self.interaction.layers.top().pending_argument().is_none() =>
                 {
+                    self.search_unavailable.clear();
                     Vec::new()
                 }
                 None => {
@@ -435,6 +436,7 @@ impl Core {
                 }
             }
         });
+        let mut live_notices = Vec::new();
         let live_items = (sigil_controls.is_none() && !live_authors.is_empty()).then(|| {
             let source = SourceRouter {
                 integrators: Arc::clone(&self.integrators),
@@ -443,30 +445,38 @@ impl Core {
             live_authors
                 .into_iter()
                 .filter(|author| Self::scope_allows(&self.addressed_only, *author, &scope_authors))
-                .filter(|author| self.modifiers_for(*author, &modifiers).is_some())
-                .map(|author| {
+                .filter_map(|author| {
+                    let own = self.modifiers_for(author, &modifiers)?;
+                    let provider = &self.providers[author];
+                    let result = provider.search_scoped(
+                        &query,
+                        &own,
+                        &conditions,
+                        &source,
+                        RESULT_BUDGET,
+                        self.domain_addressed(author, &scope_authors),
+                    );
+                    let notice = result.reason.map(|reason| {
+                        let section = provider.arranges().and_then(|a| a.search_failure_section());
+                        (section, reason)
+                    });
+                    let waiting = if notice.is_none() {
+                        provider.awaiting(&query, &source)
+                    } else {
+                        None
+                    };
+                    live_notices.push((author, notice, waiting));
                     let ordering = self
                         .live_result_sets
                         .iter()
                         .find(|(candidate, _)| *candidate == author)
                         .map(|(_, live)| live.ordering)
                         .unwrap_or(LiveOrdering::Stable);
-                    (
+                    Some((
                         author,
-                        self.within_conditions(
-                            self.providers[author]
-                                .search_under(
-                                    &query,
-                                    &self.modifiers_for(author, &modifiers).unwrap_or_default(),
-                                    &conditions,
-                                    &source,
-                                    RESULT_BUDGET,
-                                )
-                                .items,
-                            &conditions,
-                        ),
+                        self.within_conditions(result.items, &conditions),
                         ordering,
-                    )
+                    ))
                 })
                 .collect::<Vec<_>>()
         });
@@ -474,11 +484,12 @@ impl Core {
             // An answer that landed re-ran its own Provider, which now says
             // whether more is still coming: its entry is replaced or removed,
             // and no other Provider's is touched.
-            let source = SourceRouter {
-                integrators: Arc::clone(&self.integrators),
-            };
-            for author in live_asked {
-                match self.providers[author].awaiting(&query, &source) {
+            for (author, notice, waiting) in live_notices {
+                match notice {
+                    Some(notice) => self.search_unavailable.insert(author, notice),
+                    None => self.search_unavailable.remove(&author),
+                };
+                match waiting {
                     Some(waiting) => self.awaiting.insert(author, waiting),
                     None => self.awaiting.remove(&author),
                 };

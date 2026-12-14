@@ -101,6 +101,10 @@ impl Core {
     /// dashboard).
     const MAX_STANDING: usize = 2;
 
+    pub(crate) fn domain_addressed(&self, author: usize, scope_authors: &[usize]) -> bool {
+        self.providers.len() == 1 || scope_authors.contains(&author)
+    }
+
     pub(crate) fn search_all(
         &mut self,
         query: &str,
@@ -116,7 +120,7 @@ impl Core {
         }
         let typed = query.trim().to_lowercase();
         let (conditions, _) = self.conditions_for(modifiers);
-        let mut searched_unavailable = Vec::new();
+        let mut searched_unavailable = BTreeMap::new();
         let mut awaited: BTreeMap<usize, String> = BTreeMap::new();
         let mut items: Vec<_> = self
             .providers
@@ -127,8 +131,14 @@ impl Core {
                 Some((author, provider, self.modifiers_for(author, modifiers)?))
             })
             .flat_map(|(author, provider, own)| {
-                let mut result =
-                    provider.search_under(query, &own, &conditions, &source, RESULT_BUDGET);
+                let mut result = provider.search_scoped(
+                    query,
+                    &own,
+                    &conditions,
+                    &source,
+                    RESULT_BUDGET,
+                    self.domain_addressed(author, scope_authors),
+                );
                 result.items = self.within_conditions(result.items, &conditions);
                 // A Provider whose answer is still on its way says so, unless
                 // its search has already failed: that is not also waiting.
@@ -138,13 +148,8 @@ impl Core {
                     awaited.insert(author, waiting);
                 }
                 if let Some(reason) = result.reason {
-                    searched_unavailable.push((
-                        provider
-                            .sections()
-                            .first()
-                            .map(|section| section.id.clone()),
-                        reason,
-                    ));
+                    let section = provider.arranges().and_then(|a| a.search_failure_section());
+                    searched_unavailable.insert(author, (section, reason));
                 }
                 result
                     .items

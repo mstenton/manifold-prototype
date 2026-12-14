@@ -133,7 +133,7 @@ pub struct Core {
     masked_tail: String,
     invocation_unavailable: BTreeMap<(usize, ActionId), Unavailable>,
     invocation_subject_unavailable: BTreeMap<ItemId, Unavailable>,
-    search_unavailable: Vec<(Option<SectionId>, Unavailable)>,
+    search_unavailable: BTreeMap<usize, (Option<SectionId>, Unavailable)>,
     /// Which Providers are still waiting for an answer to the query they were
     /// last asked, and what each calls it (§7.1). Kept by author because an
     /// answer that lands re-runs only its own Provider, which must be able to
@@ -440,7 +440,7 @@ impl Core {
             masked_tail: String::new(),
             invocation_unavailable: BTreeMap::new(),
             invocation_subject_unavailable: BTreeMap::new(),
-            search_unavailable: Vec::new(),
+            search_unavailable: BTreeMap::new(),
             awaiting: BTreeMap::new(),
             busy: None,
             probe_cache: BTreeMap::new(),

@@ -35,7 +35,6 @@ manifold-integrator-notifications = { path = "../../integrators/notifications" }
 manifold-integrator-mpris = { path = "../../integrators/mpris" }
 manifold-integrator-audio = { path = "../../integrators/audio" }
 manifold-adapter-output = { path = "../../adapters/output" }
-manifold-provider-outputs = { path = "../../providers/outputs" }
 manifold-adapter-player = { path = "../../adapters/player" }
 manifold-provider-players = { path = "../../providers/players" }
 manifold-integrator-command = { path = "../../integrators/command" }

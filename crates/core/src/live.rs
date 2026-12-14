@@ -82,7 +82,7 @@ impl Core {
                 // as the Provider contributes to what is listed. Nothing
                 // needs to be shown yet, so it can wake from empty (§7.1).
                 None => self
-                    .listing_includes(*author)
+                    .listing_includes(*author, &live.subscription)
                     .then_some(LeaseElement::SelectionView),
             };
             if let Some(element) = element {
@@ -171,7 +171,7 @@ impl Core {
     /// Whether the Provider at `author` contributes to the listing the top
     /// Layer shows: the same question `render_scope` answers when it fans a
     /// query out, asked without searching.
-    pub(crate) fn listing_includes(&self, author: usize) -> bool {
+    fn listing_includes(&self, author: usize, subscription: &SubscriptionName) -> bool {
         let top = self.interaction.layers.top();
         if !matches!(top.kind(), LayerKind::Scope { .. })
             || top.container().is_some()
@@ -183,7 +183,17 @@ impl Core {
         let (_, mut modifiers) = self.modifier_request(&buffer);
         modifiers.extend(self.interaction.layers.committed_modifiers());
         let scope_authors = self.scope_authors(&modifiers);
+        modifiers.retain(|modifier| !self.is_scope_modifier(modifier));
         Self::scope_allows(&self.addressed_only, author, &scope_authors)
+            && self.modifiers_for(author, &modifiers).is_some()
+            && self.providers[author].arranges().is_some_and(|arranges| {
+                let (conditions, _) = self.conditions_for(&modifiers);
+                arranges.watches_listing(
+                    subscription,
+                    &conditions,
+                    self.domain_addressed(author, &scope_authors),
+                )
+            })
     }
 
     pub fn take_event_receiver(&mut self) -> Option<Receiver<IntegratorEvent>> {

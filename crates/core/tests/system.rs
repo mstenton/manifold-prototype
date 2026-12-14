@@ -8,22 +8,157 @@ use std::{
     fs,
     os::unix::fs::symlink,
     path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use manifold_core::{Core, Intent, VisibilityReport};
 use manifold_integrator::Integrator;
 use manifold_integrator_system::SystemIntegrator;
+use manifold_protocols::{AudioOutput, AudioOutputListRequest};
+use manifold_provider::{Provider, SearchResult, SourceAccess};
 use manifold_provider_system::SystemProvider;
-use manifold_vocab::{CardKey, CardSpec, StatusLevel};
+use manifold_vocab::{
+    CardKey, CardSpec, IntegratorEvent, InvocationRequest, Lease, LeaseElement, ModifierId,
+    Outcome, RequestKind, SourceRequest, SourceResponse, StatusLevel, SubscriptionName,
+    Unavailable,
+};
+
+#[derive(Clone, Default)]
+struct AudioFixture {
+    outputs: Arc<Mutex<Option<Vec<AudioOutput>>>>,
+    searches: Arc<AtomicUsize>,
+}
+
+impl Integrator for AudioFixture {
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![RequestKind("audio-output-list".into())]
+    }
+
+    fn source(&self, request: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        assert!(request.payload.is::<AudioOutputListRequest>());
+        self.searches.fetch_add(1, Ordering::Relaxed);
+        let outputs = self
+            .outputs
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(Unavailable::NotRunning)?;
+        Ok(SourceResponse {
+            payload: Box::new(outputs),
+        })
+    }
+
+    fn subscriptions(&self) -> Vec<SubscriptionName> {
+        vec![SubscriptionName("audio.outputs.changed".into())]
+    }
+
+    fn invoke(&self, _: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        Err(Unavailable::NotApplicable)
+    }
+}
 
 fn core() -> Core {
+    system_core(
+        AudioFixture {
+            outputs: Arc::new(Mutex::new(Some(Vec::new()))),
+            ..AudioFixture::default()
+        },
+        false,
+    )
+}
+
+struct AnotherDomain;
+
+impl Provider for AnotherDomain {
+    fn search(&self, _: &str, _: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+        SearchResult::default()
+    }
+}
+
+fn system_core(audio: AudioFixture, global: bool) -> Core {
+    let mut providers: Vec<Box<dyn Provider>> = vec![Box::new(SystemProvider::new())];
+    if global {
+        providers.push(Box::new(AnotherDomain));
+    }
     Core::new(
-        vec![Box::new(SystemProvider::new())],
+        providers,
         Vec::new(),
-        vec![Box::new(SystemIntegrator::new())],
+        vec![Box::new(SystemIntegrator::new()), Box::new(audio)],
     )
     .unwrap()
+}
+
+#[test]
+fn system_browses_audio_and_keeps_listening_when_the_backend_cannot_answer() {
+    let audio = AudioFixture::default();
+    let mut core = system_core(audio.clone(), true);
+    let lease = Lease {
+        element: LeaseElement::SelectionView,
+        subscription: audio.subscriptions().pop().unwrap(),
+    };
+    core.set_buffer("sound");
+    core.report_visibility(VisibilityReport::default());
+    assert_eq!(audio.searches.load(Ordering::Relaxed), 0);
+    assert!(!core.handle_event(IntegratorEvent::Invalidate(lease.clone())));
+
+    core.set_buffer("@outputs");
+    core.handle_intent(Intent::Complete);
+    assert!(core.committed_tokens().is_empty());
+    core.set_buffer("@system");
+    core.handle_intent(Intent::Complete);
+    let frame = core.render();
+    assert!(frame.cards.iter().any(|card| card.spec.primary == "Memory"));
+    assert!(frame.sections.iter().any(|section| {
+        section.heading.as_deref() == Some("Audio outputs")
+            && section.unavailable == Some(Unavailable::NotRunning)
+    }));
+    core.report_visibility(VisibilityReport::default());
+
+    *audio.outputs.lock().unwrap() = Some(vec![AudioOutput {
+        id: "sink".into(),
+        description: "Desk speakers".into(),
+        default: true,
+        muted: false,
+        volume: 40,
+    }]);
+    assert!(core.handle_event(IntegratorEvent::Invalidate(lease.clone())));
+    if let Some(left) = core
+        .next_live_rerun()
+        .unwrap()
+        .checked_duration_since(Instant::now())
+    {
+        std::thread::sleep(left);
+    }
+    assert!(core.run_due_live_reruns());
+    let frame = core.render();
+    let section = frame
+        .sections
+        .iter()
+        .find(|section| section.heading.as_deref() == Some("Audio outputs"))
+        .unwrap();
+    assert_eq!(section.unavailable, None);
+    assert_eq!(section.cards[0].spec.primary, "Desk speakers");
+    assert!(frame.cards.iter().any(|card| card.spec.primary == "Memory"));
+
+    core.set_buffer("#audio");
+    core.handle_intent(Intent::Complete);
+    let frame = core.set_buffer("desk");
+    let items: Vec<_> = frame
+        .cards
+        .iter()
+        .filter(|card| matches!(card.key, CardKey::Item(_)))
+        .map(|card| card.spec.primary.as_str())
+        .collect();
+    assert_eq!(items, ["Desk speakers"]);
+    core.handle_intent(Intent::Back);
+    core.handle_intent(Intent::Back);
+    core.set_buffer("");
+    core.report_visibility(VisibilityReport::default());
+    assert!(!core.handle_event(IntegratorEvent::Invalidate(lease)));
 }
 
 fn cards(core: &mut Core) -> Vec<(CardKey, CardSpec)> {

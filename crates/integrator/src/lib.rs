@@ -252,7 +252,8 @@ pub mod environment {
         finish_within(child, ANSWER_WITHIN)
     }
 
-    fn finish_within(
+    /// The same bounded collection for requests with a shorter deadline.
+    pub fn finish_within(
         mut child: std::process::Child,
         limit: std::time::Duration,
     ) -> std::io::Result<std::process::Output> {

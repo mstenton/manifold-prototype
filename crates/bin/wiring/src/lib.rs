@@ -56,7 +56,6 @@ use manifold_provider_files::FilesProvider;
 use manifold_provider_games::GamesProvider;
 use manifold_provider_music::MusicProvider;
 use manifold_provider_notifications::NotificationsProvider;
-use manifold_provider_outputs::OutputsProvider;
 use manifold_provider_pass::PassProvider;
 use manifold_provider_pins::PinsProvider;
 use manifold_provider_players::PlayersProvider;
@@ -74,7 +73,8 @@ const FIRST_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(
 
 /// The global session. Order only breaks ties between equal weights (§10.6).
 /// Domains that must be addressed are here so that `@` can reach them (§8.5).
-const GLOBAL: &str = "apps,workspaces,games,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,players,outputs,system,web,yt";
+const GLOBAL: &str = "apps,workspaces,games,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,players,system,web,yt";
+const LEGACY_OUTPUTS: &str = "outputs";
 
 /// A pipe or redirected file is content to choose from (§7.2). A terminal, or
 /// the `/dev/null` a key binding supplies, is not.
@@ -154,7 +154,7 @@ fn default_presets() -> Vec<manifold_config::Preset> {
         ("browser", Some('b'), "browser", "", false, false),
         ("music", Some('m'), "music", "", false, false),
         ("players", Some('o'), "players", "", false, false),
-        ("outputs", Some('v'), "outputs", "", false, false),
+        ("outputs", Some('v'), "system", "#audio", false, false),
         ("games", Some('g'), "games", "", false, false),
         ("windows", Some('w'), "apps", "#running", true, false),
         // About the window in front: for a compositor binding.
@@ -440,10 +440,17 @@ pub fn begin_with(core: &mut Core, names: Option<&str>, start: Option<&str>) {
     } else {
         alone.then(|| core.sole_scope()).flatten()
     };
-    let start = start.unwrap_or_default().to_string();
+    let start = start.unwrap_or_default();
+    // Older launchers named the outputs Provider directly. Keep that
+    // invocation opening the same picker, through System's new filter (§8).
+    let start = if names == Some(LEGACY_OUTPUTS) {
+        format!("#audio {start}")
+    } else {
+        start.to_string()
+    };
     let expression = match scope {
         Some(scope) => format!("{scope} {start}"),
-        None => start.clone(),
+        None => start,
     };
     core.begin(&expression);
 }
@@ -494,7 +501,6 @@ pub const PROVIDERS: &[&str] = &[
     "notifications",
     "pins",
     "players",
-    "outputs",
     "browser",
     "pass",
     "web",
@@ -505,7 +511,10 @@ pub const PROVIDERS: &[&str] = &[
 /// Whether every name is one `core_for` can build. A daemon calls this on what
 /// a client sends: a client must not be able to end it with a misspelling.
 pub fn check_providers(names: &str) -> Result<(), String> {
-    match names.split(',').find(|name| !PROVIDERS.contains(name)) {
+    match names
+        .split(',')
+        .find(|name| *name != LEGACY_OUTPUTS && !PROVIDERS.contains(name))
+    {
         Some(name) => Err(format!("unrecognised provider: {name}")),
         None => Ok(()),
     }
@@ -538,7 +547,16 @@ const LIVE_PROVIDERS: &[&str] = &["system", "music"];
 fn build(names: Option<&str>) -> Core {
     // A session on the pins carries what can be pinned, after them.
     let expanded = names.map(|names| {
-        let mut all: Vec<&str> = names.split(',').collect();
+        let mut all: Vec<&str> = names
+            .split(',')
+            .map(|name| {
+                if name == LEGACY_OUTPUTS {
+                    "system"
+                } else {
+                    name
+                }
+            })
+            .collect();
         if all.contains(&"pins") {
             for live in LIVE_PROVIDERS {
                 if !all.contains(live) {
@@ -573,7 +591,6 @@ fn build(names: Option<&str>) -> Core {
                 "notifications" => Box::new(NotificationsProvider),
                 "pins" => Box::new(PinsProvider::new(pin_book())),
                 "players" => Box::new(PlayersProvider),
-                "outputs" => Box::new(OutputsProvider),
                 "browser" => Box::new(BrowserProvider::from_environment()),
                 "pass" => Box::new(PassProvider::default()),
                 "web" => Box::new(SearchProvider::web()),
@@ -664,14 +681,7 @@ fn build(names: Option<&str>) -> Core {
     // never asks a window question, a web search or a video, and each of those
     // is a process of its own that costs a spawn, confinement and a handshake
     // before the session can open. It does not start them (§1.2).
-    const LIVE_ONLY: &[&str] = &[
-        "notifications",
-        "pins",
-        "players",
-        "outputs",
-        "system",
-        "music",
-    ];
+    const LIVE_ONLY: &[&str] = &["notifications", "pins", "players", "system", "music"];
     let live_only =
         names.is_some_and(|names| names.split(',').all(|name| LIVE_ONLY.contains(&name)));
     let mut integrators: Vec<Box<dyn Integrator>> = vec![
@@ -822,7 +832,7 @@ mod config_tests {
         assert!(problems.is_empty());
         assert_eq!(
             session,
-            "apps,workspaces,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,players,outputs,system,web"
+            "apps,workspaces,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,players,system,web"
         );
     }
 

@@ -2575,15 +2575,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "manifold-provider-outputs"
-version = "0.1.0"
-dependencies = [
- "manifold-protocols",
- "manifold-provider",
- "manifold-vocab",
-]
-
-[[package]]
 name = "manifold-provider-pass"
 version = "0.1.0"
 dependencies = [
@@ -2763,7 +2754,6 @@ dependencies = [
  "manifold-provider-games",
  "manifold-provider-music",
  "manifold-provider-notifications",
- "manifold-provider-outputs",
  "manifold-provider-pass",
  "manifold-provider-pins",
  "manifold-provider-players",

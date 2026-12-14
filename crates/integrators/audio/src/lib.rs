@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, mpsc::Sender};
+use std::time::{Duration, Instant};
 
 use manifold_integrator::{Integrator, environment};
 use manifold_protocols::{
@@ -18,11 +19,15 @@ use manifold_vocab::{
 use serde_json::Value;
 
 const CHANGED: &str = "audio.outputs.changed";
+/// Keep the two reads within the listing's share of the first frame (§1.2).
+const LIST_BUDGET: Duration = Duration::from_millis(30);
+/// Reuse listings across keystrokes. Events clear them sooner (§6.2).
+const LIST_FRESHNESS: Duration = Duration::from_millis(250);
 /// One step of louder or quieter.
 const STEP: u32 = 5;
 
 /// What `pactl` says to `arguments`.
-fn pactl(arguments: &[&str]) -> Result<String, Unavailable> {
+fn pactl(arguments: &[&str], within: Duration) -> Result<String, Unavailable> {
     let child = environment::command("pactl")
         .args(arguments)
         .env("LC_ALL", "C")
@@ -34,7 +39,7 @@ fn pactl(arguments: &[&str]) -> Result<String, Unavailable> {
             std::io::ErrorKind::NotFound => Unavailable::NotInstalled,
             _ => Unavailable::Failed,
         })?;
-    let done = environment::finish(child).map_err(|error| match error.kind() {
+    let done = environment::finish_within(child, within).map_err(|error| match error.kind() {
         std::io::ErrorKind::TimedOut => Unavailable::TimedOut,
         _ => Unavailable::Failed,
     })?;
@@ -79,39 +84,51 @@ fn outputs(listed: &str, default: &str) -> Result<Vec<AudioOutput>, Unavailable>
         .collect())
 }
 
-fn list() -> Result<Vec<AudioOutput>, Unavailable> {
-    let listed = pactl(&["-f", "json", "list", "sinks"])?;
-    outputs(&listed, &pactl(&["get-default-sink"])?)
+fn list(budget: Duration) -> Result<Vec<AudioOutput>, Unavailable> {
+    let started = Instant::now();
+    let listed = pactl(&["-f", "json", "list", "sinks"], budget)?;
+    let left = budget.saturating_sub(started.elapsed());
+    if left.is_zero() {
+        return Err(Unavailable::TimedOut);
+    }
+    outputs(&listed, &pactl(&["get-default-sink"], left)?)
 }
 
 fn command(request: &AudioOutputRequest) -> Result<Outcome, Unavailable> {
     // Found again now (§6.1). It also keeps anything that is not an output's
     // name from reaching the command line.
-    let found = list()?
+    let found = list(environment::ANSWER_WITHIN)?
         .into_iter()
         .find(|output| output.id == request.id)
         .ok_or(Unavailable::NotApplicable)?;
     let id = found.id.as_str();
+    let run = |args: &[&str]| pactl(args, environment::ANSWER_WITHIN);
     match request.command {
-        AudioOutputCommand::MakeDefault => pactl(&["set-default-sink", id]),
-        AudioOutputCommand::ToggleMute => pactl(&["set-sink-mute", id, "toggle"]),
+        AudioOutputCommand::MakeDefault => run(&["set-default-sink", id]),
+        AudioOutputCommand::ToggleMute => run(&["set-sink-mute", id, "toggle"]),
         // To an amount and not by one, so it never passes full.
         AudioOutputCommand::Louder => {
             let to = format!("{}%", (found.volume + STEP).min(100).max(found.volume));
-            pactl(&["set-sink-volume", id, &to])
+            run(&["set-sink-volume", id, &to])
         }
         AudioOutputCommand::Quieter => {
             let to = format!("{}%", found.volume.saturating_sub(STEP));
-            pactl(&["set-sink-volume", id, &to])
+            run(&["set-sink-volume", id, &to])
         }
     }
     .map(|_| Outcome::Succeeded)
+}
+
+struct Snapshot {
+    read_at: Instant,
+    outputs: Result<Vec<AudioOutput>, Unavailable>,
 }
 
 #[derive(Default)]
 struct Subscriber {
     sender: Mutex<Option<Sender<IntegratorEvent>>>,
     leases: Mutex<BTreeSet<Lease>>,
+    listing: Mutex<Option<Snapshot>>,
 }
 
 static SUBSCRIBERS: Mutex<Vec<std::sync::Weak<Subscriber>>> = Mutex::new(Vec::new());
@@ -121,6 +138,7 @@ fn changed() {
         let Some(subscriber) = held.upgrade() else {
             return false;
         };
+        *subscriber.listing.lock().expect("audio listing") = None;
         if let Some(sender) = subscriber.sender.lock().expect("sender").as_ref() {
             for lease in subscriber.leases.lock().expect("leases").iter() {
                 let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
@@ -193,18 +211,36 @@ impl Integrator for AudioIntegrator {
         if !request.payload.is::<AudioOutputListRequest>() {
             return Err(Unavailable::Failed);
         }
+        let mut listing = self.subscriber.listing.lock().expect("audio listing");
+        if listing
+            .as_ref()
+            .is_none_or(|seen| seen.read_at.elapsed() >= LIST_FRESHNESS)
+        {
+            let outputs = list(LIST_BUDGET);
+            *listing = Some(Snapshot {
+                read_at: Instant::now(),
+                outputs,
+            });
+        }
+        let outputs = listing.as_ref().expect("just read").outputs.clone()?;
         Ok(SourceResponse {
-            payload: Box::new(list()?),
+            payload: Box::new(outputs),
         })
     }
 
     fn invoke(&self, request: &InvocationRequest) -> Result<Outcome, Unavailable> {
-        command(
+        let outcome = command(
             request
                 .payload
                 .downcast_ref::<AudioOutputRequest>()
                 .ok_or(Unavailable::Failed)?,
-        )
+        );
+        *self.subscriber.listing.lock().expect("audio listing") = None;
+        outcome
+    }
+
+    fn end_launch(&self) {
+        *self.subscriber.listing.lock().expect("audio listing") = None;
     }
 
     fn subscriptions(&self) -> Vec<SubscriptionName> {
@@ -267,7 +303,7 @@ mod tests {
     #[test]
     #[ignore = "needs a sound server"]
     fn the_outputs_here_are_listed() {
-        let found = list().unwrap();
+        let found = list(LIST_BUDGET).unwrap();
         eprintln!(
             "{} outputs, {} default",
             found.len(),

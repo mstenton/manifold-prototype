@@ -70,7 +70,7 @@ waiting. It lasts until the shell is restarted.
 
 A preset is a way in with a name: the bar's chords (summon the bar, then `p`) and a
 compositor binding both choose from the same list. The daemon has `search`,
-`clipboard`, `emoji`, `pass`, `browser`, `music`, `players` (every MPRIS player, `o` from the bar), `outputs` (where sound goes, `v`), `games`, `windows` and `here` (about the window in front,
+`clipboard`, `emoji`, `pass`, `browser`, `music`, `players` (every MPRIS player, `o` from the bar), `outputs` (`v` from the bar, opens `@system #audio`), `games`, `windows` and `here` (about the window in front,
 with no key: bind `preset here` in the compositor); the
 config adds to them, and a preset with one of those names replaces it:
 
@@ -84,6 +84,10 @@ step = false          # true begins one result down, as a switcher does
 attach = false        # true is about the window in front (§8.3)
 bar = false           # true puts its first three lines in the bar
 ```
+
+Audio outputs have their own section in `@system` alongside devices and
+readings. Use `@system #audio` for just the outputs; existing launch commands
+that name the `outputs` Provider still open that picker.
 
 The Ctrl keys the hints show can be moved, or taken away:
 

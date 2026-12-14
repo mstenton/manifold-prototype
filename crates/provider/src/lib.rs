@@ -11,7 +11,7 @@ pub mod score;
 use manifold_vocab::{
     Attachment, Attribute, AttributeName, CommittedToken, Control, Detail, Item, LiveResultSet,
     Modifier, PanelSpec, PresentationHints, Registrations, RelationName, RelationOffer, ScopeName,
-    Section, SectionId, Sighting, SourceRequest, SourceResponse, Unavailable,
+    Section, SectionId, Sighting, SourceRequest, SourceResponse, SubscriptionName, Unavailable,
 };
 
 /// How long before `now` a moment was, as a card says it: "3 days ago".
@@ -138,6 +138,21 @@ pub trait Provider {
     ) -> SearchResult {
         let _ = conditions;
         self.search_limited(query, modifiers, source, limit)
+    }
+
+    /// Like `search_under`, with whether this domain was addressed (§8).
+    /// A Provider can leave expensive domain-specific listings out of global
+    /// search unless a filter explicitly asks for them.
+    fn search_scoped(
+        &self,
+        query: &str,
+        modifiers: &[manifold_vocab::ModifierId],
+        conditions: &manifold_vocab::Conditions,
+        source: &dyn SourceAccess,
+        limit: usize,
+        _addressed: bool,
+    ) -> SearchResult {
+        self.search_under(query, modifiers, conditions, source, limit)
     }
 
     /// The facets and attribute names this Provider needs registered
@@ -332,6 +347,11 @@ pub trait Arranges {
     fn sections(&self) -> Vec<Section> {
         Vec::new()
     }
+    /// Where a search that returns a reason reports it (§9.2). By default
+    /// the first section represents the answer, or the unheaded listing.
+    fn search_failure_section(&self) -> Option<SectionId> {
+        self.sections().into_iter().next().map(|section| section.id)
+    }
     /// Assigns one of this Provider's cards to a declared section (§9.2).
     /// `None` leaves it in the implicit default section.
     fn section_for(&self, item: &Item) -> Option<SectionId> {
@@ -342,6 +362,15 @@ pub trait Arranges {
     /// Integrator lease invalidates (§7.1). The default remains static.
     fn live_result_sets(&self) -> Vec<LiveResultSet> {
         Vec::new()
+    }
+    /// Whether a whole-listing lease is relevant to this request (§7.1).
+    fn watches_listing(
+        &self,
+        _subscription: &SubscriptionName,
+        _conditions: &manifold_vocab::Conditions,
+        _addressed: bool,
+    ) -> bool {
+        true
     }
 }
 
