@@ -336,4 +336,53 @@ mod tests {
             .unwrap();
         assert!(events.recv_timeout(Duration::from_secs(3)).is_ok());
     }
+
+    #[test]
+    #[ignore = "scripts/audio-private --delayed-player only"]
+    fn a_timeout_can_precede_a_real_effect_and_owner_churn_does_not_replay_it() {
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert!(home.to_string_lossy().starts_with("/tmp/mf-audio-"));
+        assert_eq!(std::env::var("MONOLITH_MPRIS_DELAY_NEXT").unwrap(), "1.2");
+        let calls = home.join("calls");
+        assert!(!calls.exists());
+        let id = "org.mpris.MediaPlayer2.fixture";
+        assert!(
+            players()
+                .unwrap()
+                .iter()
+                .any(|p| p.id == id && p.title == "Fixture track")
+        );
+        let start = std::time::Instant::now();
+        assert_eq!(
+            command(&PlayerCommandRequest {
+                id: id.into(),
+                command: PlayerCommand::Next
+            }),
+            Err(Unavailable::TimedOut)
+        );
+        eprintln!("Next timed out after {:?}", start.elapsed());
+        assert!(home.join("ready.next").is_file());
+        assert!(!calls.exists());
+        // The fixture is still handling Next. Exercise name turnover on the
+        // same private bus while the abandoned request is outstanding.
+        for _ in 0..20 {
+            let owner = Connection::session().unwrap();
+            let name = "org.mpris.MediaPlayer2.churn";
+            owner.request_name(name).unwrap();
+            assert!(owner.release_name(name).unwrap());
+        }
+        while !calls.exists() && start.elapsed() < Duration::from_secs(4) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        eprintln!("effect observed after {:?}", start.elapsed());
+        assert!(
+            players()
+                .unwrap()
+                .iter()
+                .any(|p| p.id == id && p.title == "Next track")
+        );
+        let log = std::fs::read_to_string(calls).unwrap();
+        assert_eq!(log.lines().count(), 1);
+        assert!(log.contains("Next"));
+    }
 }

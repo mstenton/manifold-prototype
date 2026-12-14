@@ -310,6 +310,7 @@ fn main() {
     }
     let restart = Instant::now();
     drop(services);
+    assert!(ask(&remote, "inspect").is_err());
     let _replacement = backend(&runtime);
     println!("backend_us {}", restart.elapsed().as_micros());
     assert_eq!(ask(&remote, "socket"), Ok(false));

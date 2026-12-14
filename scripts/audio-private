@@ -70,6 +70,9 @@ context.objects = [
         if sys.argv[1] == "--confinement":
             # The probe owns server startup, replacement and shutdown.
             return subprocess.run(sys.argv[2:], env=env, stdin=subprocess.DEVNULL).returncode
+        if sys.argv[1] == "--delayed-player":
+            env["MONOLITH_MPRIS_DELAY_NEXT"] = "1.2"
+            del sys.argv[1]
         start("pipewire")
         wait(lambda: (runtime / "pipewire-0").is_socket())
         start("wireplumber", "-p", "private")
@@ -92,6 +95,6 @@ context.objects = [
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        sys.exit("usage: scripts/audio-private COMMAND [ARG ...]")
+        sys.exit("usage: scripts/audio-private [--confinement|--delayed-player] COMMAND [ARG ...]")
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="mf-audio-") as directory:
         sys.exit(run(Path(directory)))
