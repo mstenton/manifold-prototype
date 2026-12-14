@@ -193,6 +193,7 @@ fn contact_item(contact: Contact) -> Item {
     item.presentation_hints.visual = contact.picture.map(|image| CardVisual {
         image,
         prominence: VisualProminence::Accessory,
+        badge: None,
     });
     item
 }
@@ -329,6 +330,7 @@ fn item(game: Game, recent: bool, now: SystemTime) -> Item {
             visual: game.art.map(|image| CardVisual {
                 image,
                 prominence: VisualProminence::Prominent,
+                badge: None,
             }),
         },
     };

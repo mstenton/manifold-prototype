@@ -7,8 +7,8 @@ reason, not a postponement: confining it would remove what it is for.
 
 | Integrator | Touches | Verdict |
 |---|---|---|
-| youtube | `curl`, `yt-dlp`, web, picture cache | **Confined** (proxy, two hosts' lists) |
-| brave | libcurl, Brave Autosuggest | **Confined** (proxy, one host; private credential file) |
+| youtube | `curl`, `yt-dlp`, web, picture cache | **Confined** standalone worker; the Web scope now uses Brave |
+| brave | libcurl, Brave search and suggestions, result pictures | **Confined** (API and image proxy hosts, private credential file, bounded runtime image cache) |
 | hyprland | compositor socket | **Confined** (socket dir only, session env) |
 | counter | nothing | Stays: nothing to confine; a test fixture |
 | system | `/proc`, `/sys` reads | Could be confined (read-only); little to gain, the data is the machine's own |

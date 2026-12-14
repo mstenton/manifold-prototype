@@ -509,6 +509,7 @@ mod tests {
             card.spec.visual = Some(CardVisual {
                 image: "a.png".into(),
                 prominence: VisualProminence::Prominent,
+                badge: None,
             });
         }
         frame.panel = Some(panel(6));
@@ -591,6 +592,7 @@ mod tests {
         card.spec.visual = Some(CardVisual {
             image: "a.png".into(),
             prominence: VisualProminence::Dominant,
+            badge: None,
         });
         let shape = card_shape(&card);
         assert_eq!(shape.height, DOMINANT_ROW_HEIGHT);
@@ -629,6 +631,7 @@ mod tests {
         card.spec.visual = Some(CardVisual {
             image: "a.png".into(),
             prominence: VisualProminence::Dominant,
+            badge: None,
         });
         assert_eq!(card_shape(&card).height, DOMINANT_ROW_HEIGHT);
     }

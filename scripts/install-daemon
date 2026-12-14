@@ -11,7 +11,6 @@ export CARGO_INSTALL_ROOT="$HOME/.cargo"
 cargo install --path crates/bin/manifold --locked
 cargo install --path crates/bin/manifold-wayland --locked
 cargo install --path crates/bin/manifold-daemon --locked
-cargo install --path crates/bin/manifold-youtube-worker --locked
 cargo install --path crates/bin/manifold-brave-worker --locked
 cargo install --path crates/bin/manifold-hyprland-worker --locked
 unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"

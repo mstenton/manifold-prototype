@@ -27,7 +27,13 @@ Item {
     signal cursorAt(real y, real h)
     function announce() { if (card && card.cursor) cursorAt(y + body.y, body.height); }
     onYChanged: announce()
-    onCardChanged: announce()
+    onCardChanged: {
+        announce();
+        // An Integrator invalidates the listing when a planned asset lands.
+        // Retry failed image loads on that new frame, keeping the well fixed.
+        if (art && art.status === Image.Error) imageRevision++;
+        if (badge && badge.status === Image.Error) badgeRevision++;
+    }
     Component.onCompleted: announce()
 
     readonly property var spec: card ? card.spec : null
@@ -45,10 +51,11 @@ Item {
     readonly property bool hasWell: visual !== null || graphWell
     readonly property string wellSize: visual !== null ? visual.prominence : (graphWell ? series.prominence : "Accessory")
     readonly property bool large: hasWell && wellSize !== "Accessory"
+    readonly property bool dominant: hasWell && wellSize === "Dominant"
     // A line each for what the card says, so it is as tall as it has lines.
     readonly property int lines: Math.min(supporting.length, 3)
-    readonly property int bodyHeight: note !== "" ? 30 : Math.max(large ? 72 : 0, hasWell ? Theme.tallRowHeight : 0, lines === 0 ? Theme.rowHeight : 39 + 16 * lines)
-    readonly property int leading: hasWell ? (large ? 118 : 62) : 44
+    readonly property int bodyHeight: note !== "" ? 30 : Math.max(dominant ? 100 : (large ? 72 : 0), hasWell ? Theme.tallRowHeight : 0, lines === 0 ? Theme.rowHeight : 39 + 16 * lines)
+    readonly property int leading: hasWell ? (dominant ? 138 : (large ? 118 : 62)) : 44
     readonly property bool sparkTrailing: series !== null && series.prominence === "Accessory"
     readonly property int gaugeWidth: meter !== null ? 56 : (sparkTrailing ? 64 : 0)
     implicitHeight: (heading !== "" ? 22 : 0) + bodyHeight
@@ -91,12 +98,15 @@ Item {
     // glyph's kind, more faintly, and one whose picture has not come yet is
     // left plain so its colour does not change when it arrives.
     readonly property string imagePath: visual ? pathOf(visual.image) : ""
+    readonly property string badgePath: visual && visual.badge ? pathOf(visual.badge.image) : ""
+    property int imageRevision: 0
+    property int badgeRevision: 0
     readonly property var pictureTint: tinter.rgb
     readonly property var kindHue: !hasWell ? Theme.kindOf(spec ? spec.glyph : "") : null
     readonly property var washColor: pictureTint !== null ? Theme.calmed(pictureTint) : (visual === null ? kindHue : null)
     readonly property int washAlpha: pictureTint !== null ? 72 : 44
 
-    Tint { id: tinter; path: root.imagePath }
+    Tint { id: tinter; path: art.status === Image.Ready ? root.imagePath : "" }
 
     // The JSON for a path is its bytes; they are UTF-8.
     function pathOf(bytes) {
@@ -113,6 +123,9 @@ Item {
             i += n;
         }
         return out;
+    }
+    function imageUrl(path, revision) {
+        return path === "" ? "" : "file://" + encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F") + "#" + revision;
     }
 
     Text {
@@ -193,19 +206,19 @@ Item {
                 visible: root.hasWell
                 x: 10
                 anchors.verticalCenter: parent.verticalCenter
-                width: root.large ? 96 : 40
-                height: root.large ? 54 : 40
+                width: root.dominant ? 116 : (root.large ? 96 : 40)
+                height: root.dominant ? 84 : (root.large ? 54 : 40)
                 Image {
                     id: art
                     anchors.fill: parent
                     visible: false
                     asynchronous: true
                     cache: true
-                    fillMode: Image.PreserveAspectCrop
+                    fillMode: root.large && !root.dominant ? Image.PreserveAspectCrop : Image.PreserveAspectFit
                     // Decoded no larger than it is shown, whatever the file is.
                     sourceSize.width: width * 2
                     sourceSize.height: height * 2
-                    source: root.visual ? "file://" + root.pathOf(root.visual.image) : ""
+                    source: root.imageUrl(root.imagePath, root.imageRevision)
                 }
                 Rectangle { id: round; anchors.fill: parent; radius: 8; visible: false; layer.enabled: true }
                 MultiEffect {
@@ -215,6 +228,25 @@ Item {
                     maskEnabled: true
                     maskSource: round
                     opacity: art.status === Image.Ready ? 1 : 0
+                }
+                Rectangle {
+                    visible: badge.status === Image.Ready
+                    anchors.bottom: parent.bottom
+                    anchors.right: parent.right
+                    width: 22
+                    height: 22
+                    radius: 5
+                    color: Theme.raised
+                    Image {
+                        id: badge
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        asynchronous: true
+                        fillMode: Image.PreserveAspectFit
+                        sourceSize.width: 32
+                        sourceSize.height: 32
+                        source: root.imageUrl(root.badgePath, root.badgeRevision)
+                    }
                 }
                 Rectangle {
                     visible: root.graphWell
@@ -232,7 +264,8 @@ Item {
                 renderType: Text.NativeRendering
                 font.hintingPreference: Font.PreferFullHinting
                 id: glyph
-                visible: !root.hasWell && root.note === ""
+                visible: !root.graphWell && (!root.visual || art.status !== Image.Ready)
+                    && root.note === ""
                 x: 10
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.spec ? root.spec.glyph : ""

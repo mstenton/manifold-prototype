@@ -11,11 +11,20 @@ fn main() {
         eprintln!("manifold-brave-worker: proxy or credential path missing");
         std::process::exit(1);
     };
-    let manifest = manifold_integrator_brave::manifest(proxy);
+    let directory = manifold_integrator_brave::asset_directory();
+    let directory = match manifold_integrator_brave::prepare_assets(&directory) {
+        Ok(()) => Some(directory),
+        Err(error) => {
+            eprintln!("manifold-brave-worker: images unavailable: {error}");
+            None
+        }
+    };
+    let manifest = manifold_integrator_brave::manifest(proxy, directory.clone());
     let result = manifold_integrator_sandbox::serve(
         Box::new(manifold_integrator_brave::BraveIntegrator::new(
             proxy,
             &credential,
+            directory,
         )),
         manifold_integrator_brave::codecs(),
         &manifest,

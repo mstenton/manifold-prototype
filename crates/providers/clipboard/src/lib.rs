@@ -81,6 +81,7 @@ fn item(clipping: Clipping) -> Item {
     let visual = clipping.picture.map(|image| CardVisual {
         image,
         prominence: VisualProminence::Prominent,
+        badge: None,
     });
     let (glyph, primary) = match clipping.content {
         ClippingContent::Text => {

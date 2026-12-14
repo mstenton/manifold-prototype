@@ -17,7 +17,8 @@ use std::{
 use curl::easy::{Easy, List};
 use manifold_integrator::Integrator;
 use manifold_protocols::{
-    SuggestRequest, WEB_SEARCH, WebResult, WebSearch, WebSearchRequest, search_url,
+    SuggestRequest, WEB_SEARCH, WebResult, WebSearch, WebSearchMode, WebSearchRequest, search_url,
+    youtube_media,
 };
 use manifold_vocab::{
     IntegratorEvent, InvocationRequest, Lease, Outcome, RequestKind, SourceRequest, SourceResponse,
@@ -27,6 +28,9 @@ use manifold_vocab::{
 const SUBSCRIPTION: &str = "search-suggestions";
 const ENDPOINT: &str = "https://api.search.brave.com/res/v1/suggest/search?q={query}&count=5";
 const WEB_ENDPOINT: &str = "https://api.search.brave.com/res/v1/web/search?q={query}&count=10&result_filter=web&text_decorations=false&extra_snippets=false";
+const VIDEO_ENDPOINT: &str =
+    "https://api.search.brave.com/res/v1/videos/search?q={query}&count=10&spellcheck=false";
+const IMAGE_ENDPOINT: &str = "https://api.search.brave.com/res/v1/images/search?q={query}&count=10";
 /// How long the text must stand still before it is sent anywhere.
 const PAUSE: Duration = Duration::from_millis(150);
 const TIME_LIMIT: Duration = Duration::from_secs(2);
@@ -40,34 +44,37 @@ const FAILURE_STANDS: Duration = Duration::from_secs(30);
 const ANSWER_STANDS: Duration = Duration::from_secs(60);
 
 type Answer<T> = Result<T, Unavailable>;
-type Fetch<T> = dyn Fn(&str) -> Answer<T> + Send + Sync;
+type Fetch<K, T> = dyn Fn(&K) -> Answer<T> + Send + Sync;
 
 #[derive(Default)]
-struct State<T> {
-    answers: BTreeMap<String, (Instant, Answer<T>)>,
+struct State<K, T> {
+    answers: BTreeMap<K, (Instant, Answer<T>)>,
     /// The newest unanswered text. Older ones are abandoned, never queued.
-    wanted: Option<(String, Instant)>,
+    wanted: Option<(K, Instant)>,
     working: bool,
     leases: BTreeSet<Lease>,
     sender: Option<Sender<IntegratorEvent>>,
 }
 
 #[derive(Default)]
-struct Shared<T> {
-    state: Mutex<State<T>>,
+struct Shared<K, T> {
+    state: Mutex<State<K, T>>,
     asked: Condvar,
 }
 
 pub struct BraveIntegrator {
-    suggestions: Listing<Vec<String>>,
-    pages: Listing<Vec<WebResult>>,
+    suggestions: Listing<String, Vec<String>>,
+    pages: Listing<WebSearchRequest, Vec<WebResult>>,
 }
 
-struct Listing<T> {
-    shared: Arc<Shared<T>>,
-    fetch: Arc<Fetch<T>>,
+struct Listing<K, T> {
+    shared: Arc<Shared<K, T>>,
+    fetch: Arc<Fetch<K, T>>,
     pause: Duration,
 }
+
+mod assets;
+pub use assets::{directory as asset_directory, prepare as prepare_assets};
 
 fn open_key(path: &Path) -> Result<File, Unavailable> {
     use rustix::fs::{Mode, OFlags, open};
@@ -262,16 +269,15 @@ pub fn codecs() -> Vec<manifold_integrator_sandbox::Codec> {
     ]
 }
 
-/// The one host the worker may reach, through the proxy the host runs for it.
+/// The API and Brave's own image proxy, through the host's confined connection.
 pub fn allowed() -> Vec<manifold_integrator_sandbox::Allowed> {
-    vec![manifold_integrator_sandbox::Allowed {
-        host: "api.search.brave.com",
-        port: 443,
-    }]
+    ["api.search.brave.com", assets::IMAGE_HOST]
+        .map(|host| manifold_integrator_sandbox::Allowed { host, port: 443 })
+        .to_vec()
 }
 
 /// The TLS trust store and the proxy (§15).
-pub fn manifest(proxy: u16) -> manifold_integrator_sandbox::Manifest {
+pub fn manifest(proxy: u16, directory: Option<PathBuf>) -> manifold_integrator_sandbox::Manifest {
     manifold_integrator_sandbox::Manifest {
         read: [
             "/etc/ssl",
@@ -283,6 +289,7 @@ pub fn manifest(proxy: u16) -> manifold_integrator_sandbox::Manifest {
         .map(PathBuf::from)
         .to_vec(),
         connect: vec![proxy],
+        write: directory.into_iter().collect(),
         ..Default::default()
     }
 }
@@ -311,10 +318,16 @@ fn parse(body: &[u8]) -> Answer<Vec<String>> {
     Ok(suggestions)
 }
 
-fn parse_web(body: &[u8]) -> Answer<Vec<WebResult>> {
+fn parse_results(
+    body: &[u8],
+    mode: WebSearchMode,
+    mut asset: impl FnMut(&str) -> Option<PathBuf>,
+) -> Answer<Vec<WebResult>> {
     #[derive(serde::Deserialize)]
     struct Response {
         web: Option<Pages>,
+        #[serde(default)]
+        results: Vec<Page>,
     }
     #[derive(serde::Deserialize)]
     struct Pages {
@@ -322,32 +335,98 @@ fn parse_web(body: &[u8]) -> Answer<Vec<WebResult>> {
     }
     #[derive(serde::Deserialize)]
     struct Page {
-        title: String,
+        title: Option<String>,
         url: String,
-        #[serde(default)]
-        description: String,
+        description: Option<String>,
+        meta_url: Option<MetaUrl>,
+        thumbnail: Option<Thumbnail>,
+        video: Option<VideoMetadata>,
+        age: Option<String>,
+        page_age: Option<String>,
+        properties: Option<ImageProperties>,
+        profile: Option<Profile>,
+    }
+    #[derive(serde::Deserialize)]
+    struct MetaUrl {
+        hostname: Option<String>,
+        favicon: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Thumbnail {
+        src: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct VideoMetadata {
+        creator: Option<String>,
+        duration: Option<String>,
+        views: Option<u64>,
+    }
+    #[derive(serde::Deserialize)]
+    struct ImageProperties {
+        url: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Profile {
+        img: Option<String>,
     }
     let response: Response = serde_json::from_slice(body).map_err(|_| Unavailable::Failed)?;
     let mut seen = BTreeSet::new();
     Ok(response
         .web
+        .map_or(response.results, |web| web.results)
         .into_iter()
-        .flat_map(|web| web.results)
+        .map(|mut page| {
+            if mode == WebSearchMode::Images
+                && let Some(url) = page.properties.take().and_then(|properties| properties.url)
+                && (url.starts_with("https://") || url.starts_with("http://"))
+            {
+                page.url = url;
+            }
+            page
+        })
         .filter(|page| {
-            !page.title.trim().is_empty()
-                && (page.url.starts_with("https://") || page.url.starts_with("http://"))
+            (page.url.starts_with("https://") || page.url.starts_with("http://"))
+                && (mode != WebSearchMode::YouTube || youtube_media(&page.url))
                 && seen.insert(page.url.clone())
         })
         .take(10)
-        .map(|page| WebResult {
-            title: page.title,
-            url: page.url,
-            snippet: page.description,
+        .map(|page| {
+            let thumbnail = page
+                .thumbnail
+                .and_then(|thumbnail| thumbnail.src)
+                .and_then(|url| asset(&url));
+            let (site, icon) = page
+                .meta_url
+                .map_or((None, None), |meta| (meta.hostname, meta.favicon));
+            let favicon = icon.and_then(|url| asset(&url)).or_else(|| {
+                page.profile
+                    .and_then(|profile| profile.img)
+                    .and_then(|url| asset(&url))
+            });
+            let (channel, duration, views) = page.video.map_or((None, None, None), |video| {
+                (video.creator, video.duration, video.views)
+            });
+            WebResult {
+                title: page
+                    .title
+                    .filter(|title| !title.trim().is_empty())
+                    .or_else(|| site.clone())
+                    .unwrap_or_else(|| page.url.clone()),
+                url: page.url,
+                snippet: page.description.unwrap_or_default(),
+                site,
+                thumbnail,
+                favicon,
+                channel,
+                duration,
+                views,
+                published: page.age.or(page.page_age),
+            }
         })
         .collect())
 }
 
-fn work<T>(shared: &Shared<T>, fetch: &Fetch<T>) {
+fn work<K: Ord + Clone, T>(shared: &Shared<K, T>, fetch: &Fetch<K, T>) {
     let Ok(mut state) = shared.state.lock() else {
         return;
     };
@@ -384,17 +463,20 @@ fn work<T>(shared: &Shared<T>, fetch: &Fetch<T>) {
             continue;
         }
         state.wanted = None;
-        if let Some(sender) = &state.sender {
-            for lease in &state.leases {
-                // A closed channel means the session is over.
-                let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
-            }
+        announce(&state);
+    }
+}
+
+fn announce<K, T>(state: &State<K, T>) {
+    if let Some(sender) = &state.sender {
+        for lease in &state.leases {
+            let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
         }
     }
 }
 
 impl BraveIntegrator {
-    pub fn new(proxy: u16, credential: &Path) -> Self {
+    pub fn new(proxy: u16, credential: &Path, directory: Option<PathBuf>) -> Self {
         // Hold the one file before confinement; read and close it on the
         // first request. The credential directory is outside the ruleset.
         let transport = Arc::new(Mutex::new((Some(open_key(credential)), None)));
@@ -433,6 +515,9 @@ impl BraveIntegrator {
             )
         };
         let suggest = send.clone();
+        let pages = Arc::new(Shared::default());
+        let art_updates = Arc::clone(&pages);
+        let art_queue = std::sync::OnceLock::new();
         Self {
             suggestions: Listing::new(
                 Arc::new(move |text| {
@@ -440,18 +525,46 @@ impl BraveIntegrator {
                 }),
                 PAUSE,
             ),
-            pages: Listing::new(
-                Arc::new(move |text| {
-                    parse_web(&send(WEB_ENDPOINT, text, true)?.ok_or(Unavailable::Failed)?)
+            pages: Listing {
+                shared: pages,
+                pause: Duration::ZERO,
+                fetch: Arc::new(move |query: &WebSearchRequest| {
+                    let endpoint = match query.mode {
+                        WebSearchMode::Web => WEB_ENDPOINT,
+                        WebSearchMode::Videos | WebSearchMode::YouTube => VIDEO_ENDPOINT,
+                        WebSearchMode::Images => IMAGE_ENDPOINT,
+                    };
+                    let text = if query.mode == WebSearchMode::YouTube {
+                        format!("site:youtube.com {}", query.text)
+                    } else {
+                        query.text.clone()
+                    };
+                    let body = send(endpoint, &text, true)?.ok_or(Unavailable::Failed)?;
+                    let mut queued = BTreeSet::new();
+                    parse_results(&body, query.mode, |url| {
+                        let asset = assets::Asset::for_url(url, directory.as_deref()?)?;
+                        let path = asset.path().to_path_buf();
+                        if !path.is_file() && queued.insert(path.clone()) {
+                            let queue = art_queue.get_or_init(|| {
+                                let updates = Arc::clone(&art_updates);
+                                assets::start(proxy, move || {
+                                    if let Ok(state) = updates.state.lock() {
+                                        announce(&state);
+                                    }
+                                })
+                            });
+                            let _ = queue.try_send(asset);
+                        }
+                        Some(path)
+                    })
                 }),
-                Duration::ZERO,
-            ),
+            },
         }
     }
 }
 
-impl<T: Clone + Default + Send + 'static> Listing<T> {
-    fn new(fetch: Arc<Fetch<T>>, pause: Duration) -> Self {
+impl<K: Clone + Default + Ord + Send + 'static, T: Clone + Default + Send + 'static> Listing<K, T> {
+    fn new(fetch: Arc<Fetch<K, T>>, pause: Duration) -> Self {
         Self {
             shared: Arc::default(),
             fetch,
@@ -459,7 +572,7 @@ impl<T: Clone + Default + Send + 'static> Listing<T> {
         }
     }
 
-    fn known(&self, text: &str) -> Answer<Option<T>> {
+    fn known(&self, text: &K) -> Answer<Option<T>> {
         let mut state = self.shared.state.lock().map_err(|_| Unavailable::Failed)?;
         let held = state
             .answers
@@ -484,7 +597,7 @@ impl<T: Clone + Default + Send + 'static> Listing<T> {
         {
             return Ok(None);
         }
-        state.wanted = Some((text.to_string(), Instant::now() + self.pause));
+        state.wanted = Some((text.clone(), Instant::now() + self.pause));
         // No thread until somebody searches: a session that never does pays
         // nothing (§6.2).
         if !state.working {
@@ -498,7 +611,7 @@ impl<T: Clone + Default + Send + 'static> Listing<T> {
     }
 }
 
-fn retain_lease<T>(shared: &Shared<T>, lease: &Lease, grant: bool) {
+fn retain_lease<K, T>(shared: &Shared<K, T>, lease: &Lease, grant: bool) {
     if let Ok(mut state) = shared.state.lock() {
         if grant {
             if state.leases.insert(lease.clone())
@@ -539,7 +652,7 @@ impl Integrator for BraveIntegrator {
             }
             let response = self
                 .pages
-                .known(&request.text)?
+                .known(request)?
                 .map_or(WebSearch::Searching, WebSearch::Found);
             return Ok(SourceResponse {
                 payload: Box::new(response),
@@ -606,7 +719,7 @@ mod tests {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let record = Arc::clone(&sent);
         let listing = Listing::new(
-            Arc::new(move |text: &str| {
+            Arc::new(move |text: &String| {
                 record.lock().unwrap().push(text.to_string());
                 Ok(vec![format!("{text} more")])
             }),
@@ -624,16 +737,19 @@ mod tests {
         );
 
         for text in ["r", "ru", "rus"] {
-            assert_eq!(listing.known(text), Ok(None), "never waits");
+            assert_eq!(listing.known(&text.to_string()), Ok(None), "never waits");
         }
         events.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(listing.known("rus"), Ok(Some(vec!["rus more".to_string()])));
+        assert_eq!(
+            listing.known(&"rus".to_string()),
+            Ok(Some(vec!["rus more".to_string()]))
+        );
         assert_eq!(*sent.lock().unwrap(), ["rus"]);
     }
 
     #[test]
     fn a_failure_is_asked_again_once_it_is_old() {
-        let listing = Listing::new(Arc::new(|_: &str| Ok(Vec::<String>::new())), PAUSE);
+        let listing = Listing::new(Arc::new(|_: &String| Ok(Vec::<String>::new())), PAUSE);
         let failed = |age: Duration| {
             (
                 Instant::now().checked_sub(age).unwrap(),
@@ -649,8 +765,8 @@ mod tests {
                 .answers
                 .insert("old".to_string(), failed(FAILURE_STANDS));
         }
-        assert_eq!(listing.known("new"), Err(Unavailable::Failed));
-        assert_eq!(listing.known("old"), Ok(None), "asked again");
+        assert_eq!(listing.known(&"new".to_string()), Err(Unavailable::Failed));
+        assert_eq!(listing.known(&"old".to_string()), Ok(None), "asked again");
     }
 
     #[test]

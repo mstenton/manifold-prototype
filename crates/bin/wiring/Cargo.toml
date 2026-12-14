@@ -39,7 +39,6 @@ manifold-adapter-player = { path = "../../adapters/player" }
 manifold-provider-players = { path = "../../providers/players" }
 manifold-integrator-command = { path = "../../integrators/command" }
 manifold-integrator-brave = { path = "../../integrators/brave" }
-manifold-integrator-youtube = { path = "../../integrators/youtube" }
 manifold-integrator-sandbox = { path = "../../integrators/sandbox" }
 manifold-integrator-counter = { path = "../../integrators/counter" }
 manifold-integrator-system = { path = "../../integrators/system" }

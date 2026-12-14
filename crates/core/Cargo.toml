@@ -40,4 +40,3 @@ manifold-provider-emoji = { path = "../providers/emoji" }
 manifold-provider-notifications = { path = "../providers/notifications" }
 manifold-provider-web = { path = "../providers/web" }
 manifold-adapter-web = { path = "../adapters/web" }
-manifold-integrator-youtube = { path = "../integrators/youtube" }

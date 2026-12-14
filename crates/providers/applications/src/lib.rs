@@ -128,6 +128,7 @@ fn icon_visual(icon: Option<&PathBuf>) -> Option<CardVisual> {
     icon.map(|image| CardVisual {
         image: image.clone(),
         prominence: VisualProminence::Accessory,
+        badge: None,
     })
 }
 

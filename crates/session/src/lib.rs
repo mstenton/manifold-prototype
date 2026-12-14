@@ -306,6 +306,7 @@ mod tests {
                                     b"/p/\xff\xfe.png",
                                 )),
                                 prominence: VisualProminence::Prominent,
+                                badge: None,
                             }),
                             ..Default::default()
                         },

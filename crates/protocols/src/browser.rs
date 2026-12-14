@@ -69,6 +69,37 @@ pub fn search_url(template: &str, query: &str) -> String {
     template.replace("{query}", &encoded)
 }
 
+/// Recognises a YouTube playback URL by authority and resource, regardless of
+/// where a URL item was found. A home page or channel is still an ordinary URL.
+pub fn youtube_media(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let path = path.split('#').next().unwrap_or_default();
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let has = |name: &str| {
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .any(|(key, value)| key == name && !value.is_empty())
+    };
+    match host.to_ascii_lowercase().as_str() {
+        "youtu.be" => !path.is_empty(),
+        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com" => match path {
+            "watch" => has("v"),
+            "playlist" => has("list"),
+            _ => ["shorts/", "live/", "embed/"]
+                .iter()
+                .any(|prefix| path.strip_prefix(prefix).is_some_and(|id| !id.is_empty())),
+        },
+        _ => false,
+    }
+}
+
 /// Open an address in a particular place in a browser that can be told where.
 pub struct PlaceUrlRequest {
     pub url: String,

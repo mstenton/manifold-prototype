@@ -44,7 +44,7 @@ pub use browser::{
     BrowserHistoryRequest, BrowserPages, BrowserPagesRequest, BrowserPrepareRequest,
     LaunchBrowserRequest, OpenPathRequest, OpenTarget, OpenUrlRequest, Page, PlaceUrlRequest,
     PlaceableUrlRequest, PlayUrlRequest, PlayableUrlRequest, Tab, TabOperation, TabRequest,
-    search_url,
+    search_url, youtube_media,
 };
 pub use choose::{CHOOSE_REQUEST, ChooseRequest};
 pub use clipboard::{
@@ -93,5 +93,5 @@ pub use suggest::SuggestRequest;
 pub use system::SystemFamily;
 pub use text::{InsertTextRequest, RecordUseRequest};
 pub use video::{Video, VideoSearch, VideoSearchRequest, VideoThumbnail, VideoThumbnailRequest};
-pub use web_search::{WEB_SEARCH, WebResult, WebSearch, WebSearchRequest};
+pub use web_search::{WEB_SEARCH, WebResult, WebSearch, WebSearchMode, WebSearchRequest};
 pub use worktree::WorktreeRequest;

@@ -911,6 +911,7 @@ fn item_from_path(path: std::path::PathBuf, is_directory: bool, mime: Option<&Mi
     let image = (!is_directory && named_as_previewable_image(&path)).then(|| CardVisual {
         image: path.clone(),
         prominence: VisualProminence::Prominent,
+        badge: None,
     });
     let glyph = if is_directory {
         DIRECTORY_GLYPH

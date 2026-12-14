@@ -9,6 +9,6 @@ manifold-integrator = { path = "../../integrator" }
 manifold-integrator-sandbox = { path = "../sandbox" }
 manifold-protocols = { path = "../../protocols" }
 manifold-vocab = { path = "../../vocab" }
-rustix = { version = "1.1", features = ["fs"] }
+rustix = { version = "1.1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

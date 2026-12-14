@@ -1571,6 +1571,7 @@ mod tests {
         card.spec.visual = Some(manifold_vocab::CardVisual {
             image: "cover.png".into(),
             prominence: manifold_vocab::VisualProminence::Accessory,
+            badge: None,
         });
         let mut fonts = Fonts::named().unwrap();
         let mut swash = SwashCache::new();
@@ -2420,6 +2421,7 @@ mod tests {
         card.spec.visual = Some(manifold_vocab::CardVisual {
             image: image.into(),
             prominence: manifold_vocab::VisualProminence::Accessory,
+            badge: None,
         });
         card
     }

@@ -39,9 +39,14 @@ printf 'one\ntwo\n' | manifold-wayland
 - **Search the web for …** at the end of a global listing opens the results in
   your browser when activated. Typing in the global launcher sends no web query.
 - In `@web`, press Enter on the typed query or a suggestion to fetch Brave
-  result cards. Open, copy, or select the result URLs as usual, or choose
-  **Open results in browser**. Typing in the results list filters it locally.
-  `@web #youtube rust iterators` lists playable videos.
+  result cards. Cards show a site, a two-line excerpt, and available
+  thumbnails and favicons. Open or copy the result URLs, select several
+  together, or choose **Open results in browser**. Typing in the results
+  listing filters it locally.
+- Use `#videos` or `#images` to search those Brave endpoints. `#youtube`
+  searches Brave Video with a YouTube filter. All modes use the same
+  suggestions before Enter. YouTube playback links also offer **Play**
+  when found in general web results.
 - On a text clipping or another item carrying text, open its actions and choose
   **Search the web** to search for that text. For clippings the action uses the
   original text rather than the preview.

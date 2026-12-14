@@ -5,38 +5,13 @@
 use std::{io::ErrorKind, os::unix::process::CommandExt, process::Stdio};
 
 use manifold_integrator::Integrator;
-use manifold_protocols::{PlayUrlRequest, PlayableUrlRequest};
+use manifold_protocols::{PlayUrlRequest, PlayableUrlRequest, youtube_media};
 use manifold_vocab::{InvocationRequest, Outcome, PremiseRequest, RequestKind, Unavailable};
 
 /// Answered from the address alone: no process and no network, because it is
 /// asked while an action menu is being built (§1.2).
 fn playable(url: &str) -> bool {
-    let Some(rest) = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-    else {
-        return false;
-    };
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let path = path.split('#').next().unwrap_or_default();
-    let (path, query) = path.split_once('?').unwrap_or((path, ""));
-    let has = |name: &str| {
-        query
-            .split('&')
-            .filter_map(|pair| pair.split_once('='))
-            .any(|(key, value)| key == name && !value.is_empty())
-    };
-    match host.to_ascii_lowercase().as_str() {
-        "youtu.be" => !path.is_empty(),
-        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com" => match path {
-            "watch" => has("v"),
-            "playlist" => has("list"),
-            _ => ["shorts/", "live/", "embed/"]
-                .iter()
-                .any(|prefix| path.strip_prefix(prefix).is_some_and(|id| !id.is_empty())),
-        },
-        _ => false,
-    }
+    youtube_media(url)
 }
 
 pub struct MpvIntegrator {

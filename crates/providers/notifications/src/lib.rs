@@ -113,6 +113,7 @@ fn item(notification: Notification, now: u64) -> Item {
             visual: notification.image.map(|image| CardVisual {
                 image,
                 prominence: VisualProminence::Accessory,
+                badge: None,
             }),
         },
     }

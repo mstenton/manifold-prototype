@@ -423,6 +423,15 @@ pub struct CardVisual {
     #[serde(with = "path_bytes")]
     pub image: std::path::PathBuf,
     pub prominence: VisualProminence,
+    /// A small identity image paired with the main visual (§10.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<CardBadge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CardBadge {
+    #[serde(with = "path_bytes")]
+    pub image: std::path::PathBuf,
 }
 
 /// Presentation hints (§3.2, §9). Glyph and primary satisfy §10.2's
