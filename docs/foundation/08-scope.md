@@ -10,6 +10,8 @@ A Scope is a Provider's domain and everything that follows from it: identity and
 
 Qualifiers are the filter subtype of Modifier (§10.1). They narrow eligibility without leaving a Scope, whether by source, structure, type, or language. They include choosing among Integrators serving the same domain: unqualified means all and `steam:` means one. All qualifiers are Modifiers; not all Modifiers are qualifiers. They surface in the Entry leading region and participate in completion (§12).
 
+Audio owns the `@audio` Scope. Its outputs and players are independent subjects in overlapping qualified views. System may expose related Audio subjects through declared References (§8.4) only. [Decision, 2026-12-15](../decisions/2026-12-15-audio-scope.md).
+
 ### 8.2 Containers
 
 A container is an item with children, owned by the Provider that owns the parent item. Drilling in pushes a Layer carrying a container binding. The Provider declares the *navigation relationship*; Core constructs the Back Control from it. Providers do not supply callbacks.
