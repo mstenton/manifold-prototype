@@ -241,6 +241,15 @@ fn until(mut check: impl FnMut() -> bool) {
     }
 }
 
+fn observed_mute() -> Option<bool> {
+    let read = Command::new("timeout")
+        .args(["2", "wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(read.stdout).ok()?;
+    (read.status.success() && text.starts_with("Volume:")).then(|| text.contains("[MUTED]"))
+}
+
 fn backend(runtime: &Path) -> (Service, Service) {
     let server = Service(Command::new("pipewire").spawn().unwrap());
     until(|| UnixStream::connect(runtime.join("pipewire-0")).is_ok());
@@ -261,6 +270,7 @@ fn backend(runtime: &Path) -> (Service, Service) {
             .stdout
             .starts_with(b"Value:")
     });
+    until(|| observed_mute() == Some(false));
     (policy, server)
 }
 
@@ -297,16 +307,10 @@ fn main() {
             Ok(Outcome::Succeeded)
         ));
         println!("mute_{mute}_us {}", start.elapsed().as_micros());
-        let read = Command::new("timeout")
-            .args(["2", "wpctl"])
-            .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
-            .output()
-            .unwrap();
-        assert!(read.status.success());
-        assert_eq!(
-            String::from_utf8(read.stdout).unwrap().contains("[MUTED]"),
-            mute
-        );
+        // A protocol fence acknowledges processing. Policy and observed
+        // state may settle later. Only repeat the independent observation.
+        until(|| observed_mute() == Some(mute));
+        println!("observed_{mute}_us {}", start.elapsed().as_micros());
     }
     let restart = Instant::now();
     drop(services);
