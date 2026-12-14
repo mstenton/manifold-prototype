@@ -26,7 +26,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use absent::Absent;
 pub use confine::{Manifest, confine};
-pub use hosted::{SharedWorker, Worker};
+pub use hosted::{CREDENTIAL_FILE_VARIABLE, SharedWorker, Worker, credential_file};
 pub use proxy::{Allowed, PROXY_VARIABLE, Proxy, proxy_port};
 pub use remote::Remote;
 pub use worker::serve;

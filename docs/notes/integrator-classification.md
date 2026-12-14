@@ -8,7 +8,7 @@ reason, not a postponement: confining it would remove what it is for.
 | Integrator | Touches | Verdict |
 |---|---|---|
 | youtube | `curl`, `yt-dlp`, web, picture cache | **Confined** (proxy, two hosts' lists) |
-| duckduckgo | `curl`, web | **Confined** (proxy, one host) |
+| brave | libcurl, Brave Autosuggest | **Confined** (proxy, one host; private credential file) |
 | hyprland | compositor socket | **Confined** (socket dir only, session env) |
 | counter | nothing | Stays: nothing to confine; a test fixture |
 | system | `/proc`, `/sys` reads | Could be confined (read-only); little to gain, the data is the machine's own |

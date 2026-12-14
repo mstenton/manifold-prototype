@@ -60,8 +60,8 @@ the rest applies. A file others can write is not read.
 disable = ["games"]
 
 [web]
-url = "https://duckduckgo.com/?q={query}"  # optional browser results URL
-suggestions = false                      # DuckDuckGo suggestions in @web
+url = "https://search.brave.com/search?q={query}"  # optional browser results URL
+suggestions = false                              # Brave suggestions in @web
 
 [[search]]                  # a saved query, by name (no @scope in it)
 name = "lua folders"
@@ -84,9 +84,12 @@ bar = false                 # true: its first lines stand in the bar
 play = "ctrl+y"
 ```
 
-With no `[web]` settings, results open in DuckDuckGo and suggestions are enabled.
-Setting `url` turns off suggestions unless you explicitly enable them.
-Suggestions go to DuckDuckGo regardless of the browser results URL.
+The default browser results page is Brave Search. To enable Brave Autosuggest,
+save a [Brave API key](https://api-dashboard.search.brave.com/register) in
+`~/.config/manifold/brave-search-key` (or `$XDG_CONFIG_HOME/manifold/brave-search-key`)
+with mode `0600`, then restart `manifold-daemon.service`. Without a key, the
+browser handoff still works. Setting a custom `url` leaves suggestions off
+unless you set `suggestions = true`; the suggestion service is always Brave.
 
 ## Where things are
 

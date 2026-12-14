@@ -515,7 +515,7 @@ mod tests {
 
     fn provider() -> SearchProvider {
         SearchProvider::new(
-            "https://duckduckgo.com/?q={query}".into(),
+            "https://search.brave.com/search?q={query}".into(),
             true,
             Some("https://www.youtube.com/results?search_query={query}"),
         )
@@ -754,7 +754,9 @@ mod tests {
         let found = provider().search(" !w a&b c# é ", &[], &Nothing);
         assert_eq!(
             found.items[0].attributes[&AttributeName::new(URL)],
-            Attribute::Text("https://duckduckgo.com/?q=%21w%20a%26b%20c%23%20%C3%A9".to_string())
+            Attribute::Text(
+                "https://search.brave.com/search?q=%21w%20a%26b%20c%23%20%C3%A9".to_string()
+            )
         );
         assert!(provider().search("  ", &[], &Nothing).items.is_empty());
     }

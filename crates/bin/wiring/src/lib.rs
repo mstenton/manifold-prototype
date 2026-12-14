@@ -76,7 +76,7 @@ const FIRST_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(
 const GLOBAL: &str = "apps,workspaces,games,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,players,system,web";
 const LEGACY_OUTPUTS: &str = "outputs";
 const LEGACY_YOUTUBE: &str = "yt";
-const DEFAULT_SEARCH_URL: &str = "https://duckduckgo.com/?q={query}";
+const DEFAULT_SEARCH_URL: &str = "https://search.brave.com/search?q={query}";
 const YOUTUBE_SEARCH_URL: &str = "https://www.youtube.com/results?search_query={query}";
 
 /// A pipe or redirected file is content to choose from (§7.2). A terminal, or
@@ -576,10 +576,18 @@ fn build(names: Option<&str>) -> Core {
         .url
         .as_deref()
         .unwrap_or(DEFAULT_SEARCH_URL);
-    let suggestions = configuration
-        .web
-        .suggestions
-        .unwrap_or(configuration.web.url.is_none());
+    let credential = has_web
+        .then(manifold_config::Config::path)
+        .flatten()
+        .map(|config| config.with_file_name("brave-search-key"))
+        .filter(|path| {
+            configuration.web.suggestions.unwrap_or_else(|| {
+                configuration.web.url.is_none()
+                    && path
+                        .symlink_metadata()
+                        .is_ok_and(|metadata| metadata.is_file())
+            })
+        });
     let youtube = explicit_youtube
         || !configuration
             .disabled
@@ -616,7 +624,7 @@ fn build(names: Option<&str>) -> Core {
                 "pass" => Box::new(PassProvider::default()),
                 "web" => Box::new(SearchProvider::new(
                     search_url.to_string(),
-                    suggestions,
+                    credential.is_some(),
                     youtube.then_some(YOUTUBE_SEARCH_URL),
                 )),
                 "saved" => Box::new(saved()),
@@ -728,8 +736,8 @@ fn build(names: Option<&str>) -> Core {
     ];
     if !live_only {
         integrators.push(hyprland_worker());
-        if has_web && suggestions {
-            integrators.push(duckduckgo_worker());
+        if let Some(credential) = credential {
+            integrators.push(brave_worker(credential));
         }
         if has_web && youtube {
             integrators.push(youtube_worker());
@@ -785,20 +793,22 @@ fn hyprland_worker() -> Box<dyn Integrator> {
         ],
         subscriptions: &[],
         session_environment: true,
+        credential_file: None,
     })
 }
 
-/// The DuckDuckGo Integrator, in its own confined process (§15, `docs/decisions`).
-fn duckduckgo_worker() -> Box<dyn Integrator> {
+/// The Brave Integrator, in its own confined process (§15, `docs/decisions`).
+fn brave_worker(credential: PathBuf) -> Box<dyn Integrator> {
     static ONE: manifold_integrator_sandbox::SharedWorker =
         manifold_integrator_sandbox::SharedWorker::new();
     ONE.integrator(manifold_integrator_sandbox::Worker {
-        binary: "manifold-duckduckgo-worker",
-        codecs: manifold_integrator_duckduckgo::codecs(),
-        allowed: manifold_integrator_duckduckgo::allowed(),
+        binary: "manifold-brave-worker",
+        codecs: manifold_integrator_brave::codecs(),
+        allowed: manifold_integrator_brave::allowed(),
         kinds: &["search-suggest"],
         subscriptions: &["search-suggestions"],
         session_environment: false,
+        credential_file: Some(credential),
     })
 }
 
@@ -813,6 +823,7 @@ fn youtube_worker() -> Box<dyn Integrator> {
         kinds: &["video-search", "video-thumbnail"],
         subscriptions: &["video-search", "video-thumbnail"],
         session_environment: false,
+        credential_file: None,
     })
 }
 

@@ -7,6 +7,14 @@ use manifold_integrator::Integrator;
 
 use crate::{Absent, Allowed, Codec, PROXY_VARIABLE, Proxy, Remote};
 
+pub const CREDENTIAL_FILE_VARIABLE: &str = "MANIFOLD_WORKER_CREDENTIAL_FILE";
+
+/// The file granted to this worker by its host. The variable holds the path,
+/// never the contents of the credential.
+pub fn credential_file() -> Option<PathBuf> {
+    std::env::var_os(CREDENTIAL_FILE_VARIABLE).map(PathBuf::from)
+}
+
 /// What one worker is, as its host knows it.
 pub struct Worker {
     /// The binary's file name, beside the running program.
@@ -20,6 +28,8 @@ pub struct Worker {
     /// Whether the worker is given the session's environment. Only for one that
     /// has to find the user's session; it then has it, for what it starts.
     pub session_environment: bool,
+    /// One explicit credential file for this worker (§15).
+    pub credential_file: Option<PathBuf>,
 }
 
 impl Worker {
@@ -54,7 +64,14 @@ impl Worker {
                 Err(error) => return Err(format!("its proxy: {error}")),
             }
         };
-        let spec = move || worker_command(&program, proxy.as_deref());
+        let credential_file = self.credential_file;
+        let spec = move || {
+            let mut command = worker_command(&program, proxy.as_deref());
+            if let Some(file) = &credential_file {
+                command.env(CREDENTIAL_FILE_VARIABLE, file);
+            }
+            command
+        };
         let remote = Remote::start(spec, self.codecs)?;
         Ok(if self.session_environment {
             remote.forwarding_the_session_environment()
