@@ -487,6 +487,15 @@ PanelWindow {
         onReleased: window.finishCycle()
     }
 
+    // Hyprland reports the press without consuming it. The input mask still
+    // sends the original click straight to the surface under the pointer (§9.3).
+    GlobalShortcut {
+        appid: "manifold"
+        name: "pointer-press"
+        description: "Dismiss Manifold on an outside click"
+        onPressed: if (window.typing && !pillHover.hovered) window.close()
+    }
+
     // The compositor can also summon and dismiss the surface through IPC.
     IpcHandler {
         target: "manifold"
@@ -511,6 +520,8 @@ PanelWindow {
     // The pill. One rectangle that is whatever size its content needs.
     Rectangle {
         id: pill
+        HoverHandler { id: pillHover }
+
         // Every position and size is a whole number of pixels, always: text at
         // a fraction of a pixel is redrawn differently from frame to frame and
         // seems to wobble as it moves.

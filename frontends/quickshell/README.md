@@ -54,6 +54,16 @@ For a dedicated bar shortcut instead, use
 `hl.bind("SUPER + grave", hl.dsp.global("manifold:bar"))` in place of the tap
 setup.
 
+To dismiss the bar or prompt on an outside click, add these non-consuming
+bindings. The original click goes to the app under the pointer.
+
+```lua
+for button = 272, 279 do
+    hl.bind("mouse:" .. button, hl.dsp.global("manifold:pointer-press"),
+        { non_consuming = true, ignore_mods = true, transparent = true, submap_universal = true })
+end
+```
+
 `quiet` is do not disturb: only critical notifications appear unasked, a
 crossed bell sits beside the clock, and the bar still lists everything that is
 waiting. It lasts until the shell is restarted.
