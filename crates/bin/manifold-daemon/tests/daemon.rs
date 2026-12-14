@@ -306,6 +306,23 @@ fn a_program_is_started_in_the_launchers_environment_and_not_the_daemons() {
         },
     )
     .unwrap();
+    // A persistent client may provide a stale environment. It must not
+    // overwrite the one the foreground launcher just supplied (§15).
+    let mut standing = RemoteSession::connect(
+        &daemon.socket(),
+        Hello {
+            version: VERSION,
+            providers: Some("counter".into()),
+            role: manifold_session::Role::Standing,
+            environment: Some(manifold_session::Environment(vec![(
+                b"MANIFOLD_MARK".to_vec(),
+                b"stale".to_vec(),
+            )])),
+            ..Hello::default()
+        },
+    )
+    .unwrap();
+    assert!(!standing.frame().cards.is_empty());
     session.frame();
     session.handle_intent(Intent::ShowActions);
     let offered: Vec<_> = session

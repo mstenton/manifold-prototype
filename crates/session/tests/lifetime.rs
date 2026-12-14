@@ -336,3 +336,44 @@ fn a_replaced_cores_backends_are_not_heard() {
         "the listing was not run again"
     );
 }
+
+/// §15. A persistent client can retain its cursor and lease across repeated
+/// launcher replacements, even when both ask for the same Providers.
+#[test]
+fn standing_and_launcher_have_separate_cursors_resets_and_leases() {
+    let daemon = start("simultaneous");
+    let open = |role| RemoteSession::connect(&daemon.socket, hello(role)).unwrap();
+    let show = |session: &mut RemoteSession| {
+        let card = session.frame().cards[0].key.clone();
+        session.report_visibility(VisibilityReport {
+            cards: [card].into(),
+            context_panel: false,
+        });
+        session.handle_intent(Intent::CursorDown);
+    };
+    let mut standing = open(Role::Standing);
+    standing.handle_intent(Intent::Insert('7'));
+    show(&mut standing);
+    let anchor = standing.frame().cursor.clone().unwrap();
+    for _ in 0..25 {
+        let mut launcher = open(Role::Launcher);
+        assert_eq!(launcher.frame().tail, "");
+        launcher.handle_intent(Intent::Insert('3'));
+        show(&mut launcher);
+        wait_until("both visible", || daemon.leases.load(Ordering::SeqCst) == 2);
+        let mut replacement = open(Role::Launcher);
+        assert_eq!(replacement.frame().tail, "");
+        drop(launcher);
+        assert_eq!(daemon.leases.load(Ordering::SeqCst), 2);
+        drop(replacement);
+        wait_until("only standing remains visible", || {
+            daemon.leases.load(Ordering::SeqCst) == 1
+        });
+        assert_eq!(standing.frame().tail, "7");
+        assert_eq!(standing.frame().cursor.as_ref(), Some(&anchor));
+    }
+    drop(standing);
+    wait_until("last lease released", || {
+        daemon.leases.load(Ordering::SeqCst) == 0
+    });
+}
