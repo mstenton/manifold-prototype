@@ -64,17 +64,26 @@ are microseconds. The two startup rows share a start time.
 
 | Interval | Median | Range |
 |---|---:|---:|
-| Spawn through confined hello | 696 | 676–844 |
-| Spawn through sink and settings discovery | 1387 | 1352–1521 |
-| Set mute through second sync | 442 | 436–562 |
+| Spawn through confined hello | 714 | 632–808 |
+| Spawn through sink and settings discovery | 1403 | 1254–1552 |
+| Set mute through second sync | 452 | 394–513 |
 | Clear mute through second sync | 472 | 453–650 |
-| Replace services through policy readiness | 30559 | 30209–30824 |
-| Fresh worker through rediscovery after replacement | 1386 | 1330–1526 |
-| Forced exit through supervised rediscovery | 1006267 | 1006115–1007005 |
+| Set mute through host observation | 4595 | 4343–4830 |
+| Clear mute through host observation | 4634 | 4356–4826 |
+| Replace services through policy readiness | 35367 | 34585–35829 |
+| Fresh worker through rediscovery after replacement | 1396 | 1367–1496 |
+| Forced exit through supervised rediscovery | 1006485 | 1006290–1006807 |
 
-Service timing includes a pre-policy probe. Readiness and restart polling
+These runs include the 0C relay and 0E bounded writer. During a preliminary
+run under concurrent build load a successful sync was followed by an
+unexpected unmuted read. The cause was not isolated. The final probe checks
+initial state before the run and waits for independent readback after each
+write, without issuing another command. All 22 observations matched. The
+observation rows include the cost of launching timeout and wpctl.
+
+Service timing includes a pre-policy probe and initial volume check. Readiness and restart polling
 use 10 ms sleeps. The supervisor starts with a one-second delay. Each native
-request opens a new connection and uses two sync fences. This excludes UI,
+request opens a new connection and uses two sync fences. The sync rows exclude UI,
 host readback and ongoing subscriptions, so comparisons to 0A action latency
 would be misleading. No performance budget changes follow.
 

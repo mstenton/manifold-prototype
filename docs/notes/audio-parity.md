@@ -5,6 +5,14 @@ deliberately changed and accepted only with linked evidence. See the
 [Manifold inventory](../../reports/audio-baseline.md) for current launcher contracts.
 Paths below are relative to the read-only ~/Projects/MonolithAudio checkout.
 
+## Phase 0 evidence
+
+[Private trials](../../reports/audio-phase-0.md) cover a synthetic mute
+control, slow receivers, lease churn, supervisor recovery, delayed player
+effects and concurrent sessions. These establish feasibility. They confer
+no hardware or migration acceptance. Keep all replacement rows open until
+the actual controls and saved records have been tested.
+
 ## Saved records observed 15 December 2026
 
 Read-only scan of three Flatpak StreamController data/pages JSON files found
