@@ -416,3 +416,14 @@ fn a_worker_that_stops_reading_cannot_block_the_callers_pipe_write() {
     assert!(now.elapsed() < Duration::from_secs(2));
     assert_eq!(waiting.join().unwrap(), Err(Unavailable::TimedOut));
 }
+
+#[test]
+fn a_single_socket_grant_rejects_directories_and_symlinks() {
+    let d = dirs("socket-kind");
+    std::fs::create_dir(&d.allowed_socket).unwrap();
+    assert!(worker(&d, 1).is_err());
+    let d = dirs("socket-link");
+    let _listener = std::os::unix::net::UnixListener::bind(&d.refused_socket).unwrap();
+    std::os::unix::fs::symlink(&d.refused_socket, &d.allowed_socket).unwrap();
+    assert!(worker(&d, 1).is_err());
+}

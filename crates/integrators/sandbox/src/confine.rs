@@ -20,6 +20,8 @@ pub struct Manifest {
     /// Unix sockets it may connect to, by path. None means none: not the
     /// session bus, not the agents, not another process's socket.
     pub sockets: Vec<PathBuf>,
+    /// Explicit directory grants for protocols with per-instance subdirectories.
+    pub socket_dirs: Vec<PathBuf>,
 }
 
 /// Confines this process, for good. It fails unless the kernel enforces every
@@ -69,7 +71,26 @@ pub fn confine(manifest: &Manifest) -> Result<(), String> {
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
+    // Check the descriptor actually given to Landlock. A path swapped for
+    // a directory or symlink must never turn one socket into a subtree.
     for path in &manifest.sockets {
+        use rustix::fs::{FileType, Mode, OFlags, fstat, open};
+        let Ok(fd) = open(
+            path,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            continue;
+        };
+        let stat = fstat(&fd).map_err(|e| e.to_string())?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::Socket {
+            return Err(format!("{} is not a socket", path.display()));
+        }
+        ruleset = ruleset
+            .add_rule(PathBeneath::new(fd, AccessFs::ResolveUnix))
+            .map_err(|e| e.to_string())?;
+    }
+    for path in &manifest.socket_dirs {
         let Ok(fd) = PathFd::new(path) else { continue };
         ruleset = ruleset
             .add_rule(PathBeneath::new(fd, AccessFs::ResolveUnix))

@@ -187,7 +187,8 @@ fn manifest_in(runtime: std::path::PathBuf) -> manifold_integrator_sandbox::Mani
             .to_vec(),
         write: Vec::new(),
         connect: Vec::new(),
-        sockets: vec![runtime.join("hypr")],
+        socket_dirs: vec![runtime.join("hypr")],
+        ..Default::default()
     }
 }
 

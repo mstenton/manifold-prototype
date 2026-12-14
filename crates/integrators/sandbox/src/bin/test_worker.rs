@@ -182,6 +182,7 @@ fn main() {
         write: vec![allowed.clone().into()],
         connect: vec![],
         sockets: vec![var("ALLOWED_SOCKET").into()],
+        ..Default::default()
     };
     let echo = Echo {
         sender: Mutex::new(None),
