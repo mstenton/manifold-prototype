@@ -364,13 +364,15 @@ pub trait Arranges {
         Vec::new()
     }
     /// Whether a whole-listing lease is relevant to this request (§7.1).
+    /// Container listings opt in by recognising their own container.
     fn watches_listing(
         &self,
         _subscription: &SubscriptionName,
         _conditions: &manifold_vocab::Conditions,
         _addressed: bool,
+        container: Option<&Item>,
     ) -> bool {
-        true
+        container.is_none()
     }
 }
 

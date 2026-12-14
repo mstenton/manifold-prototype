@@ -328,49 +328,49 @@ impl Core {
     /// where that recognition actually happens; Core does not duplicate
     /// it here, and does not construct or interpret `container` itself.
     ///
-    /// No Provider claiming `container` (today: unreachable, since a
-    /// container binding is only ever built from an Item a Provider just
-    /// emitted) falls back to an empty, unavailable-free listing rather
-    /// than surfacing unavailability — nothing in this slice exercises
-    /// that path, and inventing a reason for it would be guessing ahead
-    /// of a real case.
+    /// `None` means no Provider claimed the container. An answer may be empty
+    /// or carry a reason, which the presentation places in the owning section.
     pub(crate) fn children_of(
         &self,
         container: &Item,
         query: &str,
         modifiers: &[ModifierId],
-    ) -> Vec<(usize, Item)> {
+    ) -> Option<(usize, manifold_provider::SearchResult)> {
         let source = SourceRouter {
             integrators: Arc::clone(&self.integrators),
         };
         let (conditions, _) = self.conditions_for(modifiers);
-        let found = self
-            .providers
-            .iter()
-            .enumerate()
-            .find_map(|(author, provider)| {
-                let own = self.modifiers_for(author, modifiers)?;
-                // Typing looks beneath the container, not only at its
-                // direct children, where the Provider can.
-                provider
-                    .search_within_under(
-                        container,
-                        query,
-                        &own,
-                        &conditions,
-                        &source,
-                        RESULT_BUDGET,
-                    )
-                    .or_else(|| {
-                        provider.children_under(container, query, &own, &conditions, RESULT_BUDGET)
-                    })
-                    .map(|result| (author, self.within_conditions(result.items, &conditions)))
-            });
-        let Some((author, items)) = found else {
-            return Vec::new();
-        };
+        let (author, result) =
+            self.providers
+                .iter()
+                .enumerate()
+                .find_map(|(author, provider)| {
+                    let own = self.modifiers_for(author, modifiers)?;
+                    // Typing looks beneath the container, not only at its
+                    // direct children, where the Provider can.
+                    provider
+                        .search_within_under(
+                            container,
+                            query,
+                            &own,
+                            &conditions,
+                            &source,
+                            RESULT_BUDGET,
+                        )
+                        .or_else(|| {
+                            provider.children_under(
+                                container,
+                                query,
+                                &own,
+                                &conditions,
+                                RESULT_BUDGET,
+                            )
+                        })
+                        .map(|result| (author, result))
+                })?;
         let typed = query.trim().to_lowercase();
-        let mut weighed: Vec<(i64, Item)> = items
+        let mut weighed: Vec<(i64, Item)> = self
+            .within_conditions(result.items, &conditions)
             .into_iter()
             .take(RESULT_BUDGET)
             .map(|item| {
@@ -390,9 +390,12 @@ impl Core {
         if let Some(order) = conditions.order() {
             weighed.sort_by(|(_, a), (_, b)| order.compare(a, b));
         }
-        weighed
-            .into_iter()
-            .map(|(_, item)| (author, item))
-            .collect()
+        Some((
+            author,
+            manifold_provider::SearchResult {
+                items: weighed.into_iter().map(|(_, item)| item).collect(),
+                reason: result.reason,
+            },
+        ))
     }
 }

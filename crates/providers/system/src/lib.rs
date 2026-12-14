@@ -34,10 +34,11 @@ use manifold_provider::{
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, BoundSlot, CardSlot, Conditions, Detail, Facet,
-    FacetContract, Gauges, Item, ItemId, LiveOrdering, LiveResultSet, Meaning, Meter, Modifier,
-    ModifierId, PresentationHints, Registrations, RelationName, RelationOffer, ScopeCard,
-    ScopeName, Section, SectionId, Series, Status, StatusLevel, SubscriptionName, VisualProminence,
+    Attribute, AttributeName, AttributeShape, BoundSlot, CardKey, CardSlot, CommittedToken,
+    CommittedTokenKind, Conditions, Detail, Facet, FacetContract, Gauges, Item, ItemId,
+    LiveOrdering, LiveResultSet, Meaning, Meter, Modifier, ModifierId, PresentationHints,
+    Registrations, RelationName, RelationOffer, ScopeCard, ScopeName, Section, SectionId, Series,
+    Status, StatusLevel, SubscriptionName, VisualProminence,
 };
 
 pub use inventory::{Class, Device, Inventory, Quantity, Reading, Shape};
@@ -311,11 +312,16 @@ impl Provider for SystemProvider {
         Some(self)
     }
 
+    fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
+        Some(self)
+    }
+
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: vec![
                 (Facet(READING_FACET.to_string()), FacetContract::None),
                 (Facet(audio::FACET.to_string()), FacetContract::None),
+                (Facet("container".into()), FacetContract::None),
                 (
                     Facet(manifold_vocab::LIVE_FACET.to_string()),
                     FacetContract::None,
@@ -381,7 +387,14 @@ impl Provider for SystemProvider {
         }
         let query = query.to_lowercase();
         let mut result = if audio::requested(conditions, addressed) {
-            audio::search(&query, source)
+            if !audio::explicitly_requested(conditions) && audio::describes_group(&query) {
+                SearchResult {
+                    items: vec![audio::group(source)],
+                    reason: None,
+                }
+            } else {
+                audio::search(&query, source)
+            }
         } else {
             SearchResult::default()
         };
@@ -452,6 +465,9 @@ impl manifold_provider::Ranks for SystemProvider {
         if item.kind == "AudioOutput" {
             return score.kind(10).total();
         }
+        if item.kind == audio::CONTAINER_KIND {
+            return score.kind(11).also("sound").also("outputs").total();
+        }
         match self.subject(&self.inventory(), item) {
             Some(Subject::Device(device)) => {
                 score = score.kind(12);
@@ -468,6 +484,34 @@ impl manifold_provider::Ranks for SystemProvider {
             None => {}
         }
         score.total()
+    }
+}
+
+impl manifold_provider::Browses for SystemProvider {
+    fn search_within(
+        &self,
+        container: &Item,
+        query: &str,
+        modifiers: &[ModifierId],
+        source: &dyn SourceAccess,
+        _limit: usize,
+    ) -> Option<SearchResult> {
+        audio::is_container(container).then(|| {
+            if modifiers.is_empty() {
+                audio::search(&query.to_lowercase(), source)
+            } else {
+                SearchResult::default()
+            }
+        })
+    }
+
+    fn commit(&self, item: &Item) -> Option<CommittedToken> {
+        audio::is_container(item).then(|| CommittedToken {
+            key: CardKey::Item(item.identity.clone()),
+            label: item.presentation_hints.primary.clone(),
+            glyph: item.presentation_hints.glyph.clone(),
+            kind: CommittedTokenKind::Container,
+        })
     }
 }
 
@@ -609,7 +653,7 @@ impl manifold_provider::Arranges for SystemProvider {
     }
     fn section_for(&self, item: &Item) -> Option<SectionId> {
         let section = match item.kind.as_str() {
-            "Device" => DEVICES,
+            "Device" | audio::CONTAINER_KIND => DEVICES,
             "AudioOutput" => audio::SECTION,
             _ => READINGS,
         };
@@ -634,8 +678,12 @@ impl manifold_provider::Arranges for SystemProvider {
         _: &SubscriptionName,
         conditions: &Conditions,
         addressed: bool,
+        container: Option<&Item>,
     ) -> bool {
-        audio::requested(conditions, addressed)
+        match container {
+            Some(container) => audio::is_container(container),
+            None => audio::requested(conditions, addressed),
+        }
     }
 }
 

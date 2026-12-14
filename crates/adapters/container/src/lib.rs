@@ -55,12 +55,12 @@ impl Adapter for ContainerAdapter {
         }
     }
 
-    /// Claims `open` as the default for a `Directory` item (§4.3): the
-    /// files Provider's `Directory` kind is exactly the items this
-    /// Adapter matches (`container`-bearing), and opening — entering —
-    /// is what kind's mechanical job (§3.2) exists to select.
+    /// Opening means entering a directory or a plain container (§4.3, §8.2).
     fn default_for_kinds(&self) -> Vec<(String, ActionId)> {
-        vec![(DIRECTORY_KIND.to_string(), ActionId::from_str("open"))]
+        [DIRECTORY_KIND, "Container"]
+            .into_iter()
+            .map(|kind| (kind.to_string(), ActionId::from_str("open")))
+            .collect()
     }
 
     /// Registers `container` with exactly the contract the files

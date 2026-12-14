@@ -1,4 +1,4 @@
-//! The Audio outputs section of System (§4.6, §9.2).
+//! System's Audio container and its individual outputs (§4.6, §8.2).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +17,19 @@ pub(super) const FACET: &str = "audio-output";
 pub(super) const ID_ATTRIBUTE: &str = "output-id";
 pub(super) const STATE_ATTRIBUTE: &str = "output-state";
 pub(super) const CHANGED: &str = "audio.outputs.changed";
+pub(super) const CONTAINER_KIND: &str = "Container";
+const CONTAINER_ID: &str = "system:audio";
+const AUDIO_WORDS: [&str; 3] = ["audio", "sound", "outputs"];
+
+pub(super) fn is_container(item: &Item) -> bool {
+    item.provenance == PROVENANCE && item.identity == ItemId::from_str(CONTAINER_ID)
+}
+
+pub(super) fn explicitly_requested(conditions: &Conditions) -> bool {
+    conditions
+        .either(&AttributeName::new(CLASS_ATTRIBUTE))
+        .is_some_and(|classes| classes.contains(CLASS))
+}
 
 pub(super) fn requested(conditions: &Conditions, addressed: bool) -> bool {
     let classes = conditions.either(&AttributeName::new(CLASS_ATTRIBUTE));
@@ -26,6 +39,46 @@ pub(super) fn requested(conditions: &Conditions, addressed: bool) -> bool {
             .is_none()
         && conditions.facet(&Facet(READING_FACET.into())) != Some(true)
         && conditions.facet(&Facet(FACET.into())) != Some(false)
+}
+
+fn audio_word(word: &str) -> bool {
+    AUDIO_WORDS.iter().any(|alias| alias.starts_with(word))
+}
+
+pub(super) fn describes_group(query: &str) -> bool {
+    query.split_whitespace().all(audio_word)
+}
+
+pub(super) fn group(source: &dyn SourceAccess) -> Item {
+    let (default, count) = match outputs(source) {
+        Ok(outputs) => {
+            let count = outputs.len();
+            let label = if count == 1 { "output" } else { "outputs" };
+            let default = outputs
+                .iter()
+                .find(|output| output.default)
+                .map(|output| format!("Default: {}", output.description));
+            (default, format!("{count} {label}"))
+        }
+        Err(reason) => (None, format!("Unavailable: {}", reason.text())),
+    };
+    Item {
+        identity: ItemId::from_str(CONTAINER_ID),
+        kind: CONTAINER_KIND.into(),
+        facets: BTreeSet::from([Facet("container".into())]),
+        attributes: BTreeMap::from([(
+            AttributeName::new(CLASS_ATTRIBUTE),
+            Attribute::Text(CLASS.into()),
+        )]),
+        provenance: PROVENANCE.into(),
+        presentation_hints: PresentationHints {
+            glyph: "\u{f028}".into(),
+            primary: "Audio".into(),
+            supporting: default.into_iter().collect(),
+            trailing: vec![count],
+            ..Default::default()
+        },
+    }
 }
 
 fn item(output: AudioOutput) -> Item {
@@ -70,8 +123,8 @@ fn item(output: AudioOutput) -> Item {
     }
 }
 
-pub(super) fn search(query: &str, source: &dyn SourceAccess) -> SearchResult {
-    let outputs = source
+fn outputs(source: &dyn SourceAccess) -> Result<Vec<AudioOutput>, Unavailable> {
+    source
         .source(&SourceRequest {
             kind: RequestKind("audio-output-list".into()),
             payload: Box::new(AudioOutputListRequest),
@@ -80,10 +133,14 @@ pub(super) fn search(query: &str, source: &dyn SourceAccess) -> SearchResult {
             response
                 .payload
                 .downcast::<Vec<AudioOutput>>()
+                .map(|outputs| *outputs)
                 .map_err(|_| Unavailable::Failed)
-        });
-    let outputs = match outputs {
-        Ok(outputs) => *outputs,
+        })
+}
+
+pub(super) fn search(query: &str, source: &dyn SourceAccess) -> SearchResult {
+    let mut outputs = match outputs(source) {
+        Ok(outputs) => outputs,
         Err(reason) => {
             return SearchResult {
                 items: Vec::new(),
@@ -91,17 +148,17 @@ pub(super) fn search(query: &str, source: &dyn SourceAccess) -> SearchResult {
             };
         }
     };
+    // A fresh browse leads with the default. Live updates keep existing
+    // rows in place (§7.1).
+    outputs.sort_by_key(|output| !output.default);
     SearchResult {
         items: outputs
             .into_iter()
             .filter(|output| {
                 let name = output.description.to_lowercase();
-                query.split_whitespace().all(|word| {
-                    name.contains(word)
-                        || ["audio", "sound", "outputs"]
-                            .iter()
-                            .any(|alias| alias.starts_with(word))
-                })
+                query
+                    .split_whitespace()
+                    .all(|word| name.contains(word) || audio_word(word))
             })
             .map(item)
             .collect(),

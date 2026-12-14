@@ -86,9 +86,10 @@ attach = false        # true is about the window in front (§8.3)
 bar = false           # true puts its first three lines in the bar
 ```
 
-Audio outputs have their own section in `@system` alongside devices and
-readings. Use `@system #audio` for just the outputs; existing launch commands
-that name the `outputs` Provider still open that picker.
+`@system` shows one **Audio** row with the default output and output count.
+Open it to browse the outputs, or type a device name in System to find it
+directly. `@system #audio` goes straight to the list, as do older launch
+commands that name the `outputs` Provider.
 
 The Ctrl keys the hints show can be moved, or taken away:
 

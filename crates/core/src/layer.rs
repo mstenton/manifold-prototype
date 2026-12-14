@@ -621,10 +621,13 @@ impl Layer {
                 *candidate != author || returned.contains(&item.identity)
             });
             for (rank, item) in replacement.iter().cloned().enumerate() {
-                if next
-                    .iter()
-                    .any(|(_, current)| current.identity == item.identity)
+                if let Some((owner, current)) = next
+                    .iter_mut()
+                    .find(|(_, current)| current.identity == item.identity)
                 {
+                    if *owner == author {
+                        *current = item;
+                    }
                     continue;
                 }
                 let later: BTreeSet<_> = replacement[rank + 1..]

@@ -171,12 +171,9 @@ impl Core {
     /// Whether the Provider at `author` contributes to the listing the top
     /// Layer shows: the same question `render_scope` answers when it fans a
     /// query out, asked without searching.
-    fn listing_includes(&self, author: usize, subscription: &SubscriptionName) -> bool {
+    pub(crate) fn listing_includes(&self, author: usize, subscription: &SubscriptionName) -> bool {
         let top = self.interaction.layers.top();
-        if !matches!(top.kind(), LayerKind::Scope { .. })
-            || top.container().is_some()
-            || top.pending_argument().is_some()
-        {
+        if !matches!(top.kind(), LayerKind::Scope { .. }) || top.pending_argument().is_some() {
             return false;
         }
         let buffer = top.tail().buffer().to_string();
@@ -192,6 +189,7 @@ impl Core {
                     subscription,
                     &conditions,
                     self.domain_addressed(author, &scope_authors),
+                    top.container(),
                 )
             })
     }

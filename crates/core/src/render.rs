@@ -17,8 +17,8 @@ impl Core {
     /// was not already searched for the current buffer (§7.1, and
     /// `Layer::needs_search`) — moving the cursor, toggling a selection,
     /// or popping back to a Scope layer whose buffer has not changed all
-    /// redraw from what that Layer already holds, without consulting a
-    /// Provider again.
+    /// redraw from what that Layer already holds. Live listings refresh on
+    /// invalidation or when uncovered, preserving their cursor (§7.1).
     ///
     /// Capability bidding — §7's remaining stage — does not happen here:
     /// no Adapter is asked to bid except at `Activate`.
@@ -366,7 +366,18 @@ impl Core {
         let scope_authors = self.scope_authors(&modifiers);
         modifiers.retain(|modifier| !self.is_scope_modifier(modifier));
         let needs_search = self.interaction.layers.top().needs_search(&buffer);
-        let live_authors = std::mem::take(&mut self.live_rerun_authors);
+        let mut live_authors = std::mem::take(&mut self.live_rerun_authors);
+        // A listing uncovered by Back may have missed events while it was
+        // underneath another Layer. Refresh the live authors in place (§7.1).
+        if !needs_search
+            && !self.live_result_sets.is_empty()
+            && self.presented_tokens.len() > self.interaction.layers.committed_tokens().len()
+        {
+            live_authors.extend(self.live_result_sets.iter().filter_map(|(author, live)| {
+                (live.section.is_none() && self.listing_includes(*author, &live.subscription))
+                    .then_some(*author)
+            }));
+        }
         // The search itself only borrows `self.providers` (through
         // `search_all`/`children_of`) and `self.interaction.layers`
         // (through `top().container()`) — both shared borrows, so they
@@ -379,10 +390,25 @@ impl Core {
         let searched_items = (sigil_controls.is_none() && needs_search).then(|| {
             match self.interaction.layers.top().container() {
                 Some(container) => {
+                    let result = self.children_of(container, &query, &modifiers);
                     // A container's listing is not waiting on a search.
                     self.awaiting.clear();
+                    self.refresh_busy();
                     self.search_unavailable.clear();
-                    self.children_of(container, &query, &modifiers)
+                    let Some((author, result)) = result else {
+                        return Vec::new();
+                    };
+                    if let Some(reason) = result.reason {
+                        let section = self.providers[author]
+                            .arranges()
+                            .and_then(|a| a.search_failure_section());
+                        self.search_unavailable.insert(author, (section, reason));
+                    }
+                    result
+                        .items
+                        .into_iter()
+                        .map(|item| (author, item))
+                        .collect()
                 }
                 // Global is a prompt, not a landing page: at more than
                 // one loaded Provider, the unbound, unscoped root has no
@@ -437,30 +463,50 @@ impl Core {
             }
         });
         let mut live_notices = Vec::new();
-        let live_items = (sigil_controls.is_none() && !live_authors.is_empty()).then(|| {
+        let live_items = (sigil_controls.is_none()
+            && searched_items.is_none()
+            && !live_authors.is_empty())
+        .then(|| {
             let source = SourceRouter {
                 integrators: Arc::clone(&self.integrators),
             };
             let (conditions, _) = self.conditions_for(&modifiers);
-            live_authors
+            let container = self.interaction.layers.top().container();
+            let results: Vec<_> = if let Some(container) = container {
+                self.children_of(container, &query, &modifiers)
+                    .filter(|(author, _)| live_authors.contains(author))
+                    .into_iter()
+                    .collect()
+            } else {
+                live_authors
+                    .into_iter()
+                    .filter(|author| {
+                        Self::scope_allows(&self.addressed_only, *author, &scope_authors)
+                    })
+                    .filter_map(|author| {
+                        let own = self.modifiers_for(author, &modifiers)?;
+                        let mut result = self.providers[author].search_scoped(
+                            &query,
+                            &own,
+                            &conditions,
+                            &source,
+                            RESULT_BUDGET,
+                            self.domain_addressed(author, &scope_authors),
+                        );
+                        result.items = self.within_conditions(result.items, &conditions);
+                        Some((author, result))
+                    })
+                    .collect()
+            };
+            results
                 .into_iter()
-                .filter(|author| Self::scope_allows(&self.addressed_only, *author, &scope_authors))
-                .filter_map(|author| {
-                    let own = self.modifiers_for(author, &modifiers)?;
+                .map(|(author, result)| {
                     let provider = &self.providers[author];
-                    let result = provider.search_scoped(
-                        &query,
-                        &own,
-                        &conditions,
-                        &source,
-                        RESULT_BUDGET,
-                        self.domain_addressed(author, &scope_authors),
-                    );
                     let notice = result.reason.map(|reason| {
                         let section = provider.arranges().and_then(|a| a.search_failure_section());
                         (section, reason)
                     });
-                    let waiting = if notice.is_none() {
+                    let waiting = if notice.is_none() && container.is_none() {
                         provider.awaiting(&query, &source)
                     } else {
                         None
@@ -472,11 +518,7 @@ impl Core {
                         .find(|(candidate, _)| *candidate == author)
                         .map(|(_, live)| live.ordering)
                         .unwrap_or(LiveOrdering::Stable);
-                    Some((
-                        author,
-                        self.within_conditions(result.items, &conditions),
-                        ordering,
-                    ))
+                    (author, result.items, ordering)
                 })
                 .collect::<Vec<_>>()
         });
