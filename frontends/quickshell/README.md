@@ -21,14 +21,28 @@ are written by whoever sent it (§10.4).
 Install and start: `./scripts/install-daemon` (copies the shell to
 `~/.local/share/manifold/shell` and starts it hardened). The compositor reaches it
 with `quickshell ipc -p ~/.local/share/manifold/shell call manifold <function>`:
-`bar` (the Super tap, toggles), `open <providers> <start>` (empty is the default
+`bar` (toggles), `open <providers> <start>` (empty is the default
 session), `preset <name>`, `quiet on|off|toggle`, `close`, `toggle`.
+
+In Hyprland, give the bar its own shortcut. For example, in `hyprland.lua`:
+
+```lua
+hl.bind("SUPER + grave", hl.dsp.global("manifold:bar"))
+```
+
+Remove the old bare-Super `pressed` and `released` IPC binds. If you use held
+cycling, keep the non-consuming modifier bind below: its release only finishes
+an active cycle. Otherwise remove it too.
+
+```lua
+hl.bind("Super_L", hl.dsp.global("manifold:super"), { non_consuming = true })
+```
 
 `quiet` is do not disturb: only critical notifications appear unasked, a
 crossed bell sits beside the clock, and the bar still lists everything that is
 waiting. It lasts until the shell is restarted.
 
-A preset is a way in with a name: the bar's chords (Super, then `p`) and a
+A preset is a way in with a name: the bar's chords (summon the bar, then `p`) and a
 compositor binding both choose from the same list. The daemon has `search`,
 `clipboard`, `emoji`, `pass`, `browser`, `music`, `players` (every MPRIS player, `o` from the bar), `outputs` (where sound goes, `v`), `games`, `windows` and `here` (about the window in front,
 with no key: bind `preset here` in the compositor); the

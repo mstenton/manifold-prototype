@@ -13,7 +13,7 @@ import "logic.js" as Logic
 //
 //   ambient: what Core says is current (the notifications still showing). No
 //            keyboard; clicks outside the pill belong to whatever is beneath.
-//   bar:     after a tap of Super. The pill has the keyboard and waits for a
+//   bar:     explicitly summoned. The pill has the keyboard and waits for a
 //            chord (a preset's key): one key chooses a mode, space is the standard
 //            prompt, the arrows move through what is current.
 //   prompt:  the pill is the typed prompt of a session (the default one, or a
@@ -195,6 +195,7 @@ PanelWindow {
         // moves down to where the eye is.
         lowered = !inPlace;
         if (!inPlace) heldFrame = null;
+        cycling = false;
         fromBar = false;
         settle.stop();
         prompt.wanted = false;
@@ -208,18 +209,11 @@ PanelWindow {
         window.mode = "prompt";
     }
 
-    // Super going down is not yet a tap: it may be the start of a chord, so
-    // nothing is opened until it comes up. A session opened here would take the
-    // place of one of its role that someone is using.
-    function pressed() {
-        // A press begins a new gesture: whatever chord the last one was is over.
-        chording = false;
-    }
-
     // The bar is the time and the notifications that are waiting: the prompt's
     // session on the notifications Provider, with nothing committed.
     function openBar() {
         snapshot = null;
+        cycling = false;
         fromBar = false;
         lowered = false;
         settle.stop();
@@ -326,45 +320,24 @@ PanelWindow {
     property bool cycling: false
     function cycle(providers, start, forward) {
         if (!cycling) {
-            cycling = true;
             openPrompt(providers, start);
-            // One step from the top: forwards onto what was in front before
-            // this, backwards onto the last.
-            prompt.intent(forward ? "CursorNext" : "CursorPrevious");
-            return;
+            cycling = true;
         }
         prompt.intent(forward ? "CursorNext" : "CursorPrevious");
     }
 
-    // The modifier let go. A cycle takes the card it is on. Otherwise a lone tap
-    // of Super opens the bar, and another closes it; after a prompt was opened
-    // by a chord it does nothing, so letting go of Super+P does not close it.
-    // The tap arrives twice when both ways of saying it are bound (the global
-    // shortcut, and the program that asks over ipc); the second is the same tap.
-    property double lastRelease: 0
-    function released() {
-        const now = Date.now();
-        if (now - lastRelease < 300) return;
-        lastRelease = now;
-        const chorded = chording;
-        chording = false;
-        if (cycling) {
-            cycling = false;
-            prompt.intent("Activate");
-        } else if (chorded) {
-            // Super was held for a chord that has already done its work.
-            return;
-        } else if (typing) {
-            // A tap on an open bar or prompt closes it, so there is always a
-            // way out that does not need the keyboard to have arrived.
-            close();
-        } else {
-            openBar();
-        }
+    // Hyprland may deliver a modifier release after any chord. It only
+    // confirms an active cycle and can never open a surface or take focus.
+    function finishCycle() {
+        if (!cycling) return;
+        cycling = false;
+        prompt.intent("Activate");
     }
-    // Set when the compositor opened something with Super held, so the release
-    // that ends that chord is not taken for a tap. Cleared by that release.
-    property bool chording: false
+
+    function toggleBar() {
+        if (typing) close();
+        else openBar();
+    }
 
     function close() {
         snapshot = null;
@@ -489,31 +462,33 @@ PanelWindow {
         onGone: window.close()
     }
 
-    // Super, straight from the compositor: no program is started to say it
-    // (`quickshell ipc` is a process per press), and going down and coming up
-    // are told apart by the protocol itself. The bind is the compositor's:
-    // `global, manifold:super` on Super_L.
+    // The compositor binds a dedicated bar shortcut. Keyboard ownership
+    // follows this explicit summons (§9.1), never a bare modifier release.
+    GlobalShortcut {
+        appid: "manifold"
+        name: "bar"
+        description: "Toggle the Manifold bar"
+        onPressed: window.toggleBar()
+    }
+
+    // Keep the modifier callback solely for held cycling.
     GlobalShortcut {
         appid: "manifold"
         name: "super"
-        description: "A tap of Super opens the bar"
-        onPressed: window.pressed()
-        onReleased: window.released()
+        description: "Finish an active Manifold switcher cycle"
+        onReleased: window.finishCycle()
     }
 
-    // How the compositor reaches the shell. `bar` is the Super tap: it opens the
-    // bar, and a second tap closes it. The others are the old bindings.
+    // The compositor can also summon and dismiss the surface through IPC.
     IpcHandler {
         target: "manifold"
-        function cycle(providers: string, start: string, forward: bool): void { window.chording = true; window.cycle(providers, start, forward); }
-        function released(): void { window.released(); }
-        function pressed(): void { window.pressed(); }
-        function bar(): void { window.typing ? window.close() : window.openBar(); }
-        function open(providers: string, start: string): void { window.chording = true; window.openPrompt(providers, start); }
+        function cycle(providers: string, start: string, forward: bool): void { window.cycle(providers, start, forward); }
+        function released(): void { window.finishCycle(); }
+        function bar(): void { window.toggleBar(); }
+        function open(providers: string, start: string): void { window.openPrompt(providers, start); }
         function preset(name: string): void {
             const found = window.presets.find(p => p.name === name);
             if (!found) return console.warn("manifold: no preset is called " + name);
-            window.chording = true;
             window.openPreset(found);
         }
         // "on", "off", or anything else to change over. Answers with what it is.
@@ -522,7 +497,7 @@ PanelWindow {
             return window.quiet ? "on" : "off";
         }
         function close(): void { window.close(); }
-        function toggle(): void { window.chording = true; window.prompting ? window.close() : window.openPrompt("", ""); }
+        function toggle(): void { window.prompting ? window.close() : window.openPrompt("", ""); }
     }
 
     // The pill. One rectangle that is whatever size its content needs.
