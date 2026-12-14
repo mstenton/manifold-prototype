@@ -14,7 +14,7 @@ States: **done** (committed, with a test or a stated check), **todo**,
 | Bar: floor on every retreat, no key fall-through | done | `64b9a43`, `1aeee3d` |
 | Bar: selection by identity, one return destination | done | `0b78e28`, `1aeee3d`; return no longer depends on having seen a chip. |
 | Keyboard ownership, modifier handling | done in part | Meta/Alt dropped, expanded bar times out. `OnDemand` focus needs a person at the screen. |
-| Unrelated Super chords open the bar | fixed in the shell | A dedicated shortcut summons the bar; modifier release only finishes an active switcher cycle. See the [shell bindings](../../frontends/quickshell/README.md). |
+| Unrelated Super chords open the bar | fixed | Hyprland sends a confirmed lone tap on a separate shortcut; raw modifier release only finishes an active switcher cycle. See the [shell bindings](../../frontends/quickshell/README.md). |
 | Summon: first frame without waiting for data | done | `84020bb`. Not measured: needs the compositor benchmark. |
 | Presets as data, shared unavailability words | done | `logic.js`; `[[preset]]` and `preset <name>`. |
 

@@ -24,19 +24,35 @@ with `quickshell ipc -p ~/.local/share/manifold/shell call manifold <function>`:
 `bar` (toggles), `open <providers> <start>` (empty is the default
 session), `preset <name>`, `quiet on|off|toggle`, `close`, `toggle`.
 
-In Hyprland, give the bar its own shortcut. For example, in `hyprland.lua`:
+In Hyprland, a lone Super tap can toggle the bar. The compositor confirms the
+tap on release and sends it to the shell as a separate shortcut. Hyprland
+0.57.2's modifier-only release bind also matches `Super+Shift` when Super is
+released first, so cancel the candidate on any later key-down:
 
 ```lua
-hl.bind("SUPER + grave", hl.dsp.global("manifold:bar"))
+local superTap = false
+local barTap = hl.dsp.global("manifold:bar-tap")
+hl.on("input.keyboard.key", function(_, _, state)
+    if state == 1 then superTap = false end
+end)
+hl.bind("Super_L", function() superTap = true end, { non_consuming = true })
+hl.bind("Super_L", function()
+    if not superTap then return end
+    superTap = false
+    hl.dispatch(barTap)
+end, { non_consuming = true, release = true })
 ```
 
-Remove the old bare-Super `pressed` and `released` IPC binds. If you use held
-cycling, keep the non-consuming modifier bind below: its release only finishes
-an active cycle. Otherwise remove it too.
+If you use held cycling, keep this separate bind. Its release only finishes an
+active cycle.
 
 ```lua
 hl.bind("Super_L", hl.dsp.global("manifold:super"), { non_consuming = true })
 ```
+
+For a dedicated bar shortcut instead, use
+`hl.bind("SUPER + grave", hl.dsp.global("manifold:bar"))` in place of the tap
+setup.
 
 `quiet` is do not disturb: only critical notifications appear unasked, a
 crossed bell sits beside the clock, and the bar still lists everything that is

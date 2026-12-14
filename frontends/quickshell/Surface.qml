@@ -462,13 +462,21 @@ PanelWindow {
         onGone: window.close()
     }
 
-    // The compositor binds a dedicated bar shortcut. Keyboard ownership
-    // follows this explicit summons (§9.1), never a bare modifier release.
+    // An explicit shortcut can summon the bar on press (§9.1).
     GlobalShortcut {
         appid: "manifold"
         name: "bar"
         description: "Toggle the Manifold bar"
         onPressed: window.toggleBar()
+    }
+
+    // This release is a separate shortcut: Hyprland sends it only after
+    // confirming a tap. The switcher's raw modifier release cannot summon us.
+    GlobalShortcut {
+        appid: "manifold"
+        name: "bar-tap"
+        description: "Toggle the Manifold bar after a lone Super tap"
+        onReleased: window.toggleBar()
     }
 
     // Keep the modifier callback solely for held cycling.
