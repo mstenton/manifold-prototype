@@ -67,6 +67,9 @@ context.objects = [
         env["DBUS_SESSION_BUS_ADDRESS"] = bus.stdout.readline().decode().strip()
         if not env["DBUS_SESSION_BUS_ADDRESS"]:
             raise RuntimeError("no private bus")
+        if sys.argv[1] == "--confinement":
+            # The probe owns server startup, replacement and shutdown.
+            return subprocess.run(sys.argv[2:], env=env, stdin=subprocess.DEVNULL).returncode
         start("pipewire")
         wait(lambda: (runtime / "pipewire-0").is_socket())
         start("wireplumber", "-p", "private")
