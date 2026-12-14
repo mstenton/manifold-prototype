@@ -24,6 +24,7 @@ pub struct PlayersProvider;
 fn item(player: Player) -> Item {
     let state: Vec<&str> = [
         (player.playing, "playing"),
+        (player.can_play_pause, "toggle"),
         (player.can_next, "next"),
         (player.can_previous, "previous"),
     ]
@@ -47,6 +48,7 @@ fn item(player: Player) -> Item {
         facets: BTreeSet::from([Facet(PLAYER_FACET.to_string())]),
         attributes: BTreeMap::from([
             text(ID_ATTRIBUTE, player.id),
+            text("player-owner", player.owner),
             text(STATE_ATTRIBUTE, state.join(",")),
         ]),
         provenance: PROVENANCE.to_string(),
@@ -81,6 +83,7 @@ impl Provider for PlayersProvider {
         Registrations {
             facets: vec![(Facet(PLAYER_FACET.to_string()), FacetContract::None)],
             attribute_names: vec![
+                (AttributeName::new("player-owner"), AttributeShape::Text),
                 (AttributeName::new(ID_ATTRIBUTE), AttributeShape::Text),
                 (AttributeName::new(STATE_ATTRIBUTE), AttributeShape::Text),
             ],
@@ -173,6 +176,8 @@ mod tests {
         fn source(&self, _: &SourceRequest) -> Result<SourceResponse, Unavailable> {
             let player = |id: &str, title: &str, playing| Player {
                 id: id.to_string(),
+                owner: ":1.5".into(),
+                can_play_pause: true,
                 name: id.to_string(),
                 playing,
                 title: title.to_string(),

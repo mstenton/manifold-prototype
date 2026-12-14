@@ -4,28 +4,33 @@
 /// Answered with `Vec<Player>`.
 pub struct PlayerListRequest;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Player {
     /// What names this player until it goes. A command says it back.
     pub id: String,
+    /// Session-only incarnation. Never a persistent selector.
+    pub owner: String,
     /// What it calls itself.
     pub name: String,
     pub playing: bool,
     pub title: String,
     pub artist: String,
+    pub can_play_pause: bool,
     pub can_next: bool,
     pub can_previous: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayerCommand {
     PlayPause,
     Next,
     Previous,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct PlayerCommandRequest {
     pub id: String,
+    /// Session-only incarnation. Never a persistent selector.
+    pub owner: String,
     pub command: PlayerCommand,
 }

@@ -34,9 +34,19 @@ type Properties = HashMap<String, OwnedValue>;
 fn within<T: Send + 'static>(
     ask: impl FnOnce() -> Result<T, Unavailable> + Send + 'static,
 ) -> Result<T, Unavailable> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // A timeout does not cancel an already dispatched bus call.
+    static PENDING: AtomicUsize = AtomicUsize::new(0);
+    PENDING
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < 4).then_some(n + 1)
+        })
+        .map_err(|_| Unavailable::TimedOut)?;
     let (answer, answered) = channel();
     std::thread::spawn(move || {
-        let _ = answer.send(ask());
+        let result = ask();
+        PENDING.fetch_sub(1, Ordering::Release);
+        let _ = answer.send(result);
     });
     answered
         .recv_timeout(ANSWER_WITHIN)
@@ -85,7 +95,7 @@ fn flag(properties: &Properties, key: &str) -> bool {
 }
 
 /// What a player's two sets of properties say about it.
-fn player(id: &str, root: &Properties, state: &Properties) -> Player {
+fn player(id: &str, owner: String, root: &Properties, state: &Properties) -> Player {
     let metadata: Properties = state
         .get("Metadata")
         .and_then(|value| value.try_clone().ok())
@@ -99,12 +109,36 @@ fn player(id: &str, root: &Properties, state: &Properties) -> Player {
             name
         },
         id: id.to_string(),
+        owner,
         playing: text(state, "PlaybackStatus") == "Playing",
         title: text(&metadata, "xesam:title"),
         artist: text(&metadata, "xesam:artist"),
-        can_next: flag(state, "CanGoNext"),
-        can_previous: flag(state, "CanGoPrevious"),
+        can_play_pause: flag(state, "CanControl")
+            && flag(
+                state,
+                if text(state, "PlaybackStatus") == "Playing" {
+                    "CanPause"
+                } else {
+                    "CanPlay"
+                },
+            ),
+        can_next: flag(state, "CanControl") && flag(state, "CanGoNext"),
+        can_previous: flag(state, "CanControl") && flag(state, "CanGoPrevious"),
     }
+}
+
+fn owner(bus: &Connection, id: &str) -> Option<String> {
+    bus.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "GetNameOwner",
+        &(id,),
+    )
+    .ok()?
+    .body()
+    .deserialize()
+    .ok()
 }
 
 fn players() -> Result<Vec<Player>, Unavailable> {
@@ -124,9 +158,10 @@ fn players() -> Result<Vec<Player>, Unavailable> {
             .iter()
             .filter(|name| name.starts_with(PREFIX) && name.as_str() != PROXY)
             .filter_map(|name| {
-                let state = properties(&bus, name, PLAYER)?;
-                let root = properties(&bus, name, ROOT).unwrap_or_default();
-                Some(player(name, &root, &state))
+                let live = owner(&bus, name)?;
+                let state = properties(&bus, &live, PLAYER)?;
+                let root = properties(&bus, &live, ROOT).unwrap_or_default();
+                Some(player(name, live, &root, &state))
             })
             .collect();
         // What is playing first, and otherwise an order that holds still.
@@ -144,9 +179,30 @@ fn command(request: &PlayerCommandRequest) -> Result<Outcome, Unavailable> {
         PlayerCommand::Next => "Next",
         PlayerCommand::Previous => "Previous",
     };
-    let (bus, id) = (bus()?, request.id.clone());
+    let (bus, id, live, command) = (
+        bus()?,
+        request.id.clone(),
+        request.owner.clone(),
+        request.command,
+    );
     within(move || {
-        bus.call_method(Some(id.as_str()), PATH, Some(PLAYER), method, &())
+        if id == PROXY || owner(&bus, &id).as_ref() != Some(&live) {
+            return Ok(Outcome::SubjectGone);
+        }
+        let state = properties(&bus, &live, PLAYER).ok_or(Unavailable::NotRunning)?;
+        let now = player(&id, live.clone(), &Properties::new(), &state);
+        let allowed = match command {
+            PlayerCommand::PlayPause => now.can_play_pause,
+            PlayerCommand::Next => now.can_next,
+            PlayerCommand::Previous => now.can_previous,
+        };
+        if !allowed {
+            return Err(Unavailable::NotApplicable);
+        }
+        if owner(&bus, &id).as_ref() != Some(&live) {
+            return Ok(Outcome::SubjectGone);
+        }
+        bus.call_method(Some(live.as_str()), PATH, Some(PLAYER), method, &())
             .map(|_| Outcome::Succeeded)
             .map_err(|_| Unavailable::NotRunning)
     })
@@ -158,6 +214,7 @@ fn command(request: &PlayerCommandRequest) -> Result<Outcome, Unavailable> {
 struct Subscriber {
     sender: Mutex<Option<Sender<IntegratorEvent>>>,
     leases: Mutex<BTreeSet<Lease>>,
+    watch: Mutex<Option<Arc<Sender<()>>>>,
 }
 
 static SUBSCRIBERS: Mutex<Vec<std::sync::Weak<Subscriber>>> = Mutex::new(Vec::new());
@@ -184,24 +241,35 @@ const RULES: [&str; 2] = [
      arg0namespace='org.mpris.MediaPlayer2'",
 ];
 
-/// Starts listening, once, when something is first listed live.
-fn watch() {
-    static STARTED: std::sync::Once = std::sync::Once::new();
-    STARTED.call_once(|| {
+/// The last visible holder dropping its sender closes this dedicated
+/// connection, unblocking both signal iterators without polling (§6.2).
+fn watch() -> Arc<Sender<()>> {
+    static WATCH: Mutex<std::sync::Weak<Sender<()>>> = Mutex::new(std::sync::Weak::new());
+    let mut shared = WATCH.lock().unwrap();
+    if let Some(existing) = shared.upgrade() {
+        return existing;
+    }
+    let (tx, rx) = channel();
+    let tx = Arc::new(tx);
+    *shared = Arc::downgrade(&tx);
+    std::thread::spawn(move || {
+        let Ok(bus) = Connection::session() else {
+            return;
+        };
         for rule in RULES {
-            std::thread::spawn(move || {
-                let Ok(bus) = bus() else {
-                    return;
-                };
-                let Ok(signals) = MessageIterator::for_match_rule(rule, &bus, None) else {
-                    return;
-                };
-                for _ in signals.flatten() {
-                    changed();
-                }
-            });
+            if let Ok(signals) = MessageIterator::for_match_rule(rule, &bus, None) {
+                std::thread::spawn(move || {
+                    for _ in signals.flatten() {
+                        changed();
+                    }
+                });
+            }
         }
+        changed();
+        let _ = rx.recv();
+        let _ = bus.close();
     });
+    tx
 }
 
 #[derive(Default)]
@@ -247,20 +315,24 @@ impl Integrator for MprisIntegrator {
         if lease.subscription.0 != CHANGED {
             return;
         }
-        let mut leases = self.subscriber.leases.lock().expect("leases");
-        if leases.is_empty() {
+        {
             let mut all = SUBSCRIBERS.lock().expect("subscribers");
             let mine = Arc::downgrade(&self.subscriber);
             if !all.iter().any(|held| held.ptr_eq(&mine)) {
                 all.push(mine);
             }
         }
-        leases.insert(lease.clone());
-        watch();
+        let mut leases = self.subscriber.leases.lock().unwrap();
+        if leases.insert(lease.clone()) && leases.len() == 1 {
+            *self.subscriber.watch.lock().unwrap() = Some(watch());
+        }
     }
 
     fn release_lease(&self, lease: &Lease) {
-        self.subscriber.leases.lock().expect("leases").remove(lease);
+        let mut leases = self.subscriber.leases.lock().unwrap();
+        if leases.remove(lease) && leases.is_empty() {
+            self.subscriber.watch.lock().unwrap().take();
+        }
     }
 }
 
@@ -284,9 +356,11 @@ mod tests {
         .into();
         let read = player(
             "org.mpris.MediaPlayer2.thing",
+            ":1.5".into(),
             &Properties::new(),
             &properties_of(vec![
                 ("PlaybackStatus", Value::from("Playing")),
+                ("CanControl", Value::from(true)),
                 ("CanGoNext", Value::from(true)),
                 ("Metadata", Value::from(metadata)),
             ]),
@@ -303,6 +377,7 @@ mod tests {
     fn only_a_player_is_told_anything() {
         let request = PlayerCommandRequest {
             id: "org.freedesktop.systemd1".into(),
+            owner: String::new(),
             command: PlayerCommand::PlayPause,
         };
         assert_eq!(command(&request), Err(Unavailable::NotApplicable));
@@ -352,10 +427,20 @@ mod tests {
                 .iter()
                 .any(|p| p.id == id && p.title == "Fixture track")
         );
+        assert_eq!(
+            command(&PlayerCommandRequest {
+                id: id.into(),
+                owner: ":1.900000".into(),
+                command: PlayerCommand::Next
+            }),
+            Ok(Outcome::SubjectGone)
+        );
+        let live = owner(&bus().unwrap(), id).unwrap();
         let start = std::time::Instant::now();
         assert_eq!(
             command(&PlayerCommandRequest {
                 id: id.into(),
+                owner: live,
                 command: PlayerCommand::Next
             }),
             Err(Unavailable::TimedOut)

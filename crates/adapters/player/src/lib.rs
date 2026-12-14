@@ -45,7 +45,9 @@ impl Adapter for PlayerAdapter {
             ("Play", "\u{f04b}")
         };
         [
-            Some(("play-pause", label, glyph)),
+            state
+                .contains(&"toggle")
+                .then_some(("play-pause", label, glyph)),
             state
                 .contains(&"next")
                 .then_some(("player-next", "Next", "\u{f051}")),
@@ -78,6 +80,9 @@ impl Adapter for PlayerAdapter {
         let Some((id, _)) = one(subject) else {
             return Vec::new();
         };
+        let Some(owner) = text(&subject[0], "player-owner") else {
+            return vec![];
+        };
         [
             ("play-pause", PlayerCommand::PlayPause),
             ("player-next", PlayerCommand::Next),
@@ -89,6 +94,7 @@ impl Adapter for PlayerAdapter {
             kind: RequestKind("player-command".into()),
             payload: Box::new(PlayerCommandRequest {
                 id: id.to_string(),
+                owner: owner.into(),
                 command,
             }),
         })
@@ -113,7 +119,12 @@ mod tests {
             identity: manifold_vocab::ItemId::from_str(id),
             kind: "MediaPlayer".to_string(),
             facets: [Facet(PLAYER_FACET.to_string())].into(),
-            attributes: [text(ID_ATTRIBUTE, id), text(STATE_ATTRIBUTE, state)].into(),
+            attributes: [
+                text(ID_ATTRIBUTE, id),
+                text("player-owner", ":1.5"),
+                text(STATE_ATTRIBUTE, state),
+            ]
+            .into(),
             provenance: "test".to_string(),
             presentation_hints: Default::default(),
         }
@@ -121,7 +132,7 @@ mod tests {
 
     #[test]
     fn a_command_names_the_player_it_was_offered_on() {
-        let subject = [player("second", "playing,next")];
+        let subject = [player("second", "playing,toggle,next")];
         let labels: Vec<_> = PlayerAdapter
             .actions(&subject)
             .into_iter()
@@ -133,6 +144,7 @@ mod tests {
             requests[0].payload.downcast_ref::<PlayerCommandRequest>(),
             Some(&PlayerCommandRequest {
                 id: "second".into(),
+                owner: ":1.5".into(),
                 command: PlayerCommand::Next,
             })
         );
