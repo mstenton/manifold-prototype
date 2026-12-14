@@ -1,0 +1,170 @@
+use manifold_integrator::Integrator;
+use manifold_integrator_sandbox::{Codec, Remote};
+use manifold_protocols::*;
+use manifold_vocab::{
+    InvocationRequest, Lease, LeaseElement, Outcome, RequestKind, SourceRequest, SubscriptionName,
+};
+use std::{
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    time::{Duration, Instant},
+};
+
+struct Service(Child);
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn until(mut check: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !check() {
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "private service timed out"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn observed_mute() -> Option<bool> {
+    let read = Command::new("timeout")
+        .args(["2", "wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(read.stdout).ok()?;
+    (read.status.success() && text.starts_with("Volume:")).then(|| text.contains("[MUTED]"))
+}
+
+fn backend(runtime: &Path) -> (Service, Service) {
+    let server = Service(Command::new("pipewire").spawn().unwrap());
+    until(|| UnixStream::connect(runtime.join("pipewire-0")).is_ok());
+
+    let policy = Service(
+        Command::new("wireplumber")
+            .args(["-p", "private"])
+            .spawn()
+            .unwrap(),
+    );
+    until(|| {
+        Command::new("timeout")
+            .args(["2", "wpctl"])
+            .args(["settings", "node.stream.restore-props"])
+            .output()
+            .unwrap()
+            .stdout
+            .starts_with(b"Value:")
+    });
+    until(|| observed_mute() == Some(false));
+    (policy, server)
+}
+
+fn output(remote: &Remote) -> Option<AudioNode> {
+    let graph = remote
+        .source(&SourceRequest {
+            kind: RequestKind(AUDIO_GRAPH.into()),
+            payload: Box::new(AudioInventory),
+        })
+        .ok()?
+        .payload
+        .downcast::<AudioGraph>()
+        .unwrap();
+    let mut outputs = graph
+        .nodes
+        .into_iter()
+        .filter(|n| n.class == NodeClass::Output);
+    let node = outputs.next()?;
+    assert!(outputs.next().is_none());
+    assert_eq!(node.target.key.0, "manifold_fixture");
+    Some(node)
+}
+
+#[test]
+#[ignore = "scripts/audio-private --confinement only"]
+fn native_controls_live_changes_and_stale_rejection() {
+    let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+    assert!(runtime.to_str().unwrap().starts_with("/tmp/mf-audio-"));
+    assert_eq!(
+        runtime,
+        PathBuf::from(std::env::var_os("HOME").unwrap()).join("run")
+    );
+    let remote = Remote::start(
+        {
+            let runtime = runtime.clone();
+            move || {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_manifold-pipewire-worker"));
+                command.env_clear().env("XDG_RUNTIME_DIR", &runtime);
+                command
+            }
+        },
+        vec![
+            Codec::new::<AudioInventory, AudioGraph>(AUDIO_GRAPH),
+            Codec::invoke::<AudioRequest>(AUDIO_COMMAND),
+        ],
+    )
+    .unwrap();
+    assert!(output(&remote).is_none());
+    let (tx, rx) = std::sync::mpsc::channel();
+    remote.set_event_sender(tx);
+    let lease = Lease {
+        element: LeaseElement::SelectionView,
+        subscription: SubscriptionName(OUTPUTS_CHANGED.into()),
+    };
+    remote.grant_lease(&lease);
+    let services = backend(&runtime);
+    until(|| output(&remote).is_some());
+    let node = output(&remote).unwrap();
+    assert_eq!(node.milli_percent, Some(FULL_LEVEL));
+    let run = |command| {
+        remote.invoke(&InvocationRequest {
+            kind: RequestKind(AUDIO_COMMAND.into()),
+            payload: Box::new(AudioRequest {
+                target: node.target.clone(),
+                command,
+            }),
+        })
+    };
+    assert_eq!(run(AudioCommand::StepLevel(-5000)), Ok(Outcome::Succeeded));
+    until(|| output(&remote).is_some_and(|n| n.milli_percent == Some(95000)));
+    assert_eq!(run(AudioCommand::ToggleMute), Ok(Outcome::Succeeded));
+    until(|| observed_mute() == Some(true));
+    assert_eq!(output(&remote).unwrap().milli_percent, Some(95000));
+    assert_eq!(run(AudioCommand::SetMute(false)), Ok(Outcome::Succeeded));
+    until(|| observed_mute() == Some(false));
+    assert_eq!(run(AudioCommand::MakeDefault), Ok(Outcome::Succeeded));
+    until(|| {
+        remote
+            .source(&SourceRequest {
+                kind: RequestKind(AUDIO_GRAPH.into()),
+                payload: Box::new(AudioInventory),
+            })
+            .unwrap()
+            .payload
+            .downcast::<AudioGraph>()
+            .unwrap()
+            .configured_default
+            .as_ref()
+            == Some(&node.target.key)
+    });
+    while rx.recv_timeout(Duration::from_millis(60)).is_ok() {}
+    assert!(
+        Command::new("wpctl")
+            .args(["set-volume", "@DEFAULT_AUDIO_SINK@", "0.42"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
+    assert_eq!(output(&remote).unwrap().milli_percent, Some(42000));
+    drop(services);
+    until(|| output(&remote).is_none());
+    let _replacement = backend(&runtime);
+    until(|| output(&remote).is_some());
+    assert_ne!(node.target.live, output(&remote).unwrap().target.live);
+    assert_eq!(run(AudioCommand::ToggleMute), Ok(Outcome::SubjectGone));
+    assert_eq!(observed_mute(), Some(false));
+    remote.release_lease(&lease);
+}

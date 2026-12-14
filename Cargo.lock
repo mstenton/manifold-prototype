@@ -2651,6 +2651,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-pipewire-worker"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-integrator-sandbox",
+ "manifold-protocols",
+ "manifold-vocab",
+ "pipewire",
+ "serde_json",
+]
+
+[[package]]
 name = "manifold-protocols"
 version = "0.1.0"
 dependencies = [

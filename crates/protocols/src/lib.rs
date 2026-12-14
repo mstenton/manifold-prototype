@@ -2,7 +2,7 @@
 
 mod application;
 mod audio;
-pub use audio::{AudioOutput, AudioOutputCommand, AudioOutputListRequest, AudioOutputRequest};
+pub use audio::*;
 mod browser;
 mod choose;
 mod clipboard;

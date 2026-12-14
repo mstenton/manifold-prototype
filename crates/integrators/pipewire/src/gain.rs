@@ -1,0 +1,125 @@
+//! PipeWire exposes linear channel gains. Manifold displays cubic volume.
+use manifold_protocols::{AudioCommand, FULL_LEVEL};
+use pipewire::spa::{
+    pod::{Property, PropertyFlags, Value, ValueArray},
+    sys::{SPA_PROP_channelVolumes as CHANNELS, SPA_PROP_mute as MUTE, SPA_PROP_volume as VOLUME},
+};
+
+#[derive(Default)]
+pub struct Controls {
+    pub mute: Option<bool>,
+    pub mute_writable: bool,
+    pub writable: bool,
+    pub level_writable: bool,
+    channels: Vec<f32>,
+    scalar: Option<f32>,
+}
+
+impl Controls {
+    pub fn observe(&mut self, property: Property) {
+        let write = !property.flags.contains(PropertyFlags::READONLY);
+        match (property.key, property.value) {
+            (CHANNELS, Value::ValueArray(ValueArray::Float(channels)))
+                if !channels.is_empty() && channels.iter().all(|v| v.is_finite() && *v >= 0.) =>
+            {
+                self.channels = channels;
+                self.level_writable = write;
+            }
+            (VOLUME, Value::Float(gain))
+                if self.channels.is_empty() && gain.is_finite() && gain >= 0. =>
+            {
+                self.scalar = Some(gain);
+                self.level_writable = write;
+            }
+            (MUTE, Value::Bool(v)) => {
+                self.mute = Some(v);
+                self.mute_writable = write;
+            }
+            _ => {}
+        }
+    }
+
+    fn peak(&self) -> Option<f32> {
+        self.channels
+            .iter()
+            .copied()
+            .reduce(f32::max)
+            .or(self.scalar)
+    }
+
+    pub fn level(&self) -> Option<u32> {
+        self.peak()
+            .map(|v| (v.cbrt() * FULL_LEVEL as f32).round() as u32)
+    }
+
+    pub fn change(&self, cmd: AudioCommand) -> Option<Property> {
+        if !self.writable {
+            return None;
+        }
+        match cmd {
+            AudioCommand::ToggleMute | AudioCommand::SetMute(_) if self.mute_writable => {
+                let before = self.mute?;
+                let mute = if let AudioCommand::SetMute(v) = cmd {
+                    v
+                } else {
+                    !before
+                };
+                Some(Property::new(MUTE, Value::Bool(mute)))
+            }
+            AudioCommand::SetLevel(_) | AudioCommand::StepLevel(_) if self.level_writable => {
+                let old = self.level()?;
+                let target = match cmd {
+                    AudioCommand::SetLevel(v) if v <= FULL_LEVEL => v,
+                    AudioCommand::StepLevel(delta) if delta <= 0 => {
+                        old.saturating_add_signed(delta)
+                    }
+                    AudioCommand::StepLevel(delta) if delta > 0 && old < FULL_LEVEL => {
+                        old.saturating_add_signed(delta).min(FULL_LEVEL)
+                    }
+                    _ => return None,
+                };
+                let gain = (target as f32 / FULL_LEVEL as f32).powi(3);
+                if self.channels.is_empty() {
+                    return Some(Property::new(VOLUME, Value::Float(gain)));
+                }
+                let peak = self.peak()?;
+                let channels = self
+                    .channels
+                    .iter()
+                    .map(|v| if peak == 0. { gain } else { v / peak * gain })
+                    .collect();
+                Some(Property::new(
+                    CHANNELS,
+                    Value::ValueArray(ValueArray::Float(channels)),
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn steps_preserve_ratios_fractional_levels_and_external_amplification() {
+        let mut c = Controls {
+            channels: vec![1., 0.25],
+            writable: true,
+            level_writable: true,
+            ..Default::default()
+        };
+        c.observe(c.change(AudioCommand::StepLevel(-125)).unwrap());
+        assert_eq!(c.level(), Some(99875));
+        assert_eq!(c.channels[0], 4. * c.channels[1]);
+        c.channels = vec![1.728, 0.];
+        assert_eq!(c.level(), Some(120000));
+        assert!(c.change(AudioCommand::StepLevel(5000)).is_none());
+        assert!(c.change(AudioCommand::SetLevel(100001)).is_none());
+        c.observe(c.change(AudioCommand::StepLevel(-5000)).unwrap());
+        assert_eq!(c.level(), Some(115000));
+        assert_eq!(c.channels[1], 0.);
+        c.writable = false;
+        assert!(c.change(AudioCommand::SetLevel(0)).is_none());
+    }
+}
