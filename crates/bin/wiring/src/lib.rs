@@ -153,8 +153,8 @@ fn default_presets() -> Vec<manifold_config::Preset> {
         ("pass", Some('p'), "pass", "", false, false),
         ("browser", Some('b'), "browser", "", false, false),
         ("music", Some('m'), "music", "", false, false),
-        ("players", Some('o'), "players", "", false, false),
-        ("outputs", Some('v'), "system", "#audio", false, false),
+        ("players", None, "players", "", false, false),
+        ("outputs", None, "system", "#audio", false, false),
         ("games", Some('g'), "games", "", false, false),
         ("windows", Some('w'), "apps", "#running", true, false),
         // About the window in front: for a compositor binding.
