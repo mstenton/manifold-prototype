@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Run a test command with disposable audio services and a synthetic player."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def run(root):
+    runtime = root / "run"
+    runtime.mkdir(mode=0o700)
+    config = root / "config"
+    # Load policy without any hardware monitors.
+    wp = config / "wireplumber/wireplumber.conf.d"
+    wp.mkdir(parents=True)
+    (wp / "private.conf").write_text("""
+wireplumber.profiles = {
+    private = {
+        inherits = [ base ]
+        metadata.sm-settings = required
+        metadata.sm-objects = required
+        policy.standard = required
+    }
+}
+""")
+    pw = config / "pipewire/pipewire.conf.d"
+    pw.mkdir(parents=True)
+    (pw / "private.conf").write_text("""
+context.objects = [
+    { factory = adapter args = {
+        factory.name = support.null-audio-sink
+        node.name = manifold_fixture
+        node.description = "Manifold Fixture"
+        media.class = Audio/Sink
+        audio.position = [ FL FR ]
+    } }
+]
+""")
+    env = dict(PATH="/usr/bin:/bin", HOME=str(root), XDG_RUNTIME_DIR=str(runtime),
+               XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(root / "data"),
+               XDG_STATE_HOME=str(root / "state"), XDG_CACHE_HOME=str(root / "cache"),
+               DBUS_SYSTEM_BUS_ADDRESS="unix:path=" + str(runtime / "absent"),
+               PIPEWIRE_RUNTIME_DIR=str(runtime), PIPEWIRE_REMOTE="pipewire-0",
+               PULSE_SERVER="unix:" + str(runtime / "pulse/native"),
+               MONOLITH_MPRIS_LOG=str(root / "calls"),
+               MONOLITH_MPRIS_READY=str(root / "ready"))
+    children = []
+
+    def start(*args):
+        child = subprocess.Popen(args, env=env, stdout=subprocess.PIPE if not children else None)
+        children.append(child)
+        return child
+
+    def wait(check):
+        for _ in range(200):
+            if any(child.poll() is not None for child in children):
+                raise RuntimeError("private service exited")
+            if check():
+                return
+            time.sleep(.025)
+        raise TimeoutError("private service startup")
+
+    try:
+        bus = start("dbus-daemon", "--session", "--nofork", "--print-address=1")
+        env["DBUS_SESSION_BUS_ADDRESS"] = bus.stdout.readline().decode().strip()
+        if not env["DBUS_SESSION_BUS_ADDRESS"]:
+            raise RuntimeError("no private bus")
+        start("pipewire")
+        wait(lambda: (runtime / "pipewire-0").is_socket())
+        start("wireplumber", "-p", "private")
+        start("pipewire-pulse")
+        player = Path.home() / "Projects/MonolithAudio/tests/fixtures/mpris_player.py"
+        start("/usr/bin/python3", "-B", str(player), "org.mpris.MediaPlayer2.fixture")
+        wait(lambda: (root / "ready").exists() and (runtime / "pulse/native").is_socket())
+        wait(lambda: subprocess.run(["pactl", "get-default-sink"], env=env,
+                                   capture_output=True, timeout=2).stdout.strip() == b"manifold_fixture")
+        return subprocess.run(sys.argv[1:], env=env, stdin=subprocess.DEVNULL).returncode
+    finally:
+        for child in reversed(children):
+            child.terminate()
+            try:
+                child.wait(2)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit("usage: scripts/audio-private COMMAND [ARG ...]")
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="mf-audio-") as directory:
+        sys.exit(run(Path(directory)))
