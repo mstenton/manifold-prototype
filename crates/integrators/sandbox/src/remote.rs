@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::BufReader,
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -26,6 +26,8 @@ use crate::{
 /// How long a worker has to say hello, and to answer. An answer that is late is
 /// a timeout to the caller: the keystroke path never waits longer (§1.2).
 const HELLO_WITHIN: Duration = Duration::from_secs(2);
+const MAX_PENDING: usize = 64;
+const WRITE_QUEUE: usize = 256;
 const ANSWER_WITHIN: Duration = Duration::from_millis(500);
 /// Between attempts to start a worker that died, doubling to the longest.
 const RETRY_FIRST: Duration = Duration::from_secs(1);
@@ -42,7 +44,6 @@ struct Hello {
     serves: Vec<String>,
     probes: Vec<String>,
     subscriptions: Vec<String>,
-    generations: bool,
 }
 
 /// What one holder of the worker has asked of it: the leases it holds and where
@@ -62,19 +63,50 @@ struct Watch {
 
 /// One worker process.
 struct Live {
-    to: Mutex<ChildStdin>,
+    to: SyncSender<ToWorker>,
+    order: Mutex<()>,
     child: Mutex<Child>,
     pending: Pending,
     watches: Mutex<BTreeMap<String, Watch>>,
+    generations: AtomicBool,
     gone: AtomicBool,
     /// Which environment this worker has been given.
     environment_sent: AtomicU64,
 }
 
+impl Live {
+    fn stop(&self) {
+        self.gone.store(true, Ordering::SeqCst);
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+        }
+    }
+
+    fn enqueue(&self, message: ToWorker) -> bool {
+        if self.gone.load(Ordering::SeqCst) {
+            return false;
+        }
+        if self.to.try_send(message).is_ok() {
+            return true;
+        }
+        // Losing a grant or release would leave two different lease sets.
+        // Rebuild from current demand. Never resend queued commands.
+        self.stop();
+        false
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // The reader owns another Arc<Live> until it sees EOF.
+        if let Ok(live) = self.live.get_mut() {
+            live.stop();
+        }
+    }
+}
+
 impl Drop for Live {
     fn drop(&mut self) {
-        // Closing its input is how it is told to finish; killing is for one that
-        // does not.
         if let Ok(mut child) = self.child.lock() {
             let _ = child.kill();
             let _ = child.wait();
@@ -114,17 +146,40 @@ fn spawn(spec: &Spec, home: Home) -> Result<(Arc<Live>, Hello), String> {
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|e| format!("start worker: {e}"))?;
-    let to = child.stdin.take().ok_or("worker has no input")?;
+    let mut pipe = child.stdin.take().ok_or("worker has no input")?;
     let mut from = BufReader::new(child.stdout.take().ok_or("worker has no output")?);
+    let (to, writes) = sync_channel(WRITE_QUEUE);
     let live = Arc::new(Live {
-        to: Mutex::new(to),
+        to,
+        order: Mutex::default(),
         child: Mutex::new(child),
         pending: Mutex::new(HashMap::new()),
         watches: Mutex::default(),
+        generations: AtomicBool::new(false),
         gone: AtomicBool::new(false),
         environment_sent: AtomicU64::new(u64::MAX),
     });
 
+    // A blocked write must not consume the caller's entire timeout before
+    // it even gets to wait for a reply. This is the sole owner of stdin.
+    let worker = Arc::downgrade(&live);
+    std::thread::spawn(move || {
+        for message in writes {
+            let Some(live) = worker.upgrade() else { break };
+            if live.gone.load(Ordering::SeqCst) {
+                break;
+            }
+            if let ToWorker::Call { id, .. } = &message
+                && !live.pending.lock().unwrap().contains_key(id)
+            {
+                continue;
+            }
+            if wire::write(&mut pipe, &message).is_err() {
+                live.stop();
+                break;
+            }
+        }
+    });
     let (hello_in, hello_out) = sync_channel(1);
     let reading = Arc::clone(&live);
     std::thread::spawn(move || {
@@ -135,11 +190,11 @@ fn spawn(spec: &Spec, home: Home) -> Result<(Arc<Live>, Hello), String> {
                 subscriptions,
                 generations,
             }) => {
+                reading.generations.store(generations, Ordering::SeqCst);
                 let _ = hello_in.send(Hello {
                     serves,
                     probes,
                     subscriptions,
-                    generations,
                 });
             }
             _ => {
@@ -187,17 +242,14 @@ fn spawn(spec: &Spec, home: Home) -> Result<(Arc<Live>, Hello), String> {
     });
     match hello_out.recv_timeout(HELLO_WITHIN) {
         Ok(hello) => Ok((live, hello)),
-        Err(_) => Err("the worker did not start (it could not be confined?)".into()),
+        Err(_) => {
+            live.stop();
+            Err("the worker did not start (it could not be confined?)".into())
+        }
     }
 }
 
 impl Inner {
-    fn say(live: &Live, message: &ToWorker) -> bool {
-        live.to
-            .lock()
-            .is_ok_and(|mut to| wire::write(&mut *to, message).is_ok())
-    }
-
     /// Starts a new worker in the background, until one runs. Callers have
     /// already been told `Failed`; this must not make them wait.
     fn restart(this: &Arc<Self>) {
@@ -220,6 +272,11 @@ impl Inner {
                         inner.reconcile();
                         let held = inner.held_subscriptions();
                         inner.restarting.store(false, Ordering::SeqCst);
+                        // EOF during re-grant could precede clearing restarting.
+                        if inner.live.lock().unwrap().gone.load(Ordering::SeqCst) {
+                            Inner::restart(&inner);
+                            return;
+                        }
                         for name in &held {
                             announce_to_all(&inner, name);
                         }
@@ -235,10 +292,10 @@ impl Inner {
     }
 
     /// Serialize changes in pipe order. Snapshot the current demand *after*
-    /// taking the writer, then release all state locks before transport I/O.
+    /// taking the order lock. Only the writer thread waits on transport.
     fn reconcile(&self) {
         let live = self.live.lock().unwrap().clone();
-        let mut writer = live.to.lock().unwrap();
+        let _order = live.order.lock().unwrap();
         let held = self.held_subscriptions();
         let mut messages = Vec::new();
         {
@@ -262,7 +319,7 @@ impl Inner {
                         fields: BTreeMap::new(),
                     },
                 );
-                messages.push(if self.hello.generations {
+                messages.push(if live.generations.load(Ordering::SeqCst) {
                     ToWorker::Watch { name, generation }
                 } else {
                     ToWorker::Grant(name)
@@ -270,7 +327,7 @@ impl Inner {
             }
         }
         for message in messages {
-            if wire::write(&mut *writer, &message).is_err() {
+            if !live.enqueue(message) {
                 break;
             }
         }
@@ -327,23 +384,26 @@ impl Inner {
         if live.gone.load(Ordering::SeqCst) {
             return Err(Unavailable::Failed);
         }
-        self.send_environment(&live);
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (answer, waiting) = sync_channel(1);
-        live.pending
-            .lock()
-            .map_err(|_| Unavailable::Failed)?
-            .insert(id, answer);
-        let sent = Inner::say(
-            &live,
-            &ToWorker::Call {
+        {
+            let mut pending = live.pending.lock().map_err(|_| Unavailable::Failed)?;
+            if pending.len() >= MAX_PENDING {
+                return Err(Unavailable::Failed);
+            }
+            pending.insert(id, answer);
+        }
+        let sent = {
+            let _order = live.order.lock().unwrap();
+            self.send_environment(&live);
+            live.enqueue(ToWorker::Call {
                 id,
                 op,
                 kind: kind.0.clone(),
                 failure,
                 payload,
-            },
-        );
+            })
+        };
         let result = if sent {
             waiting.recv_timeout(ANSWER_WITHIN).map_err(|e| match e {
                 std::sync::mpsc::RecvTimeoutError::Timeout => Unavailable::TimedOut,
@@ -375,7 +435,7 @@ impl Inner {
                 .map(|(k, v)| (k.into_vec(), v.into_vec()))
                 .collect()
         });
-        Inner::say(live, &ToWorker::Environment(variables));
+        live.enqueue(ToWorker::Environment(variables));
     }
 
     /// The holders still there, dropping those that are not.
@@ -431,6 +491,9 @@ impl Remote {
             forward_environment: AtomicBool::new(false),
         });
         let _ = home.set(Arc::downgrade(&inner));
+        if inner.live.lock().unwrap().gone.load(Ordering::SeqCst) {
+            Inner::restart(&inner);
+        }
         Ok(Self { inner, mine })
     }
 

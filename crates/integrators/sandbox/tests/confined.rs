@@ -394,3 +394,25 @@ fn churn_discards_old_values_and_restart_never_replays_an_interrupted_action() {
     assert!(dirs.allowed.join("invoked").exists());
     assert!(!dirs.allowed.join("replayed").exists());
 }
+
+#[test]
+fn a_worker_that_stops_reading_cannot_block_the_callers_pipe_write() {
+    let dirs = dirs("stalled");
+    let worker = worker(&dirs, 1).unwrap();
+    let stalled = worker.another();
+    let start = std::time::Instant::now();
+    let waiting = std::thread::spawn(move || ask(&stalled, "stall"));
+    while !dirs.allowed.join("stalled").exists() {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // Larger than the pipe. Without independent writing the timeout would
+    // start only after the worker woke up three seconds later.
+    let now = std::time::Instant::now();
+    assert_eq!(
+        ask(&worker, &"x".repeat(1024 * 1024)),
+        Err(Unavailable::TimedOut)
+    );
+    assert!(now.elapsed() < Duration::from_secs(2));
+    assert_eq!(waiting.join().unwrap(), Err(Unavailable::TimedOut));
+}

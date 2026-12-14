@@ -111,6 +111,10 @@ impl Integrator for Echo {
                 payload: Box::new(seen),
             });
         }
+        if text == "stall" {
+            std::fs::write(format!("{}/stalled", self.allowed), b"x").unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
         if text == "die" {
             std::process::exit(7);
         }
