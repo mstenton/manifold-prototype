@@ -134,3 +134,9 @@ The worker no longer binds short-lived client proxies for its own inventory
 connections. Twenty isolated migration trials and three consecutive
 twelve-test socket runs passed with the original assertions. Host callback
 tests include hidden cached pages that receive no further host ticks.
+
+## Output dashboard verification
+
+The private audio baseline exercises changing output history and release.
+On the installed system, opening Audio showed six taps. Closing it left
+one for the visible Deck output. Silent outputs displayed a flat trace.

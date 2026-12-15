@@ -74,3 +74,6 @@ Resolved bindings populate the hint bar, so hints are a projection of the bindin
 A negotiated visible watch may receive reduced, latest-only measurements
 for its binding revision. Microphone demand requires a separate explicit
 opt-in. Release ends demand. [Decision and evidence](../decisions/2026-12-15-surface-meter.md).
+
+The explicit Audio and output views request output history for their
+graphs through the existing [meter leases](../decisions/2026-12-15-audio-meter-leases.md).

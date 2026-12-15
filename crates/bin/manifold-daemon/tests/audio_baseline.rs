@@ -247,6 +247,97 @@ fn visible_meter(socket: &std::path::Path) {
             .contains("manifold-meter-")
     };
     assert!(!watching());
+    {
+        let mut audio = RemoteSession::connect(
+            socket,
+            Hello {
+                version: VERSION,
+                providers: Some("audio,system".into()),
+                start: Some("@audio".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let output = audio
+            .frame()
+            .cards
+            .iter()
+            .find(|c| c.spec.primary.contains("Manifold Fixture"))
+            .unwrap();
+        assert!(output.spec.gauges.series.is_some() && output.spec.gauges.meter.is_some());
+        let visible = [output.key.clone()].into();
+        assert!(!watching());
+        audio.report_visibility(VisibilityReport {
+            cards: visible,
+            context_panel: false,
+        });
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !audio.frame().cards.iter().any(|c| {
+            c.spec
+                .gauges
+                .series
+                .as_ref()
+                .is_some_and(|s| s.samples.len() == 24)
+        }) {
+            assert!(Instant::now() < deadline, "no output history");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(watching());
+        // Only the isolated null sink is addressed. Exercise a signal
+        // transition as well as an idle graph.
+        let mut tone = Daemon(
+            Command::new("pw-cat")
+                .args([
+                    "-p",
+                    "--raw",
+                    "--target",
+                    "manifold_fixture",
+                    "--format",
+                    "f32",
+                    "--rate",
+                    "48000",
+                    "--channels",
+                    "2",
+                    "-",
+                ])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut pipe = tone.0.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || {
+            use std::io::Write;
+            let samples = [0.3f32, 0.3, -0.3, -0.3]
+                .map(f32::to_le_bytes)
+                .concat()
+                .repeat(240);
+            for _ in 0..200 {
+                if pipe.write_all(&samples).is_err() {
+                    break;
+                }
+            }
+        });
+        while !audio.frame().cards.iter().any(|c| {
+            c.spec
+                .gauges
+                .series
+                .as_ref()
+                .is_some_and(|s| s.samples.iter().any(|v| *v > 0))
+        }) {
+            assert!(
+                Instant::now() < deadline,
+                "no active signal in output history"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        drop(tone);
+        writer.join().unwrap();
+        audio.report_visibility(VisibilityReport::default());
+        while watching() {
+            assert!(Instant::now() < deadline, "hidden graph retained a tap");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
     assert!(Command::new("pw-cli").args(["create-node","adapter","{ factory.name=support.null-audio-sink node.name=mf_mic media.class=Audio/Source/Virtual object.linger=true audio.position=[ FL FR ] }"]).status().unwrap().success());
     // A visible search result alone must never activate a microphone.
     for query in ["", "mf_mi"] {

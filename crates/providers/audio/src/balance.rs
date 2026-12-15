@@ -7,7 +7,14 @@ fn percent(gain: u32) -> String {
 fn card(view: BalanceView) -> Item {
     let mut supporting = vec![view.status];
     let mut attributes = BTreeMap::new();
+    let mut trailing = vec![];
+    let mut gauges = manifold_vocab::Gauges::default();
     if let Some(record) = &view.saved {
+        trailing.push(format!("{}%", record.position as f64 / 1000.));
+        gauges.meter = Some(manifold_vocab::Meter {
+            permille: ((record.position + 100000) / 200) as u16,
+            text: 0,
+        });
         supporting.push(format!(
             "Position {}% · Bases {} / {}",
             record.position as f64 / 1000.,
@@ -47,6 +54,8 @@ fn card(view: BalanceView) -> Item {
         attributes,
         presentation_hints: PresentationHints {
             primary: view.name,
+            trailing,
+            gauges,
             supporting,
             glyph: "\u{f24e}".into(),
             ..Default::default()

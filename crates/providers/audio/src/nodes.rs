@@ -222,14 +222,18 @@ fn item(node: AudioNode, unique: bool, default: bool, extra: Vec<String>) -> Ite
     if muted {
         details.push("Muted".to_owned())
     }
+    let mut level_label = None;
     if let Some(v) = node.milli_percent {
         let level = format!("{:.3}", v as f64 / 1000.);
-        details.push(format!(
+        level_label = Some(format!(
             "{}%",
             level.trim_end_matches('0').trim_end_matches('.')
         ));
     } else {
         details.push("Level unavailable".into())
+    }
+    if !unique && let Some(value) = level_label.as_ref() {
+        details.push(value.clone());
     }
     details.extend(
         extra
@@ -260,11 +264,25 @@ fn item(node: AudioNode, unique: bool, default: bool, extra: Vec<String>) -> Ite
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" "),
-            supporting: vec![details.join(" · ")],
+            supporting: if details.is_empty() {
+                vec![]
+            } else {
+                vec![details.join(" · ")]
+            },
             glyph: if muted { "\u{f026}" } else { "\u{f028}" }.into(),
             ..Default::default()
         },
     };
+    if let Some(level) = node.milli_percent
+        && unique
+    {
+        let hints = &mut card.presentation_hints;
+        hints.trailing.push(level_label.unwrap_or_default());
+        card.presentation_hints.gauges.meter = Some(manifold_vocab::Meter {
+            permille: (level.min(FULL_LEVEL) / 100) as u16,
+            text: 0,
+        });
+    }
     if unique && !stream {
         card.attributes.insert(
             AttributeName::new("audio-meter-key"),
@@ -290,6 +308,34 @@ fn item(node: AudioNode, unique: bool, default: bool, extra: Vec<String>) -> Ite
         );
     }
     card
+}
+
+/// Only explicit audio views decorate output cards. Pin refresh, discovery
+/// and microphone cards do not acquire a signal subscription here.
+pub(super) fn dashboard(items: &mut [Item]) {
+    use manifold_vocab::{BoundSlot, CardSlot, Series, VisualProminence};
+    for item in items.iter_mut().filter(|i| i.kind == "AudioOutput") {
+        let Some(Attribute::Text(key)) =
+            item.attributes.get(&AttributeName::new("audio-meter-key"))
+        else {
+            continue;
+        };
+        let h = &mut item.presentation_hints;
+        h.gauges.series = Some(Series {
+            samples: vec![],
+            prominence: VisualProminence::Prominent,
+            text: h.trailing.len(),
+        });
+        let marker = CardSlot::Marker(h.trailing.len());
+        h.trailing.push("Listening…".into());
+        for (slot, field) in [(marker, "db"), (CardSlot::Series, "history")] {
+            h.bound_slots.push(BoundSlot {
+                slot,
+                subscription: SubscriptionName(key.clone()),
+                field: field.into(),
+            });
+        }
+    }
 }
 
 fn meters(graph: &AudioGraph, query: &str, c: &Conditions) -> SearchResult {
@@ -738,7 +784,17 @@ mod tests {
         let item = &result.items[0];
         assert_eq!(item.identity, ItemId::from_str("output:sink"));
         assert_eq!(item.presentation_hints.primary, "Fixture Speaker");
-        assert_eq!(item.presentation_hints.supporting, ["In use · 105.125%"]);
+        assert_eq!(item.presentation_hints.supporting, ["In use"]);
+        let h = &item.presentation_hints;
+        assert_eq!(h.trailing[0], "105.125%");
+        assert_eq!(h.gauges.meter.as_ref().unwrap().permille, 1000);
+        assert_eq!(h.gauges.series.as_ref().unwrap().text, 1);
+        assert!(h.bound_slots.iter().any(|slot| slot.field == "history"));
+        let mut input = item.clone();
+        input.kind = "AudioInput".into();
+        input.presentation_hints = PresentationHints::default();
+        dashboard(std::slice::from_mut(&mut input));
+        assert!(input.presentation_hints.bound_slots.is_empty());
         assert!(!item.facets.contains(&Facet("mute".into())));
         assert!(item.facets.contains(&Facet("level".into())));
         assert!(

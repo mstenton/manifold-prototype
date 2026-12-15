@@ -21,3 +21,10 @@ background owner is required.
 and the [private whole-session test](../../crates/bin/manifold-daemon/tests/audio_baseline.rs)
 establish the relevant behaviour. Revisit if real frontend demand cannot
 meet §1.2 through these leases or requires a separate transport.
+
+### Output dashboard amendment
+
+The requested live output graphs extend demand to the explicit Audio and
+output views (§6.2, §10.4). Each unique output shares the existing meter
+lease. Closing the view releases its demand. Surface snapshots use their
+own per-binding watches. Microphone measurement still requires opt-in.

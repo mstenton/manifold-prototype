@@ -92,7 +92,7 @@ pub fn run(
     };
     let unavailable = send.clone();
     if capture(live, stop, send).is_err() {
-        for field in ["signal", "peak", "rms", "window"] {
+        for field in ["signal", "peak", "rms", "window", "history", "db"] {
             unavailable(field, Err(Unavailable::NotRunning));
         }
     }
@@ -201,6 +201,9 @@ fn capture(
         .map_err(fail)?;
     let last = std::cell::Cell::new(Instant::now());
     let stale = std::cell::Cell::new(false);
+    // Three 40 ms windows per graph point. Hold the loudest transient
+    // across the bucket. Only the reduced 24-point trace is retained.
+    let history = RefCell::new(([0u16; 24], 0u8, 0f32));
     let timer = main.loop_().add_timer(move |_| {
         if let Some((rms, peak)) = window.borrow_mut().finish() {
             last.set(Instant::now());
@@ -215,6 +218,32 @@ fn capture(
                     u8::from(peak >= 1.)
                 )),
             );
+            let mut graph = history.borrow_mut();
+            let (points, count, high) = &mut *graph;
+            *high = high.max(peak);
+            *count += 1;
+            if *count == 3 {
+                points.rotate_left(1);
+                points[23] = scale(*high);
+                send(
+                    "history",
+                    Ok(points
+                        .iter()
+                        .map(u16::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")),
+                );
+                let label = if *high >= 1. {
+                    "Clip".into()
+                } else if *high < 0.001 {
+                    "Quiet".into()
+                } else {
+                    format!("{:.0} dB", 20. * high.log10())
+                };
+                send("db", Ok(label));
+                *high = 0.;
+                *count = 0;
+            }
             send("rms", Ok(scale(rms).to_string()));
             send("peak", Ok(scale(peak).to_string()));
             send(
@@ -228,6 +257,11 @@ fn capture(
             );
         } else if !stale.get() && last.get().elapsed() >= Duration::from_millis(300) {
             stale.set(true);
+            *history.borrow_mut() = ([0; 24], 0, 0.);
+            // Passive output taps stop receiving buffers when the sink sleeps.
+            // Clear the graph without waking a suspended device.
+            send("db", Ok("Idle".into()));
+            send("history", Ok(["0"; 24].join(",")));
             for field in ["signal", "peak", "rms", "window"] {
                 send(field, Err(Unavailable::NotRunning));
             }

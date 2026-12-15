@@ -235,7 +235,11 @@ impl Provider for AudioProvider {
             } else if requires(conditions, "audio-cycle") {
                 nodes::cycle(&self.cycle, query, source)
             } else {
-                nodes::search(query, source, conditions)
+                let mut items = nodes::search(query, source, conditions);
+                if addressed || requires(conditions, "audio-output") {
+                    nodes::dashboard(&mut items.items);
+                }
+                items
             };
         }
         if wants("players.changed", conditions, addressed) {
