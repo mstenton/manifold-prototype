@@ -80,6 +80,15 @@ pub fn domain(name: &str) -> Option<Domain> {
             identify: endpoint,
             actions: LEVEL,
         },
+        // The outputs a pair can be made from. The only action is choosing the
+        // second one, so a Frontend never sees a pair's keys or the files.
+        "pairing" => Domain {
+            meter: None,
+            level: None,
+            open: || audio("@audio #outputs"),
+            identify: endpoint,
+            actions: &[("balance-pair", Schema::Candidate)],
+        },
         "buses" => Domain {
             meter: None,
             level: Some(level),
@@ -241,6 +250,7 @@ pub fn domain(name: &str) -> Option<Domain> {
                 ("balance-restore", Schema::None),
                 ("balance-left", Schema::Value),
                 ("balance-right", Schema::Value),
+                ("balance-forget", Schema::Confirmation),
             ],
         },
         "counter" => Domain {

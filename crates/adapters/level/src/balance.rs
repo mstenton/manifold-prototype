@@ -22,8 +22,25 @@ fn offer(id: &str, label: &str, argument: Option<ArgumentRequirement>) -> Action
         argument,
     }
 }
+/// An output the user could pair with another, and the key the pair stores for it.
+fn pairable(item: &Item) -> Option<String> {
+    (item.provenance == "audio" && item.kind == "AudioOutput")
+        .then(|| text(item, "output-id").map(|id| format!("output:{id}")))
+        .flatten()
+}
 impl Adapter for BalanceAdapter {
     fn actions(&self, subject: &[Item]) -> Vec<Action> {
+        if let [item] = subject
+            && pairable(item).is_some()
+        {
+            return vec![offer(
+                "balance-pair",
+                "Balance with another output",
+                Some(ArgumentRequirement::Selection {
+                    facets: Default::default(),
+                }),
+            )];
+        }
         let Some(t) = binding(subject) else {
             return vec![];
         };
@@ -71,6 +88,31 @@ impl Adapter for BalanceAdapter {
         subject: &[Item],
         argument: Option<Argument<'_>>,
     ) -> Vec<InvocationRequest> {
+        if id == &ActionId::from_str("balance-pair") {
+            // The subject is the left output and the argument the right one.
+            let ([left], Some(Argument::Item(right))) = (subject, &argument) else {
+                return vec![];
+            };
+            let (Some(a), Some(b)) = (pairable(left), pairable(right)) else {
+                return vec![];
+            };
+            let name = format!(
+                "{} \u{2194} {}",
+                left.presentation_hints.primary, right.presentation_hints.primary
+            );
+            return vec![InvocationRequest {
+                kind: RequestKind(BALANCE_COMMAND.into()),
+                payload: Box::new(BalanceRequest {
+                    target: BalanceTarget {
+                        name: name.chars().filter(|c| !c.is_control()).take(96).collect(),
+                        keys: [a, b],
+                        live: None,
+                        revision: 0,
+                    },
+                    command: BalanceCommand::Declare,
+                }),
+            }];
+        }
         let Some(target) = binding(subject) else {
             return vec![];
         };

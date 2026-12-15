@@ -52,12 +52,13 @@ fn directory() -> Result<PathBuf> {
         .map(|p| p.join("manifold/balance"))
         .ok_or(Unavailable::Disabled)
 }
-// A migration may install explicit declarations alongside the records.
-// Never infer a declaration from an orphaned balance record.
-fn declarations(outputs: &Outputs) -> Result<Pairs> {
-    let path = directory()?.join("imported-pairs-v1.json");
-    let mut pairs: Pairs = match path.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(outputs.pairs.clone()),
+// Explicit declarations live in three places, never inferred from a record:
+// the user's configuration, a migration's imported file, and pairs the user
+// created from a Frontend (`declared-pairs-v1.json`, written only here).
+fn declared(file: &str) -> Result<Pairs> {
+    let path = directory()?.join(file);
+    let pairs: Pairs = match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Pairs::new()),
         Ok(m) if m.is_file() && m.len() <= 65536 => {
             serde_json::from_slice(&fs::read(path).map_err(|_| Unavailable::Failed)?)
                 .map_err(|_| Unavailable::Failed)?
@@ -71,8 +72,35 @@ fn declarations(outputs: &Outputs) -> Result<Pairs> {
     {
         return Err(Unavailable::Failed);
     }
+    Ok(pairs)
+}
+fn declarations(outputs: &Outputs) -> Result<Pairs> {
+    let mut pairs = declared("imported-pairs-v1.json")?;
+    pairs.extend(declared("declared-pairs-v1.json")?);
     pairs.extend(outputs.pairs.clone());
     Ok(pairs)
+}
+fn save_declared(dir: &Path, pairs: &Pairs) -> std::io::Result<()> {
+    let data = serde_json::to_vec(pairs)?;
+    let temp = dir.join(format!(
+        ".declared-{}-{}",
+        std::process::id(),
+        getrandom::u64().map_err(|_| std::io::Error::other("randomness"))?
+    ));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let result = (|| {
+        f.write_all(&data)?;
+        f.sync_all()?;
+        fs::rename(&temp, dir.join("declared-pairs-v1.json"))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 fn read(dir: &Path) -> Result<Records> {
     let path = dir.join("pairs-v1.json");
@@ -227,6 +255,56 @@ pub fn list(outputs: &Outputs) -> Result<SourceResponse> {
         )),
     })
 }
+/// Declare a pair the user chose in a Frontend and capture both bases, as
+/// creation does (decision 2026-12-15). Nothing is written to the devices.
+fn declare(
+    outputs: &Outputs,
+    dir: &Path,
+    lock: &File,
+    t: &BalanceTarget,
+    mut records: Records,
+) -> Result<Outcome> {
+    let pairs = declarations(outputs)?;
+    if t.name.is_empty()
+        || t.name.len() > 96
+        || t.name.chars().any(char::is_control)
+        || t.keys[0] == t.keys[1]
+        || pairs.contains_key(&t.name)
+        || records.contains_key(&t.name)
+        || pairs.len() >= 64
+    {
+        return Err(Unavailable::NotApplicable);
+    }
+    let g = graph(outputs)?;
+    let mut with = pairs.clone();
+    with.insert(t.name.clone(), t.keys.clone());
+    let nodes =
+        check(&t.name, &t.keys, &with, &records, &g).map_err(|_| Unavailable::NotApplicable)?;
+    let record = BalanceRecord {
+        keys: t.keys.clone(),
+        position: 0,
+        revision: getrandom::u64().map_err(|_| Unavailable::Failed)?.max(1),
+        bases: nodes.map(|n| BalanceBase {
+            gain: n.gain.unwrap(),
+            channels: n.channels.clone(),
+        }),
+    };
+    BalanceWrite {
+        live: nodes.map(|n| n.target.live),
+        record: record.clone(),
+    }
+    .validate(&g)
+    .map_err(|_| Unavailable::NotApplicable)?;
+    let mut created = declared("declared-pairs-v1.json")?;
+    created.insert(t.name.clone(), t.keys.clone());
+    // Declaration first: a record without one is never used, a declaration
+    // without a record only offers "capture".
+    save_declared(dir, &created).map_err(|_| Unavailable::Failed)?;
+    records.insert(t.name.clone(), record);
+    save(dir, lock, &records).map_err(|_| Unavailable::Failed)?;
+    notify();
+    Ok(Outcome::Succeeded)
+}
 pub fn invoke(outputs: &Outputs, request: &BalanceRequest) -> Result<Outcome> {
     let dir = directory()?;
     fs::create_dir_all(&dir).map_err(|_| Unavailable::Failed)?;
@@ -234,6 +312,9 @@ pub fn invoke(outputs: &Outputs, request: &BalanceRequest) -> Result<Outcome> {
     lock.try_lock().map_err(|_| Unavailable::Failed)?;
     let mut records = read(&dir)?;
     let t = &request.target;
+    if request.command == BalanceCommand::Declare {
+        return declare(outputs, &dir, &lock, t, records);
+    }
     if records.get(&t.name).map_or(0, |r| r.revision) != t.revision {
         return Err(Unavailable::NotApplicable);
     }
@@ -243,6 +324,12 @@ pub fn invoke(outputs: &Outputs, request: &BalanceRequest) -> Result<Outcome> {
             return Err(Unavailable::NotApplicable);
         }
         save(&dir, &lock, &records).map_err(|_| Unavailable::Failed)?;
+        // A pair the user created goes with its record. One from configuration
+        // or a migration stays declared, as it was.
+        let mut created = declared("declared-pairs-v1.json")?;
+        if created.remove(&t.name).is_some() {
+            save_declared(&dir, &created).map_err(|_| Unavailable::Failed)?;
+        }
         notify();
         return Ok(Outcome::Succeeded);
     }

@@ -35,6 +35,9 @@ pub enum BalanceCommand {
     Base(usize, u32),
     Restore,
     Forget,
+    /// Declare the pair and capture both bases in one step. The target names
+    /// the pair; it has no live identity and no record yet.
+    Declare,
 }
 pub struct BalanceRequest {
     pub target: BalanceTarget,
