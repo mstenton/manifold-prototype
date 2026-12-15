@@ -4,7 +4,7 @@
 performance. The user approved the surface protocol, stored balance pairs
 with explicit restoration and isolated topology trials. No desktop changes.
 
-**Last implementation** — 10a6de1 isolates retired player listeners. 7736b24 implements the approved optional meter feed, microphone opt-in and clipping display. a467aa5 and db5026d stage reviewed synthetic page copies with exact rollback and reject incomplete records. 84a8d0e adds a last-player binding and handles
+**Last implementation** — 94f8711 adds independent media bus bindings. Twelve private socket tests passed three times and five host tests passed. 10a6de1 isolates retired player listeners. 7736b24 implements the approved optional meter feed, microphone opt-in and clipping display. a467aa5 and db5026d stage reviewed synthetic page copies with exact rollback and reject incomplete records. 84a8d0e adds a last-player binding and handles
 a race when attaching the first signal listener. 6891547 implements the
 private graph example. cf153ac adds balance records. 626c124 adds manual
 scenes. Earlier work covers stereo channels, policy settings, monitoring,
@@ -18,7 +18,7 @@ An external 25 percent change survived daemon restart until explicit
 Restore. A stale second scene target prevented the first write. Reusing
 a confirmation failed. After forcibly terminating the graph owner, all
 owned nodes disappeared and the original fixture retained its serial.
-A clean checkout at 10a6de1 passed formatting, strict Clippy and 1,164
+A clean checkout at 94f8711 passed formatting, strict Clippy and 1,164
 tests with 21 ignored. Separate private tests include delayed command
 effects, natural seek notifications and native tap release.
 
