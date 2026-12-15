@@ -150,6 +150,7 @@ pub struct Core {
     probe_cache: BTreeMap<PremiseRequest, (bool, Instant)>,
     relation_cache: BTreeMap<RelationCacheKey, RelationResolution>,
     attribute_cache: BTreeMap<AttributeCacheKey, AttributeResolution>,
+    search_budget: usize,
     /// Subscriptions held by their declaring surface element (§6.2), never by
     /// a Layer or Scope. A Frontend that sends no report leaves this empty.
     leases: BTreeMap<LeaseElement, BTreeSet<SubscriptionName>>,
@@ -441,6 +442,7 @@ impl Core {
             probe_cache: BTreeMap::new(),
             relation_cache: BTreeMap::new(),
             attribute_cache: BTreeMap::new(),
+            search_budget: RESULT_BUDGET,
             leases: BTreeMap::new(),
             bound_values: BTreeMap::new(),
             event_receiver: Some(event_receiver),

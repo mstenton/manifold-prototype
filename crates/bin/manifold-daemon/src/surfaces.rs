@@ -74,6 +74,7 @@ fn player(i: &Item) -> Option<(String, String)> {
 pub fn domain(name: &str) -> Option<Domain> {
     Some(match name {
         "outputs" => Domain {
+            measurements: false,
             meter: Some((false, meter, level)),
             level: None,
             open: || audio("@audio #outputs"),
@@ -83,6 +84,7 @@ pub fn domain(name: &str) -> Option<Domain> {
         // The outputs a pair can be made from. The only action is choosing the
         // second one, so a Frontend never sees a pair's keys or the files.
         "pairing" => Domain {
+            measurements: false,
             meter: None,
             level: None,
             open: || audio("@audio #outputs"),
@@ -90,6 +92,7 @@ pub fn domain(name: &str) -> Option<Domain> {
             actions: &[("balance-pair", Schema::Candidate)],
         },
         "buses" => Domain {
+            measurements: false,
             meter: None,
             level: Some(level),
             open: || audio("@audio #outputs"),
@@ -109,6 +112,7 @@ pub fn domain(name: &str) -> Option<Domain> {
             ],
         },
         "device-inputs" => Domain {
+            measurements: false,
             meter: Some((true, meter, level)),
             level: None,
             open: || audio("@audio #inputs"),
@@ -116,6 +120,7 @@ pub fn domain(name: &str) -> Option<Domain> {
             actions: LEVEL,
         },
         "monitor-streams" => Domain {
+            measurements: false,
             meter: None,
             level: Some(level),
             open: || audio("@audio #streams"),
@@ -138,6 +143,7 @@ pub fn domain(name: &str) -> Option<Domain> {
             ],
         },
         "fixed-players" => Domain {
+            measurements: false,
             meter: None,
             level: None,
             open: || audio("@audio #players"),
@@ -151,6 +157,7 @@ pub fn domain(name: &str) -> Option<Domain> {
             actions: TRANSPORT,
         },
         "inputs" => Domain {
+            measurements: false,
             meter: Some((true, meter, level)),
             level: None,
             open: || audio("@audio #inputs"),
@@ -160,6 +167,7 @@ pub fn domain(name: &str) -> Option<Domain> {
         // The user chooses one existing stream. A shared destination can
         // never satisfy this domain, even if it has the same name.
         "playback" => Domain {
+            measurements: false,
             meter: None,
             level: Some(level),
             open: || audio("@audio #streams"),
@@ -184,6 +192,7 @@ pub fn domain(name: &str) -> Option<Domain> {
             ],
         },
         "players" => Domain {
+            measurements: false,
             meter: None,
             level: None,
             open: || audio("@audio #players"),
@@ -191,6 +200,7 @@ pub fn domain(name: &str) -> Option<Domain> {
             actions: TRANSPORT,
         },
         "last-player" => Domain {
+            measurements: false,
             meter: None,
             level: None,
             open: || audio("@audio #last"),
@@ -207,6 +217,7 @@ pub fn domain(name: &str) -> Option<Domain> {
         },
         "scenes" => {
             Domain {
+                measurements: false,
                 meter: None,
                 level: None,
                 open: || audio("@audio #scenes"),
@@ -231,6 +242,7 @@ pub fn domain(name: &str) -> Option<Domain> {
             }
         }
         "balance" => Domain {
+            measurements: false,
             meter: None,
             level: None,
             open: || audio("@audio #balance"),
@@ -253,7 +265,26 @@ pub fn domain(name: &str) -> Option<Domain> {
                 ("balance-forget", Schema::Confirmation),
             ],
         },
+        "metrics" => Domain {
+            measurements: true,
+            meter: None,
+            level: None,
+            open: || {
+                let mut core = manifold_wiring::core_for("system");
+                core.enable_surface_catalogue();
+                core.begin("@system #reading");
+                core
+            },
+            identify: |i| {
+                if i.provenance != "system" || i.kind != "Reading" {
+                    return None;
+                }
+                Some((text(i, "measurement-id")?, text(i, "system-key")?))
+            },
+            actions: &[],
+        },
         "counter" => Domain {
+            measurements: false,
             meter: None,
             level: None,
             open: || {

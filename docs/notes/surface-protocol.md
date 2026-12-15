@@ -114,3 +114,22 @@ either null for stale signal or an array of RMS, peak and clipping flag.
 The first two values map −60 to 0 dB onto 0 to 1000. A connection receives
 at most 25 frame updates per second. Identical windows may be omitted.
 Clients discard stale revisions and clear readings on disconnect.
+
+## System measurements · 16 December 2026
+
+The Manifold plugin requests `measure` at hello. A negotiated Discover on
+`metrics` offers an opaque selector alongside each candidate, category and
+optional device labels. Browsing is read-only. Bind still validates the
+selector and rejects ambiguity. Labels are for display only.
+
+Watch with fields `["card", "measure"]` grants a visible measurement lease.
+Only a host domain declaring measurements permits this field. Repeated
+bindings read the same latest value. Release and owner loss drop watches.
+The usual pending change set coalesces invalidations by binding and revision.
+The client reads the current snapshot and keeps bounded local history.
+
+Snapshot `measure.status` is `warming`, `unavailable` or `ok`. Only the last
+carries an integer value, unit and millisecond Unix timestamp, with optional
+maximum and process label. Bytes plus a maximum describe an amount and
+capacity. Ratios use permille. Missing measurements produce gaps. A device
+source that no longer matches the selector cannot supply a value.

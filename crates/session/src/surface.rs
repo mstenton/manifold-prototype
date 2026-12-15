@@ -22,6 +22,7 @@ pub type MeterLevel = fn(&Item) -> Option<u16>;
 /// Only the host may register a scope, stable identity and permitted bids.
 /// The second identity is the live incarnation, never sent to the client.
 pub struct Domain {
+    pub measurements: bool,
     pub meter: Option<(bool, MeterView, MeterLevel)>,
     /// The measured level a card reports without a live meter feed, for a
     /// control whose bar shows volume rather than signal.
@@ -108,6 +109,7 @@ pub struct Selector {
 }
 
 struct View {
+    refresh: Instant,
     domain: Domain,
     core: Core,
     events: Option<Receiver<IntegratorEvent>>,
@@ -125,6 +127,55 @@ fn key(identity: &str) -> String {
     // Stable index only. Authorization always requires a fresh unique offer.
     format!("{:x}", Sha1::digest(identity.as_bytes()))
 }
+/// A worker can only populate the declared fields of the matching selector.
+#[derive(Deserialize)]
+struct Reading {
+    source: String,
+    #[serde(flatten)]
+    sample: Measurement,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+enum Measurement {
+    Warming,
+    Unavailable,
+    Ok {
+        value: serde_json::Number,
+        unit: String,
+        timestamp: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        maximum: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        process: Option<String>,
+    },
+}
+
+fn measurement(raw: &str, selector: &str) -> Measurement {
+    let Ok(Reading { source, sample }) = serde_json::from_str(raw) else {
+        return Measurement::Unavailable;
+    };
+    if key(&source) != selector {
+        return Measurement::Unavailable;
+    }
+    if let Measurement::Ok {
+        ref value,
+        ref unit,
+        ref process,
+        ..
+    } = sample
+        && (value.is_f64()
+            || unit.len() > 24
+            || unit.chars().any(char::is_control)
+            || process
+                .as_ref()
+                .is_some_and(|p| p.len() > 192 || p.chars().any(char::is_control)))
+    {
+        return Measurement::Unavailable;
+    }
+    sample
+}
+
 fn card(item: &Item, progress: bool) -> Value {
     let h = &item.presentation_hints;
     json!({"title":clean(&h.primary),"glyph":clean(&h.glyph),
@@ -215,6 +266,7 @@ struct Binding {
     selector: Selector,
     revision: u64,
     live: Option<String>,
+    measure: bool,
     watch: bool,
     image: Option<(u64, std::path::PathBuf)>,
     challenge: Option<(u64, Instant, String)>,
@@ -227,6 +279,7 @@ pub(crate) struct Surface {
     serial: u64,
     progress: bool,
     images: bool,
+    measurements: bool,
     meters: bool,
     next_sample: Option<Instant>,
     views: BTreeMap<String, View>,
@@ -249,6 +302,7 @@ impl Surface {
             self.views.insert(
                 name.into(),
                 View {
+                    refresh: Instant::now(),
                     domain,
                     core,
                     events,
@@ -333,8 +387,17 @@ impl Surface {
         } else {
             b.image = None;
         }
+        let measuring = b.measure;
         result["card"] = card(&item, self.progress);
         let view = self.view(host, &selector.domain)?;
+        if measuring {
+            let sample = view
+                .core
+                .surface_field(&CardKey::Item(item.identity.clone()), "measure")
+                .map(|raw| measurement(raw, &selector.key))
+                .unwrap_or(Measurement::Warming);
+            result["measure"] = json!(sample);
+        }
         let offers = view.core.actions_for(&[item]);
         let mut actions = vec![];
         for &(name, schema) in view.domain.actions {
@@ -463,6 +526,10 @@ impl Surface {
             self.meters = features.iter().any(|s| s == "meter");
             self.images = features.iter().any(|s| s == "rgba64");
             let mut accepted = vec![];
+            self.measurements = features.iter().any(|s| s == "measure");
+            if self.measurements {
+                accepted.push("measure");
+            }
             if self.meters {
                 accepted.push("meter")
             }
@@ -495,6 +562,7 @@ impl Surface {
                     0
                 };
                 let view = self.view(host, &domain)?;
+                let measurements = view.domain.measurements;
                 let identify = view.domain.identify;
                 let items = view.core.surface_items();
                 let mut list = vec![];
@@ -518,9 +586,24 @@ impl Surface {
                     if self.candidates.len() >= 256 {
                         self.candidates.pop_first();
                     }
+                    let mut row = json!({"candidate":self.serial,"persistent":true,"card":card(item,self.progress)});
+                    if measurements && self.measurements {
+                        // The same opaque selector as Bind. Avoid reopening the whole
+                        // catalogue once for each picker row. Bind still re-resolves it.
+                        row["selector"] = json!(selector);
+                        for field in ["category", "device"] {
+                            let name =
+                                manifold_vocab::AttributeName::new(format!("measurement-{field}"));
+                            if let Some(manifold_vocab::Attribute::Text(text)) =
+                                item.attributes.get(&name)
+                            {
+                                row[field] = json!(clean(text));
+                            }
+                        }
+                    }
                     self.candidates
                         .insert(self.serial, Candidate(Instant::now(), selector, live));
-                    list.push(json!({"candidate":self.serial,"persistent":true,"card":card(item,self.progress)}));
+                    list.push(row);
                 }
                 Ok(json!({"items":list,"continuation":self.more.as_ref().map(|v|v.0)}))
             }
@@ -562,6 +645,7 @@ impl Surface {
                         revision: self.serial,
                         live: None,
                         watch: false,
+                        measure: false,
                         meter: None,
                         feed: None,
                         image: None,
@@ -577,6 +661,7 @@ impl Surface {
             } => {
                 if fields.iter().any(|s| {
                     s != "card"
+                        && (s != "measure" || !self.measurements)
                         && (s != "progress" || !self.progress)
                         && (!self.meters || !matches!(s.as_str(), "meter" | "mic-meter"))
                 }) {
@@ -600,6 +685,15 @@ impl Surface {
                 if meter.is_none() {
                     b.feed = None;
                 }
+                let measure = fields.iter().any(|s| s == "measure");
+                if measure
+                    && !host
+                        .surface(&b.selector.domain)
+                        .is_some_and(|d| d.measurements)
+                {
+                    return Err("Denied");
+                }
+                b.measure = measure;
                 b.meter = meter;
                 b.watch = !fields.is_empty();
                 self.snapshot(host, binding, revision, false)
@@ -679,12 +773,14 @@ impl Surface {
                 for i in view.core.top_layer().items() {
                     // A card snapshot never subscribes to live graph or meter
                     // data. The negotiated meter watch owns its own visible lease.
-                    if i.presentation_hints.bound_slots.iter().any(|b| {
-                        matches!(
-                            b.slot,
-                            manifold_vocab::CardSlot::Series | manifold_vocab::CardSlot::Meter
-                        )
-                    }) {
+                    if !b.measure
+                        && i.presentation_hints.bound_slots.iter().any(|b| {
+                            matches!(
+                                b.slot,
+                                manifold_vocab::CardSlot::Series | manifold_vocab::CardSlot::Meter
+                            )
+                        })
+                    {
                         continue;
                     }
                     if (view.domain.identify)(i).is_some_and(|(s, _)| key(&s) == b.selector.key) {
@@ -730,7 +826,13 @@ impl Surface {
     pub fn changes(&mut self) -> Vec<(u16, u64)> {
         let mut changed = vec![];
         for (name, view) in &mut self.views {
-            let mut dirty = false;
+            // A missing measurement has no event producer. Re-resolve on
+            // the inventory cadence even if every watched device is gone.
+            let mut dirty =
+                view.domain.measurements && view.refresh.elapsed() >= Duration::from_secs(60);
+            if dirty {
+                view.refresh = Instant::now();
+            }
             if let Some(events) = &view.events {
                 for event in events.try_iter().take(64) {
                     dirty |= view.core.handle_event(event)
@@ -753,6 +855,20 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measurement_never_follows_a_reused_slot() {
+        let raw = r#"{"source":"old","status":"ok","value":0,"timestamp":42,"unit":"B","extra":"secret"}"#;
+        assert!(matches!(
+            measurement(raw, &key("new")),
+            Measurement::Unavailable
+        ));
+        let public = json!(measurement(raw, &key("old")));
+        assert_eq!(
+            public,
+            json!({"status":"ok","value":0,"timestamp":42,"unit":"B"})
+        );
+    }
 
     #[test]
     fn argument_domains_are_disjoint_and_bounded() {

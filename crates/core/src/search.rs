@@ -168,7 +168,7 @@ impl Core {
                     &own,
                     &conditions,
                     &source,
-                    RESULT_BUDGET,
+                    self.search_budget,
                     self.domain_addressed(author, scope_authors),
                 );
                 result.items = self.within_conditions(result.items, &conditions);
@@ -209,7 +209,7 @@ impl Core {
         if let Some(order) = conditions.order() {
             items.sort_by(|a, b| order.compare(&a.item, &b.item));
         }
-        items.truncate(RESULT_BUDGET);
+        items.truncate(self.search_budget);
         // What is standing leads, when a Provider that lists it is asked: it is
         // what is happening now. Each Provider answers for itself, so the Item
         // is attributed to it and what can be done to it is what any of its

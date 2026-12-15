@@ -5,6 +5,32 @@ use manifold_protocols::OpenUrlRequest;
 use manifold_vocab::CopyTextRequest;
 
 impl Core {
+    /// A dedicated paginated catalogue can outgrow a launcher result page.
+    /// The host opts in before beginning the scope. Clients cannot raise it.
+    pub fn enable_surface_catalogue(&mut self) {
+        self.search_budget = 2048;
+    }
+
+    /// Multiple surface bindings may share a single visible card (§6.2).
+    pub fn surface_field(&self, card: &CardKey, field: &str) -> Option<&str> {
+        let element = LeaseElement::Card(card.clone());
+        let subscriptions = self.leases.get(&element)?;
+        if subscriptions.len() != 1 {
+            return None;
+        }
+        let subscription = subscriptions.first()?.clone();
+        self.bound_values
+            .get(&(
+                Lease {
+                    element,
+                    subscription,
+                },
+                field.into(),
+            ))?
+            .as_deref()
+            .ok()
+    }
+
     /// Consume the latest field on a visible card in a dedicated surface view.
     pub fn take_surface_field(
         &mut self,
