@@ -1,5 +1,7 @@
 """Private real socket, output and synthetic player. Never use a desktop daemon."""
 import os
+import runpy
+import hashlib
 import socket
 import subprocess
 import sys
@@ -141,6 +143,41 @@ class SurfaceTests(unittest.TestCase):
         wait(lambda: any(a["label"]=="Play" for a in c.call("Read",**ref).get("actions",[])))
         c.call("Release",**ref)
         self.assertEqual(c.call("Bind",binding=2,selector=last["selector"])["status"], "Missing")
+
+    def test_migrate_and_roll_back_a_private_page_copy(self):
+        c = self.client()
+        selector = self.bind(c, "outputs")["selector"]
+        root = Path.home()
+        pages = root / "synthetic-pages"
+        pages.mkdir()
+        source = pages / "demo.json"
+        legacy = {"id":"org_monolith_Audio::endpoint","settings":{
+            "active_output_target":"active","output_targets":[{"key":"active","custom_name":"Speaker",
+            "configuration":{"version":1,"bindings":[{"selection":{"version":2,"properties":
+            {"media.class":"Audio/Sink","node.name":"manifold_fixture"}}}]}}]}}
+        original = json.dumps({"actions":[legacy,legacy],"unrelated":["untouched"]}).encode()
+        source.write_bytes(original)
+        accepted = {"accepted":True,"domain":"outputs","order":["active"],
+                    "settings":{"targets":[{"selector":selector}]}}
+        review = root / "review.json"
+        review.write_text(json.dumps({"sha256":hashlib.sha256(original).hexdigest(),
+                                      "actions":[accepted, accepted]}))
+        stage = runpy.run_path(str(ROOT/"scripts/audio-stage"))["stage"]
+        staged = stage(source, review, root)
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual((staged/"original.page").read_bytes(),original)
+        candidate = json.loads((staged/"candidate.page").read_bytes())
+        self.assertEqual(candidate["unrelated"],["untouched"])
+        for index,action in enumerate(candidate["actions"],2):
+            self.assertEqual(action["id"],"org_manifold_Surface::outputs")
+            selected = action["settings"]["targets"][action["settings"]["index"]]
+            self.assertEqual(selected["name"],"Speaker")
+            self.assertEqual(c.call("Bind",binding=index,selector=selected["selector"])["status"],"Ready")
+        source.write_bytes(original+b" ")
+        with self.assertRaisesRegex(ValueError,"changed after review"):
+            stage(source, review, root)
+        source.write_bytes((staged/"original.page").read_bytes())
+        self.assertEqual(source.read_bytes(),original)
 
     def test_monitor_stays_on_one_explicit_stream(self):
         c = self.client()

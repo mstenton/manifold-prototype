@@ -169,7 +169,7 @@ class SurfaceAction(ActionCore):
         card = self.current.get("card", {})
         if self.current.get("status") != "Ready":
             message = message or self.current.get("status", "Offline")
-        title = "Monitor" if self.monitoring else settings.get("name") or card.get("title", "")
+        title = "Monitor" if self.monitoring else settings.get("name") or self.active_target().get("name") or card.get("title", "")
         details = card.get("details", [])
         detail = " · ".join(details)
         if self.domain == "balance" and len(details) > 1:
@@ -234,10 +234,10 @@ class SurfaceAction(ActionCore):
             if mode == "add" and choices.get_selected() < len(found):
                 name, selector = found[choices.get_selected()]
                 if not any(t["selector"] == selector for t in saved):
-                    saved.append({"name": name, "selector": selector})
+                    saved.append({"label": name, "selector": selector})
             if mode == "remove" and saved:
                 saved.pop()
-            order.set_subtitle(" → ".join(t["name"] for t in saved) or "Empty")
+            order.set_subtitle(" → ".join(t.get("name") or t.get("label", "Target") for t in saved) or "Empty")
             if mode:
                 settings.update(targets=saved, index=0)
                 self.set_settings(settings)

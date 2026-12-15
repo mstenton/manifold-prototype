@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Stage a separately reviewed page copy. Never writes a source or installed page."""
+from decimal import Decimal, InvalidOperation
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import tempfile
+
+legacy = runpy.run_path(str(Path(__file__).with_name("audio-preview")))
+DOMAINS = {"endpoint": {"outputs"}, "audio-input": {"inputs"},
+           "media": {"players", "last-player"}, "balance": {"balance"}}
+GESTURES = {"key", "press", "left", "right", "touch"}
+
+
+def unique(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("Duplicate JSON property")
+        result[name] = value
+    return result
+
+
+def decode(data):
+    return json.loads(data, object_pairs_hook=unique,
+                      parse_constant=lambda _: invalid("Invalid number"))
+
+
+def invalid(message):
+    raise ValueError(message)
+
+
+def check(test, reason):
+    if not test:
+        invalid(reason)
+
+
+def verify_selector(selector, domain):
+    check(isinstance(selector, dict) and set(selector) == {"version", "key", "domain"}
+          and selector["version"] == 1 and selector["domain"] == domain
+          and isinstance(selector["key"], str) and re.fullmatch("[a-f0-9]{40}", selector["key"]),
+          "Expected a reviewed version 1 selector")
+
+
+def migrate(data, review):
+    check(isinstance(review, dict) and hashlib.sha256(data).hexdigest() == review.get("sha256"),
+          "Page changed after review")
+    page = decode(data)
+    records = list(legacy["actions"](page))
+    accepted = review.get("actions")
+    check(records and isinstance(accepted, list) and len(records) == len(accepted),
+          "Every audio instance needs its own decision")
+    for record, decision in zip(records, accepted):
+        check(isinstance(decision, dict) and decision.get("accepted") is True,
+              "Unaccepted action")
+        report = legacy["preview"](record)
+        kind = report.get("kind")
+        check(kind in DOMAINS and "status" not in report, "Unsupported action")
+        domain = decision.get("domain")
+        check(domain in DOMAINS[kind], "Unexpected domain")
+        saved = record["settings"]
+        new = decision.get("settings")
+        check(isinstance(new, dict) and set(new) <= GESTURES | {"targets", "name", "step", "icon", "colour"},
+              "Unrecognized setting")
+        for key in GESTURES | {"name", "icon", "colour"}:
+            if key in new:
+                check(isinstance(new[key], str) and len(new[key]) <= 256,
+                      "Invalid presentation or gesture")
+        if "step" in new:
+            try:
+                step = Decimal(str(new["step"])) * 1000
+                check(step.is_finite() and 1 <= step <= 100000 and int(step) == step,
+                      "Dial steps must be 0.001–100 percent")
+            except InvalidOperation:
+                invalid("Invalid dial step")
+        targets = new.get("targets")
+        check(isinstance(targets, list) and targets, "Missing reviewed targets")
+        keys = set()
+        for target in targets:
+            check(isinstance(target, dict) and set(target) <= {"selector", "monitor", "name", "label"},
+                  "Unrecognized target")
+            for key in ("name", "label"):
+                check(isinstance(target.get(key, ""), str), "Invalid target label")
+            verify_selector(target.get("selector"), domain)
+            if "monitor" in target:
+                check(domain == "inputs", "Monitoring requires an input")
+                verify_selector(target["monitor"], "playback")
+            check(target["selector"]["key"] not in keys, "Duplicate reviewed target")
+            keys.add(target["selector"]["key"])
+        if kind == "endpoint":
+            old = saved["output_targets"]
+            order = [t["key"] for t in old]
+            check(all(row == ["exact node candidate"] for row in report["ordered_targets"]),
+                  "Unsupported output relationship")
+            check(report["active_resolves"] and len(targets) == len(order)
+                  and decision.get("order") == order, "Missing or reordered target")
+            new["index"] = order.index(saved["active_output_target"])
+            for source, dest in zip(old, targets):
+                if source.get("custom_name"):
+                    dest["name"] = source["custom_name"]
+        else:
+            check(len(targets) == 1, "Expected one reviewed subject")
+        if kind == "audio-input":
+            check("monitor" in targets[0], "Review the monitoring stream explicitly")
+        if kind == "media":
+            check(report["components"][0] == ("last playing" if domain == "last-player"
+                                              else "fixed player"), "Player mode mismatch")
+            check(report["components"][1] == "no explicit bus", "Volume relationship needs migration")
+        if saved.get("custom_name"):
+            new["name"] = saved["custom_name"]
+        if saved.get("dial_step") is not None:
+            check("step" in new, "Review the dial step explicitly")
+        if record.get("event-assignments"):
+            check(isinstance(decision.get("event-assignments"), dict)
+                  and set(record["event-assignments"]) == set(decision["event-assignments"]),
+                  "Resolve every host gesture")
+            record["event-assignments"] = decision["event-assignments"]
+        check(isinstance(new.get("name", ""), str) and all(isinstance(t.get("name", ""), str)
+              for t in targets), "Invalid legacy names")
+        record["id"] = "org_manifold_Surface::" + domain
+        record["settings"] = new
+    return json.dumps(page, ensure_ascii=False, indent=2, allow_nan=False).encode() + b"\n"
+
+
+def stage(source, decisions, parent):
+    check(source.is_file() and not source.is_symlink() and source.stat().st_size <= 16*1024*1024,
+          "Expected one bounded regular page")
+    check(decisions.is_file() and not decisions.is_symlink() and decisions.stat().st_size <= 1024*1024,
+          "Expected bounded reviewed settings")
+    check(not parent.resolve().is_relative_to(source.resolve().parent),
+          "Staging must be separate from the pages directory")
+    original = source.read_bytes()
+    candidate = migrate(original, decode(decisions.read_bytes()))
+    folder = Path(tempfile.mkdtemp(prefix="manifold-review-", dir=parent))
+    for filename, content in [("original.page", original), ("candidate.page", candidate)]:
+        with os.fdopen(os.open(folder / filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as output:
+            output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
+    return folder
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("page", type=Path)
+    parser.add_argument("review", type=Path)
+    parser.add_argument("staging_parent", type=Path)
+    options = parser.parse_args()
+    try:
+        print(stage(options.page, options.review, options.staging_parent))
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+        parser.error(str(error))

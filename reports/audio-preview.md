@@ -25,3 +25,24 @@ fixture first. Compare unrelated settings and event assignments before any
 deployment. Rollback requires stopping the new controller before reactivating
 the original, then restoring the original pages. Keep the old service,
 plugin, configuration and artwork until separate retirement approval.
+
+## Staging and rollback
+
+`scripts/audio-stage PAGE REVIEW STAGING_PARENT` writes a new private
+directory containing `original.page` (exact bytes) and `candidate.page`.
+It never installs the candidate or replaces a source page. Stage outside
+the pages directory. The JSON review must contain the page's SHA-256
+digest as `sha256` and an `actions` array in the preview's traversal order.
+Every audio instance must have `accepted` set to true, its new `domain`
+and reviewed action `settings`. Supply one opaque selector per target from
+an actual Bind result. For outputs supply `order` with all original keys.
+A changed page, unreviewed action, ambiguous output, duplicate target,
+missing gesture conversion or incompatible selector stops staging.
+
+The operator reviews any dial and gesture conversions. A microphone needs
+a separate playback selector. Explicit media volume bus migration remains
+unsupported. Never activate a candidate while the previous controller is
+running. Discarding an uninstalled candidate leaves the original in place.
+The private test staged duplicate output instances, resolved both through
+the daemon, rejected a modified page and proved byte-for-byte restoration
+of its synthetic original. Installed pages have never been staged.
