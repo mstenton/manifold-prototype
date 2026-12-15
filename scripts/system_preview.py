@@ -78,13 +78,39 @@ def identity(metric):
     return None
 
 
-def preview(record, items):
+def appearance(saved, metric, defaults):
+    options = saved.get("metric_options", {}).get(metric, {})
+    style = {"graph": options.get("display_mode", saved.get("display_mode")) == "graph",
+             "show_amount": options.get("text") == "amount",
+             "show_total": options.get("text") == "amount_total"}
+    for old, new in (("colour", "colour"), ("icon_path", "icon")):
+        if saved.get(old):
+            style[new] = saved[old]
+    for old, new in (("scale", "icon_percent"), ("horizontal", "icon_dx"), ("vertical", "icon_dy")):
+        if old in saved.get("icon_layout", {}):
+            style[new] = saved["icon_layout"][old]
+    graph = saved.get("graph_appearance", {}) if saved.get("custom_graph") else defaults.get("graph_appearance", {})
+    for old, new in (("line_width", "graph_width"), ("fill_opacity", "graph_opacity"),
+                     ("line_colour", "graph_line"), ("fill_colour", "graph_fill"),
+                     ("samples", "graph_samples"), ("smooth", "graph_smooth")):
+        if old in graph:
+            style[new] = graph[old]
+    bar = defaults.get("bar_appearance", {})
+    for key in ("height", "radius", "border"):
+        if "bar_" + key in bar:
+            style[key] = bar["bar_" + key]
+    return style
+
+
+def preview(record, items, defaults=None):
     saved = record.get("settings", {})
     metric = saved.get("metric_id")
     result = deepcopy(record)
     result["id"] = "org_manifold_Surface::metrics"
     result["settings"] = {"targets": []}
+    style = appearance(saved, metric, defaults or {})
     if not metric:
+        result["settings"].update(style)
         return "unconfigured", result
     stable = identity(metric)
     if not stable:
@@ -94,16 +120,33 @@ def preview(record, items):
     if len(matches) != 1:
         return ("missing" if not matches else "ambiguous"), None
     row = matches[0]
-    options = saved.get("metric_options", {}).get(metric, {})
-    appearance = {"graph": options.get("display_mode", saved.get("display_mode")) == "graph",
-                  "show_amount": options.get("text") == "amount",
-                  "show_total": options.get("text") == "amount_total"}
-    for old, new in (("colour", "colour"), ("icon_path", "icon")):
-        if saved.get(old):
-            appearance[new] = saved[old]
     result["settings"]["targets"].append(
-        {"selector": row["selector"], "label": row["card"]["title"], "appearance": appearance})
+        {"selector": row["selector"], "label": row["card"]["title"], "appearance": style})
     return "matched", result
+
+
+def migrate_page(page, items, defaults):
+    """Return an independent page. Reject unresolved actions before any write."""
+    result = deepcopy(page)
+    counts = Counter()
+    for kind in ("keys", "dials"):
+        for cell in result.get(kind, {}).values():
+            for state in cell.get("states", {}).values():
+                rows = state.get("actions", [])
+                for index, record in enumerate(rows):
+                    if record.get("id") == "org_monolith_Status::system-metric":
+                        status, replacement = preview(record, items, defaults)
+                        if replacement is None:
+                            raise ValueError(f"Status selector is {status}")
+                        rows[index] = replacement
+                        counts[status] += 1
+                if (kind == "keys" and len(rows) == 1 and rows[0].get("id") == "org_manifold_Surface::metrics"
+                        and state.get("image-control-action") is None and not state.get("media", {}).get("path")):
+                    state["image-control-action"] = 0
+                    counts["image_owner"] += 1
+    if any(actions(result)):
+        raise ValueError("Status action outside supported key or dial state")
+    return result, counts
 
 
 def main():

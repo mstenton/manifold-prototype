@@ -3,7 +3,7 @@ from pathlib import Path
 import signal
 import time
 import unittest
-from system_preview import private, catalogue, preview, identity
+from system_preview import private, catalogue, preview, identity, migrate_page
 from streamcontroller.client import Refused
 
 
@@ -24,6 +24,28 @@ class SystemSurface(unittest.TestCase):
         self.assertEqual(preview(source, []), ("missing", None))
         self.assertIsNone(identity("gpu.0.usage"))
         self.assertIn("metric_id", source["settings"])
+
+    def test_migration_is_idempotent_preserves_layout_and_respects_other_actions(self):
+        empty = {"id": "org_monolith_Status::system-metric",
+                 "settings": {"display_mode": "graph", "icon_layout": {"horizontal": -35},
+                              "custom_graph": True, "graph_appearance": {"fill_opacity": 25}}}
+        metric = {"id": "org_manifold_Surface::metrics"}
+        page = {"keys": {"1x1": {"states": {
+            "0": {"actions": [empty], "image-control-action": None},
+            "1": {"actions": [metric, {"id": "other"}], "image-control-action": 1},
+            "2": {"actions": [metric], "media": {"path": "user.png"}}}}}}
+        migrated, counts = migrate_page(page, [], {})
+        states = migrated["keys"]["1x1"]["states"]
+        self.assertEqual(counts, {"unconfigured": 1, "image_owner": 1})
+        self.assertEqual(states["0"]["image-control-action"], 0)
+        settings = states["0"]["actions"][0]["settings"]
+        self.assertEqual(settings["targets"], [])
+        self.assertTrue(settings["graph"])
+        self.assertEqual(settings["icon_dx"], -35)
+        self.assertEqual(settings["graph_opacity"], 25)
+        self.assertEqual(states["1"]["image-control-action"], 1)
+        self.assertNotIn("image-control-action", states["2"])
+        self.assertEqual(migrate_page(migrated, [], {}), (migrated, {}))
 
     def test_read_only_shared_memory(self):
         call = self.client.call

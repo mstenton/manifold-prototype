@@ -1,5 +1,7 @@
 # System read-only trial · 16 December 2026
 
+This historical trial was superseded by the [Status cutover](system-cutover.md). Use the cutover backup for rollback.
+
 ## What shipped
 
 The approved trial installed the release daemon and System worker in

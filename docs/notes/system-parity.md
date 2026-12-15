@@ -19,7 +19,7 @@
 | Lifecycle | Hidden pages, slow readers and overlapping registrations | Last release, idle counters, reconnect, no replay |
 | Cutover | Migration and rollback | Preview, physical trial, explicit acceptance and separate retirement |
 
-## Trial results · 16 December
+## Historical trial results · 16 December
 
 [Verification](../../reports/system-trial.md) covers all three installed
 selectors, mixed discovery, private worker recovery and no page writes.
@@ -28,7 +28,7 @@ IOPS and busy time, network counters and link state, local filesystem
 space, additional power and hwmon readings, failed counts and the leading
 process for CPU, memory, disk and GPU engine activity. No process is a target.
 
-Remaining before full parity:
+Further catalogue and performance checks:
 
 - Compare against the entire Status catalogue on the same machine. Unsupported
   persistent identities stay local. Verify removable devices, supply identity,
@@ -36,8 +36,10 @@ Remaining before full parity:
   decreasing energy counter currently restarts the baseline.
 - Verify private-bus property changes, live manager recovery, sensor removal,
   graph timing, history gaps, render cost and idle wakeups under realistic load.
-- Preview currently handles the installed selections and basic display choices.
-  Preserve legacy graph customisation, icon layout and all per-reading options
-  before enabling any migration. No page writer is installed.
-- Obtain physical acceptance and exercise rollback before any separate
-  retirement decision. Phases 6–10 remain expansion work.
+
+## Installed migration
+
+[Cutover](../../reports/system-cutover.md) supersedes the trial gate.
+All installed Status records were mapped or kept empty. The conversion
+covers the saved graph, amount, colour, bar and icon options used here.
+Unsupported selectors stop conversion. The old controller is archived.

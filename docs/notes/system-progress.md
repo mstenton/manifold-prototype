@@ -4,10 +4,10 @@
 [Checklist](system-parity.md) · [Roadmap](system-stack.md) ·
 [Decision](../decisions/2026-12-16-system-measurements.md)
 
-**Read-only trial installed. Physical acceptance pending.** The user approved
-stable identity, reuse of lease-time lookup and installation with rollback
-copies. System is built into the working Manifold plugin. Preserve all Audio
-work and existing Quickshell card presentations.
+**Status migration complete on 16 December.** The user accepted the dial
+trial and requested full migration including the normal key fix. See
+[cutover and rollback](../../reports/system-cutover.md). The active plugin
+contains System and Audio. Quickshell card presentations are unchanged.
 
 The roadmap predates [subscription families](../decisions/2026-12-12-subscription-families.md).
 The original family type remains in protocols. Additional Linux source
@@ -20,6 +20,6 @@ Build both binaries with
 `python3 -B scripts/system_preview.py`. Both use private sockets. The preview
 reads active pages and prints counts only.
 
-Next, verify physical keys and dials. Complete the open parity checks before
-cutover. Keep Status and the installed page files intact. Later read-only
-expansion and each new control domain remain open under the roadmap gates.
+The current page set is migrated. The physical key image still needs
+visual confirmation on the Deck. The remaining catalogue and expansion
+tasks are independent of the cutover.
