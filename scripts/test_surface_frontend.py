@@ -135,6 +135,23 @@ class Frontend(unittest.TestCase):
             a.update_meter()
             self.assertEqual(count,a.set_media.call_count)
 
+    def test_dial_peak_decays_and_clip_expires(self):
+        a = self.action
+        a.is_dial = True
+        a.sync()
+        a.changed(a.slot, {"status":"Ready","level":1000}, None)
+        with patch.object(main.time, "monotonic", side_effect=[1, 1.2, 1.35, 1.7]):
+            a.slot.sample = (800,1000,True)
+            a.update_meter()
+            a.slot.sample = (0,0,False)
+            a.update_meter()
+            self.assertEqual(a.bar[2:], (184, True))
+            a.update_meter()
+            self.assertTrue(0 < a.bar[2] < 184)
+            self.assertTrue(a.bar[3])
+            a.update_meter()
+            self.assertFalse(a.bar[3])
+
     def test_meter_containment_hold_reset_and_release(self):
         a = self.action
         a.settings["targets"][0]["meter"] = True

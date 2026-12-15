@@ -56,7 +56,7 @@ player is guessed after a fresh connection.
 Visible output dials meter by default. Change this per target in action
 settings. Microphones require explicit opt-in. The
 activity bar stays inside the volume range. White marks the peak held for
-400 ms. Red indicates clipping. Enable the latch and assign Reset clipping
+250 ms on dials and 400 ms on keys. A red edge marks clipping on dials for 650 ms. Enable the latch and assign Reset clipping
 to a gesture to keep the indicator until reset. Changing targets or hiding
 the control clears it. Missing measurements leave normal controls usable.
 
@@ -74,3 +74,7 @@ previous adjust gain and play/pause toggles bus mute. A second mode
 gesture returns immediately. The original host assignments determine
 which physical gesture enters this mode. Missing buses never redirect
 those gestures to player playback.
+
+In Appearance, adjust icon visibility, title size, accent and bar height.
+Live meter has a switch for each target, plus peak visibility and clipping
+options. Turn off the volume fill for an activity-only display.

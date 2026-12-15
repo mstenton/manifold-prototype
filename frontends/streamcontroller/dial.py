@@ -5,8 +5,6 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont
 WIDTH = 184
 ACCENT = {"inputs": "#53e2cd", "outputs": "#64bcff", "monitor": "#ffb855",
           "balance": "#c0a1ff", "bus": "#ffb855"}
-KINDS = {"inputs": "INPUT", "outputs": "OUTPUT", "monitor": "MONITOR",
-         "balance": "BALANCE", "bus": "SHARED BUS", "last-player": "LAST PLAYING"}
 WHITE = "#f5f8ff"
 MUTED = "#ff767f"
 TRACK = "#25303e"
@@ -40,13 +38,10 @@ def label(draw, xy, text, size, width, colour=WHITE, bold=True):
 
 
 @lru_cache(maxsize=64)
-def badge(kind, colour, level, muted, playing):
+def badge(kind, colour, muted, playing):
     # Supersample the static vector work once per setting.
     image = Image.new("RGBA", (240, 240))
     pen = ImageDraw.Draw(image)
-    pen.arc((10, 10, 230, 230), 130, 410, fill=TRACK, width=14)
-    if level:
-        pen.arc((10, 10, 230, 230), 130, 130 + level * .28, fill=colour, width=14)
     if kind == "inputs":
         pen.rounded_rectangle((98, 55, 142, 131), 22, fill=colour)
         pen.arc((80, 75, 160, 153), 0, 180, fill=colour, width=10)
@@ -68,12 +63,12 @@ def badge(kind, colour, level, muted, playing):
     if muted:
         pen.line((57, 58, 181, 177), fill="black", width=24)
         pen.line((57, 58, 181, 177), fill=MUTED, width=12)
-    return image.resize((60, 60), Image.Resampling.LANCZOS)
+    return image.crop((40, 40, 200, 200)).resize((46, 46), Image.Resampling.LANCZOS)
 
 
-def header(kind, title, detail, level, muted, playing, colour, icon, pixels, message, ready):
+def header(kind, title, detail, level, muted, playing, colour, icon, pixels, message, ready, icons=True, size=18, height=18, volume=True):
     """Render once per card change. Artwork and names stay local to this action."""
-    image = Image.new("RGB", (200, 100), "#070b11")
+    image = Image.new("RGB", (200, 100), "black")
     draw = ImageDraw.Draw(image)
     try:
         tint = ImageColor.getrgb(colour or ACCENT.get(kind, "#83ed9c"))[:3]
@@ -83,19 +78,21 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
         tint = ImageColor.getrgb(MUTED)
     track = level if ready and level is not None else 0
     media = kind in ("players", "last-player")
-    if pixels and media and not icon:
-        art = Image.frombytes("RGBA", (64, 64), pixels)
+    start = 61 if icons else 8
+    if icons and pixels and media and not icon:
+        art = Image.frombytes("RGBA", (64, 64), pixels).resize((48, 48), Image.Resampling.LANCZOS)
         mask = Image.new("L", art.size)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, 63, 63), 9, fill=255)
-        image.paste(art, (6, 5), mask)
-    elif icon:
-        label(draw, (8, 36), icon, 28, 59, tint)
-    else:
-        glyph = badge(kind, tint, track, muted, playing)
-        image.paste(glyph, (6, 7), glyph)
-    status = KINDS.get(kind, "PLAYING" if playing else "PAUSED")
-    label(draw, (75, 12), status, 11, 121, tint)
-    label(draw, (74, 34), title, 18 if len(title) < 12 else 15, 122)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, 47, 47), 6, fill=255)
+        image.paste(art, (6, 10), mask)
+    elif icons and icon:
+        label(draw, (8, 34), icon, 27, 46, tint)
+    elif icons:
+        glyph = badge(kind, tint, muted, playing)
+        image.paste(glyph, (6, 11), glyph)
+    width = 193 - start
+    if font(size).getlength(title[:96]) > width:
+        size = max(14, size - 3)
+    label(draw, (start, 19), title, size, width)
     if message or not ready:
         value = message or "Unavailable"
     elif kind == "balance":
@@ -105,36 +102,52 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
         value = detail or ("Playing" if playing else "Paused")
     else:
         value = "Muted" if muted else f"{track/10:g}%" if level is not None else detail
-    label(draw, (74, 57), value, 22 if len(value) <= 7 else 14, 121, tint if muted else WHITE)
-    draw.rounded_rectangle((8, 77, 191, 92), 7, fill=TRACK)
+    label(draw, (start, 47), value, 23 if len(value) <= 7 else 15, width, tint)
+    y = 92 - height
+    radius = min(5, height // 2)
+    if kind == "balance":
+        y, height = 77, 16
+    draw.rounded_rectangle((8, y, 191, y+height-1), radius, fill=TRACK)
     if kind == "balance":
         x = 16 + round(track * .167)
         draw.rounded_rectangle((min(x, 99), 77, max(x, 100), 92), 1, fill=tint)
         draw.line((100, 74, 100, 95), fill=WHITE, width=2)
-        draw.ellipse((x-7, 77, x+7, 92), fill=WHITE)
+        handle = x
         for i in range(1, 8):
             x = 16 + round(i * 167 / 8)
             if i != 4:
                 draw.line((x, 82, x, 87), fill="#738298")
-    elif track:
-        width = round(WIDTH * track / 1000)
-        fill = tint if media or muted else tuple(round(c * .52) for c in tint)
+        draw.ellipse((handle-7, 77, handle+7, 92), fill=WHITE)
+    elif track and (volume or media):
+        width = min(WIDTH, round(WIDTH * track / 1000))
+        fill = tint if media or muted else tuple(round(c * .47) for c in tint)
         if width:
-            draw.rounded_rectangle((8, 77, 7+width, 92), min(7, width//2), fill=fill)
-            draw.line((7+width, 79, 7+width, 90), fill=tint, width=2)
-    return image, tint
+            draw.rounded_rectangle((8, y, 7+width, 91), min(radius, width//2), fill=fill)
+    return image, tint, height
+
+
+@lru_cache(maxsize=32)
+def spectrum(tint, height):
+    strip = Image.new("RGB", (WIDTH, height))
+    pen = ImageDraw.Draw(strip)
+    for x in range(WIDTH):
+        mix = x / WIDTH
+        pen.line((x, 0, x, height-1), fill=tuple(round(c + (255-c)*mix*.45) for c in tint))
+    return strip
 
 
 def paint(base, bar):
-    image, tint = base
+    image, tint, height = base
     image = image.copy()
     if bar:
-        _, rms, peak, clip = bar
+        width, rms, peak, clip = bar
         draw = ImageDraw.Draw(image)
-        if rms:
-            draw.rounded_rectangle((8, 80, 7+rms, 89), min(4, rms//2), fill=tint)
-        if peak:
-            draw.line((7+peak, 78, 7+peak, 91), fill=WHITE, width=2)
+        top = 95 - height
+        if rms > 4:
+            image.paste(spectrum(tint, height).crop((0, 0, rms-4, height-6)), (10, top))
+        if peak > 4:
+            x = 5 + min(width, peak)
+            draw.line((x, top, x, 88), fill=WHITE, width=2)
         if clip:
-            draw.ellipse((181, 6, 191, 16), fill="#ff4052")
+            draw.rectangle((187, top, 189, 88), fill="#ff4657")
     return image
