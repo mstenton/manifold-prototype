@@ -1,6 +1,7 @@
 //! Audio composes two independent sources. Each view leases only what it lists (§4.6, §6.2).
 mod devices;
 mod nodes;
+mod paths;
 use manifold_protocols::{OUTPUTS_CHANGED, SETTINGS_CHANGED};
 use manifold_provider::{Completes, SigilCandidate};
 use manifold_vocab::{Conditions, Meaning, Modifier, Section, SectionId};
@@ -143,6 +144,7 @@ impl Provider for AudioProvider {
                 "audio-stream",
                 "audio-bus",
                 "audio-recording",
+                "audio-path",
                 "audio-diagnostics",
                 "audio-choice",
                 "audio-setting",
@@ -247,6 +249,7 @@ fn wants(name: &str, c: &Conditions, addressed: bool) -> bool {
         "audio-stream",
         "audio-bus",
         "audio-recording",
+        "audio-path",
         "audio-diagnostics",
     ]
     .iter()
@@ -278,6 +281,7 @@ impl Completes for AudioProvider {
                 "audio-cycle",
                 "Saved endpoints in configured order",
             ),
+            ("paths", "audio-path", "Read-only signal paths"),
             ("settings", "audio-setting", "Audio policy settings"),
             ("devices", "audio-device", "Profiles and ports"),
             ("apps", "audio-app", "Applications with audio streams"),
@@ -374,6 +378,7 @@ impl Arranges for AudioProvider {
     fn sections(&self) -> Vec<Section> {
         [
             ("audio-outputs", "Audio outputs"),
+            ("audio-paths", "Signal paths"),
             ("audio-settings", "Settings"),
             ("audio-devices", "Devices"),
             ("audio-inputs", "Inputs"),
@@ -391,6 +396,7 @@ impl Arranges for AudioProvider {
         Some(SectionId(
             match item.kind.as_str() {
                 "AudioOutput" => "audio-outputs",
+                "AudioPath" => "audio-paths",
                 "AudioSetting" => "audio-settings",
                 "AudioDevice" | "AudioProfile" | "AudioPort" => "audio-devices",
                 "AudioInput" => "audio-inputs",

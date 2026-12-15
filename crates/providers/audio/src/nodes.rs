@@ -53,6 +53,9 @@ fn render(
     if requires(conditions, "audio-setting") {
         return devices::settings(&graph, query);
     }
+    if requires(conditions, "audio-path") {
+        return paths::list(&graph, query);
+    }
     if requires(conditions, "audio-device") {
         return devices::list(&graph.devices, None, query);
     }
@@ -759,5 +762,31 @@ mod tests {
             serial: 999,
         });
         assert!(graph.volume_targets("org.browser").is_empty());
+    }
+
+    #[test]
+    fn paths_distinguish_parallel_channels_shared_nodes_and_cycles() {
+        use manifold_protocols::AudioLink;
+        let mut g = inventory(&Fixture(1)).unwrap();
+        for serial in [21, 22] {
+            let mut n = g.nodes[0].clone();
+            n.target.live.serial = serial;
+            n.class = NodeClass::Processor;
+            g.nodes.push(n);
+        }
+        let [a, b, c] = [0, 1, 2].map(|i| g.nodes[i].target.live);
+        g.links = vec![AudioLink { from: a, to: b }, AudioLink { from: a, to: b }];
+        assert!(paths::list(&g, "shared").items.is_empty());
+        assert_eq!(paths::list(&g, "no observed links").items.len(), 1);
+        g.links.push(AudioLink { from: c, to: b });
+        g.links.push(AudioLink { from: b, to: a });
+        assert_eq!(paths::list(&g, "shared").items.len(), 1);
+        assert_eq!(paths::list(&g, "cycle").items.len(), 2);
+        assert!(
+            paths::list(&g, "")
+                .items
+                .iter()
+                .all(|i| i.attributes.is_empty() && i.facets.len() == 1)
+        );
     }
 }
