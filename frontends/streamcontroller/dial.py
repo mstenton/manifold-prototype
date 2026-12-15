@@ -109,10 +109,10 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
         image.paste(glyph, (6, 11), glyph)
     width = 193 - start
     if split:
-        width = 104
+        width = 184
     if font(size, True, font_path).getlength(title[:96]) > width:
         size = max(14, size - 3)
-    label(draw, (100 if split else start, 19 if not split else 24), title, size, width,
+    label(draw, (100 if split else start, 19 if not split else 15), title, size, width,
           path=font_path, centre=split)
     if message or not ready:
         value = message or "Unavailable"
@@ -123,8 +123,8 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
         value = detail or ("Playing" if playing else "Paused")
     else:
         value = "Muted" if muted else f"{track/10:g}%" if level is not None else detail
-    label(draw, (100 if split else start, 52 if split else 47), value, 23 if len(value) <= 7 else 15,
-          width, tint, path=info_path or font_path, centre=split)
+    label(draw, (100 if split else start, 49 if split else 47), value, 21 if len(value) <= 7 else 15,
+          104 if split else width, tint, path=info_path or font_path, centre=split)
     y = 92 - height
     border = min(border, (height-6)//2)
     h = height - 2*border
@@ -138,11 +138,14 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
         balance_bar(image, draw, (x, y, w, h), track, tint, ticks, side_labels,
                     rgb(left_colour, tint), rgb(right_colour, tint), rgb(handle_colour, (245, 248, 255)),
                     None, None)
-        for art, text, cell in ((side_icon(left_icon, 40), "L", 6), (side_icon(right_icon, 40), "R", 154)):
+        # Just above the bar, close enough to read as that end's label.
+        size, top = 28, y - border - 3 - 28
+        for art, text, cell in ((side_icon(left_icon, size), "L", 8), (side_icon(right_icon, size), "R", 164)):
             if art:
-                image.paste(art, (cell + (40 - art.width) // 2, 6 + (40 - art.height) // 2), art)
+                image.paste(art, (cell + (size - art.width) // 2, top + (size - art.height) // 2), art)
             elif side_labels:
-                draw.text((cell + 20, 28), text, font=font(30, True), anchor="mm", fill=(176, 188, 204))
+                draw.text((cell + size / 2, top + size / 2), text, font=font(22, True),
+                          anchor="mm", fill=(176, 188, 204))
     elif length and (volume or media):
         image.paste(tint, (x,y,x+length,y+h), rounded(length,h,max(0,radius-border)))
     inset = min(inset, (h-4)//2)
