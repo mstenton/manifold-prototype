@@ -93,6 +93,7 @@ struct Connection {
     /// The session key once it has said Hello.
     session: Option<SessionKey>,
     surface: Option<crate::surface::Surface>,
+    samples: Arc<std::sync::Mutex<Option<serde_json::Value>>>,
     pending: Arc<std::sync::Mutex<std::collections::BTreeSet<(u16, u64)>>>,
 }
 
@@ -183,6 +184,14 @@ pub fn serve(
                 due.saturating_duration_since(Instant::now())
                     .min(Duration::from_millis(200))
             });
+        let wait = if connections
+            .values()
+            .any(|c| c.surface.as_ref().is_some_and(|s| s.sampling()))
+        {
+            wait.min(Duration::from_millis(40))
+        } else {
+            wait
+        };
         let message = match inbox.recv_timeout(wait) {
             Ok(message) => Some(message),
             Err(RecvTimeoutError::Timeout) => None,
@@ -227,6 +236,16 @@ pub fn serve(
         for (&id, c) in connections.iter_mut() {
             if let Some(surface) = &mut c.surface {
                 let changes = surface.changes();
+                if let Some(frame) = surface.samples() {
+                    let mut latest = c.samples.lock().unwrap();
+                    if latest.replace(frame).is_none()
+                        && c.outbox
+                            .try_send(Reply::Surface(serde_json::Value::Null))
+                            .is_err()
+                    {
+                        latest.take();
+                    }
+                }
                 if !changes.is_empty() {
                     let mut pending = c.pending.lock().unwrap();
                     let fresh: Vec<_> = changes
@@ -336,9 +355,17 @@ impl Connection {
         let written = Arc::clone(&changed);
         let pending = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
         let notified = Arc::clone(&pending);
+        let samples = Arc::new(std::sync::Mutex::new(None));
+        let frames = Arc::clone(&samples);
         let messages = messages.clone();
         std::thread::spawn(move || {
-            for reply in queued {
+            for mut reply in queued {
+                if matches!(&reply,Reply::Surface(v) if v.is_null()) {
+                    let Some(frame) = frames.lock().unwrap().take() else {
+                        continue;
+                    };
+                    reply = Reply::Surface(frame);
+                }
                 // Cleared before writing, so a change made while this one is
                 // on its way is said again.
                 if matches!(reply, Reply::Changed) {
@@ -353,7 +380,7 @@ impl Connection {
                                 pair[1].as_u64().unwrap(),
                             ));
                         }
-                    } else {
+                    } else if v.get("meters").is_none() {
                         credits.fetch_sub(1, Ordering::Relaxed);
                     }
                     if serde_json::to_vec(&reply).map_or(true, |b| b.len() >= crate::surface::LIMIT)
@@ -375,6 +402,7 @@ impl Connection {
             changed,
             session: None,
             surface: None,
+            samples,
             pending,
         })
     }

@@ -265,6 +265,18 @@ fn item(node: AudioNode, unique: bool, default: bool, extra: Vec<String>) -> Ite
             ..Default::default()
         },
     };
+    if unique && !stream {
+        card.attributes.insert(
+            AttributeName::new("audio-meter-key"),
+            Attribute::Text(live.meter_key()),
+        );
+        if let Some(v) = node.milli_percent {
+            card.attributes.insert(
+                AttributeName::new("audio-level"),
+                Attribute::Text((v.min(FULL_LEVEL) / 100).to_string()),
+            );
+        }
+    }
     if stream && let Some(id) = node.application_id {
         card.attributes.insert(
             AttributeName::new("audio-stream-application"),

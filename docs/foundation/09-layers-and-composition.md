@@ -68,3 +68,9 @@ Whoever authors a Layer contributes its suggested bindings, on the same terms as
 Resolved bindings populate the hint bar, so hints are a projection of the binding table rather than a separate declaration.
 
 **On a scope Layer the contribution has two halves.** The Provider names the **standing subject** — the Item the Layer's bindings act on, listed or not — and each Adapter says, on its action, which key it would like. A Provider cannot name an Adapter's action (§5.2), and an Adapter cannot know which Layer is showing. Core joins them: it offers the standing subject's actions on the same premises as any other offer (§11.1), assigns free keys in the order offered, and leaves a suggestion unbound where its key is fixed, reserved or taken. Premises resolve once for the one subject, never per visible item (§11.2). Which Provider is asked follows the panel's ownership rule (§9.4).
+
+### Optional surface measurements
+
+A negotiated visible watch may receive reduced, latest-only measurements
+for its binding revision. Microphone demand requires a separate explicit
+opt-in. Release ends demand. [Decision and evidence](../decisions/2026-12-15-surface-meter.md).

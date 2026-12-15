@@ -15,6 +15,8 @@ class Slot:
     epoch: int = 0
     image: int = 0
     pixels: bytes = None
+    meter: str = ""
+    sample: tuple = None
 
 
 class Bridge:
@@ -27,11 +29,11 @@ class Bridge:
         self.worker = threading.Thread(target=self._run, daemon=True)
         self.worker.start()
 
-    def show(self, selector, notify, domain=None):
+    def show(self, selector, notify, domain=None, meter=""):
         # Validate the protocol envelope only. The key belongs to Core.
         if domain is not None and (not isinstance(selector, dict) or selector.get("domain") != domain):
             raise Refused("Invalid selection")
-        slot = Slot(selector, notify)
+        slot = Slot(selector, notify, meter=meter)
         with self.lock:
             for number in range(64):
                 if number not in self.visible:
@@ -62,6 +64,8 @@ class Bridge:
         self.stop.set()
 
     def _snapshot(self, client, number, slot, result):
+        if result.get("status") != "Ready":
+            slot.sample = None
         if result.get("image") != slot.image:
             slot.image = result.get("image")
             slot.pixels = None
@@ -114,7 +118,7 @@ class Bridge:
                         slot.revision = bound["revision"]
                         active[n] = slot
                         result = client.call("Watch", binding=n, revision=slot.revision,
-                                             fields=["card"])
+                                             fields=["card"] + ([slot.meter] if slot.meter and "meter" in client.features else []))
                         self._snapshot(client, n, slot, result)
                     except Refused as error:
                         self.dispatch(slot.notify, slot, {"status": str(error)}, None)
@@ -144,8 +148,15 @@ class Bridge:
                     client.changed.add((number, revision))
             if not active and self.commands.empty():
                 return
-            if b"\n" in client.buffer or select.select([client.sock], [], [], 0)[0]:
+            for _ in range(32):
+                if b"\n" not in client.buffer and not select.select([client.sock], [], [], 0)[0]:
+                    break
                 client.receive()
+            for number, (revision, sample) in client.meters.items():
+                slot = active.get(number)
+                if slot and slot.meter and revision == slot.revision:
+                    slot.sample = tuple(sample) if sample else None
+            client.meters.clear()
             updates, client.changed = client.changed, set()
             for number, revision in updates:
                 slot = active.get(number)
@@ -169,7 +180,7 @@ class Bridge:
                     slots = list(self.visible.values())
                 for slot in slots:
                     slot.epoch = slot.revision = slot.image = 0
-                    slot.pixels = None
+                    slot.pixels = slot.sample = None
                     self.dispatch(slot.notify, slot, {"status": "Offline"}, None)
                 # An interrupted action may already have run. Nothing queued
                 # before the disconnect can be sent to the next epoch.

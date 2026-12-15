@@ -1,4 +1,5 @@
 """StreamController integration. All selection and action identities are opaque."""
+import time
 from decimal import Decimal, InvalidOperation
 from gi.repository import Adw, GLib, Gtk
 from PIL import Image, ImageDraw, ImageFont
@@ -35,6 +36,7 @@ class SurfaceAction(ActionCore):
         super().__init__(*args, **kwargs)
         self.has_configuration = True
         self.slot = None
+        self.meter_timer = self.bar = None
         self.active = False
         self.feedback = None
         self.last = None
@@ -68,7 +70,36 @@ class SurfaceAction(ActionCore):
                 and not deck.screen_saver.showing and cell is not None
                 and cell.state == self.state and self.get_is_present())
 
+    def update_meter(self):
+        if not self.visible() or not self.slot:
+            self.release()
+            return False
+        previous = self.bar
+        sample = self.slot.sample
+        level = self.current.get("level")
+        if sample is None or level is None or self.current.get("status") != "Ready":
+            self.rms = self.peak = self.hold = 0
+            self.bar = None
+        else:
+            rms, peak, clip = sample
+            now = time.monotonic()
+            self.rms = round(self.rms * .65 + rms * .35)
+            if peak >= self.peak or now >= self.hold:
+                self.peak, self.hold = peak, now + .4
+            self.latched = (self.latched or clip) and self.get_settings().get("latch") is True
+            width = round(136 * level / 1000)
+            self.bar = (width, round(width * self.rms / 1000),
+                        round(width * self.peak / 1000), clip or self.latched)
+        if previous != self.bar and not self.feedback:
+            self.draw()
+        return True
+
     def release(self):
+        if self.meter_timer:
+            GLib.source_remove(self.meter_timer)
+        self.meter_timer = self.bar = None
+        self.rms = self.peak = self.hold = 0
+        self.latched = False
         if self.slot:
             self.bridge.hide(self.slot)
         self.slot = self.last = self.pixels = None
@@ -97,11 +128,17 @@ class SurfaceAction(ActionCore):
             self.release()
             self.draw("Unavailable")
             return
-        if self.slot and self.slot.selector == selector:
+        meter = ""
+        if self.domain in ("inputs", "outputs") and not self.monitoring and self.active_target().get("meter") is True:
+            meter = "mic-meter" if self.domain == "inputs" else "meter"
+        if self.slot and self.slot.selector == selector and getattr(self.slot, "meter", "") == meter:
             return
         self.release()
         try:
-            self.slot = self.bridge.show(selector, self.changed, "playback" if self.monitoring else self.domain)
+            domain = "playback" if self.monitoring else self.domain
+            self.slot = self.bridge.show(selector, self.changed, domain, meter)
+            if meter:
+                self.meter_timer = GLib.timeout_add(40, self.update_meter)
             self.draw("Connecting")
         except Refused as error:
             self.draw(str(error))
@@ -110,6 +147,9 @@ class SurfaceAction(ActionCore):
         if slot is not self.slot or not self.visible():
             return
         self.current, self.pixels = snapshot, pixels
+        if snapshot.get("level") is None or snapshot.get("status") != "Ready":
+            self.bar = None
+            self.latched = False
         if snapshot["status"] in ("UnknownOutcome", "TimedOut"):
             self.flash("Check result")
             return
@@ -121,6 +161,9 @@ class SurfaceAction(ActionCore):
             return
         settings = self.get_settings()
         action = settings.get(gesture, self.defaults.get(gesture))
+        if action == "reset-clip":
+            self.latched = False
+            return
         if action == "cycle":
             targets = settings.get("targets", [])
             if targets:
@@ -176,7 +219,7 @@ class SurfaceAction(ActionCore):
             detail = details[1].split(" · ")[0]
         colour = settings.get("colour") or "#52dfbf"
         icon = settings.get("icon") or card.get("glyph", "")
-        signature = (message, title, detail, colour, icon, card.get("progress"), self.pixels)
+        signature = (message, title, detail, colour, icon, card.get("progress"), self.pixels, self.bar)
         if signature == self.last:
             return
         image = Image.new("RGB", (144, 144), "#111923")
@@ -201,6 +244,16 @@ class SurfaceAction(ActionCore):
                 draw.rectangle((4, 134, 4 + 136 * progress / 1000, 139), fill=colour)
             except ValueError:
                 pass
+        if self.bar:
+            width, rms, peak, clip = self.bar
+            if width:
+                draw.rectangle((4, 132, 3 + width, 139), fill="#334355")
+            if rms:
+                draw.rectangle((4, 132, 3 + rms, 139), fill="#52dfbf")
+            if peak:
+                draw.line((3 + peak, 132, 3 + peak, 139), fill="white")
+            if clip:
+                draw.ellipse((130, 4, 139, 13), fill="#ff5050")
         self.set_media(image=image)
         self.last = signature
 
@@ -257,6 +310,28 @@ class SurfaceAction(ActionCore):
         offers = [a for a in self.current.get("actions", []) if a["schema"] in ("none", "delta")]
         ids = ["cycle"] + (["monitor"] if self.domain == "inputs" else []) + [a["id"] for a in offers]
         labels = ["Cycle"] + (["Monitoring mode"] if self.domain == "inputs" else []) + [a["label"] for a in offers]
+        if self.domain in ("inputs", "outputs"):
+            ids.append("reset-clip")
+            labels.append("Reset clipping")
+            selector = self.active_target().get("selector")
+            title = "Meter this microphone while visible" if self.domain == "inputs" else "Meter this output while visible"
+            enable = Adw.SwitchRow(title=title)
+            enable.set_sensitive(bool(selector))
+            enable.set_active(self.active_target().get("meter") is True)
+
+            def toggle(widget, _):
+                settings = self.get_settings()
+                for target in settings.get("targets", []):
+                    if target.get("selector") == selector:
+                        target["meter"] = widget.get_active()
+                self.set_settings(settings)
+                self.sync()
+
+            enable.connect("notify::active", toggle)
+            latch = Adw.SwitchRow(title="Keep clipping indicator until reset")
+            latch.set_active(self.get_settings().get("latch") is True)
+            latch.connect("notify::active", lambda widget, _: self.save("latch", widget.get_active()))
+            rows.extend([enable, latch])
         for gesture in EVENTS:
             row = Adw.ComboRow(title=gesture.title(), model=Gtk.StringList.new(labels))
             selected = self.get_settings().get(gesture, self.defaults.get(gesture))

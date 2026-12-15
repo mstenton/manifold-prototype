@@ -92,7 +92,7 @@ pub fn run(
     };
     let unavailable = send.clone();
     if capture(live, stop, send).is_err() {
-        for field in ["signal", "peak", "rms"] {
+        for field in ["signal", "peak", "rms", "window"] {
             unavailable(field, Err(Unavailable::NotRunning));
         }
     }
@@ -206,6 +206,15 @@ fn capture(
             last.set(Instant::now());
             stale.set(false);
             let scale = |v: f32| ((1. + v.log10() / 3.).clamp(0., 1.) * 1000.).round() as u16;
+            send(
+                "window",
+                Ok(format!(
+                    "{} {} {}",
+                    scale(rms),
+                    scale(peak),
+                    u8::from(peak >= 1.)
+                )),
+            );
             send("rms", Ok(scale(rms).to_string()));
             send("peak", Ok(scale(peak).to_string()));
             send(
@@ -219,7 +228,7 @@ fn capture(
             );
         } else if !stale.get() && last.get().elapsed() >= Duration::from_millis(300) {
             stale.set(true);
-            for field in ["signal", "peak", "rms"] {
+            for field in ["signal", "peak", "rms", "window"] {
                 send(field, Err(Unavailable::NotRunning));
             }
         }

@@ -19,6 +19,7 @@ class Client:
         self.sequence = 0
         self.epoch = None
         self.changed = set()
+        self.meters = {}
         self.buffer = bytearray()
         try:
             path = Path(os.environ["XDG_RUNTIME_DIR"]) / "manifold" / "daemon.sock"
@@ -27,9 +28,10 @@ class Client:
                 socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             if uid != os.getuid():
                 raise PermissionError("Wrong daemon owner")
-            hello = self.call("SurfaceHello", versions=[1], features=["progress","rgba64"])
+            hello = self.call("SurfaceHello", versions=[1], features=["progress","rgba64","meter"])
             if hello["version"] != 1:
                 raise ValueError("Unsupported version")
+            self.features = hello["features"]
             self.epoch = hello["epoch"]
         except Exception:
             self.close()
@@ -48,6 +50,10 @@ class Client:
             self.buffer.extend(block)
         line, _, self.buffer = self.buffer.partition(b"\n")
         response = json.loads(line)["Surface"]
+        if "meters" in response:
+            for number, revision, sample in response["meters"]:
+                self.meters[number] = (revision, sample)
+            return None
         if "changed" in response:
             self.changed.update(map(tuple, response["changed"]))
             return None

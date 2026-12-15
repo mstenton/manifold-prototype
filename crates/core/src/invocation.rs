@@ -5,6 +5,27 @@ use manifold_protocols::OpenUrlRequest;
 use manifold_vocab::CopyTextRequest;
 
 impl Core {
+    /// Consume the latest field on a visible card in a dedicated surface view.
+    pub fn take_surface_field(
+        &mut self,
+        card: &CardKey,
+        field: &str,
+    ) -> Option<Result<String, Unavailable>> {
+        let element = LeaseElement::Card(card.clone());
+        let subscriptions = self.leases.get(&element)?;
+        if subscriptions.len() != 1 {
+            return None;
+        }
+        let subscription = subscriptions.first()?.clone();
+        self.bound_values.remove(&(
+            Lease {
+                element,
+                subscription,
+            },
+            field.into(),
+        ))
+    }
+
     /// Shows the actions available on the current Subject (§4.4, §9.1,
     /// §11.2), bound to the intent of the same name: pushes the same kind
     /// of action Layer `activate_in_scope` falls back to when a Subject's

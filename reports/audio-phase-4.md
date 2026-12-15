@@ -64,3 +64,21 @@ ignored. Separate runs passed the confined native fixture, private audio
 baseline, terminal checks, host callback tests and three consecutive
 ten-test surface runs. After a467aa5 tightened legacy validation, all
 ten surface tests passed again.
+
+## Visible meter extension
+
+The expanded private socket suite checked that ordinary microphone cards
+open no tap and that an output meter request on an input is rejected.
+An explicit microphone watch delivered zero RMS, zero peak and no clipping
+from a silent virtual source. The half-second check allowed at most 14
+frames including a boundary reading. An initial test expected periodic
+silence updates and timed out because the relay suppresses duplicate
+windows. The revised check waits for changes. The bridge received the
+same tuple and released its lease on hide. Independent PipeWire inspection
+found one tap for two output watches, one after releasing a copy and zero
+after disconnect. The output view needed an explicit first render before
+visibility could be reported.
+
+The simulated display verified a half-volume width of 68 pixels on a
+136-pixel scale, smoothing, peak hold, clipping reset, stale clearing and
+target cycling. Real display timing and sustained hardware load remain open.

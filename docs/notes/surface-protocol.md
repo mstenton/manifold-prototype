@@ -87,7 +87,7 @@ outcome separately. No automatic target substitution.
 A Card always supplies text. Optional features include progress, status,
 small raster image handles and transient feedback. Images require a
 separately negotiated bounded read by session handle. No path or URL is
-exposed. Fall back to text on failure. High-rate samples are outside v1.
+exposed. Fall back to text on failure. Measurements require the optional meter extension below.
 Display names, icon overrides, colours, dial steps and gesture maps remain
 frontend settings. A dial maps signed ticks to a declared typed delta.
 Cycling changes a local binding selection only.
@@ -103,3 +103,14 @@ can be requested. Exercise an audio endpoint and a non-audio fixture through
 the same protocol. Workspace, application, notification and pinned subjects
 must participate through registered persistence and capability declarations.
 Nothing in the transport interprets an audio backend identifier.
+
+## Optional meter extension
+
+Negotiate `meter` in SurfaceHello. Watch adds `meter` for an output or
+`mic-meter` for an explicitly selected input. The two fields are mutually
+exclusive. A snapshot supplies `level` in thousandths of full volume when
+available. Unsolicited `meters` rows contain binding number, revision and
+either null for stale signal or an array of RMS, peak and clipping flag.
+The first two values map −60 to 0 dB onto 0 to 1000. A connection receives
+at most 25 frame updates per second. Identical windows may be omitted.
+Clients discard stale revisions and clear readings on disconnect.

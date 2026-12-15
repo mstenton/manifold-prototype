@@ -27,6 +27,28 @@ fn audio(start: &str) -> Core {
     core.begin(start);
     core
 }
+fn level(i: &Item) -> Option<u16> {
+    text(i, "audio-level")?.parse().ok()
+}
+fn meter(i: &Item) -> Option<(Core, manifold_vocab::CardKey)> {
+    let input = i.kind == "AudioInput";
+    let mut core = audio(if input {
+        "@audio #meters #inputs"
+    } else {
+        "@audio #meters"
+    });
+    if input {
+        core.set_buffer(&text(i, "output-id")?);
+    } else {
+        core.render();
+    }
+    let id = manifold_vocab::ItemId::from_str(&text(i, "audio-meter-key")?);
+    core.top_layer()
+        .items()
+        .iter()
+        .find(|m| m.identity == id && !m.presentation_hints.bound_slots.is_empty())?;
+    Some((core, manifold_vocab::CardKey::Item(id)))
+}
 const LEVEL: &[(&str, Schema)] = &[
     ("audio-set-level", Schema::Delta),
     ("output-default", Schema::None),
@@ -52,11 +74,13 @@ fn player(i: &Item) -> Option<(String, String)> {
 pub fn domain(name: &str) -> Option<Domain> {
     Some(match name {
         "outputs" => Domain {
+            meter: Some((false, meter, level)),
             open: || audio("@audio #outputs"),
             identify: endpoint,
             actions: LEVEL,
         },
         "inputs" => Domain {
+            meter: Some((true, meter, level)),
             open: || audio("@audio #inputs"),
             identify: endpoint,
             actions: LEVEL,
@@ -64,6 +88,7 @@ pub fn domain(name: &str) -> Option<Domain> {
         // The user chooses one existing stream. A shared destination can
         // never satisfy this domain, even if it has the same name.
         "playback" => Domain {
+            meter: None,
             open: || audio("@audio #streams"),
             identify: |i| {
                 if i.provenance != "audio" || i.kind != "PlaybackStream" {
@@ -86,11 +111,13 @@ pub fn domain(name: &str) -> Option<Domain> {
             ],
         },
         "players" => Domain {
+            meter: None,
             open: || audio("@audio #players"),
             identify: player,
             actions: TRANSPORT,
         },
         "last-player" => Domain {
+            meter: None,
             open: || audio("@audio #last"),
             identify: |i| {
                 if !i
@@ -105,6 +132,7 @@ pub fn domain(name: &str) -> Option<Domain> {
         },
         "scenes" => {
             Domain {
+                meter: None,
                 open: || audio("@audio #scenes"),
                 identify: |i| {
                     let card = &i.presentation_hints;
@@ -127,6 +155,7 @@ pub fn domain(name: &str) -> Option<Domain> {
             }
         }
         "balance" => Domain {
+            meter: None,
             open: || audio("@audio #balance"),
             identify: |i| {
                 if i.provenance != "audio" || i.kind != "AudioBalance" {
@@ -147,6 +176,7 @@ pub fn domain(name: &str) -> Option<Domain> {
             ],
         },
         "counter" => Domain {
+            meter: None,
             open: || {
                 let mut core = manifold_wiring::core_for("counter");
                 core.begin("@counter");

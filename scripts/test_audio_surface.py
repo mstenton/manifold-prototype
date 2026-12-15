@@ -3,6 +3,7 @@ import os
 import runpy
 import hashlib
 import socket
+import select
 import subprocess
 import sys
 import json
@@ -59,6 +60,56 @@ class SurfaceTests(unittest.TestCase):
         choices = client.call("Discover", domain=domain)["items"]
         assert len(choices) == 1, choices
         return client.call("Bind", binding=number, candidate=choices[0]["candidate"])
+
+    def test_visible_meter(self):
+        def taps():
+            return sum(1 for obj in json.loads(subprocess.check_output(["pw-dump"]))
+                       if obj.get("info", {}).get("props", {}).get("node.name","").startswith("manifold-meter-"))
+        c = self.client()
+        self.assertIn("meter", c.features)
+        subprocess.run(["pw-cli","create-node","adapter",
+                        "{ factory.name=support.null-audio-sink node.name=mf_mic media.class=Audio/Source/Virtual object.linger=true audio.position=[ FL FR ] }"],check=True)
+        wait(lambda: c.call("Discover", domain="inputs")["items"])
+        bound = self.bind(c, "inputs")
+        args = dict(binding=1, revision=bound["revision"])
+        with self.assertRaisesRegex(Refused, "Denied"):
+            c.call("Watch", **args, fields=["meter"])
+        c.call("Watch", **args, fields=["card"])
+        time.sleep(.15)
+        self.assertEqual(taps(), 0)
+        result = c.call("Watch", **args, fields=["card","mic-meter"])
+        self.assertIn("level",result)
+        wait(lambda: taps()==1)
+        start = time.monotonic()
+        frames = 0
+        while time.monotonic()-start < .5:
+            if b"\n" not in c.buffer and not select.select([c.sock], [], [], .05)[0]:
+                continue
+            c.receive()
+            if 1 in c.meters:
+                revision, sample = c.meters.pop(1)
+                self.assertEqual(revision, args["revision"])
+                self.assertEqual(sample,[0,0,False])
+                frames += 1
+        self.assertTrue(1 <= frames <= 14, frames)
+        c.call("Watch", **args, fields=[])
+        wait(lambda: taps()==0)
+        bridge = Bridge(lambda callback, *args: callback(*args))
+        self.addCleanup(bridge.worker.join, 3)
+        self.addCleanup(bridge.close)
+        slot = bridge.show(bound["selector"], lambda *_: None, "inputs", "mic-meter")
+        wait(lambda: slot.sample is not None)
+        self.assertEqual(slot.sample, (0,0,False))
+        bridge.hide(slot)
+        wait(lambda: not slot.revision and taps()==0)
+        for n in (2,3):
+            bound = self.bind(c,"outputs",n)
+            c.call("Watch", binding=n, revision=bound["revision"],fields=["meter"])
+        wait(lambda: taps()==1)
+        c.call("Release",binding=3,revision=bound["revision"])
+        self.assertEqual(taps(),1)
+        c.close()
+        wait(lambda: taps()==0)
 
     def test_z_balance_explicit_restore_after_restart(self):
         subprocess.run(["pw-cli","create-node","adapter",

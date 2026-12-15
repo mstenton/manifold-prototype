@@ -17,9 +17,12 @@ use std::{
 pub const LIMIT: usize = 65536;
 type Result<T> = std::result::Result<T, &'static str>;
 
+pub type MeterView = fn(&Item) -> Option<(Core, CardKey)>;
+pub type MeterLevel = fn(&Item) -> Option<u16>;
 /// Only the host may register a scope, stable identity and permitted bids.
 /// The second identity is the live incarnation, never sent to the client.
 pub struct Domain {
+    pub meter: Option<(bool, MeterView, MeterLevel)>,
     pub open: fn() -> Core,
     pub identify: fn(&Item) -> Option<(String, String)>,
     pub actions: &'static [(&'static str, Schema)],
@@ -166,7 +169,46 @@ fn argument(schema: Schema, v: &Value) -> Result<Option<String>> {
         _ => Err("InvalidArgument"),
     }
 }
+struct Feed {
+    core: Core,
+    events: Receiver<IntegratorEvent>,
+    card: CardKey,
+}
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.core.reset_session();
+    }
+}
+impl Feed {
+    fn open(mut core: Core, card: CardKey) -> Option<Self> {
+        let events = core.take_event_receiver()?;
+        core.report_visibility(VisibilityReport {
+            cards: [card.clone()].into(),
+            context_panel: false,
+        });
+        Some(Self { core, events, card })
+    }
+    fn sample(&mut self) -> Option<Value> {
+        for event in self.events.try_iter().take(64) {
+            self.core.handle_event(event);
+        }
+        let Ok(window) = self.core.take_surface_field(&self.card, "window")? else {
+            return Some(Value::Null);
+        };
+        let mut parts = window.split_whitespace().map(str::parse::<u16>);
+        let (rms, peak, clip) = (
+            parts.next()?.ok()?,
+            parts.next()?.ok()?,
+            parts.next()?.ok()?,
+        );
+        (rms <= 1000 && peak <= 1000 && clip <= 1 && parts.next().is_none())
+            .then(|| json!([rms, peak, clip == 1]))
+    }
+}
 struct Binding {
+    meter: Option<(MeterView, MeterLevel)>,
+    feed: Option<Feed>,
+
     selector: Selector,
     revision: u64,
     live: Option<String>,
@@ -182,6 +224,8 @@ pub(crate) struct Surface {
     serial: u64,
     progress: bool,
     images: bool,
+    meters: bool,
+    next_sample: Option<Instant>,
     views: BTreeMap<String, View>,
     bindings: BTreeMap<u16, Binding>,
     candidates: BTreeMap<u64, Candidate>,
@@ -239,6 +283,7 @@ impl Surface {
         let (item, live) = match resolved {
             Ok(pair) => pair,
             Err(e) => {
+                b.feed = None;
                 b.live = None;
                 b.challenge = None;
                 b.image = None;
@@ -247,6 +292,7 @@ impl Surface {
             }
         };
         if b.live.as_ref() != Some(&live) {
+            b.feed = None;
             b.challenge = None;
             b.live = None;
         }
@@ -258,6 +304,18 @@ impl Surface {
         } else {
             "ReadRequired"
         });
+        if let Some((open, level)) = b.meter
+            && b.live.is_some()
+        {
+            if b.feed.is_none()
+                && let Some((core, card)) = open(&item)
+            {
+                b.feed = Feed::open(core, card);
+            }
+            if b.feed.is_some() {
+                result["level"] = json!(level(&item));
+            }
+        }
         if images && let Some(v) = &item.presentation_hints.visual {
             if b.image.as_ref().is_none_or(|(_, path)| *path != v.image) {
                 b.image = Some((handle, v.image.clone()));
@@ -393,8 +451,12 @@ impl Surface {
                 return Err("UnsupportedVersion");
             }
             self.progress = features.iter().any(|s| s == "progress");
+            self.meters = features.iter().any(|s| s == "meter");
             self.images = features.iter().any(|s| s == "rgba64");
             let mut accepted = vec![];
+            if self.meters {
+                accepted.push("meter")
+            }
             if self.images {
                 accepted.push("rgba64")
             }
@@ -491,6 +553,8 @@ impl Surface {
                         revision: self.serial,
                         live: None,
                         watch: false,
+                        meter: None,
+                        feed: None,
                         image: None,
                         challenge: None,
                     },
@@ -502,13 +566,33 @@ impl Surface {
                 revision,
                 fields,
             } => {
-                if fields
-                    .iter()
-                    .any(|s| s != "card" && (s != "progress" || !self.progress))
-                {
+                if fields.iter().any(|s| {
+                    s != "card"
+                        && (s != "progress" || !self.progress)
+                        && (!self.meters || !matches!(s.as_str(), "meter" | "mic-meter"))
+                }) {
                     return Err("Unsupported");
                 }
-                self.binding(binding, revision)?.watch = !fields.is_empty();
+                let output = fields.iter().any(|s| s == "meter");
+                let input = fields.iter().any(|s| s == "mic-meter");
+                let b = self.binding(binding, revision)?;
+                let meter = if output || input {
+                    let (mic, open, level) = host
+                        .surface(&b.selector.domain)
+                        .and_then(|d| d.meter)
+                        .ok_or("Denied")?;
+                    if input != mic || input == output {
+                        return Err("Denied");
+                    }
+                    Some((open, level))
+                } else {
+                    None
+                };
+                if meter.is_none() {
+                    b.feed = None;
+                }
+                b.meter = meter;
+                b.watch = !fields.is_empty();
                 self.snapshot(host, binding, revision, false)
             }
             Read { binding, revision } => self.snapshot(host, binding, revision, true),
@@ -604,6 +688,25 @@ impl Surface {
                 opening || error == "InvalidRequest",
             ),
         }
+    }
+    pub fn sampling(&self) -> bool {
+        self.bindings.values().any(|b| b.feed.is_some())
+    }
+    pub fn samples(&mut self) -> Option<Value> {
+        let now = Instant::now();
+        if !self.sampling() || self.next_sample.is_some_and(|t| t > now) {
+            return None;
+        }
+        self.next_sample = Some(now + Duration::from_millis(40));
+        let rows: Vec<_> = self
+            .bindings
+            .iter_mut()
+            .filter_map(|(id, b)| {
+                let values = b.feed.as_mut()?.sample()?;
+                Some(json!([id, b.revision, values]))
+            })
+            .collect();
+        (!rows.is_empty()).then(|| json!({"meters":rows}))
     }
     pub fn changes(&mut self) -> Vec<(u16, u64)> {
         let mut changed = vec![];

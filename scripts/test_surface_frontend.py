@@ -51,7 +51,7 @@ class Frontend(unittest.TestCase):
         main.GLib.idle_add.side_effect = lambda fn: fn()
         self.action = main.Output()
         self.action.settings = {"targets": [{"selector": "alpha"}, {"selector": "beta"}]}
-        self.action.bridge.show.side_effect = lambda s, cb, domain: SimpleNamespace(selector=s)
+        self.action.bridge.show.side_effect = lambda s, cb, domain, meter: SimpleNamespace(selector=s, meter=meter, sample=None)
         self.action.on_ready()
 
     def test_fractional_steps_custom_gesture_and_hidden_page(self):
@@ -74,10 +74,34 @@ class Frontend(unittest.TestCase):
         a.gesture("left")
         self.assertEqual(a.bridge.invoke.call_count, 2)
 
+    def test_meter_containment_hold_reset_and_release(self):
+        a = self.action
+        a.settings["targets"][0]["meter"] = True
+        a.settings.update(latch=True, key="reset-clip")
+        a.sync()
+        self.assertEqual(a.slot.meter, "meter")
+        a.changed(a.slot, {"status":"Ready","level":500}, None)
+        a.slot.sample = (800,1000,True)
+        a.update_meter()
+        self.assertEqual(a.bar, (68,19,68,True))
+        a.slot.sample = (0,0,False)
+        a.update_meter()
+        self.assertEqual(a.bar[2:], (68,True))
+        a.gesture("key")
+        a.hold = 0
+        a.update_meter()
+        self.assertEqual(a.bar[2:], (0,False))
+        a.slot.sample = None
+        a.update_meter()
+        self.assertIsNone(a.bar)
+        a.gesture("touch")
+        self.assertFalse(a.slot.meter)
+        self.assertIsNone(a.meter_timer)
+
     def test_monitor_idle_return_and_mute_are_parameter_specific(self):
         a = main.Microphone()
         a.settings = {"targets": [{"selector": "mic", "monitor": "stream"}], "touch": "monitor"}
-        a.bridge.show.side_effect = lambda s, cb, domain: SimpleNamespace(selector=s)
+        a.bridge.show.side_effect = lambda s, cb, domain, meter: SimpleNamespace(selector=s, meter=meter, sample=None)
         a.on_ready()
         a.gesture("touch")
         self.assertEqual(a.slot.selector, "stream")
