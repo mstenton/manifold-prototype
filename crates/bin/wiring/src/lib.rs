@@ -635,6 +635,7 @@ fn build(names: Option<&str>) -> Core {
                 )),
                 "audio" => Box::new(AudioProvider {
                     cycle: configuration.audio_cycle.clone(),
+                    scenes: configuration.audio_scenes.clone(),
                     media_targets: configuration.media_targets.clone(),
                 }),
                 "browser" => Box::new(BrowserProvider::from_environment()),
@@ -725,6 +726,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(ControlAdapter::Left),
         Box::new(ControlAdapter::Right),
         Box::new(ControlAdapter::Stereo),
+        Box::new(manifold_adapter_level::SceneAdapter),
         Box::new(ControlAdapter::Move),
         Box::new(ControlAdapter::Device),
         Box::new(ControlAdapter::Preference),

@@ -2,6 +2,7 @@
 mod devices;
 mod nodes;
 mod paths;
+mod scenes;
 use manifold_protocols::{OUTPUTS_CHANGED, SETTINGS_CHANGED};
 use manifold_provider::{Completes, SigilCandidate};
 use manifold_vocab::{Conditions, Meaning, Modifier, Section, SectionId};
@@ -26,6 +27,7 @@ const STATE_ATTRIBUTE: &str = "player-state";
 #[derive(Default)]
 pub struct AudioProvider {
     pub cycle: Vec<String>,
+    pub scenes: BTreeMap<String, Vec<scenes::Goal>>,
     pub media_targets: BTreeMap<String, String>,
 }
 pub use manifold_protocols::OUTPUTS_CHANGED as AUDIO_SUBSCRIPTION;
@@ -147,6 +149,8 @@ impl Provider for AudioProvider {
                 "audio-path",
                 "audio-diagnostics",
                 "audio-choice",
+                "audio-scene",
+                "scene-ready",
                 "audio-setting",
                 "audio-preference",
                 "audio-device",
@@ -182,6 +186,7 @@ impl Provider for AudioProvider {
                 "audio-index",
                 "audio-port-device",
                 "audio-members",
+                "scene-changes",
             ]
             .map(|name| (AttributeName::new(name), AttributeShape::Text))
             .into(),
@@ -218,7 +223,9 @@ impl Provider for AudioProvider {
         if wants(OUTPUTS_CHANGED, conditions, addressed)
             || wants(SETTINGS_CHANGED, conditions, addressed)
         {
-            result = if requires(conditions, "audio-cycle") {
+            result = if requires(conditions, "audio-scene") {
+                scenes::search(&self.scenes, query, source)
+            } else if requires(conditions, "audio-cycle") {
                 nodes::cycle(&self.cycle, query, source)
             } else {
                 nodes::search(query, source, conditions)
@@ -241,6 +248,7 @@ fn wants(name: &str, c: &Conditions, addressed: bool) -> bool {
         return name == SETTINGS_CHANGED;
     }
     let outputs = [
+        "audio-scene",
         "audio-setting",
         "audio-meter",
         "audio-cycle",
@@ -284,6 +292,11 @@ impl Completes for AudioProvider {
                 "Saved endpoints in configured order",
             ),
             ("paths", "audio-path", "Read-only signal paths"),
+            (
+                "scenes",
+                "audio-scene",
+                "Preview named levels and mute states",
+            ),
             ("settings", "audio-setting", "Audio policy settings"),
             ("devices", "audio-device", "Profiles and ports"),
             ("apps", "audio-app", "Applications with audio streams"),
@@ -381,6 +394,7 @@ impl Arranges for AudioProvider {
         [
             ("audio-outputs", "Audio outputs"),
             ("audio-paths", "Signal paths"),
+            ("audio-scenes", "Scenes"),
             ("audio-settings", "Settings"),
             ("audio-devices", "Devices"),
             ("audio-inputs", "Inputs"),
@@ -399,6 +413,7 @@ impl Arranges for AudioProvider {
             match item.kind.as_str() {
                 "AudioOutput" => "audio-outputs",
                 "AudioPath" => "audio-paths",
+                "AudioScene" => "audio-scenes",
                 "AudioSetting" => "audio-settings",
                 "AudioDevice" | "AudioProfile" | "AudioPort" => "audio-devices",
                 "AudioInput" => "audio-inputs",

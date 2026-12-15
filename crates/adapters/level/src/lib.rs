@@ -390,6 +390,56 @@ impl Adapter for ControlAdapter {
     }
 }
 
+/// One explicit confirmation covers the entire preview, including its
+/// frozen identities. No toggle or relative change can be encoded.
+pub struct SceneAdapter;
+
+fn scene(subject: &[Item]) -> Option<manifold_protocols::SceneRequest> {
+    let [item] = subject else { return None };
+    if !item.facets.contains(&Facet("scene-ready".into())) {
+        return None;
+    }
+    serde_json::from_str(text(item, "scene-changes")?).ok()
+}
+impl Adapter for SceneAdapter {
+    fn actions(&self, subject: &[Item]) -> Vec<Action> {
+        let Some(scene) = scene(subject) else {
+            return vec![];
+        };
+        vec![Action {
+            id: ActionId::from_str("scene-apply"),
+            label: format!(
+                "Apply to {} targets (changes may be partial)",
+                scene.0.len()
+            ),
+            glyph: "\u{f00c}".into(),
+            performer: Performer::Integrator,
+            disposition: Disposition::Stay,
+            exposure: Exposure::ActionLayer,
+            premises: vec![],
+            unavailable: None,
+            argument: Some(ArgumentRequirement::Confirmation),
+        }]
+    }
+    fn invoke(
+        &self,
+        id: &ActionId,
+        subject: &[Item],
+        _: Option<Argument<'_>>,
+    ) -> Vec<InvocationRequest> {
+        if *id != ActionId::from_str("scene-apply") {
+            return vec![];
+        }
+        scene(subject)
+            .map(|request| InvocationRequest {
+                kind: RequestKind(manifold_protocols::AUDIO_SCENE.into()),
+                payload: Box::new(request),
+            })
+            .into_iter()
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

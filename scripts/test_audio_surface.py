@@ -32,6 +32,12 @@ class SurfaceTests(unittest.TestCase):
         assert os.environ["PULSE_SERVER"] == f"unix:{home}/run/pulse/native"
         cls.path = home / "run/manifold/daemon.sock"
         assert not cls.path.exists()
+        config = home / "config/manifold"
+        if Path(os.environ["XDG_CONFIG_HOME"]) != home / "config":
+            raise RuntimeError("Private config required")
+        config.mkdir(exist_ok=True)
+        with (config / "config.toml").open("x") as fixture:
+            fixture.write('[audio.scenes.Meeting]\n"output:manifold_fixture" = {level=42}\n')
         cls.daemon = subprocess.Popen([ROOT / "target/debug/manifold-daemon"])
         wait(cls.path.exists)
 
@@ -119,6 +125,31 @@ class SurfaceTests(unittest.TestCase):
             wait(lambda: not discover())
             self.assertEqual(c.call("Read", **current)["status"], "Missing")
             self.assertNotIn("Muted", str(self.bind(c, "outputs", 2)["card"]))
+
+    def test_scene_preview_rejects_stale_confirmation(self):
+        c = self.client()
+        scene = self.bind(c, "scenes")
+        self.assertIn("100% → 42%", str(scene["card"]))
+        args = dict(binding=1, revision=scene["revision"])
+        def challenge():
+            return c.call("Invoke", **args, action="scene-apply", argument=None)["challenge"]
+        token = challenge()
+        output = self.bind(c, "outputs", 2)
+        def adjust(delta):
+            c.call("Invoke", binding=2, revision=output["revision"],
+                   action="audio-set-level", argument=delta)
+        adjust(-1000)
+        with self.assertRaisesRegex(Refused, "Stale"):
+            c.call("Confirm", **args, challenge=token, accept=True)
+        current = c.call("Read", **args)
+        self.assertIn("99% → 42%", str(current["card"]))
+        token = challenge()
+        self.assertEqual(c.call("Confirm", **args, challenge=token, accept=True)["status"],
+                         "Succeeded")
+        with self.assertRaisesRegex(Refused, "Stale"):
+            c.call("Confirm", **args, challenge=token, accept=True)
+        self.assertIn("Applied", str(c.call("Read", **args)["card"]))
+        adjust(58000)
 
     def test_non_audio_and_denials(self):
         c = self.client()

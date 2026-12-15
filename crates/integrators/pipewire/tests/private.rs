@@ -113,6 +113,7 @@ fn native_controls_live_changes_and_stale_rejection() {
             Codec::new::<AudioInventory, AudioGraph>(AUDIO_GRAPH),
             Codec::new::<AudioSettingsInventory, AudioGraph>(AUDIO_SETTINGS),
             Codec::invoke::<AudioRequest>(AUDIO_COMMAND),
+            Codec::invoke::<SceneRequest>(AUDIO_SCENE),
         ],
     )
     .unwrap();
@@ -254,6 +255,45 @@ fn streams(remote: &Remote, original: LiveObject) {
         .into_iter()
         .find(|n| n.target.key.0 == "other")
         .unwrap();
+    let apply = |changes| {
+        remote.invoke(&InvocationRequest {
+            kind: RequestKind(AUDIO_SCENE.into()),
+            payload: Box::new(SceneRequest(changes)),
+        })
+    };
+    let mut goals = vec![
+        SceneChange {
+            target: other.target.clone(),
+            input: false,
+            level: Some((other.milli_percent.unwrap(), 42000)),
+            muted: None,
+        },
+        SceneChange {
+            target: input.target.clone(),
+            input: true,
+            level: None,
+            muted: Some((false, true)),
+        },
+    ];
+    let read_other = || {
+        inventory(remote)
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find(|n| n.target == other.target)
+            .unwrap()
+    };
+    goals[1].target.live.serial += 999;
+    assert_ne!(apply(goals.clone()), Ok(Outcome::Succeeded));
+    assert_eq!(read_other().milli_percent, other.milli_percent);
+    goals[1].target = input.target.clone();
+    assert_eq!(apply(goals.clone()), Ok(Outcome::Succeeded));
+    assert_eq!(read_other().milli_percent, Some(42000));
+    assert_eq!(find(NodeClass::Input).unwrap().muted, Some(true));
+    assert_ne!(apply(goals.clone()), Ok(Outcome::Succeeded));
+    goals[0].level = Some((42000, other.milli_percent.unwrap()));
+    goals[1].muted = Some((true, false));
+    assert_eq!(apply(goals), Ok(Outcome::Succeeded));
     let change = |target: AudioTarget, command| {
         remote.invoke(&InvocationRequest {
             kind: RequestKind(AUDIO_COMMAND.into()),

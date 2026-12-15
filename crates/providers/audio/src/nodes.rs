@@ -24,7 +24,7 @@ pub(super) fn search(
     };
     render(graph, conditions, query)
 }
-fn inventory(source: &dyn SourceAccess) -> Result<Box<AudioGraph>, Unavailable> {
+pub(super) fn inventory(source: &dyn SourceAccess) -> Result<Box<AudioGraph>, Unavailable> {
     source
         .source(&SourceRequest {
             kind: RequestKind(AUDIO_GRAPH.into()),

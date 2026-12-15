@@ -3,8 +3,8 @@
 use manifold_integrator::Integrator;
 use manifold_integrator_sandbox::{Codec, SharedWorker, Worker};
 use manifold_protocols::{
-    AUDIO_COMMAND, AUDIO_GRAPH, AUDIO_SETTINGS, AudioGraph, AudioInventory, AudioRequest,
-    AudioSettingsInventory, OUTPUTS_CHANGED, SETTINGS_CHANGED,
+    AUDIO_COMMAND, AUDIO_GRAPH, AUDIO_SCENE, AUDIO_SETTINGS, AudioGraph, AudioInventory,
+    AudioRequest, AudioSettingsInventory, OUTPUTS_CHANGED, SETTINGS_CHANGED, SceneRequest,
 };
 use manifold_vocab::{
     IntegratorEvent, InvocationRequest, Lease, Outcome, RequestKind, SourceRequest, SourceResponse,
@@ -23,6 +23,7 @@ pub fn codecs() -> Vec<Codec> {
         Codec::new::<AudioInventory, AudioGraph>(AUDIO_GRAPH),
         Codec::new::<AudioSettingsInventory, AudioGraph>(AUDIO_SETTINGS),
         Codec::invoke::<AudioRequest>(AUDIO_COMMAND),
+        Codec::invoke::<SceneRequest>(AUDIO_SCENE),
     ]
 }
 
@@ -35,7 +36,7 @@ impl Outputs {
                     binary: "manifold-pipewire-worker",
                     codecs: codecs(),
                     allowed: vec![],
-                    kinds: &[AUDIO_GRAPH, AUDIO_SETTINGS, AUDIO_COMMAND],
+                    kinds: &[AUDIO_GRAPH, AUDIO_SETTINGS, AUDIO_COMMAND, AUDIO_SCENE],
                     subscriptions: &[OUTPUTS_CHANGED, SETTINGS_CHANGED],
                     session_environment: false,
                     credential_file: None,
@@ -51,7 +52,7 @@ impl Outputs {
 
 impl Integrator for Outputs {
     fn serves(&self) -> Vec<RequestKind> {
-        [AUDIO_GRAPH, AUDIO_SETTINGS, AUDIO_COMMAND]
+        [AUDIO_GRAPH, AUDIO_SETTINGS, AUDIO_COMMAND, AUDIO_SCENE]
             .map(|name| RequestKind(name.into()))
             .into()
     }

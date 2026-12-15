@@ -31,11 +31,53 @@ pub const PLACEHOLDERS: [&str; 2] = ["path", "name"];
 /// megabyte of "config" is a mistake, or an attempt to make the launcher slow.
 const LARGEST: u64 = 256 * 1024;
 
+/// An explicitly included endpoint and just the parameters to change.
+pub type AudioGoal = (String, Option<u32>, Option<bool>);
+fn scene(name: &str, value: &Value) -> Option<Vec<AudioGoal>> {
+    let table = value.as_table()?;
+    if name.trim().is_empty()
+        || name.chars().any(char::is_control)
+        || !(1..=16).contains(&table.len())
+    {
+        return None;
+    }
+    table
+        .iter()
+        .map(|(key, value)| {
+            let (class, id) = key.split_once(':')?;
+            if !matches!(class, "input" | "output")
+                || id.trim().is_empty()
+                || id.chars().any(char::is_control)
+            {
+                return None;
+            }
+            let params = value.as_table()?;
+            if params.is_empty()
+                || params
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "level" | "muted"))
+            {
+                return None;
+            }
+            let level = match params.get("level") {
+                Some(v) => Some(u32::try_from(v.as_integer()?).ok().filter(|n| *n <= 100)? * 1000),
+                None => None,
+            };
+            let mute = match params.get("muted") {
+                Some(v) => Some(v.as_bool()?),
+                None => None,
+            };
+            Some((key.clone(), level, mute))
+        })
+        .collect()
+}
+
 /// What the user has asked for beyond the defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     /// Ordered endpoint selectors. Missing entries retain their positions.
     pub audio_cycle: Vec<String>,
+    pub audio_scenes: std::collections::BTreeMap<String, Vec<AudioGoal>>,
     pub media_targets: std::collections::BTreeMap<String, String>,
     pub local_artwork: Option<bool>,
     /// Provider names removed from the default session. Whether each names a
@@ -212,6 +254,21 @@ impl Config {
                 "audio" => match value.as_table() {
                     Some(table) => {
                         for (key, value) in table {
+                            if key == "scenes"
+                                && let Some(scenes) = value.as_table()
+                            {
+                                for (name, value) in scenes {
+                                    if let Some(targets) = scene(name, value) {
+                                        config.audio_scenes.insert(name.clone(), targets);
+                                    } else {
+                                        config.problems.push(Problem::new(
+                                            format!("[audio.scenes.{name}]"),
+                                            "expected 1–16 input: or output: targets with integer level 0–100 or boolean muted",
+                                        ));
+                                    }
+                                }
+                                continue;
+                            }
                             if key == "local_artwork"
                                 && let Some(enabled) = value.as_bool()
                             {
@@ -862,5 +919,28 @@ local_artwork=false
         assert_eq!(c.media_targets["org.browser"], "output:music");
         assert_eq!(c.local_artwork, Some(false));
         assert_eq!(c.problems.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod scene_tests {
+    use super::*;
+    #[test]
+    fn skip_a_whole_invalid_scene_and_keep_its_neighbours() {
+        let c = Config::parse(
+            r#"
+[audio.scenes.Meeting]
+"output:speaker"={level=45}
+"input:mic"={muted=true}
+[audio.scenes.Broken]
+"output:speaker"={level=101}
+"input:mic"={muted=true}
+[audio.scenes.Typo]
+"input:mic"={mute=true}
+"#,
+        );
+        assert_eq!(c.audio_scenes.len(), 1);
+        assert_eq!(c.audio_scenes["Meeting"].len(), 2);
+        assert_eq!(c.problems.len(), 2);
     }
 }

@@ -475,10 +475,92 @@ pub fn settings_command(request: &AudioRequest) -> bool {
             | AudioCommand::SetDuckLevel(_)
     )
 }
+pub enum Change<'a> {
+    One(&'a AudioRequest),
+    Scene(&'a SceneRequest),
+}
+fn scene_node<'a>(graph: &'a AudioGraph, change: &SceneChange) -> Option<&'a AudioNode> {
+    let class = if change.input {
+        NodeClass::Input
+    } else {
+        NodeClass::Output
+    };
+    let mut found = graph
+        .nodes
+        .iter()
+        .filter(|n| n.class == class && n.target.key == change.target.key);
+    let node = found.next()?;
+    (node.target == change.target && found.next().is_none()).then_some(node)
+}
+pub fn matches_scene(graph: &AudioGraph, scene: &SceneRequest) -> bool {
+    scene.0.iter().all(|change| {
+        scene_node(graph, change).is_some_and(|node| {
+            change
+                .level
+                .is_none_or(|(_, to)| node.milli_percent.is_some_and(|v| v.abs_diff(to) <= 1))
+                && change.muted.is_none_or(|(_, to)| node.muted == Some(to))
+        })
+    })
+}
+impl State {
+    fn apply_scene(&self, scene: &SceneRequest) -> Result<(), Unavailable> {
+        if !(1..=16).contains(&scene.0.len()) {
+            return Err(Unavailable::NotApplicable);
+        }
+        let graph = self.snapshot();
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![];
+        for change in &scene.0 {
+            let node = scene_node(&graph, change).ok_or(Unavailable::NotApplicable)?;
+            if !seen.insert(node.target.live.serial)
+                || (change.level.is_none() && change.muted.is_none())
+            {
+                return Err(Unavailable::NotApplicable);
+            }
+            let sink = self
+                .nodes
+                .values()
+                .find(|n| n.target == node.target)
+                .and_then(|n| n.sink.as_ref())
+                .ok_or(Unavailable::NotApplicable)?;
+            if let Some((from, to)) = change.level {
+                if !node.capabilities.write_level
+                    || node.milli_percent != Some(from)
+                    || to > FULL_LEVEL
+                {
+                    return Err(Unavailable::NotApplicable);
+                }
+                if from != to {
+                    pending.push((1, sink, prepare(sink, AudioCommand::SetLevel(to))?))
+                }
+            }
+            if let Some((from, to)) = change.muted {
+                if !node.capabilities.write_mute || node.muted != Some(from) {
+                    return Err(Unavailable::NotApplicable);
+                }
+                if from != to {
+                    pending.push((
+                        if to { 0 } else { 2 },
+                        sink,
+                        prepare(sink, AudioCommand::SetMute(to))?,
+                    ))
+                }
+            }
+        }
+        // Preflight and encode everything before the first non-atomic write.
+        // Mute first, then set levels, then unmute.
+        pending.sort_by_key(|p| p.0);
+        for (_, sink, bytes) in pending {
+            write(sink, &bytes)?
+        }
+        Ok(())
+    }
+}
+
 pub fn observe(
     generation: u64,
     settings: bool,
-    command: Option<&AudioRequest>,
+    command: Option<Change<'_>>,
     watch: Option<(pw::channel::Receiver<()>, &dyn Fn())>,
 ) -> Result<AudioGraph, Unavailable> {
     let fail = |_| Unavailable::Failed;
@@ -651,7 +733,11 @@ pub fn observe(
     sync()?;
     sync()?;
     if let Some(request) = command {
-        state.borrow().apply(request)?;
+        match request {
+            Change::One(r) => state.borrow().apply(r)?,
+            Change::Scene(s) => state.borrow().apply_scene(s)?,
+        }
+        sync()?;
         sync()?;
     }
     let mut graph = state.borrow().snapshot();

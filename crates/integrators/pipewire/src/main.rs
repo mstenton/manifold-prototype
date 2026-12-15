@@ -48,7 +48,7 @@ impl Worker {
 
 impl Integrator for Worker {
     fn serves(&self) -> Vec<RequestKind> {
-        [AUDIO_GRAPH, AUDIO_SETTINGS, AUDIO_COMMAND]
+        [AUDIO_GRAPH, AUDIO_SETTINGS, AUDIO_COMMAND, AUDIO_SCENE]
             .map(|s| RequestKind(s.into()))
             .into()
     }
@@ -63,6 +63,19 @@ impl Integrator for Worker {
         })
     }
     fn invoke(&self, req: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        if let Some(scene) = req.payload.downcast_ref::<SceneRequest>() {
+            self.check()?;
+            let after = graph::observe(
+                self.generation,
+                false,
+                Some(graph::Change::Scene(scene)),
+                None,
+            )?;
+            if !graph::matches_scene(&after, scene) {
+                return Err(Unavailable::Failed);
+            }
+            return Ok(Outcome::Succeeded);
+        }
         let request = req
             .payload
             .downcast_ref::<AudioRequest>()
@@ -74,7 +87,7 @@ impl Integrator for Worker {
         graph::observe(
             self.generation,
             graph::settings_command(request),
-            Some(request),
+            Some(graph::Change::One(request)),
             None,
         )?;
         Ok(Outcome::Succeeded)

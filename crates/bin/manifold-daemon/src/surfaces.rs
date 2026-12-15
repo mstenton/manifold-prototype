@@ -88,6 +88,29 @@ pub fn domain(name: &str) -> Option<Domain> {
                 ("player-quieter", Schema::None),
             ],
         },
+        "scenes" => {
+            Domain {
+                open: || audio("@audio #scenes"),
+                identify: |i| {
+                    let card = &i.presentation_hints;
+                    // A confirmation must always show the complete preview.
+                    if i.provenance != "audio"
+                        || i.kind != "AudioScene"
+                        || card.supporting.len() > 4
+                        || card.supporting.iter().chain([&card.primary]).any(|line| {
+                            line.chars().count() > 96 || line.contains(char::is_control)
+                        })
+                    {
+                        return None;
+                    }
+                    Some((
+                        card.primary.clone(),
+                        text(i, "scene-changes").unwrap_or_default(),
+                    ))
+                },
+                actions: &[("scene-apply", Schema::Confirmation)],
+            }
+        }
         "counter" => Domain {
             open: || {
                 let mut core = manifold_wiring::core_for("counter");

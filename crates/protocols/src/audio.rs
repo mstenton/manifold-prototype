@@ -206,3 +206,17 @@ pub struct AudioSetting {
     pub persistent: bool,
     pub boolean: bool,
 }
+
+pub const AUDIO_SCENE: &str = "audio-scene-apply";
+
+/// Only absolute, individually included controls. Before values are frozen
+/// when the preview is constructed so confirmation cannot erase a later edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneChange {
+    pub target: AudioTarget,
+    pub input: bool,
+    pub level: Option<(u32, u32)>,
+    pub muted: Option<(bool, bool)>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneRequest(pub Vec<SceneChange>);
