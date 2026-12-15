@@ -23,6 +23,9 @@ pub type MeterLevel = fn(&Item) -> Option<u16>;
 /// The second identity is the live incarnation, never sent to the client.
 pub struct Domain {
     pub meter: Option<(bool, MeterView, MeterLevel)>,
+    /// The measured level a card reports without a live meter feed, for a
+    /// control whose bar shows volume rather than signal.
+    pub level: Option<MeterLevel>,
     pub open: fn() -> Core,
     pub identify: fn(&Item) -> Option<(String, String)>,
     pub actions: &'static [(&'static str, Schema)],
@@ -304,6 +307,12 @@ impl Surface {
         } else {
             "ReadRequired"
         });
+        if b.meter.is_none()
+            && b.live.is_some()
+            && let Some(level) = host.surface(&b.selector.domain).and_then(|d| d.level)
+        {
+            result["level"] = json!(level(&item));
+        }
         if let Some((open, level)) = b.meter
             && b.live.is_some()
         {
