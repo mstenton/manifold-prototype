@@ -1,5 +1,5 @@
 //! Audio composes two independent sources. Each view leases only what it lists (§4.6, §6.2).
-mod outputs;
+mod nodes;
 use manifold_protocols::OUTPUTS_CHANGED;
 use manifold_provider::{Completes, SigilCandidate};
 use manifold_vocab::{Conditions, Meaning, Modifier, Section, SectionId};
@@ -97,6 +97,12 @@ impl Provider for AudioProvider {
                 PLAYER_FACET,
                 "audio-playing",
                 "audio-output",
+                "audio-input",
+                "audio-stream",
+                "audio-bus",
+                "audio-recording",
+                "audio-diagnostics",
+                "audio-movable",
                 "level",
                 "mute",
                 "default",
@@ -145,7 +151,7 @@ impl Provider for AudioProvider {
         }
         let mut result = SearchResult::default();
         if wants(OUTPUTS_CHANGED, conditions, addressed) {
-            result = outputs::search(query, source);
+            result = nodes::search(query, source, conditions);
         }
         if wants("players.changed", conditions, addressed) {
             let players = players(query, source, requires(conditions, "audio-playing"));
@@ -160,7 +166,16 @@ fn requires(c: &Conditions, name: &str) -> bool {
     c.facet(&Facet(name.into())) == Some(true)
 }
 fn wants(name: &str, c: &Conditions, addressed: bool) -> bool {
-    let outputs = requires(c, "audio-output");
+    let outputs = [
+        "audio-output",
+        "audio-input",
+        "audio-stream",
+        "audio-bus",
+        "audio-recording",
+        "audio-diagnostics",
+    ]
+    .iter()
+    .any(|f| requires(c, f));
     match name {
         OUTPUTS_CHANGED => {
             (addressed || outputs) && !requires(c, PLAYER_FACET) && !requires(c, "audio-playing")
@@ -174,6 +189,15 @@ impl Completes for AudioProvider {
     fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
         [
             ("outputs", "audio-output", "Playback destinations"),
+            ("inputs", "audio-input", "Capture sources"),
+            ("streams", "audio-stream", "Playback and capture streams"),
+            ("recording", "audio-recording", "Active capture clients"),
+            ("buses", "audio-bus", "Virtual endpoints"),
+            (
+                "diagnostics",
+                "audio-diagnostics",
+                "Audio status and routing",
+            ),
             ("players", PLAYER_FACET, "Media players"),
             ("playing", "audio-playing", "Playing now"),
         ]
@@ -249,20 +273,26 @@ impl manifold_provider::Ranks for AudioProvider {
 
 impl Arranges for AudioProvider {
     fn sections(&self) -> Vec<Section> {
-        [("audio-outputs", "Audio outputs"), ("players", "Players")]
-            .map(|(id, heading)| Section {
-                id: SectionId(id.into()),
-                heading: heading.into(),
-                holds_in_search: false,
-            })
-            .into()
+        [
+            ("audio-outputs", "Audio outputs"),
+            ("audio-inputs", "Inputs"),
+            ("audio-streams", "Streams"),
+            ("players", "Players"),
+        ]
+        .map(|(id, heading)| Section {
+            id: SectionId(id.into()),
+            heading: heading.into(),
+            holds_in_search: false,
+        })
+        .into()
     }
     fn section_for(&self, item: &Item) -> Option<SectionId> {
         Some(SectionId(
-            if item.kind == "AudioOutput" {
-                "audio-outputs"
-            } else {
-                "players"
+            match item.kind.as_str() {
+                "AudioOutput" => "audio-outputs",
+                "AudioInput" => "audio-inputs",
+                "MediaPlayer" => "players",
+                _ => "audio-streams",
             }
             .into(),
         ))

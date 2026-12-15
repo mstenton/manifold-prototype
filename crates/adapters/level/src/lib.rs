@@ -4,14 +4,15 @@ use manifold_protocols::{
     AUDIO_COMMAND, AudioCommand, AudioRequest, AudioTarget, LiveObject, NodeKey,
 };
 use manifold_vocab::{
-    Action, ActionId, Attribute, AttributeName, Disposition, Exposure, Facet, InvocationRequest,
-    Item, Performer, RequestKind,
+    Action, ActionId, Argument, ArgumentRequirement, Attribute, AttributeName, Disposition,
+    Exposure, Facet, InvocationRequest, Item, Performer, RequestKind,
 };
 
 pub enum ControlAdapter {
     Level,
     Mute,
     Default,
+    Move,
 }
 
 fn text<'a>(item: &'a Item, key: &str) -> Option<&'a str> {
@@ -31,6 +32,7 @@ impl ControlAdapter {
             Self::Level => "level",
             Self::Mute => "mute",
             Self::Default => "default",
+            Self::Move => "audio-movable",
         };
         if !item.facets.contains(&Facet(facet.into())) {
             return vec![];
@@ -44,7 +46,11 @@ impl ControlAdapter {
         match self {
             Self::Default if !holds("default") => vec![(
                 "output-default",
-                "Use this output",
+                if item.kind == "AudioInput" {
+                    "Use this input"
+                } else {
+                    "Use this output"
+                },
                 "\u{f00c}",
                 AudioCommand::MakeDefault,
             )],
@@ -88,6 +94,76 @@ fn target(item: &Item) -> Option<AudioTarget> {
     })
 }
 
+// Parse decimal percentages directly. A leading sign means an adjustment.
+fn level(text: &str) -> Option<AudioCommand> {
+    let text = text.trim().trim_end_matches('%');
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if whole.is_empty()
+        || fraction.len() > 3
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let value = whole
+        .parse::<u32>()
+        .ok()?
+        .checked_mul(1000)?
+        .checked_add(format!("{fraction:0<3}").parse::<u32>().ok()?)?;
+    if value > 100_000 {
+        return None;
+    }
+    Some(match text.as_bytes()[0] {
+        b'+' => AudioCommand::StepLevel(value as i32),
+        b'-' => AudioCommand::StepLevel(-(value as i32)),
+        _ => AudioCommand::SetLevel(value),
+    })
+}
+
+fn argument_action(adapter: &ControlAdapter, subject: &[Item]) -> Option<Action> {
+    let [item] = subject else {
+        return None;
+    };
+    let (id, label, argument) = match adapter {
+        ControlAdapter::Level if item.facets.contains(&Facet("level".into())) => (
+            "audio-set-level",
+            "Set level (%) or adjust (+/−)",
+            ArgumentRequirement::Text {
+                initial: String::new(),
+            },
+        ),
+        ControlAdapter::Move if item.facets.contains(&Facet("audio-movable".into())) => {
+            let destination = match item.kind.as_str() {
+                "PlaybackStream" => "audio-output",
+                "CaptureStream" => "audio-input",
+                _ => return None,
+            };
+            (
+                "audio-move",
+                "Move stream",
+                ArgumentRequirement::Selection {
+                    facets: [Facet(destination.into())].into(),
+                },
+            )
+        }
+        _ => return None,
+    };
+    Some(Action {
+        id: ActionId::from_str(id),
+        label: label.into(),
+        glyph: "\u{f028}".into(),
+        performer: Performer::Integrator,
+        disposition: Disposition::Stay,
+        exposure: Exposure::ActionLayer,
+        premises: vec![],
+        unavailable: None,
+        argument: Some(argument),
+    })
+}
+
 impl Adapter for ControlAdapter {
     fn actions(&self, subject: &[Item]) -> Vec<Action> {
         self.offers(subject)
@@ -103,18 +179,31 @@ impl Adapter for ControlAdapter {
                 unavailable: None,
                 argument: None,
             })
+            .chain(argument_action(self, subject))
             .collect()
     }
     fn invoke(
         &self,
         action: &ActionId,
         subject: &[Item],
-        _: Option<manifold_vocab::Argument<'_>>,
+        argument: Option<manifold_vocab::Argument<'_>>,
     ) -> Vec<InvocationRequest> {
-        self.offers(subject)
-            .into_iter()
-            .find(|(id, ..)| action == &ActionId::from_str(id))
-            .and_then(|(_, _, _, command)| {
+        let command = if argument_action(self, subject).is_some_and(|a| a.id == *action) {
+            match (self, argument) {
+                (Self::Level, Some(Argument::Text(input))) => level(input),
+                (Self::Move, Some(Argument::Item(endpoint))) => {
+                    target(endpoint).map(|t| AudioCommand::MoveTo(t.live))
+                }
+                _ => None,
+            }
+        } else {
+            self.offers(subject)
+                .into_iter()
+                .find(|(id, ..)| action == &ActionId::from_str(id))
+                .map(|(_, _, _, cmd)| cmd)
+        };
+        command
+            .and_then(|command| {
                 Some(InvocationRequest {
                     kind: RequestKind(AUDIO_COMMAND.into()),
                     payload: Box::new(AudioRequest {
@@ -139,6 +228,15 @@ impl Adapter for ControlAdapter {
 mod tests {
     use super::*;
     #[test]
+    fn typed_levels_are_exact_and_bounded() {
+        assert_eq!(level("45.125%"), Some(AudioCommand::SetLevel(45125)));
+        assert_eq!(level("-0.5"), Some(AudioCommand::StepLevel(-500)));
+        assert_eq!(level("+2"), Some(AudioCommand::StepLevel(2000)));
+        for bad in ["NaN", "100.001", "-2.0001", "99999999999", "--1", ""] {
+            assert_eq!(level(bad), None);
+        }
+    }
+    #[test]
     fn bids_and_requests_require_the_individual_capability() {
         let mut item = Item {
             identity: manifold_vocab::ItemId::from_str("o"),
@@ -159,7 +257,7 @@ mod tests {
         assert!(ControlAdapter::Mute.actions(one).is_empty());
         assert!(ControlAdapter::Default.actions(one).is_empty());
         let bids = ControlAdapter::Level.actions(one);
-        assert_eq!(bids.len(), 1);
+        assert_eq!(bids.len(), 2);
         let requests = ControlAdapter::Level.invoke(&bids[0].id, one, None);
         let r = requests[0].payload.downcast_ref::<AudioRequest>().unwrap();
         assert_eq!(r.command, AudioCommand::StepLevel(-5000));

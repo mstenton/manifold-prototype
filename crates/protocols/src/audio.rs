@@ -30,6 +30,7 @@ pub enum AudioCommand {
     SetMute(bool),
     ToggleMute,
     MakeDefault,
+    MoveTo(LiveObject),
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioRequest {
@@ -50,6 +51,7 @@ pub struct AudioCapabilities {
     pub write_level: bool,
     pub write_mute: bool,
     pub make_default: bool,
+    pub movable: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioNode {
@@ -58,6 +60,11 @@ pub struct AudioNode {
     pub class: NodeClass,
     pub device: Option<LiveObject>,
     pub virtual_node: bool,
+    pub running: bool,
+    pub monitor: bool,
+    pub application: Option<String>,
+    pub application_id: Option<String>,
+    pub sources: Vec<LiveObject>,
     pub milli_percent: Option<u32>,
     pub muted: Option<bool>,
     pub capabilities: AudioCapabilities,
@@ -78,6 +85,8 @@ pub struct AudioGraph {
     pub devices: Vec<AudioDevice>,
     pub nodes: Vec<AudioNode>,
     pub links: Vec<AudioLink>,
+    pub configured_input: Option<NodeKey>,
+    pub effective_input: Option<NodeKey>,
     pub configured_default: Option<NodeKey>,
     pub effective_default: Option<NodeKey>,
 }

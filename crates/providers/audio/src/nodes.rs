@@ -3,7 +3,11 @@ use manifold_protocols::{
     AUDIO_GRAPH, AudioGraph, AudioInventory, AudioNode, FULL_LEVEL, NodeClass,
 };
 
-pub(super) fn search(query: &str, source: &dyn SourceAccess) -> SearchResult {
+pub(super) fn search(
+    query: &str,
+    source: &dyn SourceAccess,
+    conditions: &Conditions,
+) -> SearchResult {
     let graph = source
         .source(&SourceRequest {
             kind: RequestKind(AUDIO_GRAPH.into()),
@@ -23,29 +27,86 @@ pub(super) fn search(query: &str, source: &dyn SourceAccess) -> SearchResult {
             };
         }
     };
+    let names: BTreeMap<_, _> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.target.live.serial, n.description.clone()))
+        .collect();
     let mut outputs: Vec<_> = graph
         .nodes
         .into_iter()
-        .filter(|n| n.class == NodeClass::Output)
+        .filter(|n| n.class != NodeClass::Processor)
         .collect();
     let mut counts = BTreeMap::new();
     for n in &outputs {
-        *counts.entry(n.target.key.0.clone()).or_insert(0) += 1
+        *counts
+            .entry((n.class == NodeClass::Input, n.target.key.0.clone()))
+            .or_insert(0) += 1
     }
     outputs.sort_by_key(|n| Some(&n.target.key) != graph.effective_default.as_ref());
     let query = query.to_lowercase();
     let items = outputs
         .into_iter()
-        .filter(|n| {
-            let name = n.description.to_lowercase();
-            query
-                .split_whitespace()
-                .all(|word| name.contains(word) || ["audio", "sound", "outputs"].contains(&word))
-        })
         .map(|n| {
-            let unique = counts[&n.target.key.0] == 1;
-            let default = unique && Some(&n.target.key) == graph.effective_default.as_ref();
-            item(n, unique, default)
+            let input = n.class == NodeClass::Input;
+            let stream = matches!(n.class, NodeClass::Playback | NodeClass::Capture);
+            let unique = stream || counts[&(input, n.target.key.0.clone())] == 1;
+            let (effective, configured) = if input {
+                (&graph.effective_input, &graph.configured_input)
+            } else {
+                (&graph.effective_default, &graph.configured_default)
+            };
+            let default = !stream && unique && Some(&n.target.key) == effective.as_ref();
+            let mut extra = Vec::new();
+            if !stream && unique && Some(&n.target.key) == configured.as_ref() {
+                extra.push("Configured default".into());
+            }
+            if stream {
+                let capture = n.class == NodeClass::Capture;
+                extra.push(
+                    match (capture, n.monitor, n.running) {
+                        (_, true, _) => "Monitor or filter",
+                        (true, _, true) => "Active capture",
+                        (true, _, false) => "Idle capture",
+                        (false, _, true) => "Playing",
+                        _ => "Idle playback",
+                    }
+                    .into(),
+                );
+                let ends = if capture { &n.sources } else { &n.downstream };
+                let destinations = ends
+                    .iter()
+                    .filter_map(|o| names.get(&o.serial))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                extra.push(if destinations.is_empty() {
+                    "No observed endpoint".into()
+                } else {
+                    destinations.join(", ")
+                });
+                if let Some(app) = &n.application {
+                    extra.push(app.clone());
+                }
+            }
+            if requires(conditions, "audio-diagnostics") {
+                extra.push(n.target.key.0.clone());
+                if !n.capabilities.write_level {
+                    extra.push("Level control unavailable".into());
+                }
+                if !n.capabilities.write_mute {
+                    extra.push("Mute control unavailable".into());
+                }
+            }
+            item(n, unique, default, extra)
+        })
+        .filter(|item| {
+            let hints = &item.presentation_hints;
+            let name = format!("{} {}", hints.primary, hints.supporting.join(" ")).to_lowercase();
+            query.split_whitespace().all(|word| {
+                name.contains(word)
+                    || ["audio", "sound"].contains(&word)
+                    || (word == "outputs" && item.kind == "AudioOutput")
+            })
         })
         .collect();
     SearchResult {
@@ -54,12 +115,28 @@ pub(super) fn search(query: &str, source: &dyn SourceAccess) -> SearchResult {
     }
 }
 
-fn item(node: AudioNode, unique: bool, default: bool) -> Item {
+fn item(node: AudioNode, unique: bool, default: bool, extra: Vec<String>) -> Item {
     let live = node.target.live;
     let id = node.target.key.0;
     let caps = node.capabilities;
-    let mut facets = std::collections::BTreeSet::from([Facet("audio-output".into())]);
+    let (kind, facet, prefix) = match node.class {
+        NodeClass::Output => ("AudioOutput", "audio-output", "output"),
+        NodeClass::Input => ("AudioInput", "audio-input", "input"),
+        NodeClass::Playback => ("PlaybackStream", "audio-stream", "playback"),
+        NodeClass::Capture => ("CaptureStream", "audio-stream", "capture"),
+        NodeClass::Processor => unreachable!(),
+    };
+    let stream = facet == "audio-stream";
+    let mut facets =
+        std::collections::BTreeSet::from([Facet(facet.into()), Facet("audio-diagnostics".into())]);
+    if !stream && node.virtual_node {
+        facets.insert(Facet("audio-bus".into()));
+    }
+    if node.class == NodeClass::Capture && node.running && !node.monitor {
+        facets.insert(Facet("audio-recording".into()));
+    }
     for (cap, name) in [
+        (caps.movable, "audio-movable"),
         (caps.write_level, "level"),
         (caps.write_mute, "mute"),
         (caps.make_default, "default"),
@@ -81,7 +158,7 @@ fn item(node: AudioNode, unique: bool, default: bool) -> Item {
     .join(",");
     let mut details = vec![];
     if !unique {
-        details.push("Ambiguous output".to_owned())
+        details.push("Ambiguous endpoint".to_owned())
     }
     if default {
         details.push("In use".to_owned())
@@ -98,14 +175,19 @@ fn item(node: AudioNode, unique: bool, default: bool) -> Item {
     } else {
         details.push("Level unavailable".into())
     }
-    let identity = if unique {
-        format!("output:{id}")
+    details.extend(
+        extra
+            .into_iter()
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")),
+    );
+    let identity = if unique && !stream {
+        format!("{prefix}:{id}")
     } else {
-        format!("session-output:{}:{}", live.generation, live.serial)
+        format!("session-{prefix}:{}:{}", live.generation, live.serial)
     };
     Item {
         identity: ItemId::from_str(&identity),
-        kind: "AudioOutput".into(),
+        kind: kind.into(),
         facets,
         attributes: [
             ("output-id", id),
@@ -155,9 +237,15 @@ mod tests {
                     class: NodeClass::Output,
                     device: None,
                     virtual_node: true,
+                    running: false,
+                    monitor: false,
+                    application: None,
+                    application_id: None,
+                    sources: vec![],
                     milli_percent: Some(105_125),
                     muted: Some(false),
                     capabilities: AudioCapabilities {
+                        movable: false,
                         write_level: true,
                         write_mute: false,
                         make_default: true,
@@ -190,11 +278,11 @@ mod tests {
 
     #[test]
     fn duplicate_names_are_distinct_read_only_sessions() {
-        let items = search("", &Fixture(2)).items;
+        let items = search("", &Fixture(2), &Conditions::default()).items;
         assert_ne!(items[0].identity, items[1].identity);
         for item in items {
             assert_ne!(item.identity, ItemId::from_str("output:sink"));
-            assert_eq!(item.facets, [Facet("audio-output".into())].into());
+            assert!(!item.facets.contains(&Facet("level".into())));
             assert!(!item.presentation_hints.supporting[0].contains("In use"));
         }
     }

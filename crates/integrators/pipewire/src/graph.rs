@@ -19,7 +19,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Default)]
+struct Activity {
+    running: bool,
+    monitor: bool,
+    application: Option<String>,
+    application_id: Option<String>,
+}
 struct Sink {
+    activity: Rc<RefCell<Activity>>,
     _listener: pw::node::NodeListener,
     proxy: pw::node::Node,
     controls: Rc<RefCell<Controls>>,
@@ -28,6 +36,8 @@ struct Sink {
 
 #[derive(Default)]
 struct Defaults {
+    configured_input: Option<NodeKey>,
+    effective_input: Option<NodeKey>,
     configured: Option<NodeKey>,
     effective: Option<NodeKey>,
 }
@@ -70,9 +80,12 @@ impl State {
         };
         if let Some(meta) = self.metadata() {
             let d = meta.defaults.borrow();
+            graph.configured_input = d.configured_input.clone();
+            graph.effective_input = d.effective_input.clone();
             graph.configured_default = d.configured.clone();
             graph.effective_default = d.effective.clone();
         }
+        let mut reverse = BTreeMap::<u32, Vec<u32>>::new();
         let mut edges = BTreeMap::<u32, Vec<u32>>::new();
         for &(a, b) in self.links.values() {
             if let (Some(from), Some(to)) = (self.nodes.get(&a), self.nodes.get(&b)) {
@@ -80,27 +93,37 @@ impl State {
                     from: from.target.live,
                     to: to.target.live,
                 });
+                reverse.entry(b).or_default().push(a);
                 edges.entry(a).or_default().push(b);
             }
         }
         let mut counts = BTreeMap::new();
-        for node in self.nodes.values().filter(|n| n.class == NodeClass::Output) {
-            *counts.entry(&node.target.key.0).or_insert(0usize) += 1;
+        for node in self
+            .nodes
+            .values()
+            .filter(|n| matches!(n.class, NodeClass::Output | NodeClass::Input))
+        {
+            *counts
+                .entry((node.class == NodeClass::Input, &node.target.key.0))
+                .or_insert(0usize) += 1;
         }
         for (&id, node) in &self.nodes {
-            let mut seen = BTreeSet::from([id]);
-            let mut queue = vec![id];
-            let mut downstream = vec![];
-            while let Some(at) = queue.pop() {
-                for &next in edges.get(&at).into_iter().flatten() {
-                    if seen.insert(next) {
-                        queue.push(next);
-                        if self.nodes[&next].class == NodeClass::Output {
-                            downstream.push(self.nodes[&next].target.live)
+            let trace = |edges: &BTreeMap<u32, Vec<u32>>, class| {
+                let mut seen = BTreeSet::from([id]);
+                let mut queue = vec![id];
+                let mut downstream = vec![];
+                while let Some(at) = queue.pop() {
+                    for &next in edges.get(&at).into_iter().flatten() {
+                        if seen.insert(next) {
+                            queue.push(next);
+                            if self.nodes[&next].class == class {
+                                downstream.push(self.nodes[&next].target.live)
+                            }
                         }
                     }
                 }
-            }
+                downstream
+            };
             let mut item = AudioNode {
                 target: node.target.clone(),
                 class: node.class,
@@ -110,7 +133,12 @@ impl State {
                     .and_then(|d| self.devices.get(&d))
                     .map(|d| d.live),
                 virtual_node: node.virtual_node,
-                downstream,
+                downstream: trace(&edges, NodeClass::Output),
+                sources: trace(&reverse, NodeClass::Input),
+                running: false,
+                monitor: false,
+                application: None,
+                application_id: None,
                 milli_percent: None,
                 muted: None,
                 capabilities: AudioCapabilities::default(),
@@ -119,7 +147,16 @@ impl State {
                 let controls = sink.controls.borrow();
                 item.milli_percent = controls.level();
                 item.muted = controls.mute;
-                if counts.get(&node.target.key.0) == Some(&1) {
+                let activity = sink.activity.borrow();
+                item.running = activity.running;
+                item.monitor = activity.monitor;
+                item.application = activity.application.clone();
+                item.application_id = activity.application_id.clone();
+                let stream = matches!(node.class, NodeClass::Playback | NodeClass::Capture);
+                if stream
+                    || counts.get(&(node.class == NodeClass::Input, &node.target.key.0)) == Some(&1)
+                {
+                    let metadata = self.metadata().is_some_and(|m| m.writable);
                     item.capabilities = AudioCapabilities {
                         write_level: sink.writable
                             && controls.writable
@@ -129,7 +166,8 @@ impl State {
                             && controls.writable
                             && controls.mute_writable
                             && controls.mute.is_some(),
-                        make_default: self.metadata().is_some_and(|m| m.writable),
+                        make_default: !stream && metadata,
+                        movable: stream && metadata && !activity.monitor,
                     };
                 }
             }
@@ -139,16 +177,53 @@ impl State {
     }
 
     fn apply(&self, request: &AudioRequest) -> Result<(), Unavailable> {
-        let mut found = self
+        let (&id, node) = self
             .nodes
-            .values()
-            .filter(|n| n.class == NodeClass::Output && n.target.key == request.target.key);
-        let node = found.next().ok_or(Unavailable::NotApplicable)?;
-        if found.next().is_some() || node.target != request.target {
+            .iter()
+            .find(|(_, n)| n.target == request.target)
+            .ok_or(Unavailable::NotApplicable)?;
+        let endpoint = matches!(node.class, NodeClass::Output | NodeClass::Input);
+        if endpoint
+            && self
+                .nodes
+                .values()
+                .filter(|n| n.class == node.class && n.target.key == node.target.key)
+                .count()
+                != 1
+        {
             return Err(Unavailable::NotApplicable);
         }
         let sink = node.sink.as_ref().ok_or(Unavailable::NotApplicable)?;
+        if let AudioCommand::MoveTo(target) = request.command {
+            let class = match node.class {
+                NodeClass::Playback => NodeClass::Output,
+                NodeClass::Capture => NodeClass::Input,
+                _ => return Err(Unavailable::NotApplicable),
+            };
+            if sink.activity.borrow().monitor
+                || !self
+                    .nodes
+                    .values()
+                    .any(|n| n.class == class && n.target.live == target)
+            {
+                return Err(Unavailable::NotApplicable);
+            }
+            let meta = self
+                .metadata()
+                .filter(|m| m.writable)
+                .ok_or(Unavailable::NotApplicable)?;
+            meta.proxy.set_property(
+                id,
+                "target.object",
+                Some("Spa:Id"),
+                Some(&target.serial.to_string()),
+            );
+            return Ok(());
+        }
         if request.command == AudioCommand::MakeDefault {
+            if !endpoint {
+                return Err(Unavailable::NotApplicable);
+            }
             let meta = self
                 .metadata()
                 .filter(|m| m.writable)
@@ -156,7 +231,11 @@ impl State {
             let json = serde_json::json!({"name":request.target.key.0}).to_string();
             meta.proxy.set_property(
                 0,
-                "default.configured.audio.sink",
+                if node.class == NodeClass::Input {
+                    "default.configured.audio.source"
+                } else {
+                    "default.configured.audio.sink"
+                },
                 Some("Spa:String:JSON"),
                 Some(&json),
             );
@@ -185,11 +264,25 @@ impl State {
 
 fn bind_sink(proxy: pw::node::Node, writable: bool) -> Sink {
     let controls = Rc::new(RefCell::new(Controls::default()));
+    let activity = Rc::new(RefCell::new(Activity::default()));
+    let current = activity.clone();
     let info_controls = controls.clone();
     let params = controls.clone();
     let listener = proxy
         .add_listener_local()
         .info(move |info| {
+            let mut a = current.borrow_mut();
+            a.running = matches!(info.state(), pw::node::NodeState::Running);
+            if let Some(p) = info.props() {
+                a.application = p.get("application.name").map(str::to_owned);
+                a.application_id = p
+                    .get("application.id")
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned);
+                a.monitor = matches!(p.get("stream.monitor"), Some("true" | "1"))
+                    || matches!(p.get("media.role"), Some("Monitor" | "DSP" | "Filter"))
+                    || matches!(p.get("stream.capture.sink"), Some("true" | "1"));
+            }
             if info
                 .change_mask()
                 .contains(pw::node::NodeChangeMask::PARAMS)
@@ -215,6 +308,7 @@ fn bind_sink(proxy: pw::node::Node, writable: bool) -> Sink {
     proxy.subscribe_params(&[ParamType::Props]);
     proxy.enum_params(0, Some(ParamType::Props), 0, u32::MAX);
     Sink {
+        activity,
         _listener: listener,
         proxy,
         controls,
@@ -237,6 +331,8 @@ fn bind_defaults(proxy: pw::metadata::Metadata, writable: bool) -> Metadata {
             let mut d = state.borrow_mut();
             match key {
                 Some("default.configured.audio.sink") => d.configured = name,
+                Some("default.audio.source") => d.effective_input = name,
+                Some("default.configured.audio.source") => d.configured_input = name,
                 Some("default.audio.sink") => d.effective = name,
                 None => *d = Defaults::default(),
                 _ => {}
@@ -330,7 +426,7 @@ pub fn observe(
                 Some(c) if c.starts_with("Video/") || c.contains("Midi") => return,
                 _ => NodeClass::Processor,
             };
-            let sink = if class == NodeClass::Output {
+            let sink = if class != NodeClass::Processor {
                 registry
                     .bind(global)
                     .ok()
@@ -353,7 +449,10 @@ pub fn observe(
                         .into(),
                     device: number("device.id"),
                     virtual_node: matches!(p.get("node.virtual"), Some("true" | "1"))
-                        || p.get("media.class") == Some("Audio/Sink/Virtual"),
+                        || matches!(
+                            p.get("media.class"),
+                            Some("Audio/Sink/Virtual" | "Audio/Source/Virtual")
+                        ),
                     sink,
                 },
             );

@@ -62,17 +62,21 @@ fn backend(runtime: &Path) -> (Service, Service) {
     (policy, server)
 }
 
+fn inventory(remote: &Remote) -> Option<AudioGraph> {
+    Some(
+        *remote
+            .source(&SourceRequest {
+                kind: RequestKind(AUDIO_GRAPH.into()),
+                payload: Box::new(AudioInventory),
+            })
+            .ok()?
+            .payload
+            .downcast::<AudioGraph>()
+            .unwrap(),
+    )
+}
 fn output(remote: &Remote) -> Option<AudioNode> {
-    let graph = remote
-        .source(&SourceRequest {
-            kind: RequestKind(AUDIO_GRAPH.into()),
-            payload: Box::new(AudioInventory),
-        })
-        .ok()?
-        .payload
-        .downcast::<AudioGraph>()
-        .unwrap();
-    let mut outputs = graph
+    let mut outputs = inventory(remote)?
         .nodes
         .into_iter()
         .filter(|n| n.class == NodeClass::Output);
@@ -159,6 +163,7 @@ fn native_controls_live_changes_and_stale_rejection() {
     );
     assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
     assert_eq!(output(&remote).unwrap().milli_percent, Some(42000));
+    streams(&remote, node.target.live);
     drop(services);
     until(|| output(&remote).is_none());
     let _replacement = backend(&runtime);
@@ -174,4 +179,75 @@ fn native_controls_live_changes_and_stale_rejection() {
     until(watching);
     remote.release_lease(&lease);
     until(|| !watching());
+}
+
+fn streams(remote: &Remote, original: LiveObject) {
+    use std::process::Stdio;
+    for (name, class) in [("mic", "Audio/Source/Virtual"), ("other", "Audio/Sink")] {
+        assert!(Command::new("pw-cli").args(["create-node","adapter",&format!("{{ factory.name=support.null-audio-sink node.name={name} media.class={class} object.linger=true audio.position=[ FL FR ] }}")]).status().unwrap().success());
+    }
+    let _play = Service(
+        Command::new("pw-cat")
+            .args(["-p", "--raw", "-"])
+            .stdin(std::fs::File::open("/dev/zero").unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let _record = Service(
+        Command::new("pw-cat")
+            .args(["-r", "--raw", "-"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let find = |class| {
+        inventory(remote)?
+            .nodes
+            .into_iter()
+            .find(|n| n.class == class)
+    };
+    until(|| find(NodeClass::Capture).is_some_and(|n| n.running && !n.sources.is_empty()));
+    let input = find(NodeClass::Input).unwrap();
+    assert!(input.virtual_node);
+    assert_eq!(
+        find(NodeClass::Capture).unwrap().sources,
+        [input.target.live]
+    );
+    until(|| find(NodeClass::Playback).is_some_and(|n| n.downstream.contains(&original)));
+    let stream = find(NodeClass::Playback).unwrap();
+    assert!(stream.capabilities.movable);
+    let other = inventory(remote)
+        .unwrap()
+        .nodes
+        .into_iter()
+        .find(|n| n.target.key.0 == "other")
+        .unwrap();
+    let change = |target: AudioTarget, command| {
+        remote.invoke(&InvocationRequest {
+            kind: RequestKind(AUDIO_COMMAND.into()),
+            payload: Box::new(AudioRequest { target, command }),
+        })
+    };
+    assert_eq!(
+        change(input.target.clone(), AudioCommand::SetMute(true)),
+        Ok(Outcome::Succeeded)
+    );
+    until(|| find(NodeClass::Input).is_some_and(|n| n.muted == Some(true)));
+    assert_eq!(
+        change(stream.target.clone(), AudioCommand::SetLevel(36125)),
+        Ok(Outcome::Succeeded)
+    );
+    until(|| find(NodeClass::Playback).is_some_and(|n| n.milli_percent == Some(36125)));
+    assert_ne!(
+        change(
+            stream.target.clone(),
+            AudioCommand::MoveTo(input.target.live)
+        ),
+        Ok(Outcome::Succeeded)
+    );
+    assert_eq!(
+        change(stream.target, AudioCommand::MoveTo(other.target.live)),
+        Ok(Outcome::Succeeded)
+    );
+    until(|| find(NodeClass::Playback).is_some_and(|n| n.downstream == [other.target.live]));
 }

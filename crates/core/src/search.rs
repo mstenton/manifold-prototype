@@ -125,7 +125,16 @@ impl Core {
     const MAX_STANDING: usize = 2;
 
     pub(crate) fn domain_addressed(&self, author: usize, scope_authors: &[usize]) -> bool {
-        self.providers.len() == 1 || scope_authors.contains(&author)
+        self.providers.len() == 1
+            || scope_authors.contains(&author)
+            || matches!(self.interaction.layers.top().pending_argument(),
+            Some(PendingArgument { requirement: ArgumentRequirement::Selection{facets}, .. })
+            if !facets.is_empty() && {
+                // A typed picker explicitly requests items from providers
+                // declaring its facets, even in a global session (§11.3).
+                let registered = self.providers[author].registrations().facets;
+                facets.iter().all(|facet| registered.iter().any(|(own,_)| own==facet))
+            })
     }
 
     pub(crate) fn search_all(
