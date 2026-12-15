@@ -506,6 +506,19 @@ impl Core {
     /// Modifier Layer push (§10.1, §12.3). Both Tab and activation reach
     /// here so the card's activation cannot diverge from completion.
     pub(crate) fn commit_modifier(&mut self, modifier: Modifier) -> IntentOutcome {
+        if let Some(alias) = self
+            .query_aliases
+            .iter()
+            .find(|a| a.token.id == modifier.id)
+        {
+            let (scope, qualifier) = (alias.scope.clone(), alias.qualifier.clone());
+            if alias.from.is_some() {
+                self.interaction.layers.pop();
+                self.evict_probe_cache();
+            }
+            self.commit_modifier(scope);
+            return self.commit_modifier(qualifier);
+        }
         // Choosing `#size` is choosing to give it a value: open the parenthesis
         // and keep typing, as an Entry would be typed. Nothing is committed
         // until there is a value to commit (§12, §11.3).

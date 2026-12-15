@@ -2,11 +2,84 @@
 
 use super::*;
 
+pub(crate) struct QueryAlias {
+    pub from: Option<ModifierId>,
+    pub token: Modifier,
+    pub scope: Modifier,
+    pub qualifier: Modifier,
+}
+
 impl Core {
+    /// Resolve a legacy spelling only if the canonical scope and qualifier
+    /// are both installed. Exact matches never compete in prefix ranking.
+    pub fn alias_query(
+        &mut self,
+        from: Option<&str>,
+        spelling: &str,
+        scope: &str,
+        qualifier: &str,
+    ) {
+        let from = match from {
+            Some(name) => {
+                let Some(m) = self.scope_modifier(name) else {
+                    return;
+                };
+                Some(m.id)
+            }
+            None => None,
+        };
+        let Some((author, scope)) = self
+            .scope_modifiers
+            .iter()
+            .find(|(_, m)| m.label[1..] == *scope)
+        else {
+            return;
+        };
+        let Some(qualifier) = self.providers[*author]
+            .modifier_candidates(qualifier)
+            .into_iter()
+            .find_map(|c| match c {
+                manifold_provider::SigilCandidate::Modifier(m) if m.label[1..] == *qualifier => {
+                    Some(m)
+                }
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let qualifier = self
+            .fold_by_name(vec![(Some(*author), qualifier)])
+            .pop()
+            .unwrap();
+        self.query_aliases.push(QueryAlias {
+            from,
+            token: Modifier::new(
+                ModifierId::from_str(&format!("core:alias:{spelling}")),
+                spelling,
+                &qualifier.glyph,
+            )
+            .titled(&format!("{} {}", scope.label, qualifier.label)),
+            scope: scope.clone(),
+            qualifier,
+        });
+    }
+
+    fn query_alias(&self, token: &str) -> Option<Modifier> {
+        let alias = self
+            .query_aliases
+            .iter()
+            .find(|alias| alias.token.label == token)?;
+        let active = self.interaction.layers.committed_modifiers();
+        (active == alias.from.as_slice()).then(|| alias.token.clone())
+    }
+
     pub(crate) fn modifier_candidates(&self, token: &str) -> Option<Vec<Modifier>> {
         let (partial, answerers) = sigil::lex(token, &self.sigils)?;
         if !token.starts_with('#') {
             return None;
+        }
+        if let Some(alias) = self.query_alias(token) {
+            return Some(vec![alias]);
         }
         let committed = self.interaction.layers.committed_modifiers();
         let scope_authors = self.scope_authors(&committed);
@@ -332,6 +405,11 @@ impl Core {
     }
 
     pub(crate) fn scope_candidates(&self, token: &str) -> Option<Vec<Modifier>> {
+        if token.starts_with('@')
+            && let Some(alias) = self.query_alias(token)
+        {
+            return Some(vec![alias]);
+        }
         if let Some(partial) = token.strip_prefix('!') {
             return self.bang_candidates(partial);
         }

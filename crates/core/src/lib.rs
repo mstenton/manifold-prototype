@@ -180,6 +180,7 @@ pub struct Core {
     /// The user's `!` names and the scope each expands to (§12). Supplied by
     /// the session, so Core names no scope.
     bangs: Vec<(String, String)>,
+    query_aliases: Vec<completion::QueryAlias>,
     /// Providers consulted only to complete a typed value (§11.3). Kept apart
     /// from `providers` because they find no Items, and everything that counts
     /// Providers (a sole scope, section headings) must not count them.
@@ -469,6 +470,7 @@ impl Core {
             attachment: None,
             rooted: None,
             bangs: Vec::new(),
+            query_aliases: Vec::new(),
             value_providers: Vec::new(),
             modifier_authors: Default::default(),
             modifier_meanings: Default::default(),
