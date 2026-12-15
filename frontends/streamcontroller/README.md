@@ -11,9 +11,17 @@ folder and restart StreamController.
 
 Each kind of control is one row of `domains.py`: what the daemon calls it,
 what it is called on the deck, the family it belongs to, and the gestures it
-understands. Today the family is Audio (Output, Input, Player, Last playing,
-Balance). A new family of controls is new rows there, plus a card style in
-`dial.py` if its cards look different. Nothing else names audio.
+understands. Audio provides Output, Input, Player, Last playing and Balance.
+System adds Metric on keys and dials. Choose a category, optionally narrow by
+device, then choose a measurement and press Add. Browsing leaves the saved
+selection alone. Use Customise to change one saved reading. Touch cycles
+through the saved list. The plugin requests the daemon's measure feature
+automatically. A working System worker must be installed beside the daemon.
+
+The graph keeps 60 samples while visible and leaves gaps for unavailable
+values. Range overrides use native units (thousandths for ratios, millidegrees
+Celsius, bytes, bytes per second, kHz, microwatts). The default maximum of
+zero selects automatic scaling. Disconnected actions discard history.
 
 Files, in the order a change usually touches them:
 

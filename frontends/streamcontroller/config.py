@@ -236,6 +236,13 @@ class Targets:
         self.pick.add_suffix(self.refresh_button)
         self.pick.add_suffix(self.add_button)
         self.rows = [self.active, self.order, self.pick]
+        if self.domain.key == "metrics":
+            self.group = self.device = ""
+            self.categories = ui.choice("Category")
+            self.devices = ui.choice("Device")
+            self.categories.connect("notify::selected", self.filter_metrics, False)
+            self.devices.connect("notify::selected", self.filter_metrics, True)
+            self.rows[2:2] = [self.categories, self.devices]
         if self.domain.key == "balance":
             self.rows += self.pairing()
         self.action.on_card = self.pair_detail
@@ -257,6 +264,38 @@ class Targets:
         return [name_of(t, i, known) + (" · not found" if missing(t) else "")
                 for i, t in enumerate(self.saved())]
 
+    def filter_metrics(self, row, _, device):
+        if self.editing:
+            return
+        index = row.get_selected()
+        names = self.device_names if device else self.group_names
+        if index >= len(names):
+            return
+        if device:
+            self.device = names[index]
+        else:
+            self.group, self.device = names[index], ""
+        self.sync()
+
+    def filtered(self, free):
+        groups = getattr(self.action.bridge, "metric_groups", {})
+
+        def metadata(pair):
+            return groups.get(pair[1].get("key"), ("", ""))
+
+        self.group_names = [""] + sorted({metadata(p)[0] for p in self.found} - {""})
+        if self.group not in self.group_names:
+            self.group = ""
+        ui.model(self.categories, ["All categories"] + self.group_names[1:], self.group_names.index(self.group))
+        matching = [p for p in self.found if not self.group or metadata(p)[0] == self.group]
+        self.device_names = [""] + sorted({metadata(p)[1] for p in matching} - {""})
+        if self.device not in self.device_names or len(self.device_names) <= 2:
+            self.device = ""
+        ui.model(self.devices, ["All devices"] + self.device_names[1:], self.device_names.index(self.device))
+        self.devices.set_visible(len(self.device_names) > 2)
+        return [p for p in free if (not self.group or metadata(p)[0] == self.group)
+                and (not self.device or metadata(p)[1] == self.device)]
+
     def commit(self, targets, index):
         settings = self.action.get_settings()
         settings.update(targets=targets, index=index)
@@ -271,8 +310,10 @@ class Targets:
         saved, index = self.saved(), self.index()
         taken = [t["selector"] for t in saved]
         free = [(name, sel) for name, sel in self.found if sel not in taken]
-        self.available = free
         self.editing = True
+        if self.domain.key == "metrics":
+            free = self.filtered(free)
+        self.available = free
         ui.model(self.active, self.names() or ["Nothing added yet"], index)
         ui.model(self.pick, ["Choose…"] + [name for name, _ in free])
         self.editing = False
@@ -596,6 +637,21 @@ def build(action):
             look.append(side.row)
         look.append(field(ui.switch, "side_labels", "Show L and R", "Letters at the ends when there is no icon").row)
         look.append(field(ui.switch, "ticks", "Show tick marks", "").row)
+    if domain.bar == "metric":
+        for key, title, hint in (
+                ("graph", "History graph", "Last 60 visible samples"),
+                ("show_amount", "Show amount", "Memory and storage instead of percentage"),
+                ("show_total", "Include capacity", "Show used and total amounts"),
+                ("decimal_units", "Decimal units", "Use powers of 1000 for bytes"),
+                ("bits", "Bits per second", "For transfer rates"),
+                ("fahrenheit", "Fahrenheit", "For temperature readings")):
+            look.append(field(ui.switch, key, title, hint).row)
+        for key, title in (("metric_icon_size", "Icon size"), ("metric_icon_x", "Icon horizontal offset"),
+                           ("metric_icon_y", "Icon vertical offset")):
+            look.append(field(ui.spin, key, title, "Pixels", *prefs.LIMITS[key], 1, 0).row)
+        for key, title in (("range_min", "Minimum"), ("range_max", "Maximum")):
+            look.append(field(ui.spin, key, title, "Native units · zero maximum uses automatic scale",
+                              *prefs.LIMITS[key], 1, 0).row)
     if domain.meter:
         if action.is_dial:
             look.append(field(ui.switch, "volume_fill", "Show volume behind activity", "").row)
@@ -604,8 +660,9 @@ def build(action):
         look.append(field(ui.switch, "show_peak", "Show peak marker", "").row)
         look.append(field(ui.switch, "latch", "Keep clipping indicator until reset", "").row)
 
-    controls = gesture_rows(action, domain) + [
-        field(ui.spin, "step", "Step", "Percent of the range per click", 0.001, 100, 0.1, 3).row]
+    controls = gesture_rows(action, domain)
+    if domain.bar != "metric":
+        controls.append(field(ui.spin, "step", "Step", "Percent of the range per click", 0.001, 100, 0.1, 3).row)
 
     names = [("colour", "Bar colour", "Automatic follows the kind of control")]
     if domain.bar == "position":
@@ -677,6 +734,9 @@ def plugin_area(plugin):
     bars = [field(ui.spin, "height", "Bar height", "Pixels", *prefs.LIMITS["height"], 1, 0).row,
             field(ui.spin, "radius", "Corner radius", "Pixels", *prefs.LIMITS["radius"], 1, 0).row,
             field(ui.spin, "border", "Border width", "Pixels", *prefs.LIMITS["border"], 1, 0).row]
+    metrics = [field(ui.switch, "graph", "History graph", "Keep up to 60 samples while visible").row,
+               field(ui.switch, "decimal_units", "Decimal units", "Use powers of 1000 for bytes").row,
+               field(ui.switch, "show_amount", "Show amount", "For memory and storage").row]
     meters = [field(ui.spin, "inset", "Meter inset", "Space around the activity fill",
                     *prefs.LIMITS["inset"], 1, 0).row,
               field(ui.spin, "peak_width", "Peak marker width", "Pixels",
@@ -693,6 +753,7 @@ def plugin_area(plugin):
         ("peak_colour", "Peak colour", ""))]
     fonts = font_row(plugin) + font_row(plugin, "info_font", "Info font", "Values and status under the name")
     for title, subtitle, rows in (("Font", "Names on dials", fonts), ("Bars", "Size and shape", bars),
+                                  ("System metrics", "Default display for readings", metrics),
                                   ("Activity meters", "Inset, peak and clipping", meters),
                                   ("Controls", "Defaults for every action", controls),
                                   ("Colours", "Defaults for every action", colours)):

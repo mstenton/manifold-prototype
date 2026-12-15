@@ -17,7 +17,7 @@ from src.backend.PluginManager.ActionHolder import ActionHolder
 from src.backend.PluginManager.ActionInputSupport import ActionInputSupport
 from src.backend.PluginManager.EventAssigner import EventAssigner
 from src.backend.DeckManagement.InputIdentifier import Input
-from . import config, dial, migrate, prefs
+from . import config, dial, metric, migrate, prefs
 from .bridge import Bridge
 from .client import Refused
 from .domains import DOMAINS, EVENTS, LOCAL
@@ -641,7 +641,37 @@ class LastPlayer(Player):
     domain = "last-player"
 
 
-ACTIONS = {"outputs": Output, "inputs": Microphone, "players": Player,
+class Metric(SurfaceAction):
+    def migrate(self):
+        # System has no legacy Manifold Audio gesture mappings.
+        pass
+
+    domain = "metrics"
+
+    def release(self):
+        self.plot = metric.Plot()
+        super().release()
+
+    def draw(self, message=None):
+        if not hasattr(self, "plot"):
+            self.plot = metric.Plot()
+        style = self.style()
+        target = self.active_target()
+        card = self.current.get("card", {})
+        title = (style.get("name") or target.get("name") or card.get("title")
+                 or target.get("label") or "System")
+        if self.current.get("status") != "Ready":
+            message = message or self.current.get("status", "Offline")
+        sample = self.current.get("measure", {})
+        if sample.get("process") and not style.get("name"):
+            title = sample["process"]
+        image = self.plot.render(self.is_dial, title, sample, style, message,
+                                 prefs.plugin_font(self.plugin_base))
+        self.set_media(image=image)
+        self.publish(image)
+
+
+ACTIONS = {"metrics": Metric, "outputs": Output, "inputs": Microphone, "players": Player,
            "last-player": LastPlayer, "balance": Balance}
 
 

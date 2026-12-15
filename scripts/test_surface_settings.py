@@ -141,6 +141,15 @@ class Pages(unittest.TestCase):
                 self.assertEqual(titles(rows), (["Preview"] if dial else []) + [
                     "Target", "Customise", "Appearance", "Colours", "Controls"], (key, dial))
 
+    def test_metric_browsing_does_not_bind(self):
+        action = Action("metrics")
+        action.bridge.metric_groups = {"a": ("CPU", "CPU"), "b": ("GPU", "GPU")}
+        targets = config.Targets(action, config.ActionScope(action))
+        targets.categories.set_selected(2)
+        self.assertEqual(targets.available, [FOUND[1]])
+        self.assertFalse(targets.saved())
+        self.assertFalse(targets.devices.get_visible())
+
     def test_each_gesture_can_be_given_an_operation_and_shows_the_current_one(self):
         action = Action("outputs")
         rows = {r.get_title(): r for r in config.gesture_rows(action, DOMAINS["outputs"])}
@@ -385,7 +394,7 @@ class Layers(unittest.TestCase):
         self.assertEqual(prefs.effective(prefs.plugin_layer(plugin))["title_size"], 12)
 
     def test_the_domain_table_is_the_only_list_of_actions(self):
-        self.assertEqual(list(DOMAINS), ["outputs", "inputs", "players", "last-player", "balance"])
+        self.assertEqual(list(DOMAINS), ["metrics", "outputs", "inputs", "players", "last-player", "balance"])
         for domain in DOMAINS.values():
             ids = [o.id for o in domain.ops]
             self.assertEqual(len(ids), len(set(ids)), domain.key)

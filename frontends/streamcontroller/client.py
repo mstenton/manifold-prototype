@@ -28,7 +28,7 @@ class Client:
                 socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             if uid != os.getuid():
                 raise PermissionError("Wrong daemon owner")
-            hello = self.call("SurfaceHello", versions=[1], features=["progress","rgba64","meter"])
+            hello = self.call("SurfaceHello", versions=[1], features=["progress","rgba64","meter","measure"])
             if hello["version"] != 1:
                 raise ValueError("Unsupported version")
             self.features = hello["features"]

@@ -71,6 +71,24 @@ class Frontend(unittest.TestCase):
         self.action.bridge.show.side_effect = lambda s, cb, domain, meter: SimpleNamespace(selector=s, meter=meter, sample=None)
         self.action.on_ready()
 
+    def test_metric_samples_are_per_binding_and_gaps_are_not_zero(self):
+        a = main.Metric()
+        a.settings = {"graph": True, "targets": [{"selector": {"domain": "metrics", "key": "m"}}]}
+        a.bridge.show.side_effect = lambda s, cb, domain, meter: SimpleNamespace(selector=s, meter=meter)
+        a.on_ready()
+        for wide in (True, False):
+            a.is_dial = wide
+            for stamp, value in enumerate([1, None, 0], 1):
+                sample = {"status": "unavailable"} if value is None else {
+                    "status": "ok", "timestamp": stamp, "unit": "B", "maximum": 10, "value": value}
+                a.changed(a.slot, {"status": "Ready", "card": {"title": "Memory"}, "measure": sample}, None)
+                a.draw()
+            self.assertEqual(list(a.plot.samples), [1, None, 0])
+            self.assertEqual(a.shown.size, (200, 100) if wide else (144, 144))
+            a.release()
+            self.assertFalse(a.plot.samples)
+            a.sync()
+
     def test_a_balance_key_draws_its_bar_from_the_centre(self):
         a = main.Balance()
         a.settings = {"targets": [{"selector": "pair"}]}

@@ -29,6 +29,7 @@ class Bridge:
         self.protocol = None
         self.features = ()
         self.found = {}
+        self.metric_groups = {}
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self._run, daemon=True)
         self.worker.start()
@@ -124,11 +125,18 @@ class Bridge:
     def _discover(self, client, domain, callback):
         # A reserved temporary ID never displaces a page binding.
         choices = []
+        groups = {}
         token = None
-        while len(choices) < 128:
+        while len(choices) < (2048 if domain == "metrics" else 128):
             page = client.call("Discover", domain=domain, continuation=token)
             for candidate in page["items"]:
                 if not candidate["persistent"]:
+                    continue
+                if domain == "metrics" and candidate.get("selector"):
+                    groups[candidate["selector"]["key"]] = (candidate.get("category", ""), candidate.get("device", ""))
+                    card = candidate["card"]
+                    parts = [card["title"]] + [p for p in card["details"] if p and p != "–"]
+                    choices.append((" · ".join(parts), candidate["selector"]))
                     continue
                 try:
                     found = client.call("Bind", binding=65535, candidate=candidate["candidate"])
@@ -141,6 +149,8 @@ class Bridge:
             token = page.get("continuation")
             if not token:
                 break
+        if domain == "metrics":
+            self.metric_groups = groups
         self.dispatch(callback, choices)
 
     def _titles(self, client, domain):
@@ -200,7 +210,9 @@ class Bridge:
                         slot.revision = bound["revision"]
                         active[n] = slot
                         result = client.call("Watch", binding=n, revision=slot.revision,
-                                             fields=["card"] + ([slot.meter] if slot.meter and "meter" in client.features else []))
+                                             fields=["card"] + (["measure"] if slot.selector.get("domain") == "metrics"
+                                                                and "measure" in client.features else [])
+                                             + ([slot.meter] if slot.meter and "meter" in client.features else []))
                         self._snapshot(client, n, slot, result)
                     except Refused as error:
                         self.dispatch(slot.notify, slot, {"status": str(error)}, None)
