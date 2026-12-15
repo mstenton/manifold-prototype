@@ -19,6 +19,7 @@ class Action:
         self.plugin_base = Mock()
         self.settings = {}
         self.assignments = []
+        self.saved_events = {}
         self.set_media = Mock()
 
     def get_input(self):
@@ -36,14 +37,30 @@ class Action:
     def add_event_assigner(self, assignment):
         self.assignments.append(assignment)
 
+    @property
+    def event_manager(self):
+        return SimpleNamespace(get_event_assigner_by_id=lambda id: next(
+            a for a in self.assignments if a.id == id))
+
+    def get_event_assignments(self):
+        return dict(self.saved_events)
+
+    def set_event_assignment(self, event, assigner):
+        self.saved_events[event] = assigner.id if assigner else None
+
 
 modules = {"gi.repository": MagicMock(), "src.backend.DeckManagement.InputIdentifier": MagicMock()}
 for name in ["PluginBase", "ActionCore", "ActionHolder", "ActionInputSupport", "EventAssigner"]:
     modules["src.backend.PluginManager." + name] = MagicMock(**{name: {
         "ActionCore": Action, "PluginBase": object, "EventAssigner": SimpleNamespace
     }.get(name, MagicMock())})
+modules["src.backend.DeckManagement.InputIdentifier"].Input.EventFromStringName = lambda name: name
 with patch.dict(sys.modules, modules):
     from streamcontroller import main
+
+
+def op(domain, id):
+    return next(o for o in main.DOMAINS[domain].ops if o.id == id)
 
 
 class Frontend(unittest.TestCase):
@@ -68,27 +85,27 @@ class Frontend(unittest.TestCase):
 
     def test_fractional_steps_custom_gesture_and_hidden_page(self):
         a = self.action
-        a.settings.update(step="0.125", press="test", colour="#00ff00", icon="M")
+        a.settings.update(step=0.125, colour="#00ff00", icon="M")
         snapshot = {"status": "Ready", "card": {"title": "One", "progress": 450},
                     "actions": [{"id": name, "schema": schema, "reason": None, "label": "Do", "limits": {"scale": 1000, "max": 100000}}
-                                for name, schema in [("audio-set-level", "delta"), ("test", "none")]]}
+                                for name, schema in [("audio-set-level", "delta"), ("output-mute", "none")]]}
         a.changed(a.slot, snapshot, None)
         count = a.set_media.call_count
         a.changed(a.slot, snapshot, None)
         self.assertEqual(a.set_media.call_count, count)
-        a.gesture("left")
+        a.operate(op("outputs", "volume-down"))
         a.bridge.invoke.assert_called_with(a.slot, "audio-set-level", -125)
-        a.gesture("press")
-        a.bridge.invoke.assert_called_with(a.slot, "test", None)
+        a.operate(op("outputs", "mute-dial"))
+        a.bridge.invoke.assert_called_with(a.slot, "output-mute", None)
         a.page.deck_controller.screen_saver.showing = True
         a.on_tick()
         self.assertIsNone(a.slot)
-        a.gesture("left")
+        a.operate(op("outputs", "volume-down"))
         self.assertEqual(a.bridge.invoke.call_count, 2)
 
     def test_explicit_bus_is_independent_of_transport(self):
         a = main.Player()
-        a.settings = {"targets":[{"selector":"player","bus":"mix"}],"left":"bus-level"}
+        a.settings = {"targets":[{"selector":"player","bus":"mix"}]}
         a.bridge.show.side_effect = lambda s, cb, domain, meter="": SimpleNamespace(selector=s)
         a.on_ready()
         a.changed(a.slot, {"status":"Ready","actions":[{"id":"play-pause","schema":"none",
@@ -96,21 +113,20 @@ class Frontend(unittest.TestCase):
         a.bus_changed(a.bus_slot, {"status":"Ready","card":{"title":"Mix"},
                       "actions":[{"id":"audio-set-level","schema":"delta","reason":None,
                                   "limits":{"scale":1000,"max":100000}}]}, None)
-        a.gesture("left")
+        a.operate(op("players", "bus-down"))
         a.bridge.invoke.assert_called_once_with(a.bus_slot,"audio-set-level",-2500)
-        a.settings["press"] = "bus-mode"
-        a.gesture("press")
+        a.operate(op("players", "bus-mode"))
         self.assertTrue(a.volume_mode)
-        a.gesture("right")
+        a.operate(op("players", "next-track"))
         a.bridge.invoke.assert_called_with(a.bus_slot,"audio-set-level",2500)
         delay, expire = main.GLib.timeout_add.call_args_list[-2].args
         self.assertEqual(delay, 5000)
         expire()
         self.assertFalse(a.volume_mode)
         a.bus_changed(a.bus_slot,{"status":"Missing"},None)
-        a.gesture("left")
+        a.operate(op("players", "bus-down"))
         self.assertEqual(a.bridge.invoke.call_count,2)
-        a.gesture("key")
+        a.operate(op("players", "play-pause-key"))
         a.bridge.invoke.assert_called_with(a.slot,"play-pause",None)
         a.on_disconnect()
         self.assertIsNone(a.bus_slot)
@@ -144,12 +160,12 @@ class Frontend(unittest.TestCase):
         a.changed(a.slot, full, None)
         self.assertEqual(a.appearance()["name"], "Mix A")
         count = a.set_media.call_count
-        a.gesture("right")
+        a.operate(op("outputs", "volume-up"))
         a.bridge.invoke.assert_not_called()
-        a.gesture("touch")
+        a.operate(op("outputs", "next-target"))
         self.assertNotIn("name", a.appearance())
         a.changed(a.slot, {"status":"ReadRequired"}, None)
-        a.gesture("left")
+        a.operate(op("outputs", "volume-down"))
         self.assertEqual(a.set_media.call_count, count)
         a.changed(a.slot, full, None)
         self.assertIsNone(a.pending_status)
@@ -175,7 +191,7 @@ class Frontend(unittest.TestCase):
     def test_meter_containment_hold_reset_and_release(self):
         a = self.action
         a.settings["targets"][0]["meter"] = True
-        a.settings.update(latch=True, key="reset-clip")
+        a.settings.update(latch=True)
         a.sync()
         self.assertEqual(a.slot.meter, "meter")
         a.changed(a.slot, {"status":"Ready","level":500}, None)
@@ -185,33 +201,33 @@ class Frontend(unittest.TestCase):
         a.slot.sample = (0,0,False)
         a.update_meter()
         self.assertEqual(a.bar[2:], (68,True))
-        a.gesture("key")
+        a.operate(op("outputs", "reset-clip"))
         a.hold = 0
         a.update_meter()
         self.assertEqual(a.bar[2:], (0,False))
         a.slot.sample = None
         a.update_meter()
         self.assertIsNone(a.bar)
-        a.gesture("touch")
+        a.operate(op("outputs", "next-target"))
         self.assertFalse(a.slot.meter)
         self.assertIsNone(a.meter_timer)
 
     def test_monitor_idle_return_and_mute_are_parameter_specific(self):
         a = main.Microphone()
-        a.settings = {"targets": [{"selector": "mic", "monitor": "stream"}], "touch": "monitor"}
+        a.settings = {"targets": [{"selector": "mic", "monitor": "stream"}]}
         a.bridge.show.side_effect = lambda s, cb, domain, meter: SimpleNamespace(selector=s, meter=meter, sample=None)
         a.on_ready()
-        a.gesture("touch")
+        a.operate(op("inputs", "monitor"))
         self.assertEqual(a.slot.selector, "stream")
         a.changed(a.slot, {"status":"Ready", "actions":[{"id":"output-mute","reason":None,
                    "schema":"none","label":"Mute"}]}, None)
-        a.gesture("press")
+        a.operate(op("inputs", "mute-dial"))
         a.bridge.invoke.assert_called_with(a.slot, "output-mute", None)
         delay, expire = main.GLib.timeout_add.call_args.args
         self.assertEqual(delay, 5000)
         expire()
         self.assertEqual(a.slot.selector, "mic")
-        a.gesture("touch")
+        a.operate(op("inputs", "monitor"))
         a.on_disconnect()
         self.assertFalse(a.monitoring)
         self.assertIsNone(a.monitor_timer)
@@ -219,7 +235,7 @@ class Frontend(unittest.TestCase):
     def test_page_copy_cycle_artwork_and_disposal(self):
         a = self.action
         previous = a.slot
-        a.gesture("touch")
+        a.operate(op("outputs", "next-target"))
         self.assertEqual(a.slot.selector, "beta")
         a.bridge.hide.assert_called_with(previous)
         a.changed(a.slot, {"status": "Ready", "card": {"title": "Two"}}, bytes(16384))
@@ -231,6 +247,62 @@ class Frontend(unittest.TestCase):
         a.on_disconnect()
         self.assertIsNone(a.slot)
         self.assertEqual(a.settings["index"], 1)
+
+
+class Migration(unittest.TestCase):
+    """Pages saved with the old five gestures keep doing what they did."""
+
+    def plan(self, domain, settings, assignments, dial=True):
+        return main.migrate.plan(main.DOMAINS[domain], settings, assignments, dial)
+
+    def test_an_untouched_dial_needs_no_overrides(self):
+        changes, cleaned = self.plan("outputs", {"targets": []}, {})
+        self.assertEqual(changes, [])
+        self.assertEqual(cleaned, {"targets": [], "gestures": 2})
+
+    def test_the_swapped_touch_and_press_on_a_real_page_survive(self):
+        # Copied from the saved Default.json: touch runs the old "press", a dial
+        # press runs the old "touch".
+        saved = {"Dial Touchscreen Short Press": "press", "Dial Down": "touch"}
+        changes, _ = self.plan("outputs", {}, saved)
+        self.assertEqual(sorted(changes), [("Dial Down", "next-target"),
+                                           ("Dial Touchscreen Short Press", "mute-dial")])
+
+    def test_a_gesture_the_action_remapped_follows_its_event(self):
+        settings = {"press": "bus-mode", "left": "bus-level", "touch": "play-pause", "key": "player-next"}
+        changes, cleaned = self.plan("players", settings, {})
+        self.assertEqual(sorted(changes), [("Dial Down", "bus-mode"), ("Dial Touchscreen Short Press", "play-pause-dial"),
+                                           ("Dial Turn CCW", "bus-down")])
+        self.assertEqual(cleaned, {"gestures": 2})
+        changes, _ = self.plan("players", settings, {}, dial=False)
+        self.assertEqual(changes, [("Key Down", "next-track")])
+
+    def test_unassigned_and_already_migrated_events_are_left_alone(self):
+        saved = {"Dial Down": None, "Dial Turn CW": "volume-down"}
+        changes, _ = self.plan("outputs", {}, saved)
+        self.assertEqual(changes, [])
+
+    def test_an_action_that_no_longer_exists_unassigns_its_event(self):
+        changes, _ = self.plan("outputs", {"press": "gone"}, {})
+        self.assertEqual(changes, [("Dial Down", None)])
+
+    def test_a_key_mute_stays_a_key_mute(self):
+        changes, _ = self.plan("outputs", {"key": "output-mute"}, {"Key Down": "key"}, dial=False)
+        self.assertEqual(changes, [("Key Down", "mute-key")])
+
+    def test_ready_applies_it_once_through_the_host(self):
+        a = main.Output()
+        a.settings = {"press": "cycle", "targets": []}
+        a.saved_events = {"Dial Touchscreen Short Press": "press"}
+        a.is_dial = True
+        a.on_ready()
+        self.assertEqual(a.saved_events, {"Dial Touchscreen Short Press": "next-target",
+                                          "Dial Down": "next-target"})
+        self.assertEqual(a.settings["gestures"], 2)
+        self.assertNotIn("press", a.settings)
+        a.saved_events = {"Dial Down": "volume-up"}
+        a.on_ready()
+        self.assertEqual(a.saved_events, {"Dial Down": "volume-up"})   # not migrated twice
 
 
 if __name__ == "__main__":

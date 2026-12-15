@@ -1,8 +1,15 @@
-"""StreamController integration. All selection and action identities are opaque."""
+"""StreamController integration. All selection and action identities are opaque.
+
+What an action offers, and what it is called, is in domains.py; how it looks is
+prefs.py and dial.py; its settings pages are config.py. This file is the
+lifecycle: binding to the daemon while visible, metering, and gestures.
+"""
+import logging
 import math
 import time
+import weakref
 from decimal import Decimal, InvalidOperation
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import GLib
 from PIL import Image, ImageDraw, ImageFont
 from src.backend.PluginManager.PluginBase import PluginBase
 from src.backend.PluginManager.ActionCore import ActionCore
@@ -10,9 +17,10 @@ from src.backend.PluginManager.ActionHolder import ActionHolder
 from src.backend.PluginManager.ActionInputSupport import ActionInputSupport
 from src.backend.PluginManager.EventAssigner import EventAssigner
 from src.backend.DeckManagement.InputIdentifier import Input
-from . import dial
+from . import config, dial, migrate, prefs
 from .bridge import Bridge
 from .client import Refused
+from .domains import DOMAINS, EVENTS, LOCAL
 
 
 def dispatch(callback, *args):
@@ -22,15 +30,7 @@ def dispatch(callback, *args):
     GLib.idle_add(once)
 
 
-EVENTS = {"key": Input.Key.Events.DOWN, "press": Input.Dial.Events.DOWN,
-          "right": Input.Dial.Events.TURN_CW, "left": Input.Dial.Events.TURN_CCW,
-          "touch": Input.Dial.Events.SHORT_TOUCH_PRESS}
-LEVEL = {"key": "output-mute", "press": "output-mute", "left": "audio-set-level",
-         "right": "audio-set-level", "touch": "cycle"}
-
-
 class SurfaceAction(ActionCore):
-    defaults = LEVEL
     monitoring = False
     monitor_timer = None
 
@@ -48,10 +48,15 @@ class SurfaceAction(ActionCore):
         self.last = None
         self.current = {}
         self.pixels = None
-        for name, event in EVENTS.items():
+        # One host event assigner per operation: the host's own input editor is
+        # the only place a gesture is mapped to a meaning.
+        for op in DOMAINS[self.domain].ops:
             self.add_event_assigner(EventAssigner(
-                id=name, ui_label=name.title(), default_events=[event],
-                callback=lambda data, gesture=name: dispatch(self.gesture, gesture)))
+                id=op.id, ui_label=op.label,
+                default_events=[EVENTS[op.event]()] if op.event else [],
+                callback=lambda data, op=op: dispatch(self.operate, op)))
+        if self.plugin_base is not None:
+            self.plugin_base.actions.add(self)
 
     @property
     def bridge(self):
@@ -61,8 +66,25 @@ class SurfaceAction(ActionCore):
         dispatch(self.ready)
 
     def ready(self):
+        self.migrate()
         self.active = True
         self.sync()
+
+    def migrate(self):
+        """Carry a page saved with the old five gestures over to operations."""
+        settings = self.get_settings()
+        if not migrate.needed(settings):
+            return
+        try:
+            changes, cleaned = migrate.plan(DOMAINS[self.domain], settings,
+                                            dict(self.get_event_assignments() or {}), self.is_dial)
+            for name, op_id in changes:
+                assigner = self.event_manager.get_event_assigner_by_id(op_id) if op_id else None
+                self.set_event_assignment(Input.EventFromStringName(name), assigner)
+            self.set_settings(cleaned)
+        except (ValueError, KeyError, AttributeError):
+            # Not marked as done, so it is tried again the next time the page loads.
+            logging.getLogger("manifold").exception("Could not migrate gesture settings")
 
     def on_tick(self):
         dispatch(self.sync)
@@ -182,10 +204,11 @@ class SurfaceAction(ActionCore):
             self.release()
             self.draw("Unavailable")
             return
-        self.show_peak = settings.get("show_peak", True)
-        self.latch_enabled = settings.get("latch") is True
+        style = self.style()
+        self.show_peak = style["show_peak"]
+        self.latch_enabled = style["latch"]
         meter = ""
-        if self.domain in ("inputs", "outputs") and not self.monitoring and self.active_target().get("meter", self.is_dial and self.domain == "outputs") is True:
+        if DOMAINS[self.domain].meter and not self.monitoring and style.get("meter", self.meter_default()) is True:
             meter = "mic-meter" if self.domain == "inputs" else "meter"
         if self.slot and self.slot.selector == selector and getattr(self.slot, "meter", "") == meter:
             return
@@ -224,33 +247,34 @@ class SurfaceAction(ActionCore):
         if not self.feedback or snapshot["status"] != "Ready":
             self.draw()
 
-    def gesture(self, gesture):
+    def operate(self, op):
         if not self.visible() or not self.slot:
             return
-        settings = self.get_settings()
-        action = settings.get(gesture, self.defaults.get(gesture))
-        if action == "reset-clip":
+        if op.action == "reset-clip":
             self.latched = False
             self.clip_until = 0
             return
-        if action == "cycle":
+        if op.action == "cycle":
+            settings = self.get_settings()
             targets = settings.get("targets", [])
             if targets:
                 settings["index"] = (settings.get("index", 0) + 1) % len(targets)
                 self.set_settings(settings)
                 self.sync()
             return
-        self.perform(self.slot, self.current, action, gesture)
+        if op.action in LOCAL:
+            return
+        self.perform(self.slot, self.current, op.action, op.direction)
 
-    def perform(self, slot, snapshot, action, gesture, prefix=""):
-        settings = self.appearance()
-        if self.is_dial and gesture in ("left", "right"):
+    def perform(self, slot, snapshot, action, direction, prefix=""):
+        settings = self.style()
+        if self.is_dial and direction:
             if not snapshot or self.pending_status:
                 return
             level = snapshot.get("level", snapshot.get("card", {}).get("progress"))
             if action in ("audio-set-level", "balance-adjust") and (
-                    (gesture == "right" and level == 1000) or
-                    (gesture == "left" and level == 0)):
+                    (direction > 0 and level == 1000) or
+                    (direction < 0 and level == 0)):
                 return
         offer = next((a for a in snapshot.get("actions", []) if a["id"] == action), None)
         if not offer or offer["reason"] or snapshot["status"] != "Ready":
@@ -262,10 +286,10 @@ class SurfaceAction(ActionCore):
         if offer["schema"] == "delta":
             try:
                 scale = offer["limits"]["scale"]
-                step = Decimal(str(settings.get("step", "2.5"))) * scale
+                step = Decimal(str(settings["step"])) * scale
                 if not 1 <= step <= offer["limits"]["max"] or int(step) != step:
                     raise ValueError()
-                argument = int(step) * (-1 if gesture == "left" else 1)
+                argument = int(step) * (-1 if direction < 0 else 1)
             except (InvalidOperation, ValueError):
                 self.flash("Invalid step")
                 return
@@ -311,22 +335,48 @@ class SurfaceAction(ActionCore):
             message = message or snapshot.get("status", "Offline")
         detail = details[0] if details else ""
         signature = (kind, title, detail, level, muted, playing, settings.get("colour"),
-                     settings.get("icon"), self.pixels, message, ready, settings.get("icons", True),
-                     settings.get("title_size", 18), settings.get("height", 22),
-                     settings.get("volume_fill", True), settings.get("radius", 8),
-                     settings.get("border", 2), settings.get("inset", 3),
-                     settings.get("peak_width", 5), settings.get("background", ""),
-                     settings.get("activity", ""), settings.get("peak_colour", ""))
+                     settings.get("icon"), self.pixels, message, ready, settings["icons"],
+                     settings["title_size"], settings["height"], settings["volume_fill"],
+                     settings["radius"], settings["border"], settings["inset"],
+                     settings["peak_width"], settings.get("background", ""),
+                     settings.get("activity", ""), settings.get("peak_colour", ""),
+                     prefs.plugin_font(self.plugin_base))
         if self.last != signature:
             self.dial_base = dial.header(*signature)
             self.set_media(image=dial.paint(self.dial_base, self.bar))
             self.last = signature
 
-    def appearance(self):
-        return {**self.get_settings(), **self.active_target().get("appearance", {})}
+    def style(self):
+        """Every look setting as it applies now: defaults, the plugin page, this
+        action, then the active target's own overrides (prefs.py)."""
+        settings = self.get_settings()
+        target = self.active_target()
+        layers = [prefs.plugin_layer(self.plugin_base), settings]
+        if target:
+            # `meter` was once saved on the target itself rather than under appearance.
+            layers += [{"meter": target.get("meter")}, target.get("appearance", {})]
+        return prefs.effective(*layers)
+
+    appearance = style
+
+    def meter_default(self):
+        """Outputs meter on a dial unless told otherwise; nothing else does."""
+        return self.is_dial and self.domain == "outputs"
+
+    def restyle(self):
+        """A setting changed on a page: redraw now, and rebind if a meter flipped."""
+        if not self.active:
+            return
+        self.sync()
+        if self.visible():
+            self.draw()
+
+    def linked_changed(self):
+        """A target's monitor stream or bus was set or cleared on its page."""
+        self.sync()
 
     def draw(self, message=None):
-        settings = self.appearance()
+        settings = self.style()
         if self.is_dial:
             self.draw_dial(settings, message)
             return
@@ -340,7 +390,8 @@ class SurfaceAction(ActionCore):
             detail = details[1].split(" · ")[0]
         colour = settings.get("colour") or "#52dfbf"
         icon = settings.get("icon") or card.get("glyph", "")
-        signature = (message, title, detail, colour, icon, card.get("progress"), self.pixels, self.bar)
+        face = prefs.plugin_font(self.plugin_base)
+        signature = (message, title, detail, colour, icon, card.get("progress"), self.pixels, self.bar, face)
         if signature == self.last:
             return
         image = Image.new("RGB", (144, 144), "#111923")
@@ -354,7 +405,7 @@ class SurfaceAction(ActionCore):
             except ValueError:
                 colour = "#52dfbf"
         for y, text, size in [(82, message or title, 17), (111, detail, 13)]:
-            font = ImageFont.load_default(size=size)
+            font = dial.font(size, True, face)
             text = text[:32]
             while text and draw.textlength(text, font=font) > 136:
                 text = text[:-1]
@@ -379,246 +430,7 @@ class SurfaceAction(ActionCore):
         self.last = signature
 
     def get_config_rows(self):
-        rows = []
-        chooser = Adw.ActionRow(title="Add target in cycle order")
-        button = Gtk.Button(label="Find")
-        chooser.add_suffix(button)
-        rows.append(chooser)
-        choices = Adw.ComboRow(title="Available targets")
-        choices.set_enable_search(True)
-        rows.append(choices)
-        found = []
-
-        def update(results):
-            found[:] = results
-            choices.set_model(Gtk.StringList.new([name for name, _ in results]))
-            button.set_label("Refresh" if results else "Retry")
-
-        def discover(_):
-            try:
-                self.bridge.discover(self.domain, update)
-            except Refused:
-                button.set_label("Busy")
-        button.connect("clicked", discover)
-        order = Adw.ActionRow(title="Cycle order")
-        rows.append(order)
-        selected = Adw.ComboRow(title="Active target", enable_search=True)
-        rows.append(selected)
-        editing = False
-
-        meter_rows = []
-
-        def targets(mode):
-            nonlocal editing
-            if editing:
-                return
-            settings = self.get_settings()
-            saved = list(settings.get("targets", []))
-            if mode == "add" and choices.get_selected() < len(found):
-                name, selector = found[choices.get_selected()]
-                if not any(t["selector"] == selector for t in saved):
-                    saved.append({"label": name, "selector": selector})
-            index = settings.get("index", 0) % max(1, len(saved))
-            if mode == "select" and selected.get_selected() < len(saved):
-                index = selected.get_selected()
-            if mode == "remove" and saved:
-                saved.pop(index)
-                index = min(index, max(0, len(saved)-1))
-            if mode == "earlier" and index:
-                saved.insert(index-1, saved.pop(index))
-                index -= 1
-            names = [t.get("name") or t.get("label") or "Target" for t in saved]
-            if mode != "select":
-                editing = True
-                selected.set_model(Gtk.StringList.new(names))
-                selected.set_selected(index if saved else Gtk.INVALID_LIST_POSITION)
-                editing = False
-            order.set_subtitle(" → ".join(names) or "Empty")
-            if mode:
-                settings.update(targets=saved, index=index)
-                self.set_settings(settings)
-                self.sync()
-                rebuild_styles()
-                if self.domain in ("inputs", "outputs"):
-                    refresh_meters()
-
-        selected.connect("notify::selected", lambda *_: targets("select"))
-        for label, mode in [("Add", "add"), ("Move up", "earlier"), ("Remove", "remove")]:
-            control = Gtk.Button(label=label)
-            control.connect("clicked", lambda _, value=mode: targets(value))
-            order.add_suffix(control)
-        targets(None)
-        styles = Adw.ExpanderRow(title="Individual target settings")
-        rows.append(styles)
-        groups = []
-
-        def rebuild_styles():
-            for old in groups:
-                styles.remove(old)
-            groups.clear()
-            for target in self.get_settings().get("targets", []):
-                group = Adw.ExpanderRow(title=target.get("label") or target.get("name") or "Target", use_markup=False)
-                styles.add_row(group)
-                groups.append(group)
-                style = target.get("appearance", {})
-
-                def store(key, value, selector=target["selector"]):
-                    settings = self.get_settings()
-                    for item in settings["targets"]:
-                        if item["selector"] == selector:
-                            custom = item.setdefault("appearance", {})
-                            if value:
-                                custom[key] = value
-                            else:
-                                custom.pop(key, None)
-                    self.set_settings(settings)
-                    if self.visible() and self.active_target().get("selector") == selector:
-                        self.draw()
-
-                for key, title in [("name", "Display name"), ("step", "Dial step (%)"),
-                                   ("colour", "Accent colour"), ("background", "Track colour"),
-                                   ("activity", "Activity colour"), ("peak_colour", "Peak colour")]:
-                    entry = Adw.EntryRow(title=title)
-                    entry.set_text(str(style.get(key, "")))
-                    entry.connect("changed", lambda widget, k=key, save=store: save(k, widget.get_text()))
-                    group.add_row(entry)
-                icon = Adw.EntryRow(title="Icon text or image path")
-                icon.set_text(style.get("icon", ""))
-                icon.connect("changed", lambda widget, save=store: save("icon", widget.get_text()))
-                choose = Gtk.Button(label="Choose image")
-                icon.add_suffix(choose)
-
-                def browse(button, entry=icon):
-                    dialog = Gtk.FileDialog(title="Choose a PNG, JPEG or WebP icon")
-                    def picked(source, result):
-                        try:
-                            path = source.open_finish(result).get_path()
-                            if path and dial.custom_icon(path):
-                                entry.set_text(path)
-                            elif path:
-                                entry.set_title("Unsupported image")
-                        except GLib.Error:
-                            pass
-                    dialog.open(button.get_root(), None, picked)
-
-                choose.connect("clicked", browse)
-                group.add_row(icon)
-
-        rebuild_styles()
-        appearance = Adw.ExpanderRow(title="Appearance defaults")
-        rows.append(appearance)
-
-        def switch(group, key, title):
-            row = Adw.SwitchRow(title=title)
-            row.set_active(self.get_settings().get(key, True))
-            row.connect("notify::active", lambda widget, _: self.save(key, widget.get_active()))
-            group.add_row(row)
-
-        if self.is_dial:
-            switch(appearance, "icons", "Show icon or album artwork")
-            for key, title, default, values in [
-                    ("title_size", "Title size", 18, list(range(14, 23))),
-                    ("height", "Bar height", 22, list(range(12, 29))),
-                    ("radius", "Corner radius", 8, list(range(15))),
-                    ("border", "Bar border", 2, list(range(7))),
-                    ("inset", "Activity inset", 3, list(range(7))),
-                    ("peak_width", "Peak width", 5, list(range(2, 9)))]:
-                if key in ("inset", "peak_width") and self.domain not in ("inputs", "outputs"):
-                    continue
-                row = Adw.ComboRow(title=title, model=Gtk.StringList.new([f"{v} px" for v in values]))
-                row.set_selected(values.index(self.get_settings().get(key, default)))
-                row.connect("notify::selected", lambda widget, _, k=key, opts=values:
-                            self.save(k, opts[widget.get_selected()]) if widget.get_selected() < len(opts) else None)
-                appearance.add_row(row)
-        for key, label in [("name", "Display name"), ("icon", "Icon text"),
-                           ("colour", "Accent colour"), ("background", "Track colour"),
-                           ("activity", "Activity colour"), ("peak_colour", "Peak colour"),
-                           ("step", "Dial step (%)")]:
-            if key in ("activity", "peak_colour") and self.domain not in ("inputs", "outputs"):
-                continue
-            if not self.is_dial and key in ("background", "activity", "peak_colour"):
-                continue
-            row = Adw.EntryRow(title=label)
-            row.set_text(str(self.get_settings().get(key, "" if key != "step" else "2.5")))
-            row.connect("changed", lambda widget, k=key: self.save(k, widget.get_text()))
-            if key == "step":
-                rows.append(row)
-            elif key in ("colour", "background", "activity", "peak_colour") and hasattr(Gtk, "ColorDialogButton"):
-                picker = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(with_alpha=False))
-                rgba = picker.get_rgba()
-                if rgba.parse(row.get_text() or dial.ACCENT.get(self.domain, "#83ed9c")):
-                    picker.set_rgba(rgba)
-
-                def picked(widget, _, entry=row):
-                    c = widget.get_rgba()
-                    entry.set_text("#" + "".join(f"{round(v*255):02x}" for v in (c.red, c.green, c.blue)))
-
-                picker.connect("notify::rgba", picked)
-                row.add_suffix(picker)
-                appearance.add_row(row)
-            else:
-                appearance.add_row(row)
-        offers = [a for a in self.current.get("actions", []) if a["schema"] in ("none", "delta")]
-        ids = ["cycle"] + (["monitor"] if self.domain == "inputs" else []) + [a["id"] for a in offers]
-        labels = ["Cycle"] + (["Monitoring mode"] if self.domain == "inputs" else []) + [a["label"] for a in offers]
-        if self.domain in ("inputs", "outputs"):
-            ids.append("reset-clip")
-            labels.append("Reset clipping")
-            meters = Adw.ExpanderRow(title="Live meter")
-
-            def toggle(widget, _, selector):
-                settings = self.get_settings()
-                for target in settings.get("targets", []):
-                    if target.get("selector") == selector:
-                        target["meter"] = widget.get_active()
-                self.set_settings(settings)
-                self.sync()
-
-            def refresh_meters():
-                for old in meter_rows:
-                    meters.remove(old)
-                meter_rows.clear()
-                for target in self.get_settings().get("targets", []):
-                    name = target.get("name") or target.get("label") or "Target"
-                    enable = Adw.SwitchRow(title=name, subtitle="Meter while visible", use_markup=False)
-                    enable.set_active(target.get("meter", self.is_dial and self.domain == "outputs") is True)
-                    enable.connect("notify::active", toggle, target["selector"])
-                    meters.add_row(enable)
-                    meter_rows.append(enable)
-
-            refresh_meters()
-            latch = Adw.SwitchRow(title="Keep clipping indicator until reset")
-            latch.set_active(self.get_settings().get("latch") is True)
-            latch.connect("notify::active", lambda widget, _: self.save("latch", widget.get_active()))
-            if self.is_dial:
-                switch(meters, "volume_fill", "Show volume behind activity")
-            switch(meters, "show_peak", "Show peak marker")
-            meters.add_row(latch)
-            rows.append(meters)
-        if self.domain in ("players", "last-player"):
-            ids.extend(["bus-level", "bus-mute", "bus-mode"])
-            labels.extend(["Shared bus level", "Shared bus mute", "Switch playback / volume"])
-        gestures = Adw.ExpanderRow(title="Controls")
-        rows.append(gestures)
-        for gesture in EVENTS:
-            if (gesture == "key") == self.is_dial:
-                continue
-            row = Adw.ComboRow(title=gesture.title(), model=Gtk.StringList.new(labels))
-            selected = self.get_settings().get(gesture, self.defaults.get(gesture))
-            row.set_selected(ids.index(selected) if selected in ids else Gtk.INVALID_LIST_POSITION)
-            row.connect("notify::selected", lambda widget, _, key=gesture:
-                        self.save(key, ids[widget.get_selected()]) if widget.get_selected() < len(ids) else None)
-            gestures.add_row(row)
-        return rows
-
-    def save(self, key, value):
-        settings = self.get_settings()
-        settings[key] = value
-        self.set_settings(settings)
-        self.show_peak = settings.get("show_peak", True)
-        self.latch_enabled = settings.get("latch") is True
-        if self.visible():
-            self.draw()
+        return config.build(self)
 
     def on_removed_from_cache(self):
         self.active = False
@@ -651,12 +463,10 @@ class Microphone(SurfaceAction):
 
     on_disconnect = on_removed_from_cache
 
-    def gesture(self, gesture):
+    def operate(self, op):
         if not self.visible():
             return
-        settings = self.get_settings()
-        action = settings.get(gesture, self.defaults.get(gesture))
-        if action == "monitor":
+        if op.action == "monitor":
             if not self.active_target().get("monitor"):
                 self.flash("Choose stream")
                 return
@@ -665,12 +475,12 @@ class Microphone(SurfaceAction):
             else:
                 self.monitoring = True
             self.sync()
-        elif action == "cycle" and self.monitoring:
+        elif op.action == "cycle" and self.monitoring:
             self.end_monitor()
             self.sync()
             return
         else:
-            super().gesture(gesture)
+            super().operate(op)
         if self.monitoring:
             if self.monitor_timer:
                 GLib.source_remove(self.monitor_timer)
@@ -682,48 +492,13 @@ class Microphone(SurfaceAction):
                 return False
             self.monitor_timer = GLib.timeout_add(5000, expire)
 
-    def get_config_rows(self):
-        rows = super().get_config_rows()
-        refresh = Adw.ActionRow(title="Existing monitor playback stream")
-        choose = Adw.ComboRow(title="For the selected input")
-        found = []
-
-        def update(results):
-            found[:] = results
-            choose.set_model(Gtk.StringList.new([name for name, _ in results]))
-
-        def save(clear):
-            settings = self.get_settings()
-            targets = [dict(t) for t in settings.get("targets", [])]
-            if not targets:
-                return
-            target = targets[settings.get("index", 0) % len(targets)]
-            if clear:
-                target.pop("monitor", None)
-                if settings.get("touch") == "monitor" and not any(t.get("monitor") for t in targets):
-                    settings.pop("touch")
-            elif choose.get_selected() < len(found):
-                target["monitor"] = found[choose.get_selected()][1]
-                settings.setdefault("touch", "monitor")
-            else:
-                return
-            settings["targets"] = targets
-            self.set_settings(settings)
-            self.end_monitor()
-            self.sync()
-
-        for label, callback in [("Find", lambda _: self.bridge.discover("playback", update)),
-                                ("Use", lambda _: save(False)), ("Clear", lambda _: save(True))]:
-            button = Gtk.Button(label=label)
-            button.connect("clicked", callback)
-            refresh.add_suffix(button)
-        return rows + [refresh, choose]
+    def linked_changed(self):
+        self.end_monitor()
+        self.sync()
 
 
 class Balance(SurfaceAction):
     domain = "balance"
-    defaults = {"key": "balance-center", "press": "balance-center", "touch": "cycle",
-                "left": "balance-adjust", "right": "balance-adjust"}
 
 
 class Player(SurfaceAction):
@@ -788,10 +563,10 @@ class Player(SurfaceAction):
             elif self.volume_mode and not self.feedback:
                 self.draw()
 
-    def gesture(self, gesture):
+    def operate(self, op):
         if not self.visible():
             return
-        action = self.get_settings().get(gesture, self.defaults.get(gesture))
+        action, direction = op.action, op.direction
         if action == "bus-mode":
             if self.volume_mode:
                 self.end_mode()
@@ -807,75 +582,53 @@ class Player(SurfaceAction):
             if action == "play-pause":
                 action = "bus-mute"
             else:
-                gesture = "left" if action == "player-previous" else "right"
+                direction = -1 if action == "player-previous" else 1
                 action = "bus-level"
         if action not in ("bus-level", "bus-mute"):
-            return super().gesture(gesture)
-        if not self.visible():
-            return
+            return super().operate(op)
         if (not self.bus_slot or not self.bus_state or self.bus_state.get("status") != "Ready"
                 or self.bus_slot.selector != self.active_target().get("bus")):
             self.flash("Bus unavailable")
             return
         name = self.bus_state["card"]["title"]
         command = "audio-set-level" if action == "bus-level" else "output-mute"
-        self.perform(self.bus_slot, self.bus_state, command, gesture, "Bus " + name[:6] + " ")
-
-    def get_config_rows(self):
-        rows = super().get_config_rows()
-        current = (self.bus_state or {}).get("card", {}).get("title", "No active bus")
-        row = Adw.ActionRow(title="Shared volume bus", subtitle=current + " · Changes all audio on this bus")
-        row.set_use_markup(False)
-        chooser = Adw.ComboRow(title="Virtual output")
-        found = []
-        selected = self.active_target().get("selector")
-
-        def update(results):
-            found[:] = results
-            chooser.set_model(Gtk.StringList.new([name for name, _ in results]))
-
-        def save(clear):
-            settings = self.get_settings()
-            targets = settings.get("targets", [])
-            if not targets or not selected or selected != self.active_target().get("selector"):
-                return
-            target = targets[settings.get("index", 0) % len(targets)]
-            if clear:
-                target.pop("bus", None)
-            elif chooser.get_selected() < len(found):
-                target["bus"] = found[chooser.get_selected()][1]
-            else:
-                return
-            self.set_settings(settings)
-            self.sync()
-
-        for label, callback in [("Find", lambda _: self.bridge.discover("buses", update)),
-                                ("Use", lambda _: save(False)), ("Clear", lambda _: save(True))]:
-            button = Gtk.Button(label=label)
-            button.connect("clicked", callback)
-            row.add_suffix(button)
-        return rows + [row, chooser]
+        self.perform(self.bus_slot, self.bus_state, command, direction, "Bus " + name[:6] + " ")
 
     domain = "players"
-    defaults = {"key": "play-pause", "press": "play-pause", "touch": "cycle",
-                "left": "player-previous", "right": "player-next"}
 
 
 class LastPlayer(Player):
     domain = "last-player"
 
 
+ACTIONS = {"outputs": Output, "inputs": Microphone, "players": Player,
+           "last-player": LastPlayer, "balance": Balance}
+
+
 class ManifoldPlugin(PluginBase):
     def __init__(self):
         super().__init__()
         self.register()
+        self.has_plugin_settings = True
+        self.actions = weakref.WeakSet()
         self.bridge = Bridge(dispatch)
-        for cls, label in [(Output, "Output"), (Microphone, "Input"), (Player, "Player"), (LastPlayer, "Last playing"), (Balance, "Balance")]:
+        # One action per row of the domain table: adding a family of controls
+        # is adding rows there and, if it has a new kind of card, a style.
+        for domain in DOMAINS.values():
             self.add_action_holder(ActionHolder(
-                plugin_base=self, action_core=cls, action_id_suffix=cls.domain,
-                action_name=label, action_support={Input.Key: ActionInputSupport.UNTESTED,
-                                                  Input.Dial: ActionInputSupport.UNTESTED,
-                                                  Input.Touchscreen: ActionInputSupport.UNSUPPORTED}))
+                plugin_base=self, action_core=ACTIONS[domain.key], action_id_suffix=domain.key,
+                action_name=domain.title,
+                action_support={Input.Key: ActionInputSupport.UNTESTED,
+                                Input.Dial: ActionInputSupport.UNTESTED,
+                                Input.Touchscreen: ActionInputSupport.UNSUPPORTED}))
+
+    def get_settings_area(self):
+        return config.plugin_area(self)
+
+    def restyle(self):
+        """A plugin default changed: every action that is up redraws."""
+        for action in list(self.actions):
+            dispatch(action.restyle)
 
     def on_uninstall(self):
         self.bridge.close()

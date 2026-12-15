@@ -25,6 +25,10 @@ class Bridge:
         self.lock = threading.Lock()
         self.visible = {}
         self.commands = Queue(64)
+        self.connected = False
+        self.protocol = None
+        self.features = ()
+        self.found = {}
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self._run, daemon=True)
         self.worker.start()
@@ -57,8 +61,27 @@ class Bridge:
                 raise Refused("Offline")
             self._submit(("invoke", slot, slot.epoch, slot.revision, action, argument))
 
-    def discover(self, domain, callback):
-        self._submit(("discover", domain, callback))
+    def discover(self, domain, callback, fresh=False):
+        """Candidates for a domain. Answers from a ten second cache unless asked
+        for fresh ones: each candidate costs a bind and release round trip."""
+        cached = self.found.get(domain)
+        if cached and not fresh and time.monotonic() - cached[0] < 10:
+            self.dispatch(callback, list(cached[1]))
+            return
+
+        def remember(choices):
+            if choices:     # a failed or empty search is never served from the cache
+                self.found[domain] = (time.monotonic(), list(choices))
+            callback(choices)
+        self._submit(("discover", domain, remember))
+
+    def summary(self):
+        """What the settings page shows. Read without the I/O thread's help."""
+        with self.lock:
+            slots = list(self.visible.values())
+        return {"connected": self.connected, "protocol": self.protocol,
+                "features": tuple(self.features), "bindings": len(slots),
+                "meters": sum(1 for s in slots if s.meter)}
 
     def close(self):
         self.stop.set()
@@ -174,8 +197,10 @@ class Bridge:
             client = None
             try:
                 client = Client()
+                self.connected, self.protocol, self.features = True, 1, client.features
                 self._session(client)
             except (OSError, ValueError, KeyError, Refused):
+                self.connected = False
                 with self.lock:
                     slots = list(self.visible.values())
                 for slot in slots:
@@ -193,5 +218,6 @@ class Bridge:
                         break
                 self.stop.wait(1)
             finally:
+                self.connected = False
                 if client:
                     client.close()

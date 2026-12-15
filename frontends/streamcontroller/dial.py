@@ -10,10 +10,11 @@ MUTED = "#ff767f"
 TRACK = "#25303e"
 
 
-@lru_cache(maxsize=16)
-def font(size, bold=True):
+@lru_cache(maxsize=32)
+def font(size, bold=True, path=None):
+    """The chosen font file if there is one, else the built-in faces."""
     weight = "Bold" if bold else "Medium"
-    for name in (f"/usr/share/fonts/noto/NotoSans-{weight}.ttf",
+    for name in ((path,) if path else ()) + (f"/usr/share/fonts/noto/NotoSans-{weight}.ttf",
                  "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"):
         try:
             return ImageFont.truetype(name, size)
@@ -22,8 +23,8 @@ def font(size, bold=True):
     return ImageFont.load_default(size=size)
 
 
-def label(draw, xy, text, size, width, colour=WHITE, bold=True):
-    face = font(size, bold)
+def label(draw, xy, text, size, width, colour=WHITE, bold=True, path=None):
+    face = font(size, bold, path)
     text = " ".join(text.split())[:96]
     if face.getlength(text) > width:
         lo, hi = 0, len(text)
@@ -78,7 +79,7 @@ def custom_icon(path):
         return None
 
 
-def header(kind, title, detail, level, muted, playing, colour, icon, pixels, message, ready, icons=True, size=18, height=22, volume=True, radius=8, border=2, inset=3, peak_width=5, background="", activity="", peak_colour=""):
+def header(kind, title, detail, level, muted, playing, colour, icon, pixels, message, ready, icons=True, size=18, height=22, volume=True, radius=8, border=2, inset=3, peak_width=5, background="", activity="", peak_colour="", font_path=None):
     """Render once per card change. Artwork and names stay local to this action."""
     image = Image.new("RGB", (200, 100), "black")
     draw = ImageDraw.Draw(image)
@@ -104,9 +105,9 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
         glyph = badge(kind, tint, muted, playing)
         image.paste(glyph, (6, 11), glyph)
     width = 193 - start
-    if font(size).getlength(title[:96]) > width:
+    if font(size, True, font_path).getlength(title[:96]) > width:
         size = max(14, size - 3)
-    label(draw, (start, 19), title, size, width)
+    label(draw, (start, 19), title, size, width, path=font_path)
     if message or not ready:
         value = message or "Unavailable"
     elif kind == "balance":
