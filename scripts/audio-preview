@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Read-only, redacted inventory of StreamController audio action records."""
+import argparse
+import json
+import math
+from pathlib import Path
+
+PREFIX = "org_monolith_Audio::"
+FIELDS = {"endpoint": "bindings", "balance": "balance_groups",
+          "audio-input": "audio_inputs", "media": "media_bindings"}
+
+
+def actions(value):
+    if isinstance(value, list):
+        for child in value:
+            yield from actions(child)
+    elif isinstance(value, dict):
+        if str(value.get("id", "")).startswith(PREFIX):
+            yield value
+            return
+        for child in value.values():
+            yield from actions(child)
+
+
+def selector(record):
+    if not isinstance(record, dict) or record.get("version") != 2:
+        return "missing or unsupported selector"
+    props = record.get("properties")
+    if not isinstance(props, dict) or not props:
+        return "missing properties"
+    if not all(isinstance(v, str) and v for v in props.values()):
+        return "incomplete properties"
+    if set(props) == {"node.name", "media.class"}:
+        return "exact node candidate"
+    if "parent.device.serial" in props:
+        return "requires hardware metadata"
+    return "requires compound selector"
+
+
+def inspect(kind, config):
+    if not isinstance(config, dict) or config.get("version") != 1:
+        return ["unsupported configuration"]
+    rows = config.get(FIELDS[kind])
+    if not isinstance(rows, (dict, list)) or len(rows) != 1:
+        return ["ambiguous records" if rows else "missing record"]
+    row = next(iter(rows.values())) if isinstance(rows, dict) else rows[0]
+    if not isinstance(row, dict):
+        return ["invalid record"]
+    if kind == "audio-input":
+        return [selector(row.get(name)) for name in ("capture", "monitor")]
+    if kind == "balance":
+        sides = [row.get(side) for side in ("left", "right")]
+        if not all(isinstance(side, dict) for side in sides):
+            return ["missing side"]
+        if sides[0].get("selection") == sides[1].get("selection"):
+            return ["overlapping or missing sides"]
+        for side in sides:
+            ratios, names = side.get("channel_ratios"), side.get("channel_names")
+            if not isinstance(ratios, list) or not ratios or not isinstance(names, list) or len(names) != len(ratios):
+                return ["incompatible channel layout"]
+            if not all(type(v) in (int, float) and 0 <= v <= 1 and math.isfinite(v)
+                       for v in [side.get("base_volume"), *ratios]):
+                return ["invalid base or ratios"]
+        return [selector(side.get("selection")) for side in sides]
+    selection = row.get("selection")
+    if kind == "media":
+        if not isinstance(selection, dict):
+            return ["missing player"]
+        fixed = any(selection.get(k) for k in ("desktop_entry", "identity", "bus_name"))
+        last = selection.get("last_played") is True
+        player = ("ambiguous player" if fixed and last else "last playing" if last
+                  else "fixed player" if fixed else "missing player")
+        return [player, selector(row["volume_bus"]) if row.get("volume_bus") else "no explicit bus"]
+    return [selector(selection)]
+
+
+def preview(action):
+    kind = action["id"][len(PREFIX):]
+    settings = action.get("settings")
+    if kind not in FIELDS or not isinstance(settings, dict):
+        return {"status": "unsupported action or settings"}
+    row = {"kind": kind, "gestures": bool(action.get("event-assignments"))}
+    if kind == "endpoint":
+        targets = settings.get("output_targets")
+        if not isinstance(targets, list) or not targets or not all(isinstance(t, dict) for t in targets):
+            return dict(row, status="missing or invalid target list")
+        keys = [target.get("key") for target in targets]
+        if not all(isinstance(key, str) and key for key in keys) or len(set(keys)) != len(keys):
+            return dict(row, status="missing or duplicate target keys")
+        row["active_resolves"] = settings.get("active_output_target") in keys
+        row["ordered_targets"] = [inspect(kind, t.get("configuration")) for t in targets]
+    else:
+        row["components"] = inspect(kind, settings.get("action_configuration"))
+    return row
+
+
+def inventory(directory):
+    pages = []
+    for index, path in enumerate(sorted(directory.glob("*.json")), 1):
+        try:
+            if path.is_symlink() or path.stat().st_size > 16 * 1024 * 1024:
+                raise ValueError()
+            records = [preview(action) for action in actions(json.loads(path.read_bytes()))]
+            pages.append({"page": index, "actions": records})
+        except (OSError, ValueError, RecursionError):
+            pages.append({"page": index, "status": "unreadable or unsupported page"})
+    return {"mode": "preview only", "live_resolution": "not attempted", "pages": pages}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pages", type=Path, nargs="?", default=Path.home() /
+                        ".var/app/com.core447.StreamController/data/pages")
+    args = parser.parse_args()
+    if not args.pages.is_dir():
+        parser.error("page directory unavailable")
+    print(json.dumps(inventory(args.pages), indent=2))
