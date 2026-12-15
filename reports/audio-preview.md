@@ -111,3 +111,31 @@ links into the old audio controls. Explicitly verify host page routing
 and hardware behaviour before retirement. The StreamController integration
 is an optional client. Native audio discovery, actions, settings, metering
 and balance do not require the plugin.
+
+## Final cutover after the failed trial
+
+This supersedes the earlier trial and its restore instructions.
+While StreamController was closed, the installer exchanged each active
+audio page with its reviewed copy at the same path using renameat2.
+The two original files were verified byte for byte in the private backup.
+No competing rule or stale page link remained. The third page and
+the user-owned default-page settings were untouched. Both old positions
+round to zero at Manifold's thousandth-percent precision. The previous
+controller remains available for rollback.
+
+The host started with the migrated default. Switching to the other audio
+page and back retained one Manifold connection. The eight migrated dial
+actions also passed the installed StreamController event dispatcher with
+simulated turns and a mocked command bridge in a private home. The user
+then confirmed physical dials worked. MonolithAudio was disabled at login
+and verified inactive. Its files were retained.
+
+The installation-specific recovery command is
+`~/.local/state/manifold/audio-backup.6ZG5yvyf/deck-switch --restore`.
+Use `--check` to inspect the active page set without changing it. The
+exchange keeps both sets of pages, including subsequent edits. Check mode
+passed after cutover. A second rollback was not performed on the accepted
+deployment. The older binary rollback helper predates the launcher upgrade.
+
+The installed workspace passed 1,165 tests with 21 ignored and strict
+all-target Clippy. All six simulated frontend tests passed.

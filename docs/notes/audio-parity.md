@@ -1,14 +1,13 @@
 # MonolithAudio migration checklist
 
-Hardware acceptance remains **outstanding**. Record preserved, improved or
+The user accepted working physical dials on 15 December 2026. See [final cutover](../../reports/audio-preview.md). Record preserved, improved or
 deliberately changed and accepted only with linked evidence. See the
 [Manifold inventory](../../reports/audio-baseline.md) for current launcher contracts.
 Paths below are relative to the read-only ~/Projects/MonolithAudio checkout.
 
 ## Acceptance by capability
 
-All twelve areas remain outstanding for physical acceptance. The private
-checks below establish which parts are ready for further testing.
+The following private inventory predates the final cutover. Physical dial acceptance does not establish every appearance or timing detail.
 
 | Area | Verified privately | Outstanding |
 |---|---|---|
@@ -141,12 +140,14 @@ that discovery alone leaves gain unchanged.
 
 ## Retirement gates
 
+The final deployment supersedes earlier trial status above. Original files remain available.
+
 - [x] Preview read-only, report unsupported, missing and ambiguous records.
-- [ ] Copy accepted records only, retain originals, document and test rollback.
-- [ ] Verify migrated fixtures privately with a single controller.
+- [x] Copy accepted records only, retain originals, document and test rollback.
+- [x] Verify migrated fixtures privately with a single controller.
 - [x] Obtain permission for installation and a [read-only Deck trial](../../reports/audio-phase-4.md).
 - [x] Obtain approval for interactive hardware tests with a single controller.
-- [ ] Resolve [window-rule collisions and page links](../../reports/audio-preview.md) before another trial.
-- [ ] Verify Deck behaviour and recovery, then record explicit acceptance.
-- [ ] Obtain separate permission to disable the old service. Retain rollback
+- [x] Resolve [window-rule collisions and page links](../../reports/audio-preview.md) before another trial.
+- [x] Verify Deck behaviour and recovery, then record explicit acceptance.
+- [x] Obtain separate permission to disable the old service. Retain rollback
   materials until removal is separately approved.
