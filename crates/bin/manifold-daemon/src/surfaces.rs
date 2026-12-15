@@ -97,6 +97,45 @@ pub fn domain(name: &str) -> Option<Domain> {
                 ("output-mute", Schema::None),
             ],
         },
+        "device-inputs" => Domain {
+            meter: Some((true, meter, level)),
+            open: || audio("@audio #inputs"),
+            identify: |i| Some((text(i, "audio-binding-digest")?, endpoint(i)?.1)),
+            actions: LEVEL,
+        },
+        "monitor-streams" => Domain {
+            meter: None,
+            open: || audio("@audio #streams"),
+            identify: |i| {
+                if i.kind != "PlaybackStream" || i.provenance != "audio" {
+                    return None;
+                }
+                Some((
+                    text(i, "audio-binding-digest")?,
+                    format!(
+                        "{}:{}",
+                        text(i, "audio-generation")?,
+                        text(i, "audio-serial")?
+                    ),
+                ))
+            },
+            actions: &[
+                ("audio-set-level", Schema::Delta),
+                ("output-mute", Schema::None),
+            ],
+        },
+        "fixed-players" => Domain {
+            meter: None,
+            open: || audio("@audio #players"),
+            identify: |i| {
+                let desktop = text(i, "player-desktop")?;
+                Some((
+                    format!("{}:{desktop}{}", desktop.len(), text(i, "player-identity")?),
+                    player(i)?.1,
+                ))
+            },
+            actions: TRANSPORT,
+        },
         "inputs" => Domain {
             meter: Some((true, meter, level)),
             open: || audio("@audio #inputs"),

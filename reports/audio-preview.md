@@ -46,3 +46,18 @@ running. Discarding an uninstalled candidate leaves the original in place.
 The private test staged duplicate output instances, resolved both through
 the daemon, rejected a modified page and proved byte-for-byte restoration
 of its synthetic original. Installed pages have never been staged.
+
+## Exact migration identities
+
+The approved live inspection found virtual flags in full node information
+and application properties on the owning PipeWire client. Both saved media
+buses matched one virtual sink each. Both input profiles had unique
+parent device matches. The monitoring stream needed its client name and
+binary plus media and node name. New surface domains require these complete
+tuples or the player's desktop entry and identity. The node worker exports
+only an opaque tuple digest. Current serial and generation are still
+checked separately. A missing property leaves the relationship unresolved.
+
+Explicit imported pair declarations use `imported-pairs-v1.json` in the
+daemon balance state directory. User configuration takes precedence.
+A record alone never creates a declaration. Original settings are preserved.

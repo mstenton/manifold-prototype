@@ -142,7 +142,7 @@ class SurfaceTests(unittest.TestCase):
         self.assertFalse(c.call("Discover",domain="buses")["items"])
         player = self.bind(c,"players")
         subprocess.run(["pw-cli","create-node","adapter",
-                        "{ factory.name=support.null-audio-sink node.name=mf_bus node.virtual=true media.class=Audio/Sink/Virtual object.linger=true audio.position=[ FL FR ] }"],check=True)
+                        "{ factory.name=support.null-audio-sink node.name=mf_bus node.virtual=true media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }"],check=True)
         bus_id = next(obj["id"] for obj in json.loads(subprocess.check_output(["pw-dump"]))
                       if obj.get("info", {}).get("props", {}).get("node.name") == "mf_bus")
         try:
@@ -151,7 +151,7 @@ class SurfaceTests(unittest.TestCase):
             args = dict(binding=2,revision=bus["revision"])
             self.assertNotIn("output-default", str(bus["actions"]))
             row = {"selection":{"identity":"fixture"},"volume_bus":{"version":2,
-                   "properties":{"node.name":"mf_bus","media.class":"Audio/Sink/Virtual"}}}
+                   "properties":{"node.name":"mf_bus","media.class":"Audio/Sink"}}}
             source = json.dumps({"id":"org_monolith_Audio::media","settings":{
                 "action_configuration":{"version":1,"media_bindings":[row]}}}).encode()
             target = {"selector":player["selector"]}

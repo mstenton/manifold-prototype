@@ -14,6 +14,7 @@ use std::{cell::RefCell, collections::BTreeMap, io::Cursor, rc::Rc};
 
 #[derive(Default)]
 struct Params {
+    identity: Option<[String; 3]>,
     values: BTreeMap<(u32, u32), Vec<Property>>,
     profile: bool,
     route: bool,
@@ -121,6 +122,12 @@ impl Device {
         let listener = proxy
             .add_listener_local()
             .info(move |i| {
+                if let Some(p) = i.props() {
+                    info.borrow_mut().identity = super::graph::properties(
+                        p,
+                        ["device.vendor.id", "device.product.id", "device.serial"],
+                    );
+                }
                 if i.change_mask()
                     .contains(pw::device::DeviceChangeMask::PARAMS)
                 {
@@ -158,6 +165,9 @@ impl Device {
             proxy,
             params,
         }
+    }
+    pub fn identity(&self) -> Option<[String; 3]> {
+        self.params.borrow().identity.clone()
     }
     pub fn choices(&self) -> Vec<DeviceChoice> {
         self.params.borrow().choices()

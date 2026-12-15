@@ -277,6 +277,12 @@ fn item(node: AudioNode, unique: bool, default: bool, extra: Vec<String>) -> Ite
             );
         }
     }
+    if let Some(digest) = node.binding_digest {
+        card.attributes.insert(
+            AttributeName::new("audio-binding-digest"),
+            Attribute::Text(digest),
+        );
+    }
     if stream && let Some(id) = node.application_id {
         card.attributes.insert(
             AttributeName::new("audio-stream-application"),
@@ -677,6 +683,7 @@ mod tests {
             let key = NodeKey("sink".into());
             let nodes = (0..self.0)
                 .map(|serial| AudioNode {
+                    binding_digest: None,
                     cyclic: false,
                     gain: Some(1_000_000),
                     channels: vec![],

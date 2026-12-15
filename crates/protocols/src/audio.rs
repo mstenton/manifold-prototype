@@ -89,6 +89,9 @@ pub struct AudioChannel {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioNode {
+    /// Digest of the complete supported legacy property tuple, when present.
+    #[serde(default)]
+    pub binding_digest: Option<String>,
     pub gain: Option<u32>,
     pub cyclic: bool,
     pub channels: Vec<AudioChannel>,

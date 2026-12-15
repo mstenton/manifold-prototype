@@ -52,6 +52,28 @@ fn directory() -> Result<PathBuf> {
         .map(|p| p.join("manifold/balance"))
         .ok_or(Unavailable::Disabled)
 }
+// A migration may install explicit declarations alongside the records.
+// Never infer a declaration from an orphaned balance record.
+fn declarations(outputs: &Outputs) -> Result<Pairs> {
+    let path = directory()?.join("imported-pairs-v1.json");
+    let mut pairs: Pairs = match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(outputs.pairs.clone()),
+        Ok(m) if m.is_file() && m.len() <= 65536 => {
+            serde_json::from_slice(&fs::read(path).map_err(|_| Unavailable::Failed)?)
+                .map_err(|_| Unavailable::Failed)?
+        }
+        _ => return Err(Unavailable::Failed),
+    };
+    if pairs.len() > 64
+        || pairs
+            .keys()
+            .any(|k| k.is_empty() || k.len() > 96 || k.chars().any(char::is_control))
+    {
+        return Err(Unavailable::Failed);
+    }
+    pairs.extend(outputs.pairs.clone());
+    Ok(pairs)
+}
 fn read(dir: &Path) -> Result<Records> {
     let path = dir.join("pairs-v1.json");
     match path.symlink_metadata() {
@@ -196,7 +218,11 @@ fn views(pairs: &Pairs, records: &Records, g: &AudioGraph) -> Vec<BalanceView> {
 pub fn list(outputs: &Outputs) -> Result<SourceResponse> {
     let records = read(&directory()?)?;
     Ok(SourceResponse {
-        payload: Box::new(views(&outputs.pairs, &records, graph(outputs)?.as_ref())),
+        payload: Box::new(views(
+            &declarations(outputs)?,
+            &records,
+            graph(outputs)?.as_ref(),
+        )),
     })
 }
 pub fn invoke(outputs: &Outputs, request: &BalanceRequest) -> Result<Outcome> {
@@ -219,11 +245,12 @@ pub fn invoke(outputs: &Outputs, request: &BalanceRequest) -> Result<Outcome> {
         return Ok(Outcome::Succeeded);
     }
     let g = graph(outputs)?;
-    if outputs.pairs.get(&t.name) != Some(&t.keys) {
+    let pairs = declarations(outputs)?;
+    if pairs.get(&t.name) != Some(&t.keys) {
         return Err(Unavailable::NotApplicable);
     }
-    let nodes = check(&t.name, &t.keys, &outputs.pairs, &records, &g)
-        .map_err(|_| Unavailable::NotApplicable)?;
+    let nodes =
+        check(&t.name, &t.keys, &pairs, &records, &g).map_err(|_| Unavailable::NotApplicable)?;
     let live = t.live.ok_or(Unavailable::NotApplicable)?;
     if nodes.map(|n| n.target.live) != live {
         return Err(Unavailable::NotApplicable);
@@ -284,6 +311,7 @@ mod tests {
 
     fn node(key: &str, serial: u64) -> AudioNode {
         AudioNode {
+            binding_digest: None,
             target: AudioTarget {
                 key: NodeKey(key.into()),
                 live: LiveObject {

@@ -55,7 +55,7 @@ fn item(mut player: Player) -> Item {
     let (primary, supporting) = if player.title.is_empty() {
         (player.name.clone(), Vec::new())
     } else {
-        let by: Vec<String> = [player.artist, player.name]
+        let by: Vec<String> = [player.artist, player.name.clone()]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect();
@@ -89,6 +89,7 @@ fn item(mut player: Player) -> Item {
             .chain(player.playing.then(|| Facet("audio-playing".into())))
             .collect(),
         attributes: BTreeMap::from([
+            text("player-identity", player.name.clone()),
             text(ID_ATTRIBUTE, player.id),
             text("player-owner", player.owner),
             text("player-desktop", player.desktop),

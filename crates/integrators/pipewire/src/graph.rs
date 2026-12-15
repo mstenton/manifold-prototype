@@ -21,6 +21,10 @@ use std::{
 
 #[derive(Default)]
 struct Activity {
+    profile: Option<String>,
+    client: Option<u32>,
+    media: Option<String>,
+    virtual_node: Option<bool>,
     running: bool,
     monitor: bool,
     application: Option<String>,
@@ -58,8 +62,44 @@ struct Node {
     sink: Option<Sink>,
 }
 
+pub(super) fn properties<const N: usize>(
+    props: &pw::spa::utils::dict::DictRef,
+    keys: [&str; N],
+) -> Option<[String; N]> {
+    keys.into_iter()
+        .map(|k| props.get(k).filter(|s| !s.is_empty()).map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?
+        .try_into()
+        .ok()
+}
+struct ClientInfo {
+    identity: Rc<RefCell<Option<[String; 2]>>>,
+    _listener: pw::client::ClientListener,
+    _proxy: pw::client::Client,
+}
+impl ClientInfo {
+    fn bind(proxy: pw::client::Client) -> Self {
+        let identity = Rc::new(RefCell::new(None));
+        let target = identity.clone();
+        let listener = proxy
+            .add_listener_local()
+            .info(move |i| {
+                if let Some(p) = i.props() {
+                    *target.borrow_mut() =
+                        properties(p, ["application.name", "application.process.binary"]);
+                }
+            })
+            .register();
+        Self {
+            identity,
+            _listener: listener,
+            _proxy: proxy,
+        }
+    }
+}
 #[derive(Default)]
 struct State {
+    clients: BTreeMap<u32, ClientInfo>,
     settings: manifold_integrator_wireplumber::Settings,
     device_controls: BTreeMap<u32, crate::device::Device>,
     devices: BTreeMap<u32, AudioDevice>,
@@ -75,6 +115,27 @@ impl State {
             .flatten()
     }
 
+    // Only an opaque index crosses the worker boundary. Never publish a serial
+    // or use a partial match when the parent/client information is absent.
+    fn binding_digest(&self, node: &Node, a: &Activity) -> Option<String> {
+        use sha1::{Digest, Sha1};
+        let parts = match node.class {
+            NodeClass::Input => {
+                let [vendor, product, serial] =
+                    self.device_controls.get(&node.device?)?.identity()?;
+                vec![vendor, product, serial, a.profile.clone()?]
+            }
+            NodeClass::Playback => {
+                let [app, binary] = self.clients.get(&a.client?)?.identity.borrow().clone()?;
+                vec![app, binary, a.media.clone()?, node.target.key.0.clone()]
+            }
+            _ => return None,
+        };
+        Some(format!(
+            "{:x}",
+            Sha1::digest(serde_json::to_vec(&parts).ok()?)
+        ))
+    }
     fn snapshot(&self) -> AudioGraph {
         let mut graph = AudioGraph {
             settings: self.settings.inventory(),
@@ -139,6 +200,7 @@ impl State {
                 downstream
             };
             let mut item = AudioNode {
+                binding_digest: None,
                 cyclic: cyclic(id, &edges),
                 gain: None,
                 channels: vec![],
@@ -167,7 +229,9 @@ impl State {
                 item.milli_percent = controls.level();
                 item.muted = controls.mute;
                 let activity = sink.activity.borrow();
+                item.binding_digest = self.binding_digest(node, &activity);
                 item.running = activity.running;
+                item.virtual_node = activity.virtual_node.unwrap_or(node.virtual_node);
                 item.monitor = activity.monitor;
                 item.application = activity.application.clone();
                 item.application_id = activity.application_id.clone();
@@ -395,6 +459,16 @@ fn bind_sink(proxy: pw::node::Node, writable: bool) -> Sink {
             let mut a = current.borrow_mut();
             a.running = matches!(info.state(), pw::node::NodeState::Running);
             if let Some(p) = info.props() {
+                a.virtual_node = p.get("node.virtual").map(|v| matches!(v, "true" | "1"));
+                a.profile = p
+                    .get("device.profile.name")
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                a.media = p
+                    .get("media.name")
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                a.client = p.get("client.id").and_then(|s| s.parse().ok());
                 a.application = p.get("application.name").map(str::to_owned);
                 a.application_id = p
                     .get("application.desktopFile")
@@ -646,6 +720,12 @@ pub fn observe(
             {
                 graph.metadata.insert(id, bind_defaults(proxy, writable));
             }
+            if global.type_ == ObjectType::Client
+                && let Ok(proxy) = registry.bind(global)
+            {
+                graph.clients.insert(id, ClientInfo::bind(proxy));
+                return;
+            }
             if global.type_ == ObjectType::Link
                 && let (Some(a), Some(b)) = (number("link.output.node"), number("link.input.node"))
             {
@@ -720,6 +800,7 @@ pub fn observe(
         })
         .global_remove(move |id| {
             let mut graph = remove.borrow_mut();
+            graph.clients.remove(&id);
             graph.nodes.remove(&id);
             graph.devices.remove(&id);
             graph.device_controls.remove(&id);
