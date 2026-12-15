@@ -89,6 +89,7 @@ pub struct AudioChannel {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioNode {
+    pub cyclic: bool,
     pub channels: Vec<AudioChannel>,
     pub target: AudioTarget,
     pub description: String,

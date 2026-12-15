@@ -139,6 +139,7 @@ impl State {
                 downstream
             };
             let mut item = AudioNode {
+                cyclic: cyclic(id, &edges),
                 channels: vec![],
                 target: node.target.clone(),
                 class: node.class,
@@ -335,6 +336,23 @@ impl State {
         write(sink, &prepare(sink, request.command)?)
     }
 }
+fn cyclic(start: u32, edges: &BTreeMap<u32, Vec<u32>>) -> bool {
+    let mut pending = vec![start];
+    let mut seen = BTreeSet::new();
+    while let Some(node) = pending.pop() {
+        if !seen.insert(node) {
+            continue;
+        }
+        if let Some(next) = edges.get(&node) {
+            if next.contains(&start) {
+                return true;
+            }
+            pending.extend(next.iter().copied());
+        }
+    }
+    false
+}
+
 fn prepare(sink: &Sink, command: AudioCommand) -> Result<Vec<u8>, Unavailable> {
     if !sink.writable {
         return Err(Unavailable::NotApplicable);
@@ -695,10 +713,12 @@ mod tests {
         state.links = [(1, (1, 2)), (2, (2, 1)), (3, (2, 3)), (4, (2, 3))].into();
         let graph = state.snapshot();
         assert_eq!(graph.links.len(), 4);
+        assert!(graph.nodes[0].cyclic && graph.nodes[1].cyclic && !graph.nodes[2].cyclic);
         assert_eq!(graph.nodes[0].downstream, [live(3)]);
         state.nodes.remove(&2);
         let graph = state.snapshot();
         assert!(graph.links.is_empty());
+        assert!(!graph.nodes[0].cyclic);
         assert!(graph.nodes[0].downstream.is_empty());
     }
 }

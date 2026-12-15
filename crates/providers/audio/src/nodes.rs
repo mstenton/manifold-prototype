@@ -665,6 +665,7 @@ mod tests {
             let key = NodeKey("sink".into());
             let nodes = (0..self.0)
                 .map(|serial| AudioNode {
+                    cyclic: false,
                     channels: vec![],
                     target: AudioTarget {
                         key: key.clone(),
@@ -801,6 +802,8 @@ mod tests {
         g.links.push(AudioLink { from: c, to: b });
         g.links.push(AudioLink { from: b, to: a });
         assert_eq!(paths::list(&g, "shared").items.len(), 1);
+        g.nodes[0].cyclic = true;
+        g.nodes[1].cyclic = true;
         assert_eq!(paths::list(&g, "cycle").items.len(), 2);
         assert!(
             paths::list(&g, "")

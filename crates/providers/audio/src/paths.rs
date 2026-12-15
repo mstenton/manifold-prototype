@@ -8,23 +8,6 @@ fn id(live: LiveObject) -> Id {
     (live.generation, live.serial)
 }
 type Edges = BTreeMap<Id, BTreeSet<Id>>;
-fn cyclic(start: Id, edges: &Edges) -> bool {
-    let mut pending = vec![start];
-    let mut seen = BTreeSet::new();
-    while let Some(node) = pending.pop() {
-        if !seen.insert(node) {
-            continue;
-        }
-        if let Some(next) = edges.get(&node) {
-            if next.contains(&start) {
-                return true;
-            }
-            pending.extend(next.iter().copied());
-        }
-    }
-    false
-}
-
 pub(super) fn list(graph: &AudioGraph, query: &str) -> SearchResult {
     let mut incoming = Edges::new();
     let mut outgoing = Edges::new();
@@ -72,7 +55,7 @@ pub(super) fn list(graph: &AudioGraph, query: &str) -> SearchResult {
             if incoming.get(&key).is_some_and(|v| v.len() > 1) {
                 supporting.push("Shared destination".into())
             }
-            if cyclic(key, &outgoing) {
+            if n.cyclic {
                 supporting.push("Cycle observed".into())
             }
             let words = format!("{} {}", primary, supporting.join(" ")).to_lowercase();
