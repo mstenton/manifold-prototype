@@ -24,7 +24,12 @@ meet §1.2 through these leases or requires a separate transport.
 
 ### Output dashboard amendment
 
-The requested live output graphs extend demand to the explicit Audio and
+The requested live output meters extend demand to the explicit Audio and
 output views (§6.2, §10.4). Each unique output shares the existing meter
 lease. Closing the view releases its demand. Surface snapshots use their
 own per-binding watches. Microphone measurement still requires opt-in.
+
+**Revised 2026-12-16.** The output cards showed a prominent history graph;
+they now show a meter bar and its dB beside the level, one line per output
+(§10.2, §10.4). The lease is unchanged; only `peak` and `db` are bound.
+A graph is a visual, and an output's subject is the device, not its history.

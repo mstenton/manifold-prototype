@@ -264,7 +264,7 @@ fn visible_meter(socket: &std::path::Path) {
             .iter()
             .find(|c| c.spec.primary.contains("Manifold Fixture"))
             .unwrap();
-        assert!(output.spec.gauges.series.is_some() && output.spec.gauges.meter.is_some());
+        assert!(output.spec.gauges.series.is_none() && output.spec.gauges.meter.is_some());
         let visible = [output.key.clone()].into();
         assert!(!watching());
         audio.report_visibility(VisibilityReport {
@@ -273,13 +273,9 @@ fn visible_meter(socket: &std::path::Path) {
         });
         let deadline = Instant::now() + Duration::from_secs(4);
         while !audio.frame().cards.iter().any(|c| {
-            c.spec
-                .gauges
-                .series
-                .as_ref()
-                .is_some_and(|s| s.samples.len() == 24)
+            c.spec.primary.contains("Manifold Fixture") && c.spec.markers.iter().any(|m| m == "Idle")
         }) {
-            assert!(Instant::now() < deadline, "no output history");
+            assert!(Instant::now() < deadline, "no output meter");
             std::thread::sleep(Duration::from_millis(25));
         }
         assert!(watching());
@@ -320,14 +316,11 @@ fn visible_meter(socket: &std::path::Path) {
         while !audio.frame().cards.iter().any(|c| {
             c.spec
                 .gauges
-                .series
+                .meter
                 .as_ref()
-                .is_some_and(|s| s.samples.iter().any(|v| *v > 0))
+                .is_some_and(|m| m.permille > 0)
         }) {
-            assert!(
-                Instant::now() < deadline,
-                "no active signal in output history"
-            );
+            assert!(Instant::now() < deadline, "no active signal on output meter");
             std::thread::sleep(Duration::from_millis(25));
         }
         drop(tone);

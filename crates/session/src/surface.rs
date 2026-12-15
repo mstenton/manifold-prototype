@@ -668,9 +668,14 @@ impl Surface {
             {
                 keep = true;
                 for i in view.core.top_layer().items() {
-                    // A card snapshot never subscribes to graph data. The
-                    // negotiated meter watch owns its own visible lease.
-                    if i.presentation_hints.gauges.series.is_some() {
+                    // A card snapshot never subscribes to live graph or meter
+                    // data. The negotiated meter watch owns its own visible lease.
+                    if i.presentation_hints.bound_slots.iter().any(|b| {
+                        matches!(
+                            b.slot,
+                            manifold_vocab::CardSlot::Series | manifold_vocab::CardSlot::Meter
+                        )
+                    }) {
                         continue;
                     }
                     if (view.domain.identify)(i).is_some_and(|(s, _)| key(&s) == b.selector.key) {

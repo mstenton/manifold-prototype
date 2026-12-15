@@ -312,8 +312,14 @@ fn item(node: AudioNode, unique: bool, default: bool, extra: Vec<String>) -> Ite
 
 /// Only explicit audio views decorate output cards. Pin refresh, discovery
 /// and microphone cards do not acquire a signal subscription here.
+///
+/// An output reads as one line (§10.2): its glyph, its name, then on the right
+/// its set level and a meter bar with the signal's dB beside it. The bar is the
+/// live signal, not the level, so the level stays a word (`72%`) and the dB is
+/// the bar's words (§10.4). No graph: a trace is a visual, and an output's
+/// subject is the device, not its history.
 pub(super) fn dashboard(items: &mut [Item]) {
-    use manifold_vocab::{BoundSlot, CardSlot, Series, VisualProminence};
+    use manifold_vocab::{BoundSlot, CardSlot, Meter};
     for item in items.iter_mut().filter(|i| i.kind == "AudioOutput") {
         let Some(Attribute::Text(key)) =
             item.attributes.get(&AttributeName::new("audio-meter-key"))
@@ -321,14 +327,14 @@ pub(super) fn dashboard(items: &mut [Item]) {
             continue;
         };
         let h = &mut item.presentation_hints;
-        h.gauges.series = Some(Series {
-            samples: vec![],
-            prominence: VisualProminence::Prominent,
-            text: h.trailing.len(),
+        // The static fallback for a Frontend that cannot redraw part of a card.
+        let words = h.trailing.len();
+        h.trailing.push("\u{2013} dB".into());
+        h.gauges.meter = Some(Meter {
+            permille: 0,
+            text: words,
         });
-        let marker = CardSlot::Marker(h.trailing.len());
-        h.trailing.push("Listening…".into());
-        for (slot, field) in [(marker, "db"), (CardSlot::Series, "history")] {
+        for (slot, field) in [(CardSlot::Marker(words), "db"), (CardSlot::Meter, "peak")] {
             h.bound_slots.push(BoundSlot {
                 slot,
                 subscription: SubscriptionName(key.clone()),
@@ -787,9 +793,14 @@ mod tests {
         assert_eq!(item.presentation_hints.supporting, ["In use"]);
         let h = &item.presentation_hints;
         assert_eq!(h.trailing[0], "105.125%");
-        assert_eq!(h.gauges.meter.as_ref().unwrap().permille, 1000);
-        assert_eq!(h.gauges.series.as_ref().unwrap().text, 1);
-        assert!(h.bound_slots.iter().any(|slot| slot.field == "history"));
+        // The level stays a word; the bar is the live signal, worded by the dB
+        // marker, and there is no graph (§10.4).
+        assert_eq!(h.trailing.len(), 2);
+        let meter = h.gauges.meter.as_ref().unwrap();
+        assert_eq!((meter.permille, meter.text), (0, 1));
+        assert!(h.gauges.series.is_none());
+        let bound = |field| h.bound_slots.iter().any(|slot| slot.field == field);
+        assert!(bound("db") && bound("peak") && !bound("history"));
         let mut input = item.clone();
         input.kind = "AudioInput".into();
         input.presentation_hints = PresentationHints::default();
