@@ -379,7 +379,7 @@ fn measure(remote: &Remote, live: LiveObject, tone: bool) {
 }
 
 fn preferences(remote: &Remote, service: &mut Service) {
-    let read = || {
+    let setting = |key: &str| {
         remote
             .source(&SourceRequest {
                 kind: RequestKind(AUDIO_SETTINGS.into()),
@@ -391,23 +391,42 @@ fn preferences(remote: &Remote, service: &mut Service) {
             .unwrap()
             .settings
             .into_iter()
-            .find(|s| s.target.key.0 == "linking.pause-playback")
+            .find(|s| s.target.key.0 == key)
             .unwrap()
     };
+    let read = || setting("linking.pause-playback");
     let initial = read();
     assert!(initial.writable && initial.persistent && initial.boolean);
     assert_eq!(initial.saved, None);
-    let run = |command| {
+    let apply = |target: &AudioTarget, command| {
         remote.invoke(&InvocationRequest {
             kind: RequestKind(AUDIO_COMMAND.into()),
             payload: Box::new(AudioRequest {
-                target: initial.target.clone(),
+                target: target.clone(),
                 group: None,
                 associated_application: None,
                 command,
             }),
         })
     };
+    let duck = || setting("linking.role-based.duck-level");
+    let level = duck();
+    assert!(level.writable && !level.boolean);
+    assert_ne!(
+        apply(&level.target, AudioCommand::SetDuckLevel(FULL_LEVEL + 1)),
+        Ok(Outcome::Succeeded)
+    );
+    assert_eq!(
+        apply(&level.target, AudioCommand::SetDuckLevel(FULL_LEVEL / 2)),
+        Ok(Outcome::Succeeded)
+    );
+    until(|| duck().current.parse::<f64>() == Ok(0.5));
+    assert_eq!(
+        apply(&level.target, AudioCommand::ResetPreference),
+        Ok(Outcome::Succeeded)
+    );
+    until(|| duck().current == level.default_value);
+    let run = |cmd| apply(&initial.target, cmd);
     assert_ne!(
         run(AudioCommand::SetDuckLevel(20000)),
         Ok(Outcome::Succeeded)

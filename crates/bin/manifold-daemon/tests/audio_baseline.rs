@@ -188,6 +188,30 @@ fn audio_baseline() {
             }
         }
         if sample == 0 {
+            for (start, query, detail) in [
+                ("#settings", "linking.pause-playback", "Default"),
+                ("#paths", "manifold_fixture", "Output"),
+            ] {
+                let mut session = RemoteSession::connect(
+                    &socket,
+                    Hello {
+                        version: VERSION,
+                        providers: Some("audio".into()),
+                        start: Some(start.into()),
+                        initial_query: Some(query.into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                assert!(
+                    session.frame().cards.iter().any(|c| c
+                        .spec
+                        .supporting
+                        .iter()
+                        .any(|s| s.contains(detail))),
+                    "{start} {query}"
+                );
+            }
             visible_meter(&socket);
         }
         if sample == 10 {
