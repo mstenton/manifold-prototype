@@ -1,6 +1,7 @@
 //! MPRIS over the session bus: which players there are, what each is doing,
 //! and one told to do something (§5.1).
 
+mod artwork;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -113,6 +114,7 @@ fn player(id: &str, owner: String, root: &Properties, state: &Properties) -> Pla
     };
     Player {
         desktop: text(root, "DesktopEntry"),
+        artwork: None,
         art_url: text(&metadata, "mpris:artUrl"),
         album: text(&metadata, "xesam:album"),
         position_us: micros(state, "Position"),
@@ -319,6 +321,13 @@ fn position(p: &Player, pos: u64, elapsed: Duration) -> u64 {
         .min(p.duration_us.unwrap_or(u64::MAX))
 }
 impl Subscriber {
+    fn notify(&self) {
+        if let Some(sender) = self.sender.lock().expect("sender").as_ref() {
+            for lease in self.leases.lock().expect("leases").iter() {
+                let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
+            }
+        }
+    }
     fn invalidate(&self) {
         let mut cache = self.snapshot.lock().unwrap();
         cache.revision = cache.revision.wrapping_add(1);
@@ -377,11 +386,7 @@ fn changed(seek: Option<(&str, u64)>, tick: bool) -> bool {
             }
             subscriber.invalidate();
         }
-        if let Some(sender) = subscriber.sender.lock().expect("sender").as_ref() {
-            for lease in subscriber.leases.lock().expect("leases").iter() {
-                let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
-            }
-        }
+        subscriber.notify();
         true
     });
     ticking
@@ -452,9 +457,18 @@ fn watch() -> Arc<Sender<()>> {
 
 #[derive(Default)]
 pub struct MprisIntegrator {
+    local_artwork: bool,
     subscriber: Arc<Subscriber>,
 }
 
+impl MprisIntegrator {
+    pub fn with_local_artwork(enabled: bool) -> Self {
+        Self {
+            local_artwork: enabled,
+            ..Default::default()
+        }
+    }
+}
 impl Integrator for MprisIntegrator {
     fn probes(&self) -> Vec<RequestKind> {
         vec![RequestKind("player-associated".into())]
@@ -477,8 +491,15 @@ impl Integrator for MprisIntegrator {
         if !request.payload.is::<PlayerListRequest>() {
             return Err(Unavailable::Failed);
         }
+        let mut list = self.subscriber.list()?;
+        for player in &mut list {
+            if self.local_artwork {
+                player.artwork = artwork::lookup(player, &self.subscriber);
+            }
+            player.art_url.clear();
+        }
         Ok(SourceResponse {
-            payload: Box::new(self.subscriber.list()?),
+            payload: Box::new(list),
         })
     }
 

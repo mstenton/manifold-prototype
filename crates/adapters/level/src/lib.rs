@@ -254,6 +254,7 @@ impl Adapter for ControlAdapter {
                     kind: RequestKind(AUDIO_COMMAND.into()),
                     payload: Box::new(AudioRequest {
                         associated_application: text(&subject[0], "related-desktop")
+                            .filter(|_| text(&subject[0], "explicit-endpoint").is_none())
                             .map(str::to_owned),
                         group: if subject[0].kind == "AudioApplication" {
                             Some(manifold_protocols::AudioGroup {

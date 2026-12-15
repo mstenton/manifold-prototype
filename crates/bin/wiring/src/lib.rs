@@ -634,6 +634,7 @@ fn build(names: Option<&str>) -> Core {
                 )),
                 "audio" => Box::new(AudioProvider {
                     cycle: configuration.audio_cycle.clone(),
+                    media_targets: configuration.media_targets.clone(),
                 }),
                 "browser" => Box::new(BrowserProvider::from_environment()),
                 "pass" => Box::new(PassProvider::default()),
@@ -752,7 +753,9 @@ fn build(names: Option<&str>) -> Core {
         Box::new(QutebrowserIntegrator::from_environment()),
         Box::new(SteamIntegrator::from_environment()),
         Box::new(EmacsIntegrator::default()),
-        Box::new(MprisIntegrator::default()),
+        Box::new(MprisIntegrator::with_local_artwork(
+            configuration.local_artwork.unwrap_or(true),
+        )),
         Box::new(Outputs::default()),
         Box::new(StdoutIntegrator::new(chosen())),
     ];

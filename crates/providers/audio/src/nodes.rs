@@ -475,18 +475,51 @@ impl manifold_provider::Relates for AudioProvider {
         if !association.holds(&player_list(source).ok()?) {
             return Some(vec![]);
         }
+        let preference = self
+            .media_targets
+            .get(&association.desktop)
+            .map(String::as_str);
+        if preference == Some("player") {
+            return Some(vec![]);
+        }
         let graph = inventory(source).ok()?;
+        let explicit = preference.and_then(|p| p.strip_prefix("output:"));
+        let targets = if let Some(key) = explicit {
+            let found = graph
+                .nodes
+                .iter()
+                .filter(|n| n.class == NodeClass::Output && n.target.key.0 == key)
+                .collect::<Vec<_>>();
+            if found.len() != 1 {
+                return Some(vec![]);
+            }
+            found
+        } else {
+            graph.volume_targets(&association.desktop)
+        };
         Some(
-            graph
-                .volume_targets(&association.desktop)
+            targets
                 .into_iter()
+                .filter(|n| match preference {
+                    Some("stream") => n.class == NodeClass::Playback,
+                    Some("bus") => n.class == NodeClass::Output,
+                    _ => true,
+                })
                 .map(|n| {
-                    let effect = if n.class == NodeClass::Output {
+                    let effect = if explicit.is_some() {
+                        "Saved output volume affects all streams using it"
+                    } else if n.class == NodeClass::Output {
                         "Bus volume affects all streams using this output"
                     } else {
                         "Individual stream volume"
                     };
                     let mut target = item(n.clone(), true, false, vec![effect.into()]);
+                    if explicit.is_some() {
+                        target.attributes.insert(
+                            AttributeName::new("explicit-endpoint"),
+                            Attribute::Text(n.target.key.0.clone()),
+                        );
+                    }
                     target.facets.retain(|f| {
                         !matches!(
                             f.0.as_str(),

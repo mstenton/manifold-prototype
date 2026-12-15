@@ -8,3 +8,6 @@ manifold-integrator = { path = "../../integrator" }
 manifold-protocols = { path = "../../protocols" }
 manifold-vocab = { path = "../../vocab" }
 zbus = { version = "4", default-features = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+percent-encoding = "2"
+rustix = { version = "1", features = ["fs"] }

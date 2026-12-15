@@ -25,6 +25,7 @@ const STATE_ATTRIBUTE: &str = "player-state";
 #[derive(Default)]
 pub struct AudioProvider {
     pub cycle: Vec<String>,
+    pub media_targets: BTreeMap<String, String>,
 }
 pub use manifold_protocols::OUTPUTS_CHANGED as AUDIO_SUBSCRIPTION;
 pub use nodes::refresh_pins;
@@ -80,6 +81,7 @@ fn item(mut player: Player) -> Item {
         identity: ItemId::from_str(&format!("player:{}", player.id)),
         kind: "MediaPlayer".to_string(),
         facets: std::iter::once(Facet(PLAYER_FACET.into()))
+            .chain(player.last_started.then(|| Facet("audio-last".into())))
             .chain(player.playing.then(|| Facet("audio-playing".into())))
             .collect(),
         attributes: BTreeMap::from([
@@ -102,7 +104,11 @@ fn item(mut player: Player) -> Item {
             supporting,
             bound_slots: Vec::new(),
             trailing,
-            visual: None,
+            visual: player.artwork.map(|image| manifold_vocab::CardVisual {
+                image,
+                prominence: manifold_vocab::VisualProminence::Accessory,
+                badge: None,
+            }),
         },
     }
 }
@@ -131,6 +137,7 @@ impl Provider for AudioProvider {
             facets: [
                 PLAYER_FACET,
                 "audio-playing",
+                "audio-last",
                 "audio-output",
                 "audio-input",
                 "audio-stream",
@@ -156,6 +163,7 @@ impl Provider for AudioProvider {
                 "related-player",
                 "related-owner",
                 "related-desktop",
+                "explicit-endpoint",
                 "player-owner",
                 ID_ATTRIBUTE,
                 STATE_ATTRIBUTE,
@@ -235,7 +243,10 @@ fn wants(name: &str, c: &Conditions, addressed: bool) -> bool {
     .any(|f| requires(c, f));
     match name {
         OUTPUTS_CHANGED => {
-            (addressed || outputs) && !requires(c, PLAYER_FACET) && !requires(c, "audio-playing")
+            (addressed || outputs)
+                && !requires(c, PLAYER_FACET)
+                && !requires(c, "audio-playing")
+                && !requires(c, "audio-last")
         }
         "players.changed" => !outputs,
         _ => false,
@@ -263,6 +274,11 @@ impl Completes for AudioProvider {
                 "Audio status and routing",
             ),
             ("players", PLAYER_FACET, "Media players"),
+            (
+                "last",
+                "audio-last",
+                "Last player observed starting or resuming",
+            ),
             ("playing", "audio-playing", "Playing now"),
         ]
         .into_iter()
@@ -398,6 +414,7 @@ mod tests {
             let player = |id: &str, title: &str, playing| Player {
                 desktop: String::new(),
                 album: String::new(),
+                artwork: None,
                 art_url: String::new(),
                 position_us: None,
                 duration_us: None,

@@ -36,6 +36,8 @@ const LARGEST: u64 = 256 * 1024;
 pub struct Config {
     /// Ordered endpoint selectors. Missing entries retain their positions.
     pub audio_cycle: Vec<String>,
+    pub media_targets: std::collections::BTreeMap<String, String>,
+    pub local_artwork: Option<bool>,
     /// Provider names removed from the default session. Whether each names a
     /// real Provider is the caller's to check; this crate has no list.
     pub disabled: Vec<String>,
@@ -210,6 +212,34 @@ impl Config {
                 "audio" => match value.as_table() {
                     Some(table) => {
                         for (key, value) in table {
+                            if key == "local_artwork"
+                                && let Some(enabled) = value.as_bool()
+                            {
+                                config.local_artwork = Some(enabled);
+                                continue;
+                            }
+                            if key == "targets"
+                                && let Some(targets) = value.as_table()
+                            {
+                                for (desktop, target) in targets {
+                                    if let Some(t) = target.as_str().filter(|t| {
+                                        !desktop.is_empty()
+                                            && (matches!(*t, "stream" | "player" | "bus")
+                                                || t.strip_prefix("output:").is_some_and(|name| {
+                                                    !name.is_empty()
+                                                        && !name.chars().any(char::is_control)
+                                                }))
+                                    }) {
+                                        config.media_targets.insert(desktop.clone(), t.into());
+                                    } else {
+                                        config.problems.push(Problem::new(
+                                            format!("[audio.targets] {desktop}"),
+                                            "expected player, stream, bus or output:node-name",
+                                        ));
+                                    }
+                                }
+                                continue;
+                            }
                             match (key.as_str(), strings(value)) {
                                 ("cycle", Some(keys))
                                     if keys.iter().all(|k| {
@@ -814,5 +844,23 @@ mod tests {
             "[[command]]\nname = \"x\"\nfor = { kind = \"File\" }\nargv = [\"rm -rf ~; echo\"]\n",
         );
         assert_eq!(config.commands[0].argv, ["rm -rf ~; echo"]);
+    }
+
+    #[test]
+    fn audio_selectors_are_ordered_and_explicit() {
+        let c = Config::parse(
+            r#"[audio]
+cycle=["output:sink","input:mic"]
+local_artwork=false
+[audio.targets]
+"org.browser"="output:music"
+"org.player"="stream"
+"org.missing"="default"
+"#,
+        );
+        assert_eq!(c.audio_cycle, ["output:sink", "input:mic"]);
+        assert_eq!(c.media_targets["org.browser"], "output:music");
+        assert_eq!(c.local_artwork, Some(false));
+        assert_eq!(c.problems.len(), 1);
     }
 }

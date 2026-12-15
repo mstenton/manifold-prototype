@@ -8,6 +8,7 @@ pub struct PlayerListRequest;
 pub struct Player {
     pub desktop: String,
     pub album: String,
+    pub artwork: Option<std::path::PathBuf>,
     pub art_url: String,
     pub position_us: Option<u64>,
     pub duration_us: Option<u64>,

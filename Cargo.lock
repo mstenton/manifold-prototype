@@ -2512,9 +2512,12 @@ dependencies = [
 name = "manifold-integrator-mpris"
 version = "0.1.0"
 dependencies = [
+ "image",
  "manifold-integrator",
  "manifold-protocols",
  "manifold-vocab",
+ "percent-encoding",
+ "rustix",
  "zbus",
 ]
 
