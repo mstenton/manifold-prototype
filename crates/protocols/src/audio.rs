@@ -41,6 +41,9 @@ pub enum AudioCommand {
     ForgetPreference,
     SetDuckLevel(u32),
     SetLevel(u32),
+    SetLeft(u32),
+    SetRight(u32),
+    StereoBalance(i32),
     StepLevel(i32),
     SetMute(bool),
     ToggleMute,
@@ -72,6 +75,7 @@ pub enum NodeClass {
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioCapabilities {
+    pub stereo_levels: Option<[u32; 2]>,
     pub write_level: bool,
     pub write_mute: bool,
     pub make_default: bool,

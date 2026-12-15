@@ -16,7 +16,43 @@ pub struct Controls {
     scalar: Option<f32>,
 }
 
+const STEREO: [u32; 2] = [
+    pipewire::spa::sys::SPA_AUDIO_CHANNEL_FL,
+    pipewire::spa::sys::SPA_AUDIO_CHANNEL_FR,
+];
 impl Controls {
+    pub fn stereo_levels(&self) -> Option<[u32; 2]> {
+        if self.positions != STEREO || self.channels.len() != 2 {
+            return None;
+        }
+        Some([0, 1].map(|i| (self.channels[i].cbrt() * FULL_LEVEL as f32).round() as u32))
+    }
+
+    fn stereo_change(&self, cmd: AudioCommand) -> Option<Property> {
+        self.stereo_levels()?;
+        let mut values = self.channels.clone();
+        match cmd {
+            AudioCommand::SetLeft(level) | AudioCommand::SetRight(level) if level <= FULL_LEVEL => {
+                let side = usize::from(matches!(cmd, AudioCommand::SetRight(_)));
+                values[side] = (level as f32 / FULL_LEVEL as f32).powi(3);
+            }
+            AudioCommand::StereoBalance(p) if p.unsigned_abs() <= FULL_LEVEL => {
+                let peak = self.peak()?;
+                if peak > 1.0 {
+                    return None;
+                }
+                let offset = p as f32 / FULL_LEVEL as f32;
+                values[0] = peak * (1. - offset.max(0.));
+                values[1] = peak * (1. + offset.min(0.));
+            }
+            _ => return None,
+        }
+        Some(Property::new(
+            CHANNELS,
+            Value::ValueArray(ValueArray::Float(values)),
+        ))
+    }
+
     pub fn observe(&mut self, property: Property) {
         let write = !property.flags.contains(PropertyFlags::READONLY);
         match (property.key, property.value) {
@@ -79,6 +115,13 @@ impl Controls {
             return None;
         }
         match cmd {
+            AudioCommand::SetLeft(_)
+            | AudioCommand::SetRight(_)
+            | AudioCommand::StereoBalance(_)
+                if self.level_writable =>
+            {
+                self.stereo_change(cmd)
+            }
             AudioCommand::ToggleMute | AudioCommand::SetMute(_) if self.mute_writable => {
                 let before = self.mute?;
                 let mute = if let AudioCommand::SetMute(v) = cmd {
@@ -143,5 +186,31 @@ mod tests {
         assert_eq!(c.channels[1], 0.);
         c.writable = false;
         assert!(c.change(AudioCommand::SetLevel(0)).is_none());
+    }
+
+    #[test]
+    fn stereo_requires_exact_positions_and_never_touches_mute() {
+        let mut c = Controls {
+            channels: vec![1., 0.125],
+            positions: STEREO.to_vec(),
+            mute: Some(true),
+            writable: true,
+            level_writable: true,
+            ..Default::default()
+        };
+        assert_eq!(c.stereo_levels(), Some([100000, 50000]));
+        c.observe(c.change(AudioCommand::SetLeft(25000)).unwrap());
+        assert_eq!(c.stereo_levels(), Some([25000, 50000]));
+        c.observe(c.change(AudioCommand::StereoBalance(-100000)).unwrap());
+        assert_eq!(c.stereo_levels(), Some([50000, 0]));
+        c.observe(c.change(AudioCommand::StereoBalance(0)).unwrap());
+        assert_eq!(c.stereo_levels(), Some([50000, 50000]));
+        assert_eq!(c.mute, Some(true));
+        assert!(c.change(AudioCommand::SetRight(100001)).is_none());
+        assert!(c.change(AudioCommand::StereoBalance(i32::MIN)).is_none());
+        c.channels[0] = 1.1;
+        assert!(c.change(AudioCommand::StereoBalance(0)).is_none());
+        c.positions.reverse();
+        assert!(c.change(AudioCommand::SetLeft(0)).is_none());
     }
 }

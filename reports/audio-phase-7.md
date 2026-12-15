@@ -20,7 +20,7 @@ unknown keys, type mismatch, invalid numbers and bounds.
 
 Use device choices for advertised profiles and ports. The metadata view
 does not infer codec selection or ordering from profile names. Device
-priority, independent channel controls, stereo remapping, custom ceilings
+priority, stereo remapping, custom ceilings
 and amplification preferences remain unavailable through this view.
 No policy files were installed and no desktop settings were changed.
 
@@ -53,3 +53,19 @@ At 705042a the clean checkout passed formatting, strict all-target Clippy
 and 1,156 all-feature workspace tests with 21 ignored. The private native
 and daemon tests ran separately. The latter verifies that visible empty
 and partial microphone searches create no tap before an exact selection.
+
+## Stereo endpoints
+
+Endpoint actions include independent left and right absolute percentages
+when the worker observes exactly front left followed by front right on
+a writable node. Ordinary level changes continue to scale both channels,
+preserving their ratio. Stereo balance attenuates one side relative to
+the current louder side. A negative percentage favours the left, positive
+favours the right and zero equalizes both at the current maximum. Balance
+rejects boosted levels. These controls do not change mute, store a policy,
+remap channels or combine two endpoints.
+
+The private worker set only the left channel to 37.5 percent, observed the
+right at 100 percent, moved fully left, then centred and read back both at
+100 percent. Unit tests reject reversed positions, malformed ranges and
+boosted balance. Inspect individual levels under `@audio #diagnostics`.

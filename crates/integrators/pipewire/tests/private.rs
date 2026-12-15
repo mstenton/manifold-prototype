@@ -139,6 +139,20 @@ fn native_controls_live_changes_and_stale_rejection() {
             }),
         })
     };
+    assert_eq!(node.capabilities.stereo_levels, Some([100000, 100000]));
+    assert_eq!(run(AudioCommand::SetLeft(37500)), Ok(Outcome::Succeeded));
+    until(|| {
+        output(&remote).is_some_and(|n| n.capabilities.stereo_levels == Some([37500, 100000]))
+    });
+    assert_eq!(
+        run(AudioCommand::StereoBalance(-100000)),
+        Ok(Outcome::Succeeded)
+    );
+    until(|| output(&remote).is_some_and(|n| n.capabilities.stereo_levels == Some([100000, 0])));
+    assert_eq!(run(AudioCommand::StereoBalance(0)), Ok(Outcome::Succeeded));
+    until(|| {
+        output(&remote).is_some_and(|n| n.capabilities.stereo_levels == Some([100000, 100000]))
+    });
     assert_eq!(run(AudioCommand::StepLevel(-5000)), Ok(Outcome::Succeeded));
     until(|| output(&remote).is_some_and(|n| n.milli_percent == Some(95000)));
     assert_eq!(run(AudioCommand::ToggleMute), Ok(Outcome::Succeeded));

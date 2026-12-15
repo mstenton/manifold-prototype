@@ -157,6 +157,7 @@ impl Provider for AudioProvider {
                 "audio-app",
                 "container",
                 "level",
+                "stereo-level",
                 "mute",
                 "default",
             ]

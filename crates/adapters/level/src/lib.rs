@@ -10,6 +10,9 @@ use manifold_vocab::{
 
 pub enum ControlAdapter {
     Level,
+    Left,
+    Right,
+    Stereo,
     Mute,
     Default,
     Move,
@@ -32,6 +35,7 @@ impl ControlAdapter {
         let [item] = subject else { return vec![] };
         let facet = match self {
             Self::Level => "level",
+            Self::Left | Self::Right | Self::Stereo => return vec![],
             Self::Mute => "mute",
             Self::Default => "default",
             Self::Preference => "audio-preference",
@@ -193,6 +197,25 @@ fn argument_action(adapter: &ControlAdapter, subject: &[Item]) -> Option<Action>
         return None;
     };
     let (id, label, argument) = match adapter {
+        ControlAdapter::Left | ControlAdapter::Right | ControlAdapter::Stereo
+            if item.facets.contains(&Facet("stereo-level".into())) =>
+        {
+            let (id, label) = match adapter {
+                ControlAdapter::Left => ("level-left", "Set left channel (%)"),
+                ControlAdapter::Right => ("level-right", "Set right channel (%)"),
+                _ => (
+                    "level-stereo",
+                    "Stereo balance (−100 left, 0 centre, +100 right)",
+                ),
+            };
+            (
+                id,
+                label,
+                ArgumentRequirement::Text {
+                    initial: String::new(),
+                },
+            )
+        }
         ControlAdapter::Preference
             if item.facets.contains(&Facet("audio-preference".into()))
                 && text(item, "output-state")?
@@ -292,6 +315,23 @@ impl Adapter for ControlAdapter {
                     _ => None,
                 },
                 (Self::Level, Some(Argument::Text(input))) => level(input),
+                (Self::Left | Self::Right | Self::Stereo, Some(Argument::Text(input))) => {
+                    match (self, level(input)) {
+                        (Self::Left, Some(AudioCommand::SetLevel(v))) => {
+                            Some(AudioCommand::SetLeft(v))
+                        }
+                        (Self::Right, Some(AudioCommand::SetLevel(v))) => {
+                            Some(AudioCommand::SetRight(v))
+                        }
+                        (Self::Stereo, Some(AudioCommand::SetLevel(v))) => {
+                            Some(AudioCommand::StereoBalance(v as i32))
+                        }
+                        (Self::Stereo, Some(AudioCommand::StepLevel(v))) => {
+                            Some(AudioCommand::StereoBalance(v))
+                        }
+                        _ => None,
+                    }
+                }
                 (Self::Move, Some(Argument::Item(endpoint))) => {
                     target(endpoint).map(|t| AudioCommand::MoveTo(t.live))
                 }

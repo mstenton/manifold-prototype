@@ -131,6 +131,15 @@ fn render(
             }
             if requires(conditions, "audio-diagnostics") {
                 extra.push(n.target.key.0.clone());
+                if let Some([left, right]) = n.capabilities.stereo_levels {
+                    extra.push(format!(
+                        "Left {}% · Right {}%",
+                        left as f64 / 1000.,
+                        right as f64 / 1000.
+                    ));
+                } else {
+                    extra.push("Independent stereo needs front left and front right".into());
+                }
                 if !n.capabilities.write_level {
                     extra.push("Level control unavailable".into());
                 }
@@ -188,6 +197,9 @@ fn item(node: AudioNode, unique: bool, default: bool, extra: Vec<String>) -> Ite
         if cap && unique {
             facets.insert(Facet(name.into()));
         }
+    }
+    if caps.stereo_levels.is_some() && unique && caps.write_level && !stream {
+        facets.insert(Facet("stereo-level".into()));
     }
     let muted = node.muted == Some(true);
     let state = [
@@ -673,6 +685,7 @@ mod tests {
                     milli_percent: Some(105_125),
                     muted: Some(false),
                     capabilities: AudioCapabilities {
+                        stereo_levels: None,
                         movable: false,
                         write_level: true,
                         write_mute: false,

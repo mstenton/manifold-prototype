@@ -174,6 +174,7 @@ impl State {
                 {
                     let metadata = self.metadata().is_some_and(|m| m.writable);
                     item.capabilities = AudioCapabilities {
+                        stereo_levels: controls.stereo_levels(),
                         write_level: sink.writable
                             && controls.writable
                             && controls.level_writable
