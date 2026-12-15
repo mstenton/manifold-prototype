@@ -236,6 +236,7 @@ class Targets:
         self.pick.add_suffix(self.refresh_button)
         self.pick.add_suffix(self.add_button)
         self.rows = [self.active, self.order, self.pick]
+        self.action.on_card = self.pair_detail
         self.sync()
         self.search()
 
@@ -248,7 +249,11 @@ class Targets:
 
     def names(self):
         known = getattr(self.action, "known", ())
-        return [name_of(t, i, known) for i, t in enumerate(self.saved())]
+        # Only say a target is missing when discovery actually returned something.
+        def missing(target):
+            return bool(known) and all(sel != target.get("selector") for _, sel in known)
+        return [name_of(t, i, known) + (" · not found" if missing(t) else "")
+                for i, t in enumerate(self.saved())]
 
     def commit(self, targets, index):
         settings = self.action.get_settings()
@@ -270,6 +275,7 @@ class Targets:
         ui.model(self.pick, ["Choose…"] + [name for name, _ in free])
         self.editing = False
         self.order.set_subtitle(" → ".join(self.names()) or "Add a target to begin")
+        self.pair_detail(getattr(self.action, "current", None) or {})
         self.active.set_sensitive(len(saved) > 0)
         self.up.set_sensitive(index > 0)
         self.down.set_sensitive(index < len(saved) - 1)
@@ -277,6 +283,14 @@ class Targets:
         self.chose()
         for callback in self.on_change:
             callback()
+
+    def pair_detail(self, snapshot):
+        """A balance pair's name says nothing about its devices: show them."""
+        if self.domain.key != "balance":
+            return
+        line = next((d for d in (snapshot.get("card") or {}).get("details", [])
+                     if d.startswith("Left ")), None)
+        self.active.set_subtitle(line or "Touch the dial to cycle")
 
     def chose(self, *_):
         """Only the Add button follows the pick: rebuilding the list here would

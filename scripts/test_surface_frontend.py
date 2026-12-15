@@ -71,6 +71,23 @@ class Frontend(unittest.TestCase):
         self.action.bridge.show.side_effect = lambda s, cb, domain, meter: SimpleNamespace(selector=s, meter=meter, sample=None)
         self.action.on_ready()
 
+    def test_a_balance_key_draws_its_bar_from_the_centre(self):
+        a = main.Balance()
+        a.settings = {"targets": [{"selector": "pair"}]}
+        a.bridge.show.side_effect = lambda s, cb, domain, meter: SimpleNamespace(selector=s, meter=meter, sample=None)
+        a.on_ready()
+        a.is_dial = False
+        images = []
+        for progress in (500, 100, 900):
+            a.last = None
+            a.changed(a.slot, {"status": "Ready", "card": {"title": "Mix", "progress": progress,
+                                                            "details": ["In sync"]}}, None)
+            images.append(a.set_media.call_args.kwargs["image"])
+        # Left of centre and right of centre differ, and the middle draws its tick.
+        self.assertNotEqual(images[1].tobytes(), images[2].tobytes())
+        self.assertEqual(images[1].getpixel((72, 131)), (140, 132, 168))   # the centre tick
+        self.assertEqual(images[0].getpixel((72, 131)), (245, 248, 255))   # the handle sits on it
+
     def test_hidden_cached_page_releases_without_a_host_tick(self):
         a = self.action
         slot = a.slot

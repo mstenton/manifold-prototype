@@ -146,6 +146,15 @@ class Pages(unittest.TestCase):
         self.assertEqual([r.get_title() for r in config.gesture_rows(action, DOMAINS["outputs"])],
                          ["Press key"])
 
+    def test_a_target_discovery_cannot_find_is_marked_and_a_pair_shows_its_devices(self):
+        action = Action("balance")
+        action.settings["targets"] = [{"selector": {"key": "a"}, "label": "Mix"},
+                                      {"selector": {"key": "gone"}, "label": "Old"}]
+        targets = config.Targets(action, config.ActionScope(action))
+        self.assertEqual(targets.names(), ["Mix", "Old · not found"])
+        action.on_card({"card": {"details": ["In sync", "Left Chat · Right Game"]}})
+        self.assertEqual(targets.active.get_subtitle(), "Left Chat · Right Game")
+
     def test_targets_saved_without_a_name_get_one_from_discovery_or_a_number(self):
         action = Action()
         action.settings["targets"] = [{"selector": {"key": "a"}}, {"selector": {"key": "zzz"}}]

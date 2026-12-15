@@ -47,6 +47,7 @@ class SurfaceAction(ActionCore):
         self.feedback = None
         self.last = None
         self.preview = None     # set by an open settings page, to show what is drawn
+        self.on_card = None     # the same page's hook for a new card from the daemon
         self.shown = None
         self.current = {}
         self.pixels = None
@@ -236,6 +237,8 @@ class SurfaceAction(ActionCore):
             return
         self.current, self.pixels = snapshot, pixels
         self.remember_label(snapshot)
+        if self.on_card:
+            self.on_card(snapshot)
         if self.is_dial and snapshot.get("status") not in ("Ready", "UnknownOutcome", "TimedOut", "Denied"):
             self.bar = self.dial_base = self.last = None
             self.defer_status()
@@ -440,7 +443,14 @@ class SurfaceAction(ActionCore):
                 text = text[:-1]
             draw.text((72, y), text, fill="white", font=font, anchor="mm")
         progress = card.get("progress")
-        if progress:
+        if self.domain == "balance" and progress is not None and self.current.get("status") == "Ready":
+            # Centre-out like the dial: a slim track, a fill from the middle, a tall pill.
+            lean = 4 + 136 * progress / 1000
+            draw.rounded_rectangle((4, 133, 139, 139), 3, fill="#2b2542")
+            draw.line((72, 130, 72, 142), fill="#8c84a8")
+            draw.rectangle((min(lean, 72), 134, max(lean, 72), 138), fill=colour)
+            draw.rounded_rectangle((lean - 4, 127, lean + 4, 143), 4, fill="#f5f8ff")
+        elif progress:
             try:
                 draw.rectangle((4, 134, 4 + 136 * progress / 1000, 139), fill=colour)
             except ValueError:
