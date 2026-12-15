@@ -430,3 +430,45 @@ pub fn observe(
     }
     Ok(graph)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn traversal_handles_feedback_parallel_channels_and_disappearing_nodes() {
+        let mut state = State::default();
+        let live = |serial| LiveObject {
+            generation: 7,
+            serial,
+        };
+        for (id, class) in [
+            (1, NodeClass::Playback),
+            (2, NodeClass::Processor),
+            (3, NodeClass::Output),
+        ] {
+            state.nodes.insert(
+                id,
+                Node {
+                    target: AudioTarget {
+                        key: NodeKey(id.to_string()),
+                        live: live(id.into()),
+                    },
+                    class,
+                    description: String::new(),
+                    device: None,
+                    virtual_node: true,
+                    sink: None,
+                },
+            );
+        }
+        state.links = [(1, (1, 2)), (2, (2, 1)), (3, (2, 3)), (4, (2, 3))].into();
+        let graph = state.snapshot();
+        assert_eq!(graph.links.len(), 4);
+        assert_eq!(graph.nodes[0].downstream, [live(3)]);
+        state.nodes.remove(&2);
+        let graph = state.snapshot();
+        assert!(graph.links.is_empty());
+        assert!(graph.nodes[0].downstream.is_empty());
+    }
+}

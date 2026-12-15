@@ -166,5 +166,12 @@ fn native_controls_live_changes_and_stale_rejection() {
     assert_ne!(node.target.live, output(&remote).unwrap().target.live);
     assert_eq!(run(AudioCommand::ToggleMute), Ok(Outcome::SubjectGone));
     assert_eq!(observed_mute(), Some(false));
+    let watching = || {
+        let dump = Command::new("pw-dump").output().unwrap();
+        assert!(dump.status.success());
+        String::from_utf8_lossy(&dump.stdout).contains("manifold-pipewire-worker")
+    };
+    until(watching);
     remote.release_lease(&lease);
+    until(|| !watching());
 }
