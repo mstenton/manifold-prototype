@@ -23,7 +23,7 @@ use crate::{Frame, Hello, Preset, Reply, Request, Role, SessionKey, VERSION, soc
 /// How many replies may wait for a client before it is taken to have stopped
 /// reading. A client has one question outstanding at a time, and `Changed` is
 /// not queued twice, so a healthy one is never near it.
-const OUTBOX: usize = 16;
+const OUTBOX: usize = 32;
 
 /// How long a client may take to accept a reply before it is dropped.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -35,6 +35,13 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Where Cores come from. The daemon binary implements it with the wiring; the
 /// tests with a Provider of their own, so this crate depends on neither.
 pub trait Host {
+    fn raster(&self, _path: &std::path::Path) -> Option<Vec<u8>> {
+        None
+    }
+    fn surface(&self, _domain: &str) -> Option<crate::surface::Domain> {
+        None
+    }
+
     /// The Core for the session `hello` asks for, built the first time and
     /// kept (until the Host decides what it was built from has changed, when it
     /// is built again; the server takes a new Core's events as it finds one). It is as the last session left it: the server resets it, and a Host
@@ -62,7 +69,7 @@ pub trait Host {
 }
 
 enum Message {
-    Connected(u64, UnixStream),
+    Connected(u64, UnixStream, Arc<AtomicUsize>),
     Request(u64, Request),
     Gone(u64),
     /// From the Core that was the `u64`th to be built for that key.
@@ -85,6 +92,8 @@ struct Connection {
     changed: Arc<AtomicBool>,
     /// The session key once it has said Hello.
     session: Option<SessionKey>,
+    surface: Option<crate::surface::Surface>,
+    pending: Arc<std::sync::Mutex<std::collections::BTreeSet<(u16, u64)>>>,
 }
 
 /// What the Core thread is doing, for the watchdog: a number into `STAGES`,
@@ -181,8 +190,8 @@ pub fn serve(
         };
         match message {
             None => {}
-            Some(Message::Connected(id, stream)) => {
-                if let Some(connection) = Connection::new(id, stream, &messages) {
+            Some(Message::Connected(id, stream, credits)) => {
+                if let Some(connection) = Connection::new(id, stream, &messages, credits) {
                     connections.insert(id, connection);
                 }
             }
@@ -214,6 +223,25 @@ pub fn serve(
                 );
             }
         }
+        let mut events = vec![];
+        for (&id, c) in connections.iter_mut() {
+            if let Some(surface) = &mut c.surface {
+                let changes = surface.changes();
+                if !changes.is_empty() {
+                    let mut pending = c.pending.lock().unwrap();
+                    let fresh: Vec<_> = changes
+                        .into_iter()
+                        .filter(|pair| pending.insert(*pair))
+                        .collect();
+                    if !fresh.is_empty() {
+                        events.push((id, Reply::Surface(serde_json::json!({"changed":fresh}))));
+                    }
+                }
+            }
+        }
+        for (id, event) in events {
+            send(id, event, host, &mut connections, &mut active);
+        }
         // Live re-runs of every session that has a screen.
         stage(6);
         let ids: Vec<u64> = active.ids().collect();
@@ -244,20 +272,40 @@ fn accept_loop(listener: UnixListener, messages: Sender<Message>) {
         };
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
         let _ = reading.set_read_timeout(Some(HELLO_TIMEOUT));
-        if messages.send(Message::Connected(id, stream)).is_err() {
+        let credits = Arc::new(AtomicUsize::new(0));
+        if messages
+            .send(Message::Connected(id, stream, credits.clone()))
+            .is_err()
+        {
             return;
         }
         let messages = messages.clone();
-        std::thread::spawn(move || read_loop(id, reading, messages));
+        std::thread::spawn(move || read_loop(id, reading, messages, credits));
     }
 }
 
-fn read_loop(id: u64, stream: UnixStream, messages: Sender<Message>) {
+fn read_loop(id: u64, stream: UnixStream, messages: Sender<Message>, credits: Arc<AtomicUsize>) {
     let mut from = BufReader::new(stream.try_clone().expect("clone"));
     let mut said_hello = false;
+    let mut hardware = false;
     loop {
-        match wire::read::<Request>(&mut from) {
+        let limit = if !said_hello {
+            0
+        } else if hardware {
+            crate::surface::LIMIT
+        } else {
+            wire::LARGEST
+        };
+        match wire::read_limited::<Request>(&mut from, limit) {
             Ok(Some(request)) => {
+                let is_surface = matches!(request, Request::Surface(_));
+                if (said_hello && hardware != is_surface)
+                    || (is_surface && credits.fetch_add(1, Ordering::Relaxed) >= 16)
+                {
+                    let _ = messages.send(Message::Gone(id));
+                    return;
+                }
+                hardware = is_surface;
                 if !said_hello {
                     said_hello = true;
                     // Past the hello the client may think as long as it likes.
@@ -276,11 +324,18 @@ fn read_loop(id: u64, stream: UnixStream, messages: Sender<Message>) {
 }
 
 impl Connection {
-    fn new(id: u64, stream: UnixStream, messages: &Sender<Message>) -> Option<Self> {
+    fn new(
+        id: u64,
+        stream: UnixStream,
+        messages: &Sender<Message>,
+        credits: Arc<AtomicUsize>,
+    ) -> Option<Self> {
         let mut writing = stream.try_clone().ok()?;
         let (outbox, queued) = sync_channel::<Reply>(OUTBOX);
         let changed = Arc::new(AtomicBool::new(false));
         let written = Arc::clone(&changed);
+        let pending = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+        let notified = Arc::clone(&pending);
         let messages = messages.clone();
         std::thread::spawn(move || {
             for reply in queued {
@@ -288,6 +343,24 @@ impl Connection {
                 // on its way is said again.
                 if matches!(reply, Reply::Changed) {
                     written.store(false, Ordering::SeqCst);
+                }
+                if let Reply::Surface(v) = &reply {
+                    if let Some(pairs) = v["changed"].as_array() {
+                        let mut set = notified.lock().unwrap();
+                        for pair in pairs {
+                            set.remove(&(
+                                pair[0].as_u64().unwrap() as u16,
+                                pair[1].as_u64().unwrap(),
+                            ));
+                        }
+                    } else {
+                        credits.fetch_sub(1, Ordering::Relaxed);
+                    }
+                    if serde_json::to_vec(&reply).map_or(true, |b| b.len() >= crate::surface::LIMIT)
+                    {
+                        let _ = messages.send(Message::Gone(id));
+                        break;
+                    }
                 }
                 if wire::write(&mut writing, &reply).is_err() {
                     let _ = messages.send(Message::Gone(id));
@@ -301,6 +374,8 @@ impl Connection {
             outbox,
             changed,
             session: None,
+            surface: None,
+            pending,
         })
     }
 }
@@ -391,6 +466,26 @@ fn handle(
     messages: &Sender<Message>,
     generations: &mut Generations,
 ) {
+    if let Request::Surface(call) = request {
+        let count = connections.values().filter(|c| c.surface.is_some()).count();
+        let Some(c) = connections.get_mut(&id) else {
+            return;
+        };
+        let (reply, close) = if c.surface.is_none() && count >= 8 {
+            (serde_json::json!({"id":call.id,"error":"Busy"}), true)
+        } else {
+            c.surface
+                .get_or_insert_with(|| {
+                    crate::surface::Surface::new(getrandom::u64().expect("system randomness"))
+                })
+                .call(host, call)
+        };
+        send(id, Reply::Surface(reply), host, connections, active);
+        if close {
+            end(id, host, connections, active)
+        }
+        return;
+    }
     let session = connections.get(&id).and_then(|c| c.session.clone());
     let reply = match (request, session) {
         (Request::Hello(mut hello), None) => {
@@ -487,7 +582,9 @@ fn handle(
                         core.report_visibility(report);
                         return;
                     }
-                    Request::Hello(_) | Request::Presets => unreachable!("matched above"),
+                    Request::Hello(_) | Request::Surface(_) | Request::Presets => {
+                        unreachable!("matched above")
+                    }
                 }
             } else {
                 Reply::Refused("the session has no Core".into())

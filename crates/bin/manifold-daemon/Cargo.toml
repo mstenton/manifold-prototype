@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 manifold-core = { path = "../../core" }
+manifold-vocab = { path = "../../vocab" }
 manifold-integrator = { path = "../../integrator" }
 manifold-integrator-notifications = { path = "../../integrators/notifications" }
 manifold-session = { path = "../../session" }

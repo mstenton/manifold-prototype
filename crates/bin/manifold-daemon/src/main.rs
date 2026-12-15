@@ -1,6 +1,7 @@
 //! The daemon (§15): Cores that stay warm, behind a socket only this user can
 //! reach. Wiring only; the protocol is in `manifold-session`.
 
+mod surfaces;
 use std::collections::HashMap;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::net::UnixListener;
@@ -28,6 +29,12 @@ struct Cores {
 }
 
 impl Host for Cores {
+    fn raster(&self, path: &std::path::Path) -> Option<Vec<u8>> {
+        manifold_wiring::surface_raster(path)
+    }
+    fn surface(&self, name: &str) -> Option<manifold_session::surface::Domain> {
+        surfaces::domain(name)
+    }
     fn open(&mut self, hello: &Hello) -> Result<&mut Core, String> {
         // Piped content belongs to the process that was given it and is never
         // served from here, so a session with no Providers is not one.

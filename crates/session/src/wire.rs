@@ -22,6 +22,13 @@ pub fn write<T: Serialize>(to: &mut impl Write, message: &T) -> io::Result<()> {
 
 /// The next message, or `None` where the stream ended cleanly between two.
 pub fn read<T: DeserializeOwned>(from: &mut impl BufRead) -> io::Result<Option<T>> {
+    read_limited(from, LARGEST)
+}
+
+pub(crate) fn read_limited<T: DeserializeOwned>(
+    from: &mut impl BufRead,
+    limit: usize,
+) -> io::Result<Option<T>> {
     let mut line = Vec::new();
     loop {
         let buffer = from.fill_buf()?;
@@ -39,7 +46,25 @@ pub fn read<T: DeserializeOwned>(from: &mut impl BufRead) -> io::Result<Option<T
             Some(end) => (end + 1, true),
             None => (buffer.len(), false),
         };
-        if line.len() + take > LARGEST {
+        // A launcher Hello can contain a large inherited environment. Only
+        // that envelope gets the legacy allowance during negotiation.
+        let bound = if limit == 0 {
+            let legacy = b"{\"Hello\":";
+            if line
+                .iter()
+                .chain(&buffer[..take])
+                .take(legacy.len())
+                .copied()
+                .eq(legacy.iter().copied())
+            {
+                LARGEST
+            } else {
+                crate::surface::LIMIT
+            }
+        } else {
+            limit
+        };
+        if line.len() + take > bound {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "a message is larger than a message may be",

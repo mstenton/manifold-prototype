@@ -154,6 +154,7 @@ pub struct Preset {
 /// What a Frontend says.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Request {
+    Surface(surface::Call),
     Hello(Hello),
     Intent(Intent),
     /// What a key means now. It is a question and not a table the Frontend
@@ -170,6 +171,7 @@ pub enum Request {
 /// What Core says back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Reply {
+    Surface(serde_json::Value),
     /// The answer to a `Resolve`.
     Resolved(Option<Intent>),
     /// The session has begun, and this is its first frame.
@@ -199,6 +201,7 @@ mod client;
 mod local;
 pub mod server;
 pub mod socket;
+pub mod surface;
 pub mod wire;
 pub use client::{Connect, RemoteSession};
 pub use local::LocalSession;

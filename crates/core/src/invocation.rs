@@ -1131,3 +1131,56 @@ impl Core {
         promoted
     }
 }
+
+impl Core {
+    /// Refresh a host-registered scope without moving a launcher's cursor.
+    pub fn surface_items(&mut self) -> Vec<Item> {
+        self.interaction.layers.top_mut().mark_stale();
+        let _ = self.render();
+        self.top_layer().items().to_vec()
+    }
+
+    /// Re-resolve the subject and its current bid, then use both ordinary
+    /// premise checkpoints. A surface can never supply an invocation request.
+    pub fn surface_invoke(
+        &mut self,
+        matches: impl Fn(&Item) -> bool,
+        current: impl Fn(&Item) -> bool,
+        id: &ActionId,
+        argument: Option<Argument<'_>>,
+        confirmed: bool,
+    ) -> Result<Outcome, Unavailable> {
+        let items = self.surface_items();
+        let mut found = items.iter().filter(|i| matches(i));
+        let item = found.next().ok_or(Unavailable::NotApplicable)?;
+        if found.next().is_some() || !current(item) {
+            return Err(Unavailable::NotApplicable);
+        }
+        let subject = std::slice::from_ref(item);
+        let (adapter, action) = self
+            .offered_actions_for(subject)
+            .into_iter()
+            .find(|(_, a)| &a.id == id && matches!(a.performer, Performer::Integrator))
+            .ok_or(Unavailable::NotApplicable)?;
+        if let Some(reason) = action.unavailable {
+            return Err(reason);
+        }
+        match (&action.argument, argument, confirmed) {
+            (None, None, false)
+            | (Some(ArgumentRequirement::Confirmation), None, true)
+            | (Some(ArgumentRequirement::Text { .. }), Some(Argument::Text(_)), false) => (),
+            (
+                Some(ArgumentRequirement::Selection { facets }),
+                Some(Argument::Item(candidate)),
+                false,
+            ) if facets.is_subset(&candidate.facets) => (),
+            _ => return Err(Unavailable::NotApplicable),
+        }
+        self.fresh_premises(&action)?;
+        let mut outcomes = self.invoke_via_integrator(adapter, id, subject, argument);
+        if outcomes.len() != 1 {
+            return Err(Unavailable::Failed);
+        }
+        outcomes.remove(0)
+    }
+}

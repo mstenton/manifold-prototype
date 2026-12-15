@@ -1,0 +1,663 @@
+//! Hardware surfaces own bindings, never launcher state or backend handles.
+use crate::server::Host;
+use manifold_core::{Core, VisibilityReport};
+use manifold_vocab::{
+    ActionId, Argument, ArgumentRequirement, CardKey, IntegratorEvent, Item, Outcome, Performer,
+    Unavailable,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
+use std::{
+    collections::BTreeMap,
+    sync::mpsc::Receiver,
+    time::{Duration, Instant},
+};
+
+pub const LIMIT: usize = 65536;
+type Result<T> = std::result::Result<T, &'static str>;
+
+/// Only the host may register a scope, stable identity and permitted bids.
+/// The second identity is the live incarnation, never sent to the client.
+pub struct Domain {
+    pub open: fn() -> Core,
+    pub identify: fn(&Item) -> Option<(String, String)>,
+    pub actions: &'static [(&'static str, Schema)],
+}
+
+#[derive(Clone, Copy, Serialize, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Schema {
+    None,
+    Delta,
+    Value,
+    Boolean,
+    Text,
+    Confirmation,
+    Candidate,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Call {
+    pub id: u64,
+    #[serde(default)]
+    pub epoch: Option<u64>,
+    pub op: Operation,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Operation {
+    SurfaceHello {
+        versions: Vec<u16>,
+        features: Vec<String>,
+    },
+    Discover {
+        domain: String,
+        continuation: Option<u64>,
+    },
+    Bind {
+        binding: u16,
+        candidate: Option<u64>,
+        selector: Option<Selector>,
+    },
+    Watch {
+        binding: u16,
+        revision: u64,
+        fields: Vec<String>,
+    },
+    Read {
+        binding: u16,
+        revision: u64,
+    },
+    Invoke {
+        binding: u16,
+        revision: u64,
+        action: String,
+        argument: Value,
+    },
+    Confirm {
+        binding: u16,
+        revision: u64,
+        challenge: u64,
+        accept: bool,
+    },
+    Release {
+        binding: u16,
+        revision: u64,
+    },
+    Image {
+        binding: u16,
+        revision: u64,
+        handle: u64,
+    },
+    Close,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selector {
+    domain: String,
+    version: u8,
+    key: String,
+}
+
+struct View {
+    domain: Domain,
+    core: Core,
+    events: Option<Receiver<IntegratorEvent>>,
+}
+impl Drop for View {
+    fn drop(&mut self) {
+        self.core.reset_session();
+    }
+}
+
+fn clean(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(96).collect()
+}
+fn key(identity: &str) -> String {
+    // Stable index only. Authorization always requires a fresh unique offer.
+    format!("{:x}", Sha1::digest(identity.as_bytes()))
+}
+fn card(item: &Item, progress: bool) -> Value {
+    let h = &item.presentation_hints;
+    json!({"title":clean(&h.primary),"glyph":clean(&h.glyph),
+        "details":h.supporting.iter().chain(h.trailing.iter()).take(4).map(|s| clean(s)).collect::<Vec<_>>(),
+        "progress":h.gauges.meter.as_ref().filter(|_|progress).map(|m|m.permille)})
+}
+fn reason(u: Unavailable) -> &'static str {
+    match u {
+        Unavailable::NotRunning | Unavailable::NotInstalled => "Offline",
+        Unavailable::NotApplicable => "Stale",
+        Unavailable::TimedOut => "TimedOut",
+        Unavailable::Disabled => "Denied",
+        Unavailable::Failed => "UnknownOutcome",
+    }
+}
+fn argument(schema: Schema, v: &Value) -> Result<Option<String>> {
+    match schema {
+        Schema::None | Schema::Confirmation if v.is_null() => Ok(None),
+        Schema::Text => v
+            .as_str()
+            .filter(|s| s.len() <= 256 && !s.contains(char::is_control))
+            .map(|s| Some(s.into()))
+            .ok_or("InvalidArgument"),
+        Schema::Boolean => v
+            .as_bool()
+            .map(|b| Some(b.to_string()))
+            .ok_or("InvalidArgument"),
+        Schema::Delta | Schema::Value => {
+            let n = v
+                .as_i64()
+                .filter(|v| (-100000..=100000).contains(v))
+                .ok_or("InvalidArgument")?;
+            let sign = match schema {
+                Schema::Delta if n > 0 => "+",
+                Schema::Delta if n < 0 => "-",
+                Schema::Value if n >= 0 => "",
+                _ => return Err("InvalidArgument"),
+            };
+            Ok(Some(format!(
+                "{sign}{}.{:03}",
+                n.abs() / 1000,
+                n.abs() % 1000
+            )))
+        }
+        _ => Err("InvalidArgument"),
+    }
+}
+struct Binding {
+    selector: Selector,
+    revision: u64,
+    live: Option<String>,
+    watch: bool,
+    image: Option<(u64, std::path::PathBuf)>,
+    challenge: Option<(u64, Instant, String)>,
+}
+struct Candidate(Instant, Selector, String);
+#[derive(Default)]
+pub(crate) struct Surface {
+    epoch: u64,
+    last: u64,
+    serial: u64,
+    progress: bool,
+    images: bool,
+    views: BTreeMap<String, View>,
+    bindings: BTreeMap<u16, Binding>,
+    candidates: BTreeMap<u64, Candidate>,
+    more: Option<(u64, String, usize, Instant)>,
+}
+impl Surface {
+    pub fn new(epoch: u64) -> Self {
+        Self {
+            epoch,
+            ..Default::default()
+        }
+    }
+    fn view(&mut self, host: &dyn Host, name: &str) -> Result<&mut View> {
+        if !self.views.contains_key(name) {
+            let domain = host.surface(name).ok_or("Denied")?;
+            let mut core = (domain.open)();
+            let events = core.take_event_receiver();
+            self.views.insert(
+                name.into(),
+                View {
+                    domain,
+                    core,
+                    events,
+                },
+            );
+        }
+        Ok(self.views.get_mut(name).unwrap())
+    }
+    fn binding(&mut self, id: u16, revision: u64) -> Result<&mut Binding> {
+        self.bindings
+            .get_mut(&id)
+            .filter(|b| b.revision == revision)
+            .ok_or("Stale")
+    }
+    fn resolve(&mut self, host: &dyn Host, s: &Selector) -> Result<(Item, String)> {
+        let view = self.view(host, &s.domain)?;
+        let mut hits = view.core.surface_items().into_iter().filter_map(|item| {
+            let (stable, live) = (view.domain.identify)(&item)?;
+            (key(&stable) == s.key).then_some((item, live))
+        });
+        let first = hits.next().ok_or("Missing")?;
+        if hits.next().is_some() {
+            return Err("Ambiguous");
+        }
+        Ok(first)
+    }
+    fn snapshot(&mut self, host: &dyn Host, id: u16, rev: u64, read: bool) -> Result<Value> {
+        let selector = self.binding(id, rev)?.selector.clone();
+        let resolved = self.resolve(host, &selector);
+        let images = self.images;
+        self.serial += 1;
+        let handle = self.serial;
+        let b = self.binding(id, rev)?;
+        let mut result = json!({"binding":id,"revision":rev,"selector":selector});
+        let (item, live) = match resolved {
+            Ok(pair) => pair,
+            Err(e) => {
+                b.live = None;
+                b.challenge = None;
+                b.image = None;
+                result["status"] = json!(e);
+                return Ok(result);
+            }
+        };
+        if b.live.as_ref() != Some(&live) {
+            b.challenge = None;
+            b.live = None;
+        }
+        if read {
+            b.live = Some(live)
+        }
+        result["status"] = json!(if b.live.is_some() {
+            "Ready"
+        } else {
+            "ReadRequired"
+        });
+        if images && let Some(v) = &item.presentation_hints.visual {
+            if b.image.as_ref().is_none_or(|(_, path)| *path != v.image) {
+                b.image = Some((handle, v.image.clone()));
+            }
+            result["image"] = json!(b.image.as_ref().map(|v| v.0));
+        } else {
+            b.image = None;
+        }
+        result["card"] = card(&item, self.progress);
+        let view = self.view(host, &selector.domain)?;
+        let offers = view.core.actions_for(&[item]);
+        let mut actions = vec![];
+        for &(name, schema) in view.domain.actions {
+            let Some(a) = offers.iter().find(|a| {
+                a.id == ActionId::from_str(name) && matches!(a.performer, Performer::Integrator)
+            }) else {
+                continue;
+            };
+            if !matches!(
+                (&a.argument, schema),
+                (None, Schema::None)
+                    | (
+                        Some(ArgumentRequirement::Selection { .. }),
+                        Schema::Candidate
+                    )
+                    | (
+                        Some(ArgumentRequirement::Confirmation),
+                        Schema::Confirmation
+                    )
+                    | (
+                        Some(ArgumentRequirement::Text { .. }),
+                        Schema::Text | Schema::Boolean | Schema::Delta | Schema::Value
+                    )
+            ) {
+                continue;
+            }
+            let mut action = json!({"id":name,"label":clean(&a.label),"glyph":clean(&a.glyph),"schema":schema,"reason":a.unavailable.clone().map(reason)});
+            if matches!(schema, Schema::Delta | Schema::Value) {
+                action["limits"] = json!({"min":if matches!(schema,Schema::Delta){-100000}else{0},"max":100000,"unit":"%","scale":1000});
+            }
+            actions.push(action);
+        }
+        result["actions"] = json!(actions);
+        Ok(result)
+    }
+    fn invoke(
+        &mut self,
+        host: &dyn Host,
+        id: u16,
+        rev: u64,
+        name: String,
+        value: Value,
+        confirmed: bool,
+    ) -> Result<Value> {
+        let snapshot = self.snapshot(host, id, rev, false)?;
+        let b = self.binding(id, rev)?;
+        let live = b.live.clone().ok_or("Stale")?;
+        let selector = b.selector.clone();
+        let offer = snapshot["actions"]
+            .as_array()
+            .and_then(|a| a.iter().find(|a| a["id"] == name))
+            .ok_or("Unsupported")?;
+        if !offer["reason"].is_null() {
+            return Err("Denied");
+        }
+        let view = self.view(host, &selector.domain)?;
+        let schema = view
+            .domain
+            .actions
+            .iter()
+            .find(|a| a.0 == name)
+            .ok_or("Denied")?
+            .1;
+        let selected = if matches!(schema, Schema::Candidate) {
+            let token = value.as_u64().ok_or("InvalidArgument")?;
+            let Candidate(_, s, live) = self
+                .candidates
+                .remove(&token)
+                .filter(|c| c.0.elapsed() < Duration::from_secs(30))
+                .ok_or("Stale")?;
+            let (item, current) = self.resolve(host, &s)?;
+            if live != current {
+                return Err("Stale");
+            }
+            Some(item)
+        } else {
+            None
+        };
+        let text = if selected.is_some() {
+            None
+        } else {
+            argument(schema, &value)?
+        };
+        if matches!(schema, Schema::Confirmation) && !confirmed {
+            self.serial += 1;
+            let challenge = self.serial;
+            self.binding(id, rev)?.challenge = Some((challenge, Instant::now(), name));
+            return Ok(json!({"challenge":challenge}));
+        }
+        let view = self.view(host, &selector.domain)?;
+        let identify = view.domain.identify;
+        let outcome = view
+            .core
+            .surface_invoke(
+                |item| identify(item).is_some_and(|(stable, _)| key(&stable) == selector.key),
+                |item| identify(item).is_some_and(|(_, current)| current == live),
+                &ActionId::from_str(&name),
+                selected
+                    .as_ref()
+                    .map(Argument::Item)
+                    .or_else(|| text.as_deref().map(Argument::Text)),
+                confirmed,
+            )
+            .map_err(reason)?;
+        match outcome {
+            Outcome::Succeeded | Outcome::SubjectGone => Ok(json!({"status":"Succeeded"})),
+            _ => Err("UnknownOutcome"),
+        }
+    }
+    fn apply(&mut self, host: &dyn Host, call: Call) -> Result<Value> {
+        use Operation::*;
+        let first = self.last == 0;
+        if call.id <= self.last {
+            return Err("InvalidRequest");
+        }
+        self.last = call.id;
+        if first {
+            let SurfaceHello { versions, features } = call.op else {
+                return Err("HandshakeRequired");
+            };
+            if call.epoch.is_some() || !versions.contains(&1) {
+                return Err("UnsupportedVersion");
+            }
+            self.progress = features.iter().any(|s| s == "progress");
+            self.images = features.iter().any(|s| s == "rgba64");
+            let mut accepted = vec![];
+            if self.images {
+                accepted.push("rgba64")
+            }
+            if self.progress {
+                accepted.push("progress")
+            }
+            return Ok(json!({"version":1,"epoch":self.epoch,"features":accepted}));
+        }
+        if call.epoch != Some(self.epoch) {
+            return Err("Stale");
+        }
+        match call.op {
+            SurfaceHello { .. } => Err("InvalidRequest"),
+            Discover {
+                domain,
+                continuation,
+            } => {
+                let offset = if let Some(token) = continuation {
+                    self.more
+                        .take()
+                        .filter(|(id, d, _, t)| {
+                            *id == token && d == &domain && t.elapsed() < Duration::from_secs(30)
+                        })
+                        .ok_or("Stale")?
+                        .2
+                } else {
+                    0
+                };
+                let view = self.view(host, &domain)?;
+                let identify = view.domain.identify;
+                let items = view.core.surface_items();
+                let mut list = vec![];
+                self.candidates
+                    .retain(|_, c| c.0.elapsed() < Duration::from_secs(30));
+                self.more = None;
+                for (position, item) in items.iter().enumerate().skip(offset) {
+                    self.serial += 1;
+                    if list.len() == 32 {
+                        self.more = Some((self.serial, domain.clone(), position, Instant::now()));
+                        break;
+                    }
+                    let Some((stable, live)) = identify(item) else {
+                        continue;
+                    };
+                    let selector = Selector {
+                        domain: domain.clone(),
+                        version: 1,
+                        key: key(&stable),
+                    };
+                    if self.candidates.len() >= 256 {
+                        self.candidates.pop_first();
+                    }
+                    self.candidates
+                        .insert(self.serial, Candidate(Instant::now(), selector, live));
+                    list.push(json!({"candidate":self.serial,"persistent":true,"card":card(item,self.progress)}));
+                }
+                Ok(json!({"items":list,"continuation":self.more.as_ref().map(|v|v.0)}))
+            }
+            Bind {
+                binding,
+                candidate,
+                selector,
+            } => {
+                if self.bindings.len() >= 64 && !self.bindings.contains_key(&binding) {
+                    return Err("Busy");
+                }
+                let selector = match (candidate, selector) {
+                    (Some(c), None) => {
+                        let Candidate(_, s, live) = self
+                            .candidates
+                            .remove(&c)
+                            .filter(|v| v.0.elapsed() < Duration::from_secs(30))
+                            .ok_or("Stale")?;
+                        if self.resolve(host, &s)?.1 != live {
+                            return Err("Stale");
+                        }
+                        s
+                    }
+                    (None, Some(s))
+                        if s.version == 1
+                            && s.key.len() == 40
+                            && s.key.bytes().all(|b| b.is_ascii_hexdigit())
+                            && host.surface(&s.domain).is_some() =>
+                    {
+                        s
+                    }
+                    _ => return Err("InvalidArgument"),
+                };
+                self.serial += 1;
+                self.bindings.insert(
+                    binding,
+                    Binding {
+                        selector,
+                        revision: self.serial,
+                        live: None,
+                        watch: false,
+                        image: None,
+                        challenge: None,
+                    },
+                );
+                self.snapshot(host, binding, self.serial, true)
+            }
+            Watch {
+                binding,
+                revision,
+                fields,
+            } => {
+                if fields
+                    .iter()
+                    .any(|s| s != "card" && (s != "progress" || !self.progress))
+                {
+                    return Err("Unsupported");
+                }
+                self.binding(binding, revision)?.watch = !fields.is_empty();
+                self.snapshot(host, binding, revision, false)
+            }
+            Read { binding, revision } => self.snapshot(host, binding, revision, true),
+            Invoke {
+                binding,
+                revision,
+                action,
+                argument,
+            } => self.invoke(host, binding, revision, action, argument, false),
+            Confirm {
+                binding,
+                revision,
+                challenge,
+                accept,
+            } => {
+                let (_, _, name) = self
+                    .binding(binding, revision)?
+                    .challenge
+                    .take()
+                    .filter(|(c, t, _)| *c == challenge && t.elapsed() < Duration::from_secs(15))
+                    .ok_or("Stale")?;
+                if !accept {
+                    return Ok(json!({"status":"Cancelled"}));
+                }
+                self.invoke(host, binding, revision, name, Value::Null, true)
+            }
+            Release { binding, revision } => {
+                if self.bindings.contains_key(&binding) {
+                    self.binding(binding, revision)?;
+                    self.bindings.remove(&binding);
+                }
+                Ok(json!({"status":"Released"}))
+            }
+            Image {
+                binding,
+                revision,
+                handle,
+            } => {
+                let (_, path) = self
+                    .binding(binding, revision)?
+                    .image
+                    .as_ref()
+                    .filter(|v| v.0 == handle)
+                    .ok_or("Stale")?;
+                let pixels = host
+                    .raster(path)
+                    .filter(|p| p.len() == 64 * 64 * 4)
+                    .ok_or("Missing")?;
+                let hex = pixels
+                    .iter()
+                    .fold(String::with_capacity(32768), |mut s, b| {
+                        use std::fmt::Write;
+                        let _ = write!(s, "{b:02x}");
+                        s
+                    });
+                Ok(json!({"rgba":hex}))
+            }
+            Close => Ok(json!({"status":"Closed"})),
+        }
+    }
+    pub fn call(&mut self, host: &dyn Host, call: Call) -> (Value, bool) {
+        let id = call.id;
+        let opening = self.last == 0;
+        let close = matches!(call.op, Operation::Close);
+        let result = self.apply(host, call);
+        self.views.retain(|name, view| {
+            let mut cards = std::collections::BTreeSet::new();
+            let mut keep = false;
+            for b in self
+                .bindings
+                .values()
+                .filter(|b| b.watch && b.selector.domain == *name)
+            {
+                keep = true;
+                for i in view.core.top_layer().items() {
+                    if (view.domain.identify)(i).is_some_and(|(s, _)| key(&s) == b.selector.key) {
+                        cards.insert(CardKey::Item(i.identity.clone()));
+                    }
+                }
+            }
+            if keep {
+                view.core.report_visibility(VisibilityReport {
+                    cards,
+                    context_panel: false,
+                })
+            }
+            keep
+        });
+        match result {
+            Ok(data) => (json!({"id":id,"result":data}), close),
+            Err(error) => (
+                json!({"id":id,"error":error}),
+                opening || error == "InvalidRequest",
+            ),
+        }
+    }
+    pub fn changes(&mut self) -> Vec<(u16, u64)> {
+        let mut changed = vec![];
+        for (name, view) in &mut self.views {
+            let mut dirty = false;
+            if let Some(events) = &view.events {
+                for event in events.try_iter().take(64) {
+                    dirty |= view.core.handle_event(event)
+                }
+            }
+            dirty |= view.core.run_due_live_reruns();
+            if dirty {
+                changed.extend(
+                    self.bindings
+                        .iter()
+                        .filter(|(_, b)| b.watch && b.selector.domain == *name)
+                        .map(|(id, b)| (*id, b.revision)),
+                );
+            }
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn argument_domains_are_disjoint_and_bounded() {
+        assert_eq!(
+            argument(Schema::Delta, &json!(-1)).unwrap().as_deref(),
+            Some("-0.001")
+        );
+        assert_eq!(
+            argument(Schema::Value, &json!(100000)).unwrap().as_deref(),
+            Some("100.000")
+        );
+        assert!(argument(Schema::Delta, &json!(0)).is_err());
+        assert!(argument(Schema::Value, &json!(-1)).is_err());
+        assert!(argument(Schema::Boolean, &json!("true")).is_err());
+        assert!(argument(Schema::Boolean, &json!(true)).is_ok());
+        assert!(argument(Schema::Text, &json!("x".repeat(257))).is_err());
+        assert!(argument(Schema::Text, &json!("\n")).is_err());
+        assert!(argument(Schema::None, &json!(false)).is_err());
+    }
+
+    #[test]
+    fn unknown_fields_and_duplicate_keys_never_enter_the_session() {
+        for input in [
+            r#"{"id":1,"id":2,"op":"Close"}"#,
+            r#"{"id":1,"op":{"SurfaceHello":{"versions":[1],"features":[],"environment":[]}}}"#,
+            r#"{"id":1,"op":{"Discover":{"domain":"counter","provider":"counter"}}}"#,
+        ] {
+            assert!(serde_json::from_str::<Call>(input).is_err());
+        }
+    }
+}

@@ -1,0 +1,81 @@
+//! Explicit hardware catalogue. A client cannot submit a scope or provider list.
+use manifold_core::Core;
+use manifold_session::surface::{Domain, Schema};
+use manifold_vocab::{Attribute, AttributeName, Item};
+
+fn text(i: &Item, k: &str) -> Option<String> {
+    match i.attributes.get(&AttributeName::new(k))? {
+        Attribute::Text(t) if !t.is_empty() => Some(t.clone()),
+        _ => None,
+    }
+}
+fn endpoint(i: &Item) -> Option<(String, String)> {
+    if i.provenance != "audio" || !matches!(i.kind.as_str(), "AudioInput" | "AudioOutput") {
+        return None;
+    }
+    Some((
+        text(i, "output-id")?,
+        format!(
+            "{}:{}",
+            text(i, "audio-generation")?,
+            text(i, "audio-serial")?
+        ),
+    ))
+}
+fn audio(start: &str) -> Core {
+    let mut core = manifold_wiring::core_for("audio");
+    core.begin(start);
+    core
+}
+const LEVEL: &[(&str, Schema)] = &[
+    ("audio-set-level", Schema::Delta),
+    ("output-default", Schema::None),
+    ("output-mute", Schema::None),
+];
+pub fn domain(name: &str) -> Option<Domain> {
+    Some(match name {
+        "outputs" => Domain {
+            open: || audio("@audio #outputs"),
+            identify: endpoint,
+            actions: LEVEL,
+        },
+        "inputs" => Domain {
+            open: || audio("@audio #inputs"),
+            identify: endpoint,
+            actions: LEVEL,
+        },
+        "players" => Domain {
+            open: || audio("@audio #players"),
+            identify: |i| {
+                if i.provenance != "audio" || i.kind != "MediaPlayer" {
+                    return None;
+                }
+                let stable = text(i, "player-desktop").or_else(|| text(i, "player-id"))?;
+                Some((
+                    stable,
+                    format!("{}:{}", text(i, "player-owner")?, text(i, "player-id")?),
+                ))
+            },
+            actions: &[
+                ("play-pause", Schema::None),
+                ("player-next", Schema::None),
+                ("player-previous", Schema::None),
+                ("player-louder", Schema::None),
+                ("player-quieter", Schema::None),
+            ],
+        },
+        "counter" => Domain {
+            open: || {
+                let mut core = manifold_wiring::core_for("counter");
+                core.begin("@counter");
+                core
+            },
+            identify: |i| {
+                (i.provenance == "system-counter" && i.kind == "Counter")
+                    .then(|| ("counter".into(), "counter".into()))
+            },
+            actions: &[],
+        },
+        _ => return None,
+    })
+}

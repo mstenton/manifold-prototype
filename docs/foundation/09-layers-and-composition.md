@@ -14,6 +14,8 @@ Visibility is a third, advisory, fire-and-forget channel from the loop owner to 
 
 *Consequence:* a Frontend that never reports visibility is granted no leases, holds no subscriptions, and renders static fallbacks everywhere. Headless and CLI are correct by construction rather than by special case, on the same shape as §10.4's text-safe rule.
 
+**A hardware surface holds independent bindings on the authenticated session socket.** Each connection has its own epoch. Replacing a binding retires its revision. A Watch reports visible demand and a Release ends it. Core resolves registered subjects and current actions afresh before dispatch (§4.2, §11). Session and action state never depend on launcher focus. [Decision and evidence](../decisions/2026-12-15-surface-sessions.md).
+
 Sources: a scope Layer (optionally with a container binding), an item Layer, a confirmation Layer, an inspection Layer.
 
 **The Layer stack has a root. Escape pops. Popping the root exits.** This is uniform and requires no special case for how the session began. The Back Control is presentation, not the mechanism: escape pops regardless of whether a Back Control is shown, so a Layer without one is not a Layer without a way out, and no role can trap a person by suppressing a Control.

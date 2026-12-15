@@ -16,6 +16,21 @@ struct Cache {
 }
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 
+type Rasters = std::collections::VecDeque<(PathBuf, Vec<u8>)>;
+static RASTERS: OnceLock<Mutex<Rasters>> = OnceLock::new();
+
+/// Only a thumbnail already decoded by the local artwork worker is eligible.
+pub fn surface_raster(path: &Path) -> Option<Vec<u8>> {
+    RASTERS
+        .get()?
+        .lock()
+        .ok()?
+        .iter()
+        .rev()
+        .find(|(p, _)| p == path)
+        .map(|(_, bytes)| bytes.clone())
+}
+
 fn local(url: &str) -> Option<PathBuf> {
     let raw = url.strip_prefix("file://")?;
     if !raw.starts_with('/') || raw.contains(['?', '#']) {
@@ -69,6 +84,17 @@ fn thumbnail(path: &Path, dir: &Path, id: u64) -> Option<PathBuf> {
         cover.write_to(&mut f, ImageFormat::Png).is_ok() && fs::rename(&partial, &dest).is_ok();
     if !saved {
         let _ = fs::remove_file(partial);
+    }
+    if saved {
+        let pixels = image::DynamicImage::from(cover)
+            .resize_to_fill(64, 64, image::imageops::FilterType::Triangle)
+            .into_rgba8()
+            .into_raw();
+        let mut rasters = RASTERS.get_or_init(Default::default).lock().unwrap();
+        if rasters.len() >= 64 {
+            rasters.pop_front();
+        }
+        rasters.push_back((dest.clone(), pixels));
     }
     saved.then_some(dest)
 }
@@ -134,6 +160,8 @@ mod tests {
         assert!(thumbnail(&src, &root, 1).is_none());
         image::RgbaImage::new(512, 128).save(&src).unwrap();
         let result = thumbnail(&src, &root, 1).unwrap();
+        assert_eq!(surface_raster(&result).unwrap().len(), 16384);
+        assert!(surface_raster(&src).is_none());
         assert_eq!(image::image_dimensions(result).unwrap(), (256, 64));
         fs::remove_dir_all(root).unwrap();
     }

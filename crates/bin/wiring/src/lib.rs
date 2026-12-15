@@ -35,6 +35,7 @@ use manifold_integrator_filesystem::FilesystemIntegrator;
 use manifold_integrator_git::GitIntegrator;
 use manifold_integrator_mpd::MpdIntegrator;
 use manifold_integrator_mpris::MprisIntegrator;
+pub use manifold_integrator_mpris::surface_raster;
 use manifold_integrator_mpv::MpvIntegrator;
 use manifold_integrator_notifications::NotificationsIntegrator;
 use manifold_integrator_pass::PassIntegrator;

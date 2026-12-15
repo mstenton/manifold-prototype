@@ -2,7 +2,7 @@
 
 15 December 2026 · §4.1, §5.13, §6.2, §9, §11, §13.3, §14, §15
 
-## Decision requested
+## Approved for implementation
 
 Add a negotiated surface session on the existing authenticated Unix socket.
 Give each connection its own bounded set of bindings. Core resolves the

@@ -1,0 +1,177 @@
+"""One bounded I/O worker shared by every visible action in a plugin."""
+from dataclasses import dataclass
+from queue import Queue, Full, Empty
+import select
+import threading
+import time
+from .client import Client, Refused
+
+
+@dataclass
+class Slot:
+    selector: dict
+    notify: object
+    revision: int = 0
+    image: int = 0
+    pixels: bytes = None
+
+
+class Bridge:
+    def __init__(self, dispatch):
+        self.dispatch = dispatch
+        self.lock = threading.Lock()
+        self.visible = {}
+        self.commands = Queue(64)
+        self.stop = threading.Event()
+        self.worker = threading.Thread(target=self._run, daemon=True)
+        self.worker.start()
+
+    def show(self, selector, notify):
+        slot = Slot(selector, notify)
+        with self.lock:
+            for number in range(64):
+                if number not in self.visible:
+                    self.visible[number] = slot
+                    return slot
+        raise Refused("Busy")
+
+    def hide(self, slot):
+        with self.lock:
+            self.visible = {n: s for n, s in self.visible.items() if s is not slot}
+
+    def _submit(self, command):
+        try:
+            self.commands.put_nowait(command)
+        except Full:
+            raise Refused("Busy") from None
+
+    def invoke(self, slot, action, argument=None):
+        if not slot or not slot.revision:
+            raise Refused("Offline")
+        self._submit(("invoke", slot, slot.revision, action, argument))
+
+    def discover(self, domain, callback):
+        self._submit(("discover", domain, callback))
+
+    def close(self):
+        self.stop.set()
+
+    def _snapshot(self, client, number, slot, result):
+        if result.get("image") != slot.image:
+            slot.image = result.get("image")
+            slot.pixels = None
+            if slot.image:
+                try:
+                    image = client.call("Image", binding=number, revision=slot.revision,
+                                        handle=slot.image)
+                    slot.pixels = bytes.fromhex(image["rgba"])
+                except Refused:
+                    pass
+        self.dispatch(slot.notify, slot, result, slot.pixels)
+
+    def _discover(self, client, domain, callback):
+        # A reserved temporary ID never displaces a page binding.
+        choices = []
+        token = None
+        while len(choices) < 128:
+            page = client.call("Discover", domain=domain, continuation=token)
+            for candidate in page["items"]:
+                if not candidate["persistent"]:
+                    continue
+                try:
+                    found = client.call("Bind", binding=65535, candidate=candidate["candidate"])
+                except Refused as error:
+                    if str(error) in ("Stale", "Missing", "Ambiguous"):
+                        continue
+                    raise
+                choices.append((found["card"]["title"], found["selector"]))
+                client.call("Release", binding=65535, revision=found["revision"])
+            token = page.get("continuation")
+            if not token:
+                break
+        self.dispatch(callback, choices)
+
+    def _session(self, client):
+        active = {}
+        while not self.stop.is_set():
+            with self.lock:
+                desired = self.visible.copy()
+            for n, slot in list(active.items()):
+                if desired.get(n) is not slot:
+                    client.call("Release", binding=n, revision=slot.revision)
+                    slot.revision = 0
+                    del active[n]
+            for n, slot in desired.items():
+                if n not in active:
+                    try:
+                        bound = client.call("Bind", binding=n, selector=slot.selector)
+                        slot.revision = bound["revision"]
+                        active[n] = slot
+                        result = client.call("Watch", binding=n, revision=slot.revision,
+                                             fields=["card"])
+                        self._snapshot(client, n, slot, result)
+                    except Refused as error:
+                        self.dispatch(slot.notify, slot, {"status": str(error)}, None)
+                        self.hide(slot)
+            try:
+                task = self.commands.get(timeout=0.04)
+            except Empty:
+                task = None
+            if task and task[0] == "discover":
+                try:
+                    self._discover(client, *task[1:])
+                except Refused:
+                    self.dispatch(task[2], [])
+            elif task:
+                _, slot, revision, action, argument = task
+                with self.lock:
+                    number = next((n for n, s in self.visible.items() if s is slot), None)
+                if active.get(number) is slot and revision == slot.revision:
+                    try:
+                        client.call("Invoke", binding=number, revision=revision,
+                                    action=action, argument=argument)
+                    except Refused as error:
+                        self.dispatch(slot.notify, slot, {"status": str(error)}, None)
+                    client.changed.add((number, revision))
+            if not active and self.commands.empty():
+                return
+            if b"\n" in client.buffer or select.select([client.sock], [], [], 0)[0]:
+                client.receive()
+            updates, client.changed = client.changed, set()
+            for number, revision in updates:
+                slot = active.get(number)
+                if slot and slot.revision == revision:
+                    result = client.call("Read", binding=number, revision=revision)
+                    self._snapshot(client, number, slot, result)
+
+    def _run(self):
+        while not self.stop.is_set():
+            with self.lock:
+                idle = not self.visible
+            if idle and self.commands.empty():
+                self.stop.wait(0.1)
+                continue
+            client = None
+            try:
+                client = Client()
+                self._session(client)
+            except (OSError, ValueError, KeyError, Refused):
+                with self.lock:
+                    slots = list(self.visible.values())
+                for slot in slots:
+                    slot.revision = slot.image = 0
+                    slot.pixels = None
+                    self.dispatch(slot.notify, slot, {"status": "Offline"}, None)
+                # An interrupted action may already have run. Nothing queued
+                # before the disconnect can be sent to the next epoch.
+                while True:
+                    try:
+                        task = self.commands.get_nowait()
+                        if task[0] == "discover":
+                            self.dispatch(task[2], [])
+                    except Empty:
+                        break
+                self.stop.wait(1)
+            finally:
+                if client:
+                    client.close()

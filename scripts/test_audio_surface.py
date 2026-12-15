@@ -1,0 +1,166 @@
+"""Private real socket, output and synthetic player. Never use a desktop daemon."""
+import os
+import socket
+import subprocess
+import sys
+import json
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "frontends"))
+from streamcontroller.client import Client, Refused
+from streamcontroller.bridge import Bridge
+
+
+def wait(predicate):
+    deadline = time.monotonic() + 5
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError("condition still false")
+        time.sleep(.025)
+
+
+class SurfaceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        home = Path.home()
+        if not str(home).startswith("/tmp/mf-audio-"):
+            raise RuntimeError("Run inside scripts/audio-private")
+        assert Path(os.environ["XDG_RUNTIME_DIR"]) == home / "run"
+        assert os.environ["PULSE_SERVER"] == f"unix:{home}/run/pulse/native"
+        cls.path = home / "run/manifold/daemon.sock"
+        assert not cls.path.exists()
+        cls.daemon = subprocess.Popen([ROOT / "target/debug/manifold-daemon"])
+        wait(cls.path.exists)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.daemon.terminate()
+        cls.daemon.wait(5)
+
+    def client(self):
+        client = Client()
+        self.addCleanup(client.close)
+        return client
+
+    @staticmethod
+    def bind(client, domain, number=1):
+        choices = client.call("Discover", domain=domain)["items"]
+        assert len(choices) == 1, choices
+        return client.call("Bind", binding=number, candidate=choices[0]["candidate"])
+
+    def test_independent_bindings_and_fresh_arguments(self):
+        a, b = self.client(), self.client()
+        self.assertNotEqual(a.epoch, b.epoch)
+        first = self.bind(a, "outputs")
+        saved = first["selector"]
+        self.assertNotIn("manifold_fixture", str(saved))
+        second = b.call("Bind", binding=1, selector=saved)
+        left = dict(binding=1, revision=first["revision"])
+        right = dict(binding=1, revision=second["revision"])
+        b.call("Watch", fields=["card"], **right)
+        for bad in [True, 0, "-2.500", 100001, -100001, 1.5]:
+            with self.assertRaisesRegex(Refused, "InvalidArgument"):
+                a.call("Invoke", **left, action="audio-set-level", argument=bad)
+        a.call("Invoke", **left, action="audio-set-level", argument=-2500)
+        wait(lambda: "97.5%" in str(b.call("Read", **right)["card"]))
+        self.assertIn((1, second["revision"]), b.changed)
+        with socket.socket(socket.AF_UNIX) as launcher:
+            launcher.connect(str(self.path))
+            launcher.sendall(json.dumps({"Hello": {"version":1,"role":"Launcher","attach":False,"providers":"counter"}}).encode()+b"\n")
+            self.assertIn(b"Welcome", launcher.recv(4096))
+        self.assertEqual(b.call("Read", **right)["status"], "Ready")
+        self.bind(a, "players")
+        with self.assertRaisesRegex(Refused, "Stale"):
+            a.call("Invoke", **left, action="output-mute", argument=None)
+        b.call("Invoke", **right, action="audio-set-level", argument=2500)
+        b.call("Release", **right)
+        b.call("Release", **right)
+        with self.assertRaisesRegex(Refused, "Stale"):
+            b.call("Read", **right)
+        a.close()
+        c = self.client()
+        self.assertEqual(c.call("Bind", binding=4, selector=saved)["status"], "Ready")
+
+    def test_non_audio_and_denials(self):
+        c = self.client()
+        counter = self.bind(c, "counter")
+        self.assertIn("Counter", counter["card"]["title"])
+        with self.assertRaisesRegex(Refused, "Denied"):
+            c.call("Discover", domain="@system #audio")
+        with self.assertRaisesRegex(Refused, "Denied"):
+            c.call("Discover", domain="files")
+        with self.assertRaisesRegex(Refused, "Unsupported"):
+            c.call("Invoke", binding=1, revision=counter["revision"],
+                   action="output-mute", argument=None)
+        missing = dict(counter["selector"], key="0"*40)
+        self.assertEqual(c.call("Bind", binding=1, selector=missing)["status"], "Missing")
+        original = c.epoch
+        c.epoch += 1
+        with self.assertRaisesRegex(Refused, "Stale"):
+            c.call("Discover", domain="outputs")
+        c.epoch = original
+        c.sequence -= 1
+        with self.assertRaisesRegex(Refused, "InvalidRequest"):
+            c.call("Discover", domain="outputs")
+        self.assertEqual(c.sock.recv(1), b"")
+
+    def test_page_copy_and_reconnect(self):
+        c = self.client()
+        selector = self.bind(c, "outputs")["selector"]
+        bridge = Bridge(lambda callback, *args: callback(*args))
+        self.addCleanup(bridge.worker.join, 3)
+        self.addCleanup(bridge.close)
+        snapshots = []
+        def notify(slot, result, pixels):
+            snapshots.append((id(slot), result["status"]))
+        one, two = (bridge.show(selector, notify) for _ in range(2))
+        wait(lambda: all((id(s), "Ready") in snapshots for s in (one, two)))
+        bridge.hide(one)
+        wait(lambda: not one.revision)
+        self.assertTrue(two.revision)
+        with self.assertRaises(Refused):
+            bridge.invoke(one, "output-mute")
+        snapshots.clear()
+        type(self).daemon.terminate()
+        type(self).daemon.wait(5)
+        wait(lambda: (id(two), "Offline") in snapshots)
+        with self.assertRaises(Refused):
+            bridge.invoke(two, "output-mute")
+        type(self).daemon = subprocess.Popen([ROOT / "target/debug/manifold-daemon"])
+        wait(lambda: (id(two), "Ready") in snapshots)
+        self.assertNotIn((id(one), "Ready"), snapshots)
+        self.assertNotIn("Muted", str(self.bind(self.client(), "outputs")["card"]))
+        bridge.hide(two)
+        wait(lambda: not two.revision)
+
+    def test_limits_and_recovery(self):
+        clients = [self.client() for _ in range(8)]
+        with self.assertRaisesRegex(Refused, "Busy"):
+            self.client()
+        slow = clients[0]
+        slow.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+        # Fire more than the credit window without reading replies.
+        burst = b"".join(json.dumps({"Surface":{"id":i,"epoch":slow.epoch,
+                          "op":{"Discover":{"domain":"counter"}}}}).encode() + b"\n" for i in range(2, 120))
+        slow.sock.sendall(burst)
+        self.assertEqual(self.bind(clients[1], "counter")["status"], "Ready")
+        for client in clients:
+            client.close()
+
+    def test_oversize_and_unsupported_handshake(self):
+        for data in [b'{"Surface":' + b' ' * 65536,
+                     b'{"Surface":{"id":1,"op":{"SurfaceHello":{"versions":[9],"features":[]}}}}\n']:
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(2)
+                sock.connect(str(self.path))
+                sock.sendall(data)
+                if data.endswith(b"\n"):
+                    self.assertIn(b"UnsupportedVersion", sock.recv(4096))
+                try:
+                    self.assertEqual(sock.recv(1), b"")
+                except ConnectionResetError:
+                    pass
+if __name__ == "__main__": unittest.main()

@@ -2338,6 +2338,7 @@ dependencies = [
  "manifold-integrator",
  "manifold-integrator-notifications",
  "manifold-session",
+ "manifold-vocab",
  "manifold-wiring",
  "rustix",
 ]
@@ -2857,6 +2858,7 @@ dependencies = [
 name = "manifold-session"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
  "manifold-adapter",
  "manifold-core",
  "manifold-integrator",
@@ -2865,6 +2867,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sha1",
 ]
 
 [[package]]

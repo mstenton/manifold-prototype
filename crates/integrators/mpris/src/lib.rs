@@ -2,6 +2,7 @@
 //! and one told to do something (§5.1).
 
 mod artwork;
+pub use artwork::surface_raster;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{
     Arc, Mutex, OnceLock,
