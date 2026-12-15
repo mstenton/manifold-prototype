@@ -367,12 +367,21 @@ impl Subscriber {
 }
 static SUBSCRIBERS: Mutex<Vec<std::sync::Weak<Subscriber>>> = Mutex::new(Vec::new());
 
-fn changed(seek: Option<(&str, u64)>, tick: bool) -> bool {
+fn changed(source: &std::sync::Weak<Sender<()>>, seek: Option<(&str, u64)>, tick: bool) -> bool {
     let mut ticking = false;
     SUBSCRIBERS.lock().expect("subscribers").retain(|held| {
         let Some(subscriber) = held.upgrade() else {
             return false;
         };
+        // A previous listener can finish registering after the last holder
+        // has gone and a new listener has already taken its place.
+        let watch = subscriber.watch.lock().unwrap();
+        if !watch
+            .as_ref()
+            .is_some_and(|w| Arc::downgrade(w).ptr_eq(source))
+        {
+            return true;
+        }
         if tick {
             let cache = subscriber.snapshot.lock().unwrap();
             if !cache.players.as_ref().is_some_and(|list| {
@@ -393,6 +402,7 @@ fn changed(seek: Option<(&str, u64)>, tick: bool) -> bool {
             }
             subscriber.invalidate();
         }
+        drop(watch);
         subscriber.notify();
         true
     });
@@ -419,12 +429,14 @@ fn watch() -> Arc<Sender<()>> {
     let (tx, rx) = channel();
     let tx = Arc::new(tx);
     *shared = Arc::downgrade(&tx);
+    let source = shared.clone();
     std::thread::spawn(move || {
         let Ok(bus) = Connection::session() else {
             return;
         };
         for rule in RULES {
             if let Ok(signals) = MessageIterator::for_match_rule(rule, &bus, None) {
+                let source = source.clone();
                 std::thread::spawn(move || {
                     for message in signals.flatten() {
                         let header = message.header();
@@ -440,17 +452,19 @@ fn watch() -> Arc<Sender<()>> {
                         } else {
                             None
                         };
-                        changed(seek, false);
+                        changed(&source, seek, false);
                     }
                 });
             }
         }
-        changed(None, false);
+        changed(&source, None, false);
         while rx.recv().is_ok() {
             loop {
                 match rx.recv_timeout(Duration::from_secs(1)) {
                     Ok(()) => continue,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) if changed(None, true) => {
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        if changed(&source, None, true) =>
+                    {
                         continue;
                     }
                     _ => break,
@@ -560,6 +574,24 @@ impl Integrator for MprisIntegrator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_listener_cannot_invalidate_the_replacement() {
+        let subscriber = Arc::new(Subscriber::default());
+        let old = Arc::new(channel().0);
+        let current = Arc::new(channel().0);
+        *subscriber.watch.lock().unwrap() = Some(current.clone());
+        SUBSCRIBERS
+            .lock()
+            .unwrap()
+            .push(Arc::downgrade(&subscriber));
+        changed(&Arc::downgrade(&old), Some(("old", 123)), false);
+        assert_eq!(subscriber.snapshot.lock().unwrap().revision, 0);
+        changed(&Arc::downgrade(&current), None, false);
+        let snapshot = subscriber.snapshot.lock().unwrap();
+        assert_eq!(snapshot.revision, 1);
+        assert!(snapshot.seeks.is_empty());
+    }
 
     fn properties_of(pairs: Vec<(&str, Value<'static>)>) -> Properties {
         pairs
