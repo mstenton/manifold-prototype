@@ -456,6 +456,16 @@ pub struct MprisIntegrator {
 }
 
 impl Integrator for MprisIntegrator {
+    fn probes(&self) -> Vec<RequestKind> {
+        vec![RequestKind("player-associated".into())]
+    }
+    fn probe(&self, request: &manifold_vocab::PremiseRequest) -> Result<bool, Unavailable> {
+        let association = request
+            .payload
+            .downcast_ref::<manifold_protocols::PlayerAssociation>()
+            .ok_or(Unavailable::Failed)?;
+        Ok(association.holds(&players()?))
+    }
     fn serves(&self) -> Vec<RequestKind> {
         ["player-list", "player-command"]
             .iter()

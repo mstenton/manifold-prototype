@@ -126,6 +126,7 @@ fn native_controls_live_changes_and_stale_rejection() {
         remote.invoke(&InvocationRequest {
             kind: RequestKind(AUDIO_COMMAND.into()),
             payload: Box::new(AudioRequest {
+                associated_application: None,
                 group: None,
                 target: node.target.clone(),
                 command,
@@ -236,6 +237,7 @@ fn streams(remote: &Remote, original: LiveObject) {
         remote.invoke(&InvocationRequest {
             kind: RequestKind(AUDIO_COMMAND.into()),
             payload: Box::new(AudioRequest {
+                associated_application: None,
                 group: None,
                 target,
                 command,
@@ -288,6 +290,7 @@ fn streams(remote: &Remote, original: LiveObject) {
         remote.invoke(&InvocationRequest {
             kind: RequestKind(AUDIO_COMMAND.into()),
             payload: Box::new(AudioRequest {
+                associated_application: None,
                 target: stream.target.clone(),
                 command: AudioCommand::SetMute(mute),
                 group: Some(AudioGroup {

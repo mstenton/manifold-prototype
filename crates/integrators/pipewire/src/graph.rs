@@ -126,9 +126,10 @@ impl State {
                 while let Some(at) = queue.pop() {
                     for &next in edges.get(&at).into_iter().flatten() {
                         if seen.insert(next) {
-                            queue.push(next);
                             if self.nodes[&next].class == class {
                                 downstream.push(self.nodes[&next].target.live)
+                            } else {
+                                queue.push(next);
                             }
                         }
                     }
@@ -188,6 +189,15 @@ impl State {
     }
 
     fn apply(&self, request: &AudioRequest) -> Result<(), Unavailable> {
+        if let Some(application) = &request.associated_application
+            && !self
+                .snapshot()
+                .volume_targets(application)
+                .iter()
+                .any(|n| n.target == request.target)
+        {
+            return Err(Unavailable::NotApplicable);
+        }
         if matches!(
             request.command,
             AudioCommand::SetProfile(_) | AudioCommand::SetPort { .. }
@@ -356,9 +366,10 @@ fn bind_sink(proxy: pw::node::Node, writable: bool) -> Sink {
             if let Some(p) = info.props() {
                 a.application = p.get("application.name").map(str::to_owned);
                 a.application_id = p
-                    .get("application.id")
+                    .get("application.desktopFile")
+                    .or_else(|| p.get("application.id"))
                     .filter(|v| !v.is_empty())
-                    .map(str::to_owned);
+                    .map(|v| v.strip_suffix(".desktop").unwrap_or(v).to_owned());
                 a.monitor = matches!(p.get("stream.monitor"), Some("true" | "1"))
                     || matches!(p.get("media.role"), Some("Monitor" | "DSP" | "Filter"))
                     || matches!(p.get("stream.capture.sink"), Some("true" | "1"));

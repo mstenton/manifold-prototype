@@ -439,6 +439,76 @@ pub(super) fn cycle(keys: &[String], query: &str, source: &dyn SourceAccess) -> 
     }
 }
 
+impl manifold_provider::Relates for AudioProvider {
+    fn relations(&self, player: &Item) -> Vec<manifold_vocab::RelationOffer> {
+        if player.provenance != PROVENANCE || player.kind != "MediaPlayer" {
+            return vec![];
+        }
+        vec![manifold_vocab::RelationOffer {
+            name: manifold_vocab::RelationName::new("media-volume"),
+            label: "Related volume controls".into(),
+            volatile: true,
+        }]
+    }
+    fn resolve_relation(
+        &self,
+        player: &Item,
+        name: &manifold_vocab::RelationName,
+        source: &dyn SourceAccess,
+    ) -> Option<Vec<Item>> {
+        if !self
+            .relations(player)
+            .iter()
+            .any(|offer| offer.name == *name)
+        {
+            return None;
+        }
+        let value = |key: &str| match player.attributes.get(&AttributeName::new(key)) {
+            Some(Attribute::Text(v)) => Some(v.clone()),
+            _ => None,
+        };
+        let association = manifold_protocols::PlayerAssociation {
+            id: value(ID_ATTRIBUTE)?,
+            owner: value("player-owner")?,
+            desktop: value("player-desktop")?,
+        };
+        if !association.holds(&player_list(source).ok()?) {
+            return Some(vec![]);
+        }
+        let graph = inventory(source).ok()?;
+        Some(
+            graph
+                .volume_targets(&association.desktop)
+                .into_iter()
+                .map(|n| {
+                    let effect = if n.class == NodeClass::Output {
+                        "Bus volume affects all streams using this output"
+                    } else {
+                        "Individual stream volume"
+                    };
+                    let mut target = item(n.clone(), true, false, vec![effect.into()]);
+                    target.facets.retain(|f| {
+                        !matches!(
+                            f.0.as_str(),
+                            "default" | "audio-movable" | manifold_vocab::LIVE_FACET
+                        )
+                    });
+                    for (key, v) in [
+                        ("related-desktop", &association.desktop),
+                        ("related-player", &association.id),
+                        ("related-owner", &association.owner),
+                    ] {
+                        target
+                            .attributes
+                            .insert(AttributeName::new(key), Attribute::Text(v.clone()));
+                    }
+                    target
+                })
+                .collect(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,5 +612,32 @@ mod tests {
             assert!(!item.facets.contains(&Facet("level".into())));
             assert!(!item.presentation_hints.supporting[0].contains("In use"));
         }
+    }
+
+    #[test]
+    fn a_browser_with_multiple_streams_needs_one_shared_virtual_bus() {
+        let mut graph = inventory(&Fixture(1)).unwrap();
+        let bus = graph.nodes[0].clone();
+        let mut first = bus.clone();
+        first.class = NodeClass::Playback;
+        first.target.live.serial = 11;
+        first.application_id = Some("org.browser".into());
+        first.downstream = vec![bus.target.live];
+        graph.nodes.push(first.clone());
+        assert_eq!(graph.volume_targets("org.browser").len(), 2);
+        assert!(graph.volume_targets("Fixture Speaker").is_empty());
+        first.target.live.serial = 12;
+        graph.nodes.push(first);
+        assert_eq!(graph.volume_targets("org.browser"), [&bus]);
+        graph.nodes[0].virtual_node = false;
+        assert!(graph.volume_targets("org.browser").is_empty());
+        graph.nodes[0].virtual_node = true;
+        graph.nodes[2].downstream.clear();
+        assert!(graph.volume_targets("org.browser").is_empty());
+        graph.nodes[2].downstream.push(LiveObject {
+            generation: 3,
+            serial: 999,
+        });
+        assert!(graph.volume_targets("org.browser").is_empty());
     }
 }

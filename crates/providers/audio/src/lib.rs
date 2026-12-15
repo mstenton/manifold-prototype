@@ -85,6 +85,7 @@ fn item(mut player: Player) -> Item {
         attributes: BTreeMap::from([
             text(ID_ATTRIBUTE, player.id),
             text("player-owner", player.owner),
+            text("player-desktop", player.desktop),
             text(STATE_ATTRIBUTE, state.join(",")),
         ]),
         provenance: PROVENANCE.to_string(),
@@ -107,6 +108,9 @@ fn item(mut player: Player) -> Item {
 }
 
 impl Provider for AudioProvider {
+    fn relates(&self) -> Option<&dyn manifold_provider::Relates> {
+        Some(self)
+    }
     fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
         Some(self)
     }
@@ -146,7 +150,12 @@ impl Provider for AudioProvider {
             ]
             .map(|name| (Facet(name.into()), FacetContract::None))
             .into(),
+            relation_names: vec![manifold_vocab::RelationName::new("media-volume")],
             attribute_names: [
+                "player-desktop",
+                "related-player",
+                "related-owner",
+                "related-desktop",
                 "player-owner",
                 ID_ATTRIBUTE,
                 STATE_ATTRIBUTE,
@@ -276,8 +285,8 @@ impl Completes for AudioProvider {
     }
 }
 
-fn players(query: &str, source: &dyn SourceAccess, playing: bool) -> SearchResult {
-    let players = source
+fn player_list(source: &dyn SourceAccess) -> Result<Vec<Player>, Unavailable> {
+    source
         .source(&SourceRequest {
             kind: RequestKind("player-list".into()),
             payload: Box::new(PlayerListRequest),
@@ -287,9 +296,12 @@ fn players(query: &str, source: &dyn SourceAccess, playing: bool) -> SearchResul
                 .payload
                 .downcast::<Vec<Player>>()
                 .map_err(|_| Unavailable::Failed)
-        });
-    let players = match players {
-        Ok(players) => *players,
+        })
+        .map(|players| *players)
+}
+fn players(query: &str, source: &dyn SourceAccess, playing: bool) -> SearchResult {
+    let players = match player_list(source) {
+        Ok(players) => players,
         Err(reason) => {
             return SearchResult {
                 items: Vec::new(),
@@ -421,5 +433,24 @@ mod tests {
         assert_eq!(found[0].presentation_hints.supporting, ["Aria · vlc"]);
         let all = AudioProvider::default().search("", &[], &Two).items;
         assert_eq!(all[1].presentation_hints.primary, "web");
+    }
+
+    #[test]
+    fn duplicate_desktops_and_replaced_owners_do_not_steal_transport() {
+        let mut players = player_list(&Two).unwrap();
+        let link = manifold_protocols::PlayerAssociation {
+            id: "vlc".into(),
+            owner: ":1.5".into(),
+            desktop: "org.example".into(),
+        };
+        assert!(!link.holds(&players));
+        players[0].desktop = link.desktop.clone();
+        assert!(link.holds(&players));
+        players[1].desktop = link.desktop.clone();
+        assert!(!link.holds(&players));
+        assert!(players.iter().all(|p| p.can_play_pause));
+        players.pop();
+        players[0].owner = ":1.99".into();
+        assert!(!link.holds(&players));
     }
 }

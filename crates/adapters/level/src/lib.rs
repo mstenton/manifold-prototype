@@ -192,6 +192,20 @@ fn argument_action(adapter: &ControlAdapter, subject: &[Item]) -> Option<Action>
     })
 }
 
+fn premises(item: &Item) -> Vec<manifold_vocab::PremiseRequest> {
+    let Some(desktop) = text(item, "related-desktop") else {
+        return vec![];
+    };
+    vec![manifold_vocab::PremiseRequest::new(
+        RequestKind("player-associated".into()),
+        manifold_vocab::PremiseFailure::Unavailable,
+        manifold_protocols::PlayerAssociation {
+            id: text(item, "related-player").unwrap_or_default().into(),
+            owner: text(item, "related-owner").unwrap_or_default().into(),
+            desktop: desktop.into(),
+        },
+    )]
+}
 impl Adapter for ControlAdapter {
     fn actions(&self, subject: &[Item]) -> Vec<Action> {
         self.offers(subject)
@@ -208,6 +222,10 @@ impl Adapter for ControlAdapter {
                 argument: None,
             })
             .chain(argument_action(self, subject))
+            .map(|mut a| {
+                a.premises = premises(&subject[0]);
+                a
+            })
             .collect()
     }
     fn invoke(
@@ -235,6 +253,8 @@ impl Adapter for ControlAdapter {
                 Some(InvocationRequest {
                     kind: RequestKind(AUDIO_COMMAND.into()),
                     payload: Box::new(AudioRequest {
+                        associated_application: text(&subject[0], "related-desktop")
+                            .map(str::to_owned),
                         group: if subject[0].kind == "AudioApplication" {
                             Some(manifold_protocols::AudioGroup {
                                 application: text(&subject[0], "audio-application")?.into(),

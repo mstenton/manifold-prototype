@@ -41,6 +41,7 @@ pub struct AudioGroup {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioRequest {
+    pub associated_application: Option<String>,
     pub group: Option<AudioGroup>,
     pub target: AudioTarget,
     pub command: AudioCommand,
@@ -123,4 +124,44 @@ pub struct AudioGraph {
     pub effective_input: Option<NodeKey>,
     pub configured_default: Option<NodeKey>,
     pub effective_default: Option<NodeKey>,
+}
+
+/// The independent volume subjects associated with a declared application.
+/// A shared virtual bus is eligible only when every stream has the same
+/// unambiguous first destination. No names, process IDs or defaults.
+impl AudioGraph {
+    pub fn volume_targets(&self, application: &str) -> Vec<&AudioNode> {
+        if application.is_empty() {
+            return vec![];
+        }
+        let streams = self
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.class == NodeClass::Playback
+                    && !n.monitor
+                    && n.application_id.as_deref() == Some(application)
+            })
+            .collect::<Vec<_>>();
+        let mut targets = vec![];
+        if let [stream] = streams.as_slice() {
+            targets.push(*stream);
+        }
+        if let Some(first) = streams.first()
+            && let [destination] = first.downstream.as_slice()
+            && streams.iter().all(|s| s.downstream == [*destination])
+            && let Some(bus) = self.nodes.iter().find(|n| {
+                n.target.live == *destination && n.class == NodeClass::Output && n.virtual_node
+            })
+            && self
+                .nodes
+                .iter()
+                .filter(|n| n.class == NodeClass::Output && n.target.key == bus.target.key)
+                .count()
+                == 1
+        {
+            targets.push(bus);
+        }
+        targets
+    }
 }

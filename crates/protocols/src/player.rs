@@ -43,3 +43,21 @@ pub struct PlayerCommandRequest {
     pub owner: String,
     pub command: PlayerCommand,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PlayerAssociation {
+    pub id: String,
+    pub owner: String,
+    pub desktop: String,
+}
+impl PlayerAssociation {
+    pub fn holds(&self, players: &[Player]) -> bool {
+        let mut matching = players
+            .iter()
+            .filter(|p| !self.desktop.is_empty() && p.desktop == self.desktop);
+        matching
+            .next()
+            .is_some_and(|p| p.id == self.id && p.owner == self.owner)
+            && matching.next().is_none()
+    }
+}
