@@ -6,7 +6,7 @@ Its plugin, executable, unit, pages and rollback material remain available.
 The Deck uses the independent Manifold plugin. Native audio continues to
 work without StreamController. System work can proceed independently.
 
-**Installed build.** The release uses ac932eb plus the existing uncommitted
+**Installed build.** The release uses the dashboard and dial changes plus the existing uncommitted
 Core, vocabulary and frontend edits. Preserve those edits and research_notes.
 The launcher, Wayland frontend, daemon, PipeWire worker, Brave worker and
 Hyprland worker were built together. Installed shell files matched the
@@ -40,3 +40,10 @@ changes from this deployment.
 [Parity](audio-parity.md) · [Performance](../../reports/audio-phase-4.md) ·
 [Ownership](../../reports/audio-pressure-and-ownership.md) ·
 [Private graphs](../../reports/audio-private-graph.md)
+
+**Display follow-up.** Both pages loaded after installation. The
+[synthetic LCD preview](../../reports/audio-dial-preview.png) shows the
+200 × 100 layouts. A private ramp delivered 21 changing frames per second
+under a 25 Hz cap. Physical refresh remains unmeasured. The interaction
+timer passed a 60-second restart test. Workspace tests passed with 1,165
+successful and 21 ignored. Strict Clippy passed.

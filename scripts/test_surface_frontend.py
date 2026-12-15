@@ -115,6 +115,26 @@ class Frontend(unittest.TestCase):
         a.on_disconnect()
         self.assertIsNone(a.bus_slot)
 
+    def test_dial_uses_full_lcd_and_reuses_its_header(self):
+        a = self.action
+        a.is_dial = True
+        a.sync()
+        self.assertEqual(a.slot.meter, "meter")
+        a.changed(a.slot, {"status":"Ready","card":{"title":"Speakers"},"level":750}, None)
+        first = a.set_media.call_args.kwargs["image"]
+        self.assertEqual(first.size, (200, 100))
+        a.slot.sample = (710,920,False)
+        with patch.object(main.dial,"header",side_effect=AssertionError("rebuilt header")):
+            a.update_meter()
+            next_image = a.set_media.call_args.kwargs["image"]
+            self.assertEqual(first.crop((0,0,200,74)).tobytes(),next_image.crop((0,0,200,74)).tobytes())
+            self.assertNotEqual(first.tobytes(),next_image.tobytes())
+            for _ in range(30):
+                a.update_meter()
+            count = a.set_media.call_count
+            a.update_meter()
+            self.assertEqual(count,a.set_media.call_count)
+
     def test_meter_containment_hold_reset_and_release(self):
         a = self.action
         a.settings["targets"][0]["meter"] = True

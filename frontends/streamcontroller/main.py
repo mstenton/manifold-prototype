@@ -9,6 +9,7 @@ from src.backend.PluginManager.ActionHolder import ActionHolder
 from src.backend.PluginManager.ActionInputSupport import ActionInputSupport
 from src.backend.PluginManager.EventAssigner import EventAssigner
 from src.backend.DeckManagement.InputIdentifier import Input
+from . import dial
 from .bridge import Bridge
 from .client import Refused
 
@@ -36,6 +37,8 @@ class SurfaceAction(ActionCore):
         super().__init__(*args, **kwargs)
         self.has_configuration = True
         self.slot = None
+        self.is_dial = type(self.input_ident) is Input.Dial
+        self.dial_base = None
         self.visibility_timer = None
         self.meter_timer = self.bar = None
         self.active = False
@@ -72,7 +75,7 @@ class SurfaceAction(ActionCore):
                 and cell.state == self.state and self.get_is_present())
 
     def update_meter(self):
-        if not self.visible() or not self.slot:
+        if not self.slot or not self.active or not self.page:
             self.release()
             return False
         previous = self.bar
@@ -87,12 +90,16 @@ class SurfaceAction(ActionCore):
             self.rms = round(self.rms * .65 + rms * .35)
             if peak >= self.peak or now >= self.hold:
                 self.peak, self.hold = peak, now + .4
-            self.latched = (self.latched or clip) and self.get_settings().get("latch") is True
-            width = round(136 * level / 1000)
+            self.latched = (self.latched or clip) and self.latch_enabled
+            width = round((dial.WIDTH if self.is_dial else 136) * level / 1000)
             self.bar = (width, round(width * self.rms / 1000),
                         round(width * self.peak / 1000), clip or self.latched)
-        if previous != self.bar and not self.feedback:
-            self.draw()
+        if previous != self.bar:
+            if self.dial_base:
+                if self.visible():
+                    self.set_media(image=dial.paint(self.dial_base, self.bar))
+            elif not self.feedback:
+                self.draw()
         return True
 
     def check_visibility(self):
@@ -115,7 +122,7 @@ class SurfaceAction(ActionCore):
         self.latched = False
         if self.slot:
             self.bridge.hide(self.slot)
-        self.slot = self.last = self.pixels = None
+        self.slot = self.last = self.pixels = self.dial_base = None
         self.current = {}
         if self.feedback:
             GLib.source_remove(self.feedback)
@@ -141,8 +148,9 @@ class SurfaceAction(ActionCore):
             self.release()
             self.draw("Unavailable")
             return
+        self.latch_enabled = settings.get("latch") is True
         meter = ""
-        if self.domain in ("inputs", "outputs") and not self.monitoring and self.active_target().get("meter") is True:
+        if self.domain in ("inputs", "outputs") and not self.monitoring and self.active_target().get("meter", self.is_dial and self.domain == "outputs") is True:
             meter = "mic-meter" if self.domain == "inputs" else "meter"
         if self.slot and self.slot.selector == selector and getattr(self.slot, "meter", "") == meter:
             return
@@ -212,7 +220,9 @@ class SurfaceAction(ActionCore):
             return
         try:
             self.bridge.invoke(slot, action, argument)
-            self.flash(prefix + (offer["label"] if argument is None else f"{argument / scale:+g}%"))
+            # Keep the measured level visible while a dial is turning.
+            if not self.is_dial or (prefix and not getattr(self, "volume_mode", False)):
+                self.flash(prefix + (offer["label"] if argument is None else f"{argument / scale:+g}%"))
         except Refused as error:
             self.flash(str(error))
 
@@ -228,8 +238,36 @@ class SurfaceAction(ActionCore):
             return False
         self.feedback = GLib.timeout_add(950, restore)
 
+    def draw_dial(self, settings, message):
+        kind = "monitor" if self.monitoring else self.domain
+        snapshot = self.current
+        if getattr(self, "volume_mode", False):
+            kind = "bus"
+            snapshot = self.bus_state or {}
+        card = snapshot.get("card", {})
+        title = card.get("title") or self.active_target().get("label") or "Unavailable"
+        if kind not in ("bus", "monitor"):
+            title = settings.get("name") or self.active_target().get("name") or title
+        details = card.get("details", [])
+        level = snapshot.get("level", card.get("progress"))
+        ready = snapshot.get("status") == "Ready"
+        muted = card.get("glyph") == "\uf026"
+        playing = card.get("glyph") == "\uf04b"
+        if not ready:
+            message = message or snapshot.get("status", "Offline")
+        detail = details[0] if details else ""
+        signature = (kind, title, detail, level, muted, playing, settings.get("colour"),
+                     settings.get("icon"), self.pixels, message, ready)
+        if self.last != signature:
+            self.dial_base = dial.header(*signature)
+            self.set_media(image=dial.paint(self.dial_base, self.bar))
+            self.last = signature
+
     def draw(self, message=None):
         settings = self.get_settings()
+        if self.is_dial:
+            self.draw_dial(settings, message)
+            return
         card = self.current.get("card", {})
         if self.current.get("status") != "Ready":
             message = message or self.current.get("status", "Offline")
@@ -338,7 +376,7 @@ class SurfaceAction(ActionCore):
             title = "Meter this microphone while visible" if self.domain == "inputs" else "Meter this output while visible"
             enable = Adw.SwitchRow(title=title)
             enable.set_sensitive(bool(selector))
-            enable.set_active(self.active_target().get("meter") is True)
+            enable.set_active(self.active_target().get("meter", self.is_dial and self.domain == "outputs") is True)
 
             def toggle(widget, _):
                 settings = self.get_settings()
@@ -369,6 +407,7 @@ class SurfaceAction(ActionCore):
         settings = self.get_settings()
         settings[key] = value
         self.set_settings(settings)
+        self.latch_enabled = settings.get("latch") is True
         if self.visible():
             self.draw()
 
@@ -503,7 +542,7 @@ class Player(SurfaceAction):
         self.mode_timer = GLib.timeout_add(5000, expire)
 
     def draw(self, message=None):
-        if self.volume_mode and not message:
+        if self.volume_mode and not message and not self.is_dial:
             state = self.bus_state or {}
             card = state.get("card", {})
             message = "Bus " + card.get("title", "unavailable")

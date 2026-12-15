@@ -53,8 +53,8 @@ player is guessed after a fresh connection.
 
 ## Activity meters
 
-With the desired target selected, open its action settings and enable
-metering for that target. Microphone metering is off by default. The
+Visible output dials meter by default. Change this per target in action
+settings. Microphones require explicit opt-in. The
 activity bar stays inside the volume range. White marks the peak held for
 400 ms. Red indicates clipping. Enable the latch and assign Reset clipping
 to a gesture to keep the indicator until reset. Changing targets or hiding
