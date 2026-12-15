@@ -28,6 +28,16 @@ PanelWindow {
     readonly property bool prompting: mode === "prompt"
     readonly property bool barring: mode === "bar"
     readonly property bool typing: mode !== "ambient"
+    onTypingChanged: if (!typing) interaction.stop()
+
+    function interacted() {
+        if (typing) interaction.restart();
+    }
+    Timer {
+        id: interaction
+        interval: 60000
+        onTriggered: if (window.typing) window.close()
+    }
 
     readonly property var ambientCards: cardsOf(ambient.frame)
     readonly property var promptCards: cardsOf(prompt.frame)
@@ -493,7 +503,10 @@ PanelWindow {
         appid: "manifold"
         name: "pointer-press"
         description: "Dismiss Manifold on an outside click"
-        onPressed: if (window.typing && !pillHover.hovered) window.close()
+        onPressed: {
+            if (window.typing && !pillHover.hovered) window.close();
+            else window.interacted();
+        }
     }
 
     // The compositor can also summon and dismiss the surface through IPC.
@@ -650,7 +663,7 @@ PanelWindow {
                                 // The count of what is not shown goes on the last line.
                                 others: index === window.heldGlance.length - 1 ? window.others : 0
                                 dim: window.heldGlance.length > 1 && !modelData.card.cursor
-                                onPicked: window.commitGlance(modelData)
+                                onPicked: { window.interacted(); window.commitGlance(modelData); }
                             }
                         }
                     }
@@ -661,7 +674,7 @@ PanelWindow {
                     gap: window.typing ? 8 : 0
                     Cards {
                         entries: window.heldPromptList
-                        onPicked: entry => prompt.intent({ On: { card: entry.card.key, then: "Activate" } })
+                        onPicked: entry => { window.interacted(); prompt.intent({ On: { card: entry.card.key, then: "Activate" } }); }
                     }
                 }
 
@@ -670,7 +683,7 @@ PanelWindow {
                     gap: 8
                     Cards {
                         entries: window.heldBarList
-                        onPicked: entry => (entry.from === "pinned" ? pinned : entry.from === "standing" ? standing : prompt).intent({ On: { card: entry.card.key, then: "Activate" } })
+                        onPicked: entry => { window.interacted(); (entry.from === "pinned" ? pinned : entry.from === "standing" ? standing : prompt).intent({ On: { card: entry.card.key, then: "Activate" } }); }
                     }
                 }
 
@@ -717,7 +730,7 @@ PanelWindow {
             // not up (the daemon restarted, or has not answered): with no frame
             // there is nothing for a key to act on, and it must not stay.
             interval: window.expanded ? 20000 : 6000
-            running: window.barring || (window.typing && !prompt.ready)
+            running: !interaction.running && (window.barring || (window.typing && !prompt.ready))
             repeat: false
             onTriggered: window.close()
         }
@@ -729,7 +742,7 @@ PanelWindow {
             Keys.onPressed: event => {
                 const keys = Logic.keysOf(event.key, event.text, event.modifiers);
                 if (keys.length === 0) return;
-                idle.restart();
+                window.interacted();
                 event.accepted = true;
                 for (const key of keys) handle(key);
             }
