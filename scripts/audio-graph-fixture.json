@@ -1,0 +1,14 @@
+{
+  "buses": [
+    {"name": "music", "layout": "stereo"},
+    {"name": "mix", "layout": "stereo"},
+    {"name": "chat", "layout": "mono"}
+  ],
+  "links": [["music", "mix"]],
+  "applications": {"org.manifold.demo": "music"},
+  "roles": {"Communication": "chat"},
+  "playback": [
+    {"application": "org.manifold.demo", "role": "Music"},
+    {"application": "org.manifold.voice", "role": "Communication"}
+  ]
+}

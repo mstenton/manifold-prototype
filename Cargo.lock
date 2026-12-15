@@ -2568,6 +2568,7 @@ dependencies = [
  "manifold-protocols",
  "manifold-vocab",
  "pipewire",
+ "serde",
  "serde_json",
 ]
 
