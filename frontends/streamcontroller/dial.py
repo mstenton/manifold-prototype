@@ -66,7 +66,7 @@ def badge(kind, colour, muted, playing):
     return image.crop((40, 40, 200, 200)).resize((46, 46), Image.Resampling.LANCZOS)
 
 
-def header(kind, title, detail, level, muted, playing, colour, icon, pixels, message, ready, icons=True, size=18, height=18, volume=True):
+def header(kind, title, detail, level, muted, playing, colour, icon, pixels, message, ready, icons=True, size=18, height=22, volume=True, radius=8, border=2, inset=3, peak_width=5, background="", activity="", peak_colour=""):
     """Render once per card change. Artwork and names stay local to this action."""
     image = Image.new("RGB", (200, 100), "black")
     draw = ImageDraw.Draw(image)
@@ -81,8 +81,7 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
     start = 61 if icons else 8
     if icons and pixels and media and not icon:
         art = Image.frombytes("RGBA", (64, 64), pixels).resize((48, 48), Image.Resampling.LANCZOS)
-        mask = Image.new("L", art.size)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, 47, 47), 6, fill=255)
+        mask = rounded(48, 48, 7)
         image.paste(art, (6, 10), mask)
     elif icons and icon:
         label(draw, (8, 34), icon, 27, 46, tint)
@@ -104,50 +103,63 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
         value = "Muted" if muted else f"{track/10:g}%" if level is not None else detail
     label(draw, (start, 47), value, 23 if len(value) <= 7 else 15, width, tint)
     y = 92 - height
-    radius = min(5, height // 2)
+    border = min(border, (height-6)//2)
+    h = height - 2*border
+    w = WIDTH - 2*border
+    x = 8 + border
+    y += border
+    dim = rgb(background, tuple(round(c*.28) for c in tint))
+    image.paste(dim, (8, y-border, 192, 92), rounded(WIDTH, height, radius))
+    length = round(w * track / 1000) if volume or media else w
     if kind == "balance":
-        y, height = 77, 16
-    draw.rounded_rectangle((8, y, 191, y+height-1), radius, fill=TRACK)
-    if kind == "balance":
-        x = 16 + round(track * .167)
-        draw.rounded_rectangle((min(x, 99), 77, max(x, 100), 92), 1, fill=tint)
-        draw.line((100, 74, 100, 95), fill=WHITE, width=2)
-        handle = x
+        handle = x + h//2 + round((w-h)*track/1000)
         for i in range(1, 8):
-            x = 16 + round(i * 167 / 8)
-            if i != 4:
-                draw.line((x, 82, x, 87), fill="#738298")
-        draw.ellipse((handle-7, 77, handle+7, 92), fill=WHITE)
-    elif track and (volume or media):
-        width = min(WIDTH, round(WIDTH * track / 1000))
-        fill = tint if media or muted else tuple(round(c * .47) for c in tint)
-        if width:
-            draw.rounded_rectangle((8, y, 7+width, 91), min(radius, width//2), fill=fill)
-    return image, tint, height
+            tick = x + h//2 + round(i*(w-h)/8)
+            draw.line((tick, y+3, tick, y+h-4), fill=tint)
+        left = min(100, handle)
+        pill(image, left, y+h//2-2, abs(handle-100), 4, tint)
+        pill(image, handle-h//2, y, h, h, WHITE)
+    elif length and (volume or media):
+        image.paste(tint, (x,y,x+length,y+h), rounded(length,h,max(0,radius-border)))
+    inset = min(inset, (h-4)//2)
+    bright = rgb(activity, tuple(round(c+(255-c)*.72) for c in tint))
+    meter = None if muted or not ready or media or kind == "balance" else (
+        x+inset, y+inset, length-2*inset, h-2*inset, bright, rgb(peak_colour, WHITE), peak_width)
+    return image, meter
 
 
-@lru_cache(maxsize=32)
-def spectrum(tint, height):
-    strip = Image.new("RGB", (WIDTH, height))
-    pen = ImageDraw.Draw(strip)
-    for x in range(WIDTH):
-        mix = x / WIDTH
-        pen.line((x, 0, x, height-1), fill=tuple(round(c + (255-c)*mix*.45) for c in tint))
-    return strip
+def rgb(value, fallback):
+    try:
+        return ImageColor.getrgb(value)[:3]
+    except (ValueError, TypeError):
+        return fallback
+
+
+@lru_cache(maxsize=768)
+def rounded(w, h, radius):
+    mask = Image.new("L", (w*4, h*4))
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w*4-1, h*4-1),
+                                           min(radius*4, w*2, h*2), fill=255)
+    return mask.resize((w,h), Image.Resampling.LANCZOS)
+
+
+def pill(image, x, y, w, h, colour):
+    if w > 0:
+        image.paste(colour, (x,y,x+w,y+h), rounded(w,h,h))
 
 
 def paint(base, bar):
-    image, tint, height = base
+    image, meter = base
     image = image.copy()
-    if bar:
+    if bar and meter:
         width, rms, peak, clip = bar
-        draw = ImageDraw.Draw(image)
-        top = 95 - height
-        if rms > 4:
-            image.paste(spectrum(tint, height).crop((0, 0, rms-4, height-6)), (10, top))
-        if peak > 4:
-            x = 5 + min(width, peak)
-            draw.line((x, top, x, 88), fill=WHITE, width=2)
+        x, y, w, h, bright, marker, thickness = meter
+        if width and w > 0:
+            pill(image, x, y, min(w, round(w*rms/width)), h, bright)
+            edge = min(w, round(w*peak/width))
+            if edge:
+                size = min(thickness, edge)
+                pill(image, x+edge-size, y, size, h, marker)
         if clip:
-            draw.rectangle((187, top, 189, 88), fill="#ff4657")
+            pill(image, 187, y, 3, h, "#ff4657")
     return image

@@ -78,3 +78,7 @@ those gestures to player playback.
 In Appearance, adjust icon visibility, title size, accent and bar height.
 Live meter has a switch for each target, plus peak visibility and clipping
 options. Turn off the volume fill for an activity-only display.
+
+Search available targets with Find, then Add. Active target selects a
+saved item for Move up or Remove. Appearance includes corner radius,
+border, track colour and independent activity and peak controls.

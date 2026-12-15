@@ -275,8 +275,11 @@ class SurfaceAction(ActionCore):
         detail = details[0] if details else ""
         signature = (kind, title, detail, level, muted, playing, settings.get("colour"),
                      settings.get("icon"), self.pixels, message, ready, settings.get("icons", True),
-                     settings.get("title_size", 18), settings.get("height", 18),
-                     settings.get("volume_fill", True))
+                     settings.get("title_size", 18), settings.get("height", 22),
+                     settings.get("volume_fill", True), settings.get("radius", 8),
+                     settings.get("border", 2), settings.get("inset", 3),
+                     settings.get("peak_width", 5), settings.get("background", ""),
+                     settings.get("activity", ""), settings.get("peak_colour", ""))
         if self.last != signature:
             self.dial_base = dial.header(*signature)
             self.set_media(image=dial.paint(self.dial_base, self.bar))
@@ -342,6 +345,7 @@ class SurfaceAction(ActionCore):
         chooser.add_suffix(button)
         rows.append(chooser)
         choices = Adw.ComboRow(title="Available targets")
+        choices.set_enable_search(True)
         rows.append(choices)
         found = []
 
@@ -358,27 +362,47 @@ class SurfaceAction(ActionCore):
         button.connect("clicked", discover)
         order = Adw.ActionRow(title="Cycle order")
         rows.append(order)
+        selected = Adw.ComboRow(title="Active target", enable_search=True)
+        rows.append(selected)
+        editing = False
 
         meter_rows = []
 
         def targets(mode):
+            nonlocal editing
+            if editing:
+                return
             settings = self.get_settings()
             saved = list(settings.get("targets", []))
             if mode == "add" and choices.get_selected() < len(found):
                 name, selector = found[choices.get_selected()]
                 if not any(t["selector"] == selector for t in saved):
                     saved.append({"label": name, "selector": selector})
+            index = settings.get("index", 0) % max(1, len(saved))
+            if mode == "select" and selected.get_selected() < len(saved):
+                index = selected.get_selected()
             if mode == "remove" and saved:
-                saved.pop()
-            order.set_subtitle(" → ".join(t.get("name") or t.get("label", "Target") for t in saved) or "Empty")
+                saved.pop(index)
+                index = min(index, max(0, len(saved)-1))
+            if mode == "earlier" and index:
+                saved.insert(index-1, saved.pop(index))
+                index -= 1
+            names = [t.get("name") or t.get("label") or "Target" for t in saved]
+            if mode != "select":
+                editing = True
+                selected.set_model(Gtk.StringList.new(names))
+                selected.set_selected(index if saved else Gtk.INVALID_LIST_POSITION)
+                editing = False
+            order.set_subtitle(" → ".join(names) or "Empty")
             if mode:
-                settings.update(targets=saved, index=0)
+                settings.update(targets=saved, index=index)
                 self.set_settings(settings)
                 self.sync()
                 if self.domain in ("inputs", "outputs"):
                     refresh_meters()
 
-        for label, mode in [("Add", "add"), ("Undo last", "remove")]:
+        selected.connect("notify::selected", lambda *_: targets("select"))
+        for label, mode in [("Add", "add"), ("Move up", "earlier"), ("Remove", "remove")]:
             control = Gtk.Button(label=label)
             control.connect("clicked", lambda _, value=mode: targets(value))
             order.add_suffix(control)
@@ -394,23 +418,34 @@ class SurfaceAction(ActionCore):
 
         if self.is_dial:
             switch(appearance, "icons", "Show icon or album artwork")
-            for key, title, values in [("title_size", "Title size", [15, 18, 21]),
-                                       ("height", "Bar height", [12, 18, 24])]:
-                if key == "height" and self.domain == "balance":
+            for key, title, default, values in [
+                    ("title_size", "Title size", 18, list(range(14, 23))),
+                    ("height", "Bar height", 22, list(range(12, 29))),
+                    ("radius", "Corner radius", 8, list(range(15))),
+                    ("border", "Bar border", 2, list(range(7))),
+                    ("inset", "Activity inset", 3, list(range(7))),
+                    ("peak_width", "Peak width", 5, list(range(2, 9)))]:
+                if key in ("inset", "peak_width") and self.domain not in ("inputs", "outputs"):
                     continue
                 row = Adw.ComboRow(title=title, model=Gtk.StringList.new([f"{v} px" for v in values]))
-                row.set_selected(values.index(self.get_settings().get(key, 18)))
+                row.set_selected(values.index(self.get_settings().get(key, default)))
                 row.connect("notify::selected", lambda widget, _, k=key, opts=values:
                             self.save(k, opts[widget.get_selected()]) if widget.get_selected() < len(opts) else None)
                 appearance.add_row(row)
         for key, label in [("name", "Display name"), ("icon", "Icon text"),
-                           ("colour", "Accent colour"), ("step", "Dial step (%)")]:
+                           ("colour", "Accent colour"), ("background", "Track colour"),
+                           ("activity", "Activity colour"), ("peak_colour", "Peak colour"),
+                           ("step", "Dial step (%)")]:
+            if key in ("activity", "peak_colour") and self.domain not in ("inputs", "outputs"):
+                continue
+            if not self.is_dial and key in ("background", "activity", "peak_colour"):
+                continue
             row = Adw.EntryRow(title=label)
             row.set_text(str(self.get_settings().get(key, "" if key != "step" else "2.5")))
             row.connect("changed", lambda widget, k=key: self.save(k, widget.get_text()))
             if key == "step":
                 rows.append(row)
-            elif key == "colour" and hasattr(Gtk, "ColorDialogButton"):
+            elif key in ("colour", "background", "activity", "peak_colour") and hasattr(Gtk, "ColorDialogButton"):
                 picker = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(with_alpha=False))
                 rgba = picker.get_rgba()
                 if rgba.parse(row.get_text() or dial.ACCENT.get(self.domain, "#83ed9c")):
