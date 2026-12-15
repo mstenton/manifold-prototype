@@ -7,7 +7,7 @@ colours use the colour chooser, names apply on Enter or on the apply button, and
 pictures come from StreamController's own asset manager. No setting is a free
 text box that is parsed later.
 """
-from gi.repository import Adw, Gdk, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk
 
 
 def section(title, subtitle, rows, expanded=False):
@@ -28,7 +28,11 @@ class Field:
         self.setting = False
         self.reset = None
         if reset:
-            self.reset = Gtk.Button(label="Reset", valign=Gtk.Align.CENTER)
+            # Shown only while there is an override to remove, so a page of
+            # untouched settings has no buttons on it at all.
+            self.reset = Gtk.Button(icon_name="edit-undo-symbolic", valign=Gtk.Align.CENTER,
+                                    css_classes=["flat"], visible=False,
+                                    tooltip_text="Go back to the inherited value")
             self.reset.connect("clicked", lambda _: reset())
             row.add_suffix(self.reset)
 
@@ -41,7 +45,7 @@ class Field:
 
     def overridden(self, yes):
         if self.reset:
-            self.reset.set_sensitive(bool(yes))
+            self.reset.set_visible(bool(yes))
 
     def enable(self, yes):
         self.row.set_sensitive(bool(yes))
@@ -129,6 +133,31 @@ def pick_asset(chosen, failed):
         gl.app.let_user_select_asset(None, chosen)
     except Exception:
         failed()
+
+
+def preview(width, height):
+    """A row showing the tile as it is drawn. `show(image)` takes a PIL image."""
+    row = Adw.ActionRow(title="Preview", subtitle="Updates as you change settings")
+    picture = Gtk.Picture(width_request=width, height_request=height, can_shrink=False,
+                          valign=Gtk.Align.CENTER, css_classes=["card"])
+    row.add_suffix(picture)
+
+    def show(image):
+        if image is None:
+            picture.set_paintable(None)
+            return
+        rgba = image.convert("RGBA")
+        picture.set_paintable(Gdk.MemoryTexture.new(
+            rgba.width, rgba.height, Gdk.MemoryFormat.R8G8B8A8,
+            GLib.Bytes.new(rgba.tobytes()), rgba.width * 4))
+    return row, show
+
+
+def icon_button(icon, tooltip, clicked):
+    widget = Gtk.Button(icon_name=icon, valign=Gtk.Align.CENTER, css_classes=["flat"],
+                        tooltip_text=tooltip)
+    widget.connect("clicked", lambda _: clicked())
+    return widget
 
 
 def choice(title, subtitle="", enable_search=False):

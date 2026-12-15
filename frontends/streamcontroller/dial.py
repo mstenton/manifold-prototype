@@ -79,7 +79,7 @@ def custom_icon(path):
         return None
 
 
-def header(kind, title, detail, level, muted, playing, colour, icon, pixels, message, ready, icons=True, size=18, height=22, volume=True, radius=8, border=2, inset=3, peak_width=5, background="", activity="", peak_colour="", font_path=None):
+def header(kind, title, detail, level, muted, playing, colour, icon, pixels, message, ready, icons=True, size=18, height=22, volume=True, radius=8, border=2, inset=3, peak_width=5, background="", activity="", peak_colour="", font_path=None, left_colour="", right_colour="", handle_colour="", ticks=True, side_labels=True):
     """Render once per card change. Artwork and names stay local to this action."""
     image = Image.new("RGB", (200, 100), "black")
     draw = ImageDraw.Draw(image)
@@ -112,7 +112,7 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
         value = message or "Unavailable"
     elif kind == "balance":
         offset = (track - 500) / 5
-        value = "Centre" if not offset else f"{'R' if offset > 0 else 'L'}  {abs(offset):g}%"
+        value = "Centred" if not offset else f"{abs(offset):g}% {'right' if offset > 0 else 'left'}"
     elif media:
         value = detail or ("Playing" if playing else "Paused")
     else:
@@ -128,13 +128,8 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
     image.paste(dim, (8, y-border, 192, 92), rounded(WIDTH, height, radius))
     length = round(w * track / 1000) if volume or media else w
     if kind == "balance":
-        handle = x + h//2 + round((w-h)*track/1000)
-        for i in range(1, 8):
-            tick = x + h//2 + round(i*(w-h)/8)
-            draw.line((tick, y+3, tick, y+h-4), fill=tint)
-        left = min(100, handle)
-        pill(image, left, y+h//2-2, abs(handle-100), 4, tint)
-        pill(image, handle-h//2, y, h, h, WHITE)
+        balance_bar(image, draw, (x, y, w, h), track, tint, ticks, side_labels,
+                    rgb(left_colour, tint), rgb(right_colour, tint), rgb(handle_colour, (245, 248, 255)))
     elif length and (volume or media):
         image.paste(tint, (x,y,x+length,y+h), rounded(length,h,max(0,radius-border)))
     inset = min(inset, (h-4)//2)
@@ -142,6 +137,30 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
     meter = None if muted or not ready or media or kind == "balance" else (
         x+inset, y+inset, length-2*inset, h-2*inset, bright, rgb(peak_colour, WHITE), peak_width)
     return image, meter
+
+
+def balance_bar(image, draw, box, track, tint, ticks, side_labels, left, right, grip):
+    """The balance track: L and R at its ends, a fill from the centre to the
+    handle in the colour of the side it leans to, and a pill-shaped handle
+    (wider than it is tall, fully rounded ends)."""
+    x, y, w, h = box
+    handle_w = min(w // 3, max(h + 8, round(h * 2.2)))
+    centre = x + w / 2
+    at = x + handle_w / 2 + (w - handle_w) * track / 1000
+    if ticks:
+        faint = tuple(round(c * .55) for c in tint)
+        for i in range(1, 8):
+            tick = x + handle_w / 2 + (w - handle_w) * i / 8
+            draw.line((tick, y + 4, tick, y + h - 5), fill=faint)
+    thickness = max(4, h // 3)
+    lean = left if at < centre else right
+    pill(image, round(min(at, centre)), y + (h - thickness) // 2,
+         round(abs(at - centre)), thickness, lean)
+    if side_labels:
+        face = font(max(10, h - 9), True)
+        for text, edge, anchor in (("L", x + 7, "lm"), ("R", x + w - 7, "rm")):
+            draw.text((edge, y + h / 2 + 1), text, font=face, anchor=anchor, fill=(176, 188, 204))
+    pill(image, round(at - handle_w / 2), y, handle_w, h, grip)
 
 
 def rgb(value, fallback):

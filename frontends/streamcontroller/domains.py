@@ -76,6 +76,7 @@ class Domain:
     ops: tuple
     meter: bool = False     # can show a live signal meter
     noun: str = "target"    # what one saved entry is called in the settings
+    bar: str = "level"      # what its bar shows: "level", "position" or "progress"
 
     @property
     def title(self):
@@ -87,7 +88,7 @@ DOMAINS = {d.key: d for d in (
     Domain("inputs", "Input", "Audio",
            LEVEL[:5] + (Op("monitor", "Toggle monitoring", "monitor", 0, "hold"),) + LEVEL[5:],
            meter=True, noun="input"),
-    Domain("players", "Player", "Audio", PLAYER, noun="player"),
-    Domain("last-player", "Last playing", "Audio", PLAYER, noun="player"),
-    Domain("balance", "Balance", "Audio", BALANCE, noun="pair"),
+    Domain("players", "Player", "Audio", PLAYER, noun="player", bar="progress"),
+    Domain("last-player", "Last playing", "Audio", PLAYER, noun="player", bar="progress"),
+    Domain("balance", "Balance", "Audio", BALANCE, noun="pair", bar="position"),
 )}

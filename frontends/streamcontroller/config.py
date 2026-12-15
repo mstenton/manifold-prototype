@@ -37,7 +37,9 @@ def fallback(domain, key, base):
     """What 'automatic' looks like for a colour, so the button shows it."""
     accent = base or dial.ACCENT.get(domain, "#83ed9c")
     return {"colour": accent, "background": shade(accent, -.72),
-            "activity": shade(accent, .72), "peak_colour": dial.WHITE}[key]
+            "activity": shade(accent, .72), "peak_colour": dial.WHITE,
+            "left_colour": accent, "right_colour": accent,
+            "handle_colour": "#f5f8ff"}[key]
 
 
 class Binder:
@@ -93,6 +95,32 @@ class PluginScope(Binder):
             self.refresh()
 
 
+def name_of(target, position, known=()):
+    """What to call a saved target: the person's own name for it, else the
+    daemon's name (saved, or looked up from what discovery found), else its
+    position. Targets saved by older versions carry no name at all."""
+    named = (target.get("appearance", {}).get("name") or target.get("label")
+             or target.get("name"))
+    if named:
+        return named
+    found = next((n for n, selector in known if selector == target.get("selector")), None)
+    return found or f"Target {position + 1}"
+
+
+def heal(action, known):
+    """Write the daemon's names into saved targets that have none, so they keep
+    a real name when nothing is running."""
+    settings = action.get_settings()
+    changed = False
+    for target in settings.get("targets", []):
+        if not target.get("label"):
+            found = next((n for n, selector in known if selector == target.get("selector")), None)
+            if found:
+                target["label"], changed = found, True
+    if changed:
+        action.set_settings(settings)
+
+
 class ActionScope(Binder):
     """An action's page: the whole action, or one of its saved targets."""
 
@@ -115,8 +143,8 @@ class ActionScope(Binder):
         self.selectors = [t["selector"] for t in saved]
         if self.target not in self.selectors:
             self.target = None
-        names = [ALL] + [t.get("appearance", {}).get("name") or t.get("label") or "Target"
-                         for t in saved]
+        known = getattr(self.action, "known", ())
+        names = [ALL] + [name_of(t, i, known) for i, t in enumerate(saved)]
         self.building = True
         ui.model(self.row, names,
                  self.selectors.index(self.target) + 1 if self.target in self.selectors else 0)
@@ -196,9 +224,9 @@ class Targets:
         self.active = ui.choice("Active target", "Touch the dial to cycle", enable_search=True)
         self.active.connect("notify::selected", self.select)
         self.order = Adw.ActionRow(title="Order")
-        self.up = ui.button("Move up", lambda: self.move(-1))
-        self.down = ui.button("Move down", lambda: self.move(1))
-        self.remove = ui.button("Remove", self.drop)
+        self.up = ui.icon_button("go-up-symbolic", "Move earlier", lambda: self.move(-1))
+        self.down = ui.icon_button("go-down-symbolic", "Move later", lambda: self.move(1))
+        self.remove = ui.icon_button("user-trash-symbolic", "Remove this target", self.drop)
         for widget in (self.up, self.down, self.remove):
             self.order.add_suffix(widget)
         self.pick = ui.choice(f"Add {self.domain.noun}", "", enable_search=True)
@@ -219,8 +247,8 @@ class Targets:
         return self.action.get_settings().get("index", 0) % len(saved) if saved else 0
 
     def names(self):
-        return [t.get("appearance", {}).get("name") or t.get("label") or "Target"
-                for t in self.saved()]
+        known = getattr(self.action, "known", ())
+        return [name_of(t, i, known) for i, t in enumerate(self.saved())]
 
     def commit(self, targets, index):
         settings = self.action.get_settings()
@@ -263,7 +291,10 @@ class Targets:
 
         def done(results):
             self.found = list(results)
+            self.action.known = self.found
+            heal(self.action, self.found)
             self.refresh_button.set_sensitive(True)
+            self.scope.rebuild()
             self.sync()
             self.pick.set_subtitle(
                 f"{len(self.available)} available" if self.available else
@@ -403,32 +434,36 @@ def build(action):
         changed, reset = scope.edit(key)
         return scope.add(key, make(*args, changed=changed, reset=reset, **kwargs))
 
-    # Name and icon
+    # One "Appearance" section: what it is called, what it shows, how the bar looks.
     name = field(ui.text, "name", "Display name")
-
     icon = ui.picture("Icon", lambda: choose_icon(scope, icon),
                       lambda: scope.write("icon", None))
     scope.add("icon", icon)
-    identity = [name.row, icon.row]
+    look = [name.row, icon.row]
+    if action.is_dial:
+        look.append(field(ui.switch, "icons", "Show icon or artwork", "").row)
+        look.append(field(ui.spin, "height", "Bar height", "Pixels",
+                          *prefs.LIMITS["height"], 1, 0).row)
+    if domain.bar == "position":
+        look.append(field(ui.switch, "side_labels", "Show L and R", "Marks the left and right ends").row)
+        look.append(field(ui.switch, "ticks", "Show tick marks", "").row)
+    if domain.meter:
+        if action.is_dial:
+            look.append(field(ui.switch, "volume_fill", "Show volume behind activity", "").row)
+        look.append(field(ui.switch, "meter", "Live meter",
+                          "Meter while visible. Microphones need this on").row)
+        look.append(field(ui.switch, "show_peak", "Show peak marker", "").row)
+        look.append(field(ui.switch, "latch", "Keep clipping indicator until reset", "").row)
 
-    # Controls
     controls = [field(ui.spin, "step", "Step", "Percent of the range per click",
                       0.001, 100, 0.1, 3).row]
 
-    # Display
-    display = []
-    if action.is_dial:
-        display.append(field(ui.switch, "icons", "Show icon or artwork", "").row)
-    if domain.meter:
-        if action.is_dial:
-            display.append(field(ui.switch, "volume_fill", "Show volume behind activity", "").row)
-        display.append(field(ui.switch, "meter", "Live meter",
-                             "Meter while visible. Microphones need this on").row)
-        display.append(field(ui.switch, "show_peak", "Show peak marker", "").row)
-        display.append(field(ui.switch, "latch", "Keep clipping indicator until reset", "").row)
-
-    # Colours
     names = [("colour", "Bar colour", "Automatic follows the kind of control")]
+    if domain.bar == "position":
+        names = [("colour", "Accent colour", "Value text and icon"),
+                 ("left_colour", "Left side colour", "Fill when leaning left"),
+                 ("right_colour", "Right side colour", "Fill when leaning right"),
+                 ("handle_colour", "Handle colour", "")]
     if action.is_dial:
         names += [("background", "Track colour", "")]
         if domain.meter:
@@ -438,13 +473,21 @@ def build(action):
     clear.add_suffix(ui.button("Reset", lambda: scope.clear([k for k, _, _ in names])))
     colours.append(clear)
 
+    # A picture of the tile, so a change can be seen without looking at the deck.
+    rows_before = []
+    if action.is_dial:
+        picture, show = ui.preview(200, 100)
+        action.preview = show
+        show(getattr(action, "shown", None))
+        rows_before.append(picture)
+
     scope.refresh()
-    return [ui.section("Target", f"What this {domain.label.lower()} controls", rows, True),
+    return [*rows_before,
+            ui.section("Target", f"What this {domain.label.lower()} controls", rows, True),
             scope.row,
-            ui.section("Name and icon", "How it is labelled", identity),
-            ui.section("Controls", "How the dial moves it", controls),
-            ui.section("Display", "What the tile shows", display),
-            ui.section("Colours", "Bar colours", colours)]
+            ui.section("Appearance", "Name, icon and bar", look),
+            ui.section("Colours", "Bar colours", colours),
+            ui.section("Controls", "How the dial moves it", controls)]
 
 
 def summary(plugin):

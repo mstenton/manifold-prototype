@@ -106,8 +106,18 @@ class Pages(unittest.TestCase):
                 action = Action(key)
                 action.is_dial = dial
                 rows = config.build(action)
-                self.assertEqual(titles(rows), ["Target", "Customise", "Name and icon",
-                                                "Controls", "Display", "Colours"], (key, dial))
+                self.assertEqual(titles(rows), (["Preview"] if dial else []) + [
+                    "Target", "Customise", "Appearance", "Colours", "Controls"], (key, dial))
+
+    def test_targets_saved_without_a_name_get_one_from_discovery_or_a_number(self):
+        action = Action()
+        action.settings["targets"] = [{"selector": {"key": "a"}}, {"selector": {"key": "zzz"}}]
+        config.Targets(action, config.ActionScope(action))
+        names = [t.get("label") for t in action.settings["targets"]]
+        self.assertEqual(names[0], FOUND[0][0])   # healed from discovery
+        self.assertIsNone(names[1])                               # not found: left alone
+        self.assertEqual(config.name_of({"selector": 1}, 1), "Target 2")
+        self.assertEqual(config.name_of({"selector": 1, "name": "Old"}, 0), "Old")
 
     def test_a_target_is_found_added_ordered_and_removed_without_pressing_find(self):
         action = Action()
@@ -206,14 +216,14 @@ class Pages(unittest.TestCase):
             config.choose_icon(scope, field)
             self.assertEqual(action.settings["icon"], str(good))
             self.assertEqual(field.row.get_subtitle(), "mix.png")
-            self.assertTrue(field.reset.get_sensitive())
+            self.assertTrue(field.reset.get_visible())
             pick["path"] = None                                     # the person cancelled
             config.choose_icon(scope, field)
             self.assertEqual(action.settings["icon"], str(good))
         field.reset.emit("clicked")
         self.assertNotIn("icon", action.settings)
         self.assertEqual(field.row.get_subtitle(), "Automatic")
-        self.assertFalse(field.reset.get_sensitive())
+        self.assertFalse(field.reset.get_visible())
 
     def test_fields_report_only_what_the_person_changed(self):
         seen = []

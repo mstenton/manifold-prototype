@@ -46,6 +46,8 @@ class SurfaceAction(ActionCore):
         self.pending_status = None
         self.feedback = None
         self.last = None
+        self.preview = None     # set by an open settings page, to show what is drawn
+        self.shown = None
         self.current = {}
         self.pixels = None
         # One host event assigner per operation: the host's own input editor is
@@ -233,6 +235,7 @@ class SurfaceAction(ActionCore):
         if slot is not self.slot or not self.visible():
             return
         self.current, self.pixels = snapshot, pixels
+        self.remember_label(snapshot)
         if self.is_dial and snapshot.get("status") not in ("Ready", "UnknownOutcome", "TimedOut", "Denied"):
             self.bar = self.dial_base = self.last = None
             self.defer_status()
@@ -340,10 +343,14 @@ class SurfaceAction(ActionCore):
                      settings["radius"], settings["border"], settings["inset"],
                      settings["peak_width"], settings.get("background", ""),
                      settings.get("activity", ""), settings.get("peak_colour", ""),
-                     prefs.plugin_font(self.plugin_base))
+                     prefs.plugin_font(self.plugin_base), settings.get("left_colour", ""),
+                     settings.get("right_colour", ""), settings.get("handle_colour", ""),
+                     settings["ticks"], settings["side_labels"])
         if self.last != signature:
             self.dial_base = dial.header(*signature)
-            self.set_media(image=dial.paint(self.dial_base, self.bar))
+            image = dial.paint(self.dial_base, self.bar)
+            self.set_media(image=image)
+            self.publish(image)
             self.last = signature
 
     def style(self):
@@ -358,6 +365,25 @@ class SurfaceAction(ActionCore):
         return prefs.effective(*layers)
 
     appearance = style
+
+    def publish(self, image):
+        """Keep what was drawn, and show it on a settings page if one is open.
+        Meter frames are not published: only a change to the tile itself is."""
+        self.shown = image
+        if self.preview:
+            self.preview(image)
+
+    def remember_label(self, snapshot):
+        """Save the daemon's name for the active target when it has none yet, so
+        a page can list targets by name without binding each of them."""
+        title = (snapshot.get("card") or {}).get("title")
+        settings = self.get_settings()
+        targets = settings.get("targets", [])
+        if title and targets:
+            target = targets[settings.get("index", 0) % len(targets)]
+            if not target.get("label") and not self.monitoring and not getattr(self, "volume_mode", False):
+                target["label"] = title
+                self.set_settings(settings)
 
     def meter_default(self):
         """Outputs meter on a dial unless told otherwise; nothing else does."""
@@ -386,8 +412,9 @@ class SurfaceAction(ActionCore):
         title = "Monitor" if self.monitoring else settings.get("name") or self.active_target().get("name") or card.get("title", "")
         details = card.get("details", [])
         detail = " · ".join(details)
-        if self.domain == "balance" and len(details) > 1:
-            detail = details[1].split(" · ")[0]
+        if self.domain == "balance" and card.get("progress") is not None:
+            offset = (card["progress"] - 500) / 5
+            detail = "Centred" if not offset else f"{abs(offset):g}% {'right' if offset > 0 else 'left'}"
         colour = settings.get("colour") or "#52dfbf"
         icon = settings.get("icon") or card.get("glyph", "")
         face = prefs.plugin_font(self.plugin_base)
@@ -427,6 +454,7 @@ class SurfaceAction(ActionCore):
             if clip:
                 draw.ellipse((130, 4, 139, 13), fill="#ff5050")
         self.set_media(image=image)
+        self.publish(image)
         self.last = signature
 
     def get_config_rows(self):
