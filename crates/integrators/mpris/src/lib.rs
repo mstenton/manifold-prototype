@@ -6,7 +6,7 @@ use std::sync::{
     Arc, Mutex, OnceLock,
     mpsc::{Sender, channel},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use manifold_integrator::Integrator;
 use manifold_protocols::{Player, PlayerCommand, PlayerCommandRequest, PlayerListRequest};
@@ -103,7 +103,25 @@ fn player(id: &str, owner: String, root: &Properties, state: &Properties) -> Pla
         .and_then(|value| Properties::try_from(value).ok())
         .unwrap_or_default();
     let name = text(root, "Identity");
+    let micros = |props: &Properties, key: &str| match props.get(key).map(|v| &**v) {
+        Some(Value::I64(v)) => u64::try_from(*v).ok(),
+        _ => None,
+    };
+    let number = |key: &str| match state.get(key).map(|v| &**v) {
+        Some(Value::F64(v)) if v.is_finite() && *v >= 0. => Some(*v),
+        _ => None,
+    };
     Player {
+        desktop: text(root, "DesktopEntry"),
+        art_url: text(&metadata, "mpris:artUrl"),
+        album: text(&metadata, "xesam:album"),
+        position_us: micros(state, "Position"),
+        duration_us: micros(&metadata, "mpris:length").filter(|v| *v > 0),
+        rate_milli: (number("Rate").unwrap_or(1.) * 1000.).round() as u32,
+        volume: number("Volume")
+            .filter(|_| flag(state, "CanControl"))
+            .map(|v| (v * 100000.).round() as u32),
+        last_started: false,
         name: if name.is_empty() {
             id.trim_start_matches(PREFIX).to_string()
         } else {
@@ -179,6 +197,7 @@ fn command(request: &PlayerCommandRequest) -> Result<Outcome, Unavailable> {
         PlayerCommand::PlayPause => "PlayPause",
         PlayerCommand::Next => "Next",
         PlayerCommand::Previous => "Previous",
+        PlayerCommand::AdjustVolume(_) => "Set",
     };
     let (bus, id, live, command) = (
         bus()?,
@@ -196,12 +215,30 @@ fn command(request: &PlayerCommandRequest) -> Result<Outcome, Unavailable> {
             PlayerCommand::PlayPause => now.can_play_pause,
             PlayerCommand::Next => now.can_next,
             PlayerCommand::Previous => now.can_previous,
+            PlayerCommand::AdjustVolume(_) => now.volume.is_some(),
         };
         if !allowed {
             return Err(Unavailable::NotApplicable);
         }
         if owner(&bus, &id).as_ref() != Some(&live) {
             return Ok(Outcome::SubjectGone);
+        }
+        if let PlayerCommand::AdjustVolume(delta) = command {
+            let before = now.volume.ok_or(Unavailable::NotApplicable)?;
+            if delta > 0 && before >= 100000 {
+                return Err(Unavailable::NotApplicable);
+            }
+            let after = before.saturating_add_signed(delta).min(before.max(100000));
+            return bus
+                .call_method(
+                    Some(live.as_str()),
+                    PATH,
+                    Some("org.freedesktop.DBus.Properties"),
+                    method,
+                    &(PLAYER, "Volume", Value::F64(after as f64 / 100000.)),
+                )
+                .map(|_| Outcome::Succeeded)
+                .map_err(|_| Unavailable::NotApplicable);
         }
         bus.call_method(Some(live.as_str()), PATH, Some(PLAYER), method, &())
             .map(|_| Outcome::Succeeded)
@@ -225,6 +262,61 @@ struct Subscriber {
 struct Snapshot {
     revision: u64,
     players: Option<Vec<Player>>,
+    sampled: Option<Instant>,
+    active: BTreeSet<(String, String)>,
+    last: Option<(String, String)>,
+    seeks: HashMap<String, (Instant, u64)>,
+}
+impl Snapshot {
+    fn store(&mut self, mut list: Vec<Player>, now: Instant) {
+        let active: BTreeSet<_> = list
+            .iter()
+            .filter(|p| p.playing)
+            .map(|p| (p.id.clone(), p.owner.clone()))
+            .collect();
+        let started = active.difference(&self.active).cloned().collect::<Vec<_>>();
+        if !started.is_empty() {
+            self.last = (started.len() == 1).then(|| started[0].clone());
+        }
+        self.active = active;
+        self.seeks.retain(|owner, (time, _)| {
+            now.duration_since(*time) < Duration::from_millis(1250)
+                && list.iter().any(|p| &p.owner == owner)
+        });
+        for p in &mut list {
+            p.last_started = self
+                .last
+                .as_ref()
+                .is_some_and(|(id, owner)| id == &p.id && owner == &p.owner);
+            if let Some((time, pos)) = self.seeks.get(&p.owner) {
+                p.position_us = Some(position(p, *pos, now.duration_since(*time)));
+            }
+        }
+        self.sampled = Some(now);
+        self.players = Some(list);
+    }
+    fn at(&self, now: Instant) -> Option<Vec<Player>> {
+        let mut list = self.players.clone()?;
+        for p in &mut list {
+            if let Some(pos) = p.position_us {
+                p.position_us = Some(position(
+                    p,
+                    pos,
+                    now.saturating_duration_since(self.sampled?),
+                ));
+            }
+        }
+        Some(list)
+    }
+}
+fn position(p: &Player, pos: u64, elapsed: Duration) -> u64 {
+    let delta = if p.playing {
+        elapsed.as_micros().saturating_mul(p.rate_milli.into()) / 1000
+    } else {
+        0
+    };
+    pos.saturating_add(delta.min(u64::MAX as u128) as u64)
+        .min(p.duration_us.unwrap_or(u64::MAX))
 }
 impl Subscriber {
     fn invalidate(&self) {
@@ -238,27 +330,53 @@ impl Subscriber {
         }
         let revision = {
             let cache = self.snapshot.lock().unwrap();
-            if let Some(list) = &cache.players {
-                return Ok(list.clone());
+            if let Some(list) = cache.at(Instant::now()) {
+                return Ok(list);
             }
             cache.revision
         };
         let list = players()?;
         let mut cache = self.snapshot.lock().unwrap();
         if cache.revision == revision {
-            cache.players = Some(list.clone());
+            cache.store(list, Instant::now());
+            let list = cache.players.clone().unwrap();
+            drop(cache);
+            if let Some(watch) = self.watch.lock().unwrap().as_ref() {
+                let _ = watch.send(());
+            }
+            return Ok(list);
         }
         Ok(list)
     }
 }
 static SUBSCRIBERS: Mutex<Vec<std::sync::Weak<Subscriber>>> = Mutex::new(Vec::new());
 
-fn changed() {
+fn changed(seek: Option<(&str, u64)>, tick: bool) -> bool {
+    let mut ticking = false;
     SUBSCRIBERS.lock().expect("subscribers").retain(|held| {
         let Some(subscriber) = held.upgrade() else {
             return false;
         };
-        subscriber.invalidate();
+        if tick {
+            let cache = subscriber.snapshot.lock().unwrap();
+            if !cache.players.as_ref().is_some_and(|list| {
+                list.iter()
+                    .any(|p| p.playing && p.position_us.is_some() && p.rate_milli > 0)
+            }) {
+                return true;
+            }
+            ticking = true;
+        } else {
+            if let Some((owner, position)) = seek {
+                let mut cache = subscriber.snapshot.lock().unwrap();
+                if cache.seeks.len() < 64 || cache.seeks.contains_key(owner) {
+                    cache
+                        .seeks
+                        .insert(owner.to_owned(), (Instant::now(), position));
+                }
+            }
+            subscriber.invalidate();
+        }
         if let Some(sender) = subscriber.sender.lock().expect("sender").as_ref() {
             for lease in subscriber.leases.lock().expect("leases").iter() {
                 let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
@@ -266,10 +384,12 @@ fn changed() {
         }
         true
     });
+    ticking
 }
 
 /// What the bus says when a player changes, comes or goes.
-const RULES: [&str; 2] = [
+const RULES: [&str; 3] = [
+    "type='signal',interface='org.mpris.MediaPlayer2.Player',member='Seeked',path='/org/mpris/MediaPlayer2'",
     "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',\
      path='/org/mpris/MediaPlayer2'",
     "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',\
@@ -294,14 +414,37 @@ fn watch() -> Arc<Sender<()>> {
         for rule in RULES {
             if let Ok(signals) = MessageIterator::for_match_rule(rule, &bus, None) {
                 std::thread::spawn(move || {
-                    for _ in signals.flatten() {
-                        changed();
+                    for message in signals.flatten() {
+                        let header = message.header();
+                        let seek = if header.member().is_some_and(|m| m.as_str() == "Seeked") {
+                            header.sender().and_then(|id| {
+                                message
+                                    .body()
+                                    .deserialize::<i64>()
+                                    .ok()
+                                    .and_then(|pos| u64::try_from(pos).ok())
+                                    .map(|pos| (id.as_str(), pos))
+                            })
+                        } else {
+                            None
+                        };
+                        changed(seek, false);
                     }
                 });
             }
         }
-        changed();
-        let _ = rx.recv();
+        changed(None, false);
+        while rx.recv().is_ok() {
+            loop {
+                match rx.recv_timeout(Duration::from_secs(1)) {
+                    Ok(()) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) if changed(None, true) => {
+                        continue;
+                    }
+                    _ => break,
+                }
+            }
+        }
         let _ = bus.close();
     });
     tx
@@ -368,6 +511,10 @@ impl Integrator for MprisIntegrator {
         if leases.remove(lease) && leases.is_empty() {
             self.subscriber.watch.lock().unwrap().take();
             self.subscriber.invalidate();
+            let mut cache = self.subscriber.snapshot.lock().unwrap();
+            cache.seeks.clear();
+            cache.active.clear();
+            cache.last = None;
         }
     }
 }
@@ -505,5 +652,81 @@ mod tests {
         let log = std::fs::read_to_string(calls).unwrap();
         assert_eq!(log.lines().count(), 1);
         assert!(log.contains("Next"));
+    }
+    #[test]
+    fn progress_respects_pause_rate_duration_and_ambiguous_starts() {
+        let now = Instant::now();
+        let mut a = player("a", ":1.7".into(), &Properties::new(), &Properties::new());
+        a.position_us = Some(3_000_000);
+        a.duration_us = Some(7_000_000);
+        a.rate_milli = 1500;
+        assert_eq!(position(&a, 3_000_000, Duration::from_secs(3)), 3_000_000);
+        a.playing = true;
+        assert_eq!(position(&a, 3_000_000, Duration::from_secs(1)), 4_500_000);
+        assert_eq!(position(&a, 3_000_000, Duration::from_secs(3)), 7_000_000);
+        let mut b = a.clone();
+        b.id = "b".into();
+        b.owner = ":1.8".into();
+        let mut snap = Snapshot::default();
+        snap.store(vec![a.clone(), b.clone()], now);
+        assert!(snap.last.is_none());
+        b.playing = false;
+        snap.store(vec![a.clone(), b.clone()], now);
+        b.playing = true;
+        snap.store(vec![a.clone(), b], now);
+        assert_eq!(snap.last.as_ref().unwrap().0, "b");
+        snap.store(vec![a], now);
+        assert!(!snap.at(now).unwrap()[0].last_started);
+    }
+
+    #[test]
+    #[ignore = "scripts/audio-private only, fresh fixture"]
+    fn seek_signal_wins_over_stale_get_all() {
+        use manifold_vocab::LeaseElement;
+        assert!(std::env::var("HOME").unwrap().starts_with("/tmp/mf-audio-"));
+        if std::env::var_os("MONOLITH_MPRIS_DELAY_NEXT").is_some() {
+            return;
+        }
+        let integrator = MprisIntegrator::default();
+        let (sender, events) = channel();
+        integrator.set_event_sender(sender);
+        let lease = Lease {
+            element: LeaseElement::SelectionView,
+            subscription: SubscriptionName(CHANGED.into()),
+        };
+        integrator.grant_lease(&lease);
+        events.recv_timeout(Duration::from_secs(2)).unwrap();
+        let initial = integrator.subscriber.list().unwrap();
+        assert_eq!(initial[0].position_us, Some(30000000));
+        assert_eq!(initial[0].duration_us, Some(120000000));
+        bus()
+            .unwrap()
+            .call_method(
+                Some("org.mpris.MediaPlayer2.fixture"),
+                PATH,
+                Some("org.monolith.TestPlayer"),
+                "NaturalTransition",
+                &(),
+            )
+            .unwrap();
+        let start = Instant::now();
+        loop {
+            events.recv_timeout(Duration::from_millis(500)).unwrap();
+            let found = integrator.subscriber.list().unwrap();
+            if found[0].title == "Natural next track" && found[0].position_us == Some(0) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_millis(700));
+        }
+        integrator.release_lease(&lease);
+        assert!(
+            integrator
+                .subscriber
+                .snapshot
+                .lock()
+                .unwrap()
+                .players
+                .is_none()
+        );
     }
 }

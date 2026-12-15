@@ -6,6 +6,14 @@ pub struct PlayerListRequest;
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Player {
+    pub desktop: String,
+    pub album: String,
+    pub art_url: String,
+    pub position_us: Option<u64>,
+    pub duration_us: Option<u64>,
+    pub rate_milli: u32,
+    pub volume: Option<u32>,
+    pub last_started: bool,
     /// What names this player until it goes. A command says it back.
     pub id: String,
     /// Session-only incarnation. Never a persistent selector.
@@ -25,6 +33,7 @@ pub enum PlayerCommand {
     PlayPause,
     Next,
     Previous,
+    AdjustVolume(i32),
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]

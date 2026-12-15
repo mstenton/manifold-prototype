@@ -36,6 +36,8 @@ fn item(mut player: Player) -> Item {
     }
     let state: Vec<&str> = [
         (player.playing, "playing"),
+        (player.volume.is_some_and(|v| v < 100000), "volume-up"),
+        (player.volume.is_some_and(|v| v > 0), "volume-down"),
         (player.can_play_pause, "toggle"),
         (player.can_next, "next"),
         (player.can_previous, "previous"),
@@ -54,6 +56,26 @@ fn item(mut player: Player) -> Item {
             .collect();
         (player.title, vec![by.join(" · ")])
     };
+    let mut trailing = Vec::new();
+    let mut gauges = manifold_vocab::Gauges::default();
+    if let Some(pos) = player.position_us {
+        let clock = |us: u64| format!("{}:{:02}", us / 60000000, us / 1000000 % 60);
+        if let Some(end) = player.duration_us.filter(|v| *v > 0) {
+            trailing.push(format!("{} / {}", clock(pos.min(end)), clock(end)));
+            gauges.meter = Some(manifold_vocab::Meter {
+                permille: ((pos.min(end) as u128 * 1000) / end as u128) as u16,
+                text: 0,
+            });
+        } else {
+            trailing.push(clock(pos));
+        }
+    }
+    if let Some(volume) = player.volume {
+        trailing.push(format!("Player {}%", volume / 1000));
+    }
+    if player.last_started {
+        trailing.push("Last playing".into());
+    }
     Item {
         identity: ItemId::from_str(&format!("player:{}", player.id)),
         kind: "MediaPlayer".to_string(),
@@ -68,7 +90,7 @@ fn item(mut player: Player) -> Item {
         provenance: PROVENANCE.to_string(),
         presentation_hints: PresentationHints {
             found_in: None,
-            gauges: Default::default(),
+            gauges,
             glyph: if player.playing {
                 "\u{f04b}"
             } else {
@@ -78,7 +100,7 @@ fn item(mut player: Player) -> Item {
             primary,
             supporting,
             bound_slots: Vec::new(),
-            trailing: Vec::new(),
+            trailing,
             visual: None,
         },
     }
@@ -362,6 +384,14 @@ mod tests {
     impl SourceAccess for Two {
         fn source(&self, _: &SourceRequest) -> Result<SourceResponse, Unavailable> {
             let player = |id: &str, title: &str, playing| Player {
+                desktop: String::new(),
+                album: String::new(),
+                art_url: String::new(),
+                position_us: None,
+                duration_us: None,
+                rate_milli: 1000,
+                volume: None,
+                last_started: false,
                 id: id.to_string(),
                 owner: ":1.5".into(),
                 can_play_pause: true,

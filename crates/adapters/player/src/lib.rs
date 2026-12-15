@@ -45,6 +45,16 @@ impl Adapter for PlayerAdapter {
             ("Play", "\u{f04b}")
         };
         [
+            state.contains(&"volume-up").then_some((
+                "player-louder",
+                "Player volume +5%",
+                "\u{f067}",
+            )),
+            state.contains(&"volume-down").then_some((
+                "player-quieter",
+                "Player volume -5%",
+                "\u{f068}",
+            )),
             state
                 .contains(&"toggle")
                 .then_some(("play-pause", label, glyph)),
@@ -84,6 +94,8 @@ impl Adapter for PlayerAdapter {
             return vec![];
         };
         [
+            ("player-louder", PlayerCommand::AdjustVolume(5000)),
+            ("player-quieter", PlayerCommand::AdjustVolume(-5000)),
             ("play-pause", PlayerCommand::PlayPause),
             ("player-next", PlayerCommand::Next),
             ("player-previous", PlayerCommand::Previous),
