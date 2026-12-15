@@ -1,0 +1,29 @@
+# Manifold for StreamController
+
+Development source for StreamController 1.5.0-beta.16. No installer runs
+from this directory. The plugin needs the current user's Manifold socket
+and Pillow. Host and Flatpak access still need hardware acceptance.
+
+Select Output, Input or Player. Choose Find, pick a target and press Add.
+Repeat in cycle order. Each action saves its own opaque selectors, active
+index and display preferences. The initial dial step is 2.5 percent.
+Values down to 0.001 percent are accepted. Touch cycles locally. On a
+volume control the key or dial press toggles mute. The player uses play
+or pause and previous or next. Reopen configuration after binding to see
+the current gesture choices.
+
+The shared worker only restores visible bindings after disconnect. A lost
+invocation may already have taken effect. The worker discards outstanding
+gestures on disconnect. An unavailable saved target remains selected.
+
+From the repository root, build the private test binaries and run the tests.
+
+```sh
+cargo build --offline -p manifold-daemon -p manifold-integrator-pipewire
+scripts/audio-private python3 -B scripts/test_audio_surface.py
+python3 -B scripts/test_surface_frontend.py
+```
+
+The socket tests require disposable PipeWire, WirePlumber, Pulse and D-Bus
+services. The frontend test substitutes host callbacks and exercises Pillow.
+Neither test installs the plugin or opens a physical device.

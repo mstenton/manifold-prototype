@@ -1,0 +1,95 @@
+"""Exercise the host callbacks without installing or importing StreamController."""
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, MagicMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "frontends"))
+
+
+class Action:
+    def __init__(self):
+        self.state = 1
+        self.input_ident = "test"
+        self.page = MagicMock()
+        deck = self.page.deck_controller
+        deck.screen_saver.showing = False
+        deck.get_page_for_input.return_value = self.page
+        self.plugin_base = Mock()
+        self.settings = {}
+        self.assignments = []
+        self.set_media = Mock()
+
+    def get_input(self):
+        return SimpleNamespace(state=self.state)
+
+    def get_is_present(self):
+        return True
+
+    def get_settings(self):
+        return self.settings.copy()
+
+    def set_settings(self, settings):
+        self.settings = settings
+
+    def add_event_assigner(self, assignment):
+        self.assignments.append(assignment)
+
+
+modules = {"gi.repository": MagicMock(), "src.backend.DeckManagement.InputIdentifier": MagicMock()}
+for name in ["PluginBase", "ActionCore", "ActionHolder", "ActionInputSupport", "EventAssigner"]:
+    modules["src.backend.PluginManager." + name] = MagicMock(**{name: {
+        "ActionCore": Action, "PluginBase": object, "EventAssigner": SimpleNamespace
+    }.get(name, MagicMock())})
+with patch.dict(sys.modules, modules):
+    from streamcontroller import main
+
+
+class Frontend(unittest.TestCase):
+    def setUp(self):
+        main.GLib.idle_add.side_effect = lambda fn: fn()
+        self.action = main.Output()
+        self.action.settings = {"targets": [{"selector": "alpha"}, {"selector": "beta"}]}
+        self.action.bridge.show.side_effect = lambda s, cb: SimpleNamespace(selector=s)
+        self.action.on_ready()
+
+    def test_fractional_steps_custom_gesture_and_hidden_page(self):
+        a = self.action
+        a.settings.update(step="0.125", press="test", colour="#00ff00", icon="M")
+        snapshot = {"status": "Ready", "card": {"title": "One", "progress": 450},
+                    "actions": [{"id": name, "schema": schema, "reason": None, "label": "Do", "limits": {"scale": 1000, "max": 100000}}
+                                for name, schema in [("audio-set-level", "delta"), ("test", "none")]]}
+        a.changed(a.slot, snapshot, None)
+        count = a.set_media.call_count
+        a.changed(a.slot, snapshot, None)
+        self.assertEqual(a.set_media.call_count, count)
+        a.gesture("left")
+        a.bridge.invoke.assert_called_with(a.slot, "audio-set-level", -125)
+        a.gesture("press")
+        a.bridge.invoke.assert_called_with(a.slot, "test", None)
+        a.page.deck_controller.screen_saver.showing = True
+        a.on_tick()
+        self.assertIsNone(a.slot)
+        a.gesture("left")
+        self.assertEqual(a.bridge.invoke.call_count, 2)
+
+    def test_page_copy_cycle_artwork_and_disposal(self):
+        a = self.action
+        previous = a.slot
+        a.gesture("touch")
+        self.assertEqual(a.slot.selector, "beta")
+        a.bridge.hide.assert_called_with(previous)
+        a.changed(a.slot, {"status": "Ready", "card": {"title": "Two"}}, bytes(16384))
+        image = a.set_media.call_args.kwargs["image"]
+        self.assertEqual(image.size, (144, 144))
+        count = a.set_media.call_count
+        a.changed(previous, {"status": "Offline"}, None)
+        self.assertEqual(a.set_media.call_count, count)
+        a.on_disconnect()
+        self.assertIsNone(a.slot)
+        self.assertEqual(a.settings["index"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

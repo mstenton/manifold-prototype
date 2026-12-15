@@ -1,0 +1,8 @@
+{
+  "id": "org_manifold_Surface",
+  "name": "Manifold",
+  "version": "0.1.0",
+  "app-version": "1.5.0-beta.16",
+  "minimum-app-version": "1.5.0-beta.16",
+  "description": "Bind keys and dials to Manifold cards."
+}

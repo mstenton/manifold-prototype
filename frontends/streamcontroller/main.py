@@ -1,0 +1,294 @@
+"""StreamController integration. All selection and action identities are opaque."""
+from decimal import Decimal, InvalidOperation
+from gi.repository import Adw, GLib, Gtk
+from PIL import Image, ImageDraw, ImageFont
+from src.backend.PluginManager.PluginBase import PluginBase
+from src.backend.PluginManager.ActionCore import ActionCore
+from src.backend.PluginManager.ActionHolder import ActionHolder
+from src.backend.PluginManager.ActionInputSupport import ActionInputSupport
+from src.backend.PluginManager.EventAssigner import EventAssigner
+from src.backend.DeckManagement.InputIdentifier import Input
+from .bridge import Bridge
+from .client import Refused
+
+
+def dispatch(callback, *args):
+    def once():
+        callback(*args)
+        return False
+    GLib.idle_add(once)
+
+
+EVENTS = {"key": Input.Key.Events.DOWN, "press": Input.Dial.Events.DOWN,
+          "right": Input.Dial.Events.TURN_CW, "left": Input.Dial.Events.TURN_CCW,
+          "touch": Input.Dial.Events.SHORT_TOUCH_PRESS}
+LEVEL = {"key": "output-mute", "press": "output-mute", "left": "audio-set-level",
+         "right": "audio-set-level", "touch": "cycle"}
+
+
+class SurfaceAction(ActionCore):
+    defaults = LEVEL
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.has_configuration = True
+        self.slot = None
+        self.active = False
+        self.feedback = None
+        self.last = None
+        self.current = {}
+        self.pixels = None
+        for name, event in EVENTS.items():
+            self.add_event_assigner(EventAssigner(
+                id=name, ui_label=name.title(), default_events=[event],
+                callback=lambda data, gesture=name: dispatch(self.gesture, gesture)))
+
+    @property
+    def bridge(self):
+        return self.plugin_base.bridge
+
+    def on_ready(self):
+        dispatch(self.ready)
+
+    def ready(self):
+        self.active = True
+        self.sync()
+
+    def on_tick(self):
+        dispatch(self.sync)
+
+    def visible(self):
+        if not self.active or not self.page:
+            return False
+        deck = self.page.deck_controller
+        cell = self.get_input()
+        return (deck.get_page_for_input(self.input_ident) is self.page
+                and not deck.screen_saver.showing and cell is not None
+                and cell.state == self.state and self.get_is_present())
+
+    def release(self):
+        if self.slot:
+            self.bridge.hide(self.slot)
+        self.slot = self.last = self.pixels = None
+        self.current = {}
+        if self.feedback:
+            GLib.source_remove(self.feedback)
+            self.feedback = None
+
+    def sync(self):
+        if not self.visible():
+            self.release()
+            return
+        settings = self.get_settings()
+        targets = settings.get("targets", [])
+        if not targets:
+            self.release()
+            self.draw("Choose target")
+            return
+        selector = targets[settings.get("index", 0) % len(targets)]["selector"]
+        if self.slot and self.slot.selector == selector:
+            return
+        self.release()
+        try:
+            self.slot = self.bridge.show(selector, self.changed)
+            self.draw("Connecting")
+        except Refused as error:
+            self.draw(str(error))
+
+    def changed(self, slot, snapshot, pixels):
+        if slot is not self.slot or not self.visible():
+            return
+        self.current, self.pixels = snapshot, pixels
+        if not self.feedback or snapshot["status"] != "Ready":
+            self.draw()
+
+    def gesture(self, gesture):
+        if not self.visible() or not self.slot:
+            return
+        settings = self.get_settings()
+        action = settings.get(gesture, self.defaults.get(gesture))
+        if action == "cycle":
+            targets = settings.get("targets", [])
+            if targets:
+                settings["index"] = (settings.get("index", 0) + 1) % len(targets)
+                self.set_settings(settings)
+                self.sync()
+            return
+        offer = next((a for a in self.current.get("actions", []) if a["id"] == action), None)
+        if not offer or offer["reason"] or self.current["status"] != "Ready":
+            self.flash("Unavailable")
+            return
+        argument = None
+        if offer["schema"] == "delta":
+            try:
+                scale = offer["limits"]["scale"]
+                step = Decimal(str(settings.get("step", "2.5"))) * scale
+                if not 1 <= step <= offer["limits"]["max"] or int(step) != step:
+                    raise ValueError()
+                argument = int(step) * (-1 if gesture == "left" else 1)
+            except (InvalidOperation, ValueError):
+                self.flash("Invalid step")
+                return
+        elif offer["schema"] != "none":
+            self.flash("Unsupported")
+            return
+        try:
+            self.bridge.invoke(self.slot, action, argument)
+            self.flash(offer["label"] if argument is None else f"{argument / scale:+g}%")
+        except Refused as error:
+            self.flash(str(error))
+
+    def flash(self, message):
+        if self.feedback:
+            GLib.source_remove(self.feedback)
+        self.draw(message)
+
+        def restore():
+            self.feedback = None
+            if self.visible():
+                self.draw()
+            return False
+        self.feedback = GLib.timeout_add(950, restore)
+
+    def draw(self, message=None):
+        settings = self.get_settings()
+        card = self.current.get("card", {})
+        if self.current.get("status") != "Ready":
+            message = message or self.current.get("status", "Offline")
+        title = settings.get("name") or card.get("title", "")
+        detail = " · ".join(card.get("details", []))
+        colour = settings.get("colour") or "#52dfbf"
+        icon = settings.get("icon") or card.get("glyph", "")
+        signature = (message, title, detail, colour, icon, card.get("progress"), self.pixels)
+        if signature == self.last:
+            return
+        image = Image.new("RGB", (144, 144), "#111923")
+        draw = ImageDraw.Draw(image)
+        if self.pixels and not settings.get("icon"):
+            image.paste(Image.frombytes("RGBA", (64, 64), self.pixels), (40, 4))
+        else:
+            try:
+                draw.text((72, 34), icon[:3], font=ImageFont.load_default(size=32),
+                          fill=colour, anchor="mm")
+            except ValueError:
+                colour = "#52dfbf"
+        for y, text, size in [(82, message or title, 17), (111, detail, 13)]:
+            font = ImageFont.load_default(size=size)
+            text = text[:32]
+            while text and draw.textlength(text, font=font) > 136:
+                text = text[:-1]
+            draw.text((72, y), text, fill="white", font=font, anchor="mm")
+        progress = card.get("progress")
+        if progress:
+            try:
+                draw.rectangle((4, 134, 4 + 136 * progress / 1000, 139), fill=colour)
+            except ValueError:
+                pass
+        self.set_media(image=image)
+        self.last = signature
+
+    def get_config_rows(self):
+        rows = []
+        chooser = Adw.ActionRow(title="Add target in cycle order")
+        button = Gtk.Button(label="Find")
+        chooser.add_suffix(button)
+        rows.append(chooser)
+        choices = Adw.ComboRow(title="Available targets")
+        rows.append(choices)
+        found = []
+
+        def update(results):
+            found[:] = results
+            choices.set_model(Gtk.StringList.new([name for name, _ in results]))
+            button.set_label("Refresh" if results else "Retry")
+
+        def discover(_):
+            try:
+                self.bridge.discover(self.domain, update)
+            except Refused:
+                button.set_label("Busy")
+        button.connect("clicked", discover)
+        order = Adw.ActionRow(title="Cycle order")
+        rows.append(order)
+
+        def targets(mode):
+            settings = self.get_settings()
+            saved = list(settings.get("targets", []))
+            if mode == "add" and choices.get_selected() < len(found):
+                name, selector = found[choices.get_selected()]
+                if not any(t["selector"] == selector for t in saved):
+                    saved.append({"name": name, "selector": selector})
+            if mode == "remove" and saved:
+                saved.pop()
+            order.set_subtitle(" → ".join(t["name"] for t in saved) or "Empty")
+            if mode:
+                settings.update(targets=saved, index=0)
+                self.set_settings(settings)
+                self.sync()
+
+        for label, mode in [("Add", "add"), ("Undo last", "remove")]:
+            control = Gtk.Button(label=label)
+            control.connect("clicked", lambda _, value=mode: targets(value))
+            order.add_suffix(control)
+        targets(None)
+        for key, label in [("name", "Display name"), ("icon", "Icon text"),
+                           ("colour", "Accent colour"), ("step", "Dial step (%)")]:
+            row = Adw.EntryRow(title=label)
+            row.set_text(str(self.get_settings().get(key, "" if key != "step" else "2.5")))
+            row.connect("changed", lambda widget, k=key: self.save(k, widget.get_text()))
+            rows.append(row)
+        offers = self.current.get("actions", [])
+        ids = ["cycle"] + [a["id"] for a in offers]
+        labels = ["Cycle"] + [a["label"] for a in offers]
+        for gesture in EVENTS:
+            row = Adw.ComboRow(title=gesture.title(), model=Gtk.StringList.new(labels))
+            selected = self.get_settings().get(gesture, self.defaults.get(gesture))
+            row.set_selected(ids.index(selected) if selected in ids else Gtk.INVALID_LIST_POSITION)
+            row.connect("notify::selected", lambda widget, _, key=gesture:
+                        self.save(key, ids[widget.get_selected()]) if widget.get_selected() < len(ids) else None)
+            rows.append(row)
+        return rows
+
+    def save(self, key, value):
+        settings = self.get_settings()
+        settings[key] = value
+        self.set_settings(settings)
+        if self.visible():
+            self.draw()
+
+    def on_removed_from_cache(self):
+        self.active = False
+        dispatch(self.release)
+
+    on_disconnect = on_removed_from_cache
+
+
+class Output(SurfaceAction):
+    domain = "outputs"
+
+
+class Microphone(SurfaceAction):
+    domain = "inputs"
+
+
+class Player(SurfaceAction):
+    domain = "players"
+    defaults = {"key": "play-pause", "press": "play-pause", "touch": "cycle",
+                "left": "player-previous", "right": "player-next"}
+
+
+class ManifoldPlugin(PluginBase):
+    def __init__(self):
+        super().__init__()
+        self.register()
+        self.bridge = Bridge(dispatch)
+        for cls, label in [(Output, "Output"), (Microphone, "Input"), (Player, "Player")]:
+            self.add_action_holder(ActionHolder(
+                plugin_base=self, action_core=cls, action_id_suffix=cls.domain,
+                action_name=label, action_support={Input.Key: ActionInputSupport.UNTESTED,
+                                                  Input.Dial: ActionInputSupport.UNTESTED,
+                                                  Input.Touchscreen: ActionInputSupport.UNSUPPORTED}))
+
+    def on_uninstall(self):
+        self.bridge.close()
+        super().on_uninstall()
