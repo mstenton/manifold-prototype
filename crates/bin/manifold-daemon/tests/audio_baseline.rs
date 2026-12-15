@@ -248,6 +248,34 @@ fn visible_meter(socket: &std::path::Path) {
     };
     assert!(!watching());
     assert!(Command::new("pw-cli").args(["create-node","adapter","{ factory.name=support.null-audio-sink node.name=mf_mic media.class=Audio/Source/Virtual object.linger=true audio.position=[ FL FR ] }"]).status().unwrap().success());
+    // A visible search result alone must never activate a microphone.
+    for query in ["", "mf_mi"] {
+        let mut search = RemoteSession::connect(
+            socket,
+            Hello {
+                version: VERSION,
+                providers: Some("audio".into()),
+                start: Some("#meters #inputs".into()),
+                initial_query: Some(query.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cards = search
+            .frame()
+            .cards
+            .iter()
+            .filter(|c| c.spec.supporting.iter().any(|s| s == "mf_mic"))
+            .map(|c| c.key.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(cards.len(), 1);
+        search.report_visibility(VisibilityReport {
+            cards,
+            context_panel: false,
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(!watching());
+    }
     let mut session = RemoteSession::connect(
         socket,
         Hello {
