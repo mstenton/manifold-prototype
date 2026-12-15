@@ -49,3 +49,18 @@ custom font and icon assets, migrated preferences, and performance under a
 real hardware workload remain unverified. The plugin only maps gestures to
 no-argument actions and declared dial deltas. Use launcher confirmations
 for capture and other changes requiring review.
+
+## Repeat after balance and last-player changes
+
+The db5026d workspace build, including the pre-existing local edits,
+passed the private budget check and release baseline. Eleven samples
+gave median output frames of 14.400 ms cold and 0.807 ms warm, a 2.633 ms
+player frame and a 0.535 ms mute action. The player median rose 0.418 ms
+from the earlier run. These runs cannot establish the cause. Idle RSS
+held at 21,120 KiB for five seconds with zero additional CPU ticks and
+55 voluntary switches. A separate clean checkout at db5026d passed
+formatting, strict all-target Clippy and 1,163 workspace tests with 21
+ignored. Separate runs passed the confined native fixture, private audio
+baseline, terminal checks, host callback tests and three consecutive
+ten-test surface runs. After a467aa5 tightened legacy validation, all
+ten surface tests passed again.

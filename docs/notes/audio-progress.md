@@ -4,7 +4,7 @@
 performance. The user approved the surface protocol, stored balance pairs
 with explicit restoration and isolated topology trials. No desktop changes.
 
-**Last implementation** — 84a8d0e adds a last-player binding and handles
+**Last implementation** — a467aa5 and db5026d stage reviewed synthetic page copies with exact rollback and reject incomplete records. 84a8d0e adds a last-player binding and handles
 a race when attaching the first signal listener. 6891547 implements the
 private graph example. cf153ac adds balance records. 626c124 adds manual
 scenes. Earlier work covers stereo channels, policy settings, monitoring,
@@ -18,13 +18,13 @@ An external 25 percent change survived daemon restart until explicit
 Restore. A stale second scene target prevented the first write. Reusing
 a confirmation failed. After forcibly terminating the graph owner, all
 owned nodes disappeared and the original fixture retained its serial.
-A clean checkout at cf153ac passed formatting, strict Clippy and 1,163
+A clean checkout at db5026d passed formatting, strict Clippy and 1,163
 tests with 21 ignored. Separate private tests include delayed command
 effects, natural seek notifications and native tap release.
 
-**Measurements** — At 626c124 release medians were 14.759 ms cold and
-0.832 ms warm for outputs. Warm rose 66 µs compared with Phase 1.
-The player frame took 2.215 ms. See [hardware evidence](../../reports/audio-phase-4.md),
+**Measurements** — The release rerun measured 14.400 ms cold and
+0.807 ms warm for outputs. Warm rose 41 µs compared with Phase 1.
+The player frame took 2.633 ms, up 0.418 ms from 626c124. See [hardware evidence](../../reports/audio-phase-4.md),
 [balance](../../reports/audio-pressure-and-ownership.md),
 [scenes](../../reports/audio-scenes.md) and
 [private graphs](../../reports/audio-private-graph.md).
@@ -33,7 +33,7 @@ The player frame took 2.215 ms. See [hardware evidence](../../reports/audio-phas
 measurements pending a separate decision. Continue in crates/session,
 crates/integrators/pipewire and frontends/streamcontroller. The
 [preview](../../reports/audio-preview.md) found eight instances on three
-pages. No records were copied. Review the [parity checklist](audio-parity.md)
+pages. No installed records were copied. Explicit media bus migration remains unsupported. Review the [parity checklist](audio-parity.md)
 before migration. Physical Deck behaviour, artwork and preference migration,
 effects, advanced policy and reversible temporary controls remain open.
 Do not install, change the desktop graph or disable the old service.
