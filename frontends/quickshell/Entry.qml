@@ -88,7 +88,7 @@ Rectangle {
                 radius: 1
                 color: Theme.text
                 SequentialAnimation on opacity {
-                    running: !Theme.still
+                    running: root.visible && !Theme.still
                     loops: Animation.Infinite
                     NumberAnimation { to: 0.2; duration: 500 }
                     NumberAnimation { to: 1.0; duration: 500 }
