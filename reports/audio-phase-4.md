@@ -124,3 +124,13 @@ The running host was not reloaded. No physical key, dial or display was
 exercised. The installed pages still belong to the previous controller.
 Explicit volume buses remain unresolved. Do not activate a second
 controller on those pages. Hardware acceptance and retirement are open.
+
+A later [live migration trial](audio-preview.md) resolved the virtual
+outputs, then exposed a host page routing failure. MonolithAudio is back
+in service. Hardware acceptance was not obtained.
+
+Repeated private graph trials also exposed transient missing output reads.
+The worker no longer binds short-lived client proxies for its own inventory
+connections. Twenty isolated migration trials and three consecutive
+twelve-test socket runs passed with the original assertions. Host callback
+tests include hidden cached pages that receive no further host ticks.

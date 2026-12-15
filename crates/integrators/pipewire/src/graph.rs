@@ -721,6 +721,9 @@ pub fn observe(
                 graph.metadata.insert(id, bind_defaults(proxy, writable));
             }
             if global.type_ == ObjectType::Client
+                // Inventory connections disappear between registry enumeration and bind.
+                // They cannot own a selectable playback stream.
+                && p.get("application.name") != Some("manifold-pipewire-worker")
                 && let Ok(proxy) = registry.bind(global)
             {
                 graph.clients.insert(id, ClientInfo::bind(proxy));
