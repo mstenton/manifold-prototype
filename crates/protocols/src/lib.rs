@@ -22,7 +22,9 @@ mod music;
 mod notification;
 mod paths_exist;
 mod player;
-pub use player::{Player, PlayerAssociation, PlayerCommand, PlayerCommandRequest, PlayerListRequest};
+pub use player::{
+    Player, PlayerAssociation, PlayerCommand, PlayerCommandRequest, PlayerListRequest,
+};
 mod playback;
 mod repository_description;
 mod repository_description_request;
