@@ -75,6 +75,26 @@ class Bridge:
             callback(choices)
         self._submit(("discover", domain, remember))
 
+    def titles(self, domain, callback):
+        """Just the names of a domain's candidates (no bind per candidate)."""
+        self._submit(("titles", domain, callback))
+
+    def pair(self, left, right, callback):
+        """Ask the daemon to pair two outputs, named as Discover("pairing") names
+        them. The daemon declares the pair and captures both levels; it writes
+        nothing to the devices. `callback(ok, text)` runs on the main loop."""
+        def done(ok, text):
+            self.found.pop("balance", None)
+            callback(ok, text)
+        self._submit(("pair", left, right, done))
+
+    def forget(self, selector, callback):
+        """Forget a saved pair (a created one is removed outright)."""
+        def done(ok, text):
+            self.found.pop("balance", None)
+            callback(ok, text)
+        self._submit(("forget", selector, done))
+
     def summary(self):
         """What the settings page shows. Read without the I/O thread's help."""
         with self.lock:
@@ -123,6 +143,45 @@ class Bridge:
                 break
         self.dispatch(callback, choices)
 
+    def _titles(self, client, domain):
+        titles, token = [], None
+        while len(titles) < 128:
+            page = client.call("Discover", domain=domain, continuation=token)
+            titles += [(c["card"]["title"], c["candidate"]) for c in page["items"]]
+            token = page.get("continuation")
+            if not token:
+                break
+        return titles
+
+    def _pair(self, client, left, right):
+        # A reserved temporary binding: the left output, with the right one as
+        # the action's argument. Both candidates come from one discovery.
+        found = self._titles(client, "pairing")
+        lefts = [c for t, c in found if t == left]
+        rights = [c for t, c in found if t == right]
+        if len(lefts) != 1 or len(rights) != 1 or left == right:
+            return False, "Choose two different outputs"
+        bound = client.call("Bind", binding=65534, candidate=lefts[0])
+        try:
+            client.call("Watch", binding=65534, revision=bound["revision"], fields=["card"])
+            client.call("Invoke", binding=65534, revision=bound["revision"],
+                        action="balance-pair", argument=rights[0])
+        finally:
+            client.call("Release", binding=65534, revision=bound["revision"])
+        return True, f"{left} \u2194 {right}"
+
+    def _forget(self, client, selector):
+        bound = client.call("Bind", binding=65534, selector=selector)
+        try:
+            client.call("Watch", binding=65534, revision=bound["revision"], fields=["card"])
+            challenge = client.call("Invoke", binding=65534, revision=bound["revision"],
+                                    action="balance-forget", argument=None)
+            client.call("Confirm", binding=65534, revision=bound["revision"],
+                        challenge=challenge["challenge"], accept=True)
+        finally:
+            client.call("Release", binding=65534, revision=bound["revision"])
+        return True, "Forgotten"
+
     def _session(self, client):
         active = {}
         while not self.stop.is_set():
@@ -155,6 +214,19 @@ class Bridge:
                     self._discover(client, *task[1:])
                 except Refused:
                     self.dispatch(task[2], [])
+            elif task and task[0] == "titles":
+                try:
+                    self.dispatch(task[2], [t for t, _ in self._titles(client, task[1])])
+                except Refused:
+                    self.dispatch(task[2], [])
+            elif task and task[0] in ("pair", "forget"):
+                try:
+                    ok, text = (self._pair if task[0] == "pair" else self._forget)(client, *task[1:-1])
+                except Refused as error:
+                    ok, text = False, {"Denied": "The daemon refused: overlap, a boosted level or no stereo control",
+                                       "Busy": "Busy. Try again", "Stale": "Out of date. Refresh"}.get(
+                                           str(error), str(error))
+                self.dispatch(task[-1], ok, text)
             elif task:
                 _, slot, epoch, revision, action, argument = task
                 with self.lock:

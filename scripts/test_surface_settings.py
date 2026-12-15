@@ -42,6 +42,18 @@ class Bridge:
         self.asked.append((domain, fresh))
         callback(list(FOUND))
 
+    def titles(self, domain, callback):
+        callback(["Chat", "Game", "Music"])
+
+    def pair(self, left, right, callback):
+        self.paired = (left, right)
+        FOUND.append((f"{left} \u2194 {right}", {"key": "new"}))
+        callback(True, f"{left} \u2194 {right}")
+
+    def forget(self, selector, callback):
+        self.forgotten = selector
+        callback(True, "Forgotten")
+
 
 class Plugin:
     def __init__(self):
@@ -154,6 +166,26 @@ class Pages(unittest.TestCase):
         self.assertEqual(targets.names(), ["Mix", "Old · not found"])
         action.on_card({"card": {"details": ["In sync", "Left Chat · Right Game"]}})
         self.assertEqual(targets.active.get_subtitle(), "Left Chat · Right Game")
+
+    def test_a_pair_is_made_from_two_outputs_added_and_forgotten_in_two_steps(self):
+        found = list(FOUND)
+        self.addCleanup(lambda: FOUND.__setitem__(slice(None), found))
+        action = Action("balance")
+        targets = config.Targets(action, config.ActionScope(action))
+        self.assertEqual([targets.left.get_selected_item().get_string(),
+                          targets.right.get_selected_item().get_string()], ["Chat", "Game"])
+        targets.right.set_selected(0)
+        targets.make.emit("clicked")                               # the same output twice
+        self.assertFalse(hasattr(action.bridge, "paired"))
+        targets.right.set_selected(2)
+        targets.make.emit("clicked")
+        self.assertEqual(action.bridge.paired, ("Chat", "Music"))
+        self.assertEqual([t["label"] for t in action.settings["targets"]], ["Chat \u2194 Music"])
+        targets.forget_button.emit("clicked")                      # first press only arms it
+        self.assertFalse(hasattr(action.bridge, "forgotten"))
+        targets.forget_button.emit("clicked")
+        self.assertEqual(action.bridge.forgotten, {"key": "new"})
+        self.assertEqual(action.settings["targets"], [])
 
     def test_targets_saved_without_a_name_get_one_from_discovery_or_a_number(self):
         action = Action()

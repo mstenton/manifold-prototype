@@ -236,6 +236,8 @@ class Targets:
         self.pick.add_suffix(self.refresh_button)
         self.pick.add_suffix(self.add_button)
         self.rows = [self.active, self.order, self.pick]
+        if self.domain.key == "balance":
+            self.rows += self.pairing()
         self.action.on_card = self.pair_detail
         self.sync()
         self.search()
@@ -284,6 +286,92 @@ class Targets:
         for callback in self.on_change:
             callback()
 
+    def pairing(self):
+        """Make a new pair from two outputs, or forget one. The daemon declares it
+        and captures both levels; nothing is written to the devices."""
+        self.left = ui.choice("Left output", "The first of the two")
+        self.right = ui.choice("Right output", "The second of the two")
+        self.make = ui.button("Create pair", self.create)
+        row = Adw.ActionRow(title="Create pair", subtitle="Saves both current levels as the starting point")
+        row.add_suffix(self.make)
+        self.created = row
+        self.outputs = []
+        self.armed = None
+        self.forget_row = Adw.ActionRow(title="Forget active pair",
+                                        subtitle="Removes it and its saved levels. Sound is not changed")
+        self.forget_button = ui.button("Forget", self.forget)
+        self.forget_row.add_suffix(self.forget_button)
+        try:
+            self.action.bridge.titles("pairing", self.loaded)
+        except Refused:
+            row.set_subtitle("Busy. Reopen this page in a moment")
+        return [ui.section("New pair", "Pick two outputs to balance",
+                           [self.left, self.right, row]), self.forget_row]
+
+    def loaded(self, titles):
+        self.outputs = list(titles)
+        ui.model(self.left, self.outputs or ["Nothing found"], 0)
+        ui.model(self.right, self.outputs or ["Nothing found"], min(1, len(self.outputs) - 1))
+        self.make.set_sensitive(len(self.outputs) > 1)
+
+    def create(self):
+        if len(self.outputs) < 2:
+            return
+        left, right = (self.outputs[self.left.get_selected()],
+                       self.outputs[self.right.get_selected()])
+        if left == right:
+            self.created.set_subtitle("Choose two different outputs")
+            return
+        self.make.set_sensitive(False)
+        self.created.set_subtitle("Creating…")
+
+        def done(ok, text):
+            self.make.set_sensitive(True)
+            if not ok:
+                self.created.set_subtitle(text)
+                return
+            self.created.set_subtitle("Created " + text)
+            self.search(True, then=lambda: self.add_named(text))
+        try:
+            self.action.bridge.pair(left, right, done)
+        except Refused:
+            self.make.set_sensitive(True)
+            self.created.set_subtitle("Busy. Try again")
+
+    def add_named(self, name):
+        """Make the pair just created the active target."""
+        for position, (found, selector) in enumerate(self.available):
+            if found == name and len(self.saved()) < MAX_TARGETS:
+                saved = self.saved()
+                saved.append({"label": found, "selector": selector})
+                self.commit(saved, len(saved) - 1)
+                return
+
+    def forget(self):
+        saved = self.saved()
+        if not saved:
+            return
+        if self.armed != self.index():
+            # Two steps, so one slip cannot remove a pair.
+            self.armed = self.index()
+            self.forget_button.set_label("Press again to forget")
+            return
+        selector = saved[self.index()]["selector"]
+        self.armed = None
+        self.forget_button.set_label("Forget")
+
+        def done(ok, text):
+            self.forget_row.set_subtitle(text if not ok else "Forgotten")
+            if ok:
+                current = self.saved()
+                now = [t for t in current if t["selector"] != selector]
+                self.commit(now, min(self.index(), max(0, len(now) - 1)))
+                self.search(True)
+        try:
+            self.action.bridge.forget(selector, done)
+        except Refused:
+            self.forget_row.set_subtitle("Busy. Try again")
+
     def pair_detail(self, snapshot):
         """A balance pair's name says nothing about its devices: show them."""
         if self.domain.key != "balance":
@@ -299,7 +387,7 @@ class Targets:
         self.add_button.set_sensitive(0 < chosen <= len(self.available)
                                       and len(self.saved()) < MAX_TARGETS)
 
-    def search(self, fresh=False):
+    def search(self, fresh=False, then=None):
         self.pick.set_subtitle("Searching…")
         self.refresh_button.set_sensitive(False)
 
@@ -310,6 +398,8 @@ class Targets:
             self.refresh_button.set_sensitive(True)
             self.scope.rebuild()
             self.sync()
+            if then:
+                then()
             self.pick.set_subtitle(
                 f"{len(self.available)} available" if self.available else
                 "Nothing new found" if self.found else "Nothing found. Is Manifold running?")
