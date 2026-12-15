@@ -16,7 +16,7 @@ LIMITS = {"height": (12, 28), "radius": (0, 20), "border": (0, 6), "inset": (0, 
 COLOURS = ("colour", "background", "activity", "peak_colour",
            "left_colour", "right_colour", "handle_colour")
 FLAGS = ("icons", "volume_fill", "show_peak", "latch", "meter", "ticks", "side_labels")
-TEXT = ("name", "icon")
+TEXT = ("name", "icon", "left_icon", "right_icon")
 KEYS = tuple(DEFAULTS) + COLOURS + ("meter",) + TEXT
 HEX = re.compile(r"#[0-9a-fA-F]{6}")
 
@@ -68,8 +68,8 @@ def plugin_layer(plugin):
     return layer
 
 
-def font_choice(saved):
-    value = saved.get("font") if isinstance(saved, dict) else None
+def font_choice(saved, key="font"):
+    value = saved.get(key) if isinstance(saved, dict) else None
     if not isinstance(value, dict) or not isinstance(value.get("family"), str) or not value["family"].strip():
         return None
     size = value.get("size", DEFAULTS["title_size"])
@@ -92,7 +92,8 @@ def font_file(family, weight, style):
         return None
 
 
-def plugin_font(plugin):
+def plugin_font(plugin, key="font"):
+    """The file for the plugin's name font, or for its "info_font" (the value line)."""
     saved = plugin.get_settings() if plugin is not None else {}
-    chosen = font_choice(saved if isinstance(saved, dict) else {})
+    chosen = font_choice(saved if isinstance(saved, dict) else {}, key)
     return font_file(chosen["family"], chosen["weight"], chosen["style"]) if chosen else None

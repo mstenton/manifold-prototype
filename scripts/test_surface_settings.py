@@ -28,7 +28,7 @@ modules = {"globals": host,
            "src.backend.DeckManagement.InputIdentifier": MagicMock()}
 with patch.dict(sys.modules, modules):
     from streamcontroller import config, prefs, ui
-    from streamcontroller.domains import DOMAINS
+    from streamcontroller.domains import DOMAINS, EVENTS
 
 Adw.init()
 FOUND = [("Speakers", {"key": "a"}), ("Headphones", {"key": "b"})]
@@ -60,8 +60,26 @@ class Plugin:
         self.restyled += 1
 
 
+class Events:
+    """Stands in for the host's event manager: event -> assigner."""
+
+    def __init__(self, domain):
+        self.assigners = {op.id: SimpleNamespace(id=op.id) for op in DOMAINS[domain].ops}
+        self.map = {EVENTS[op.event](): self.assigners[op.id] for op in DOMAINS[domain].ops if op.event}
+
+    def get_event_map(self):
+        return dict(self.map)
+
+    def get_event_assigner_by_id(self, id):
+        return self.assigners.get(id)
+
+
 class Action:
     is_dial = True
+
+    def set_event_assignment(self, event, assigner):
+        self.event_manager.map[event] = assigner
+        self.assigned.append((event, assigner and assigner.id))
 
     def __init__(self, domain="outputs"):
         self.domain = domain
@@ -69,6 +87,8 @@ class Action:
         self.bridge = Bridge()
         self.plugin_base = Plugin()
         self.synced = self.restyled = 0
+        self.event_manager = Events(domain)
+        self.assigned = []
 
     def get_settings(self):
         return copy.deepcopy(self.settings)
@@ -108,6 +128,23 @@ class Pages(unittest.TestCase):
                 rows = config.build(action)
                 self.assertEqual(titles(rows), (["Preview"] if dial else []) + [
                     "Target", "Customise", "Appearance", "Colours", "Controls"], (key, dial))
+
+    def test_each_gesture_can_be_given_an_operation_and_shows_the_current_one(self):
+        action = Action("outputs")
+        rows = {r.get_title(): r for r in config.gesture_rows(action, DOMAINS["outputs"])}
+        self.assertEqual(list(rows), ["Turn right", "Turn left", "Press dial", "Touch", "Hold touch"])
+        self.assertEqual(rows["Turn right"].get_selected_item().get_string(), "Volume up")
+        self.assertEqual(rows["Hold touch"].get_selected_item().get_string(), "Nothing")
+        labels = [rows["Press dial"].get_model().get_string(i)
+                  for i in range(rows["Press dial"].get_model().get_n_items())]
+        rows["Press dial"].set_selected(labels.index("Next target"))
+        self.assertEqual(action.assigned[-1][1], "next-target")
+        rows["Press dial"].set_selected(0)
+        self.assertEqual(action.assigned[-1][1], None)
+        self.assertEqual(len(action.assigned), 2)             # no echo from filling the lists
+        action.is_dial = False
+        self.assertEqual([r.get_title() for r in config.gesture_rows(action, DOMAINS["outputs"])],
+                         ["Press key"])
 
     def test_targets_saved_without_a_name_get_one_from_discovery_or_a_number(self):
         action = Action()

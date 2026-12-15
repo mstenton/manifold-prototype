@@ -17,7 +17,7 @@ from PIL import ImageColor
 from gi.repository import Adw, Gtk
 from . import dial, prefs, ui
 from .client import Refused
-from .domains import DOMAINS
+from .domains import DOMAINS, EVENTS
 
 MAX_TARGETS = 16
 ALL = "All targets in this action"
@@ -401,18 +401,55 @@ def linked(action, targets, title, subtitle, domain, key, noun):
     return row
 
 
-def choose_icon(scope, field):
+def choose_icon(scope, field, key="icon"):
     """Ask the host's asset manager for a picture and keep it if it can be drawn."""
     def note(text):
-        field.show(scope.shown("icon"), scope.own("icon") is not None, text)
+        field.show(scope.shown(key), scope.own(key) is not None, text)
 
     def chosen(path):
         if path and dial.custom_icon(path):
-            scope.write("icon", path)
+            scope.write(key, path)
         elif path:
             note("Unsupported image. Use PNG, JPEG or WebP")
 
     ui.pick_asset(chosen, lambda: note("StreamController's asset picker is unavailable"))
+
+
+GESTURES = {"key": "Press key", "right": "Turn right", "left": "Turn left",
+            "press": "Press dial", "touch": "Touch", "hold": "Hold touch"}
+
+
+def gesture_rows(action, domain):
+    """One row per gesture: what it does. The host keeps the assignments; this is
+    the same data as its own Event Assigner, put where the other settings are."""
+    rows = []
+    for name, label in GESTURES.items():
+        if (name == "key") == action.is_dial:
+            continue
+        event = EVENTS[name]()
+        row = ui.choice(label)
+        labels = ["Nothing"] + [op.label for op in domain.ops]
+
+        def current(event=event):
+            chosen = action.event_manager.get_event_map().get(event)
+            ids = [op.id for op in domain.ops]
+            return 1 + ids.index(chosen.id) if chosen and chosen.id in ids else 0
+
+        def show(row=row, current=current):
+            ui.model(row, labels, current())
+
+        def picked(row, *_, event=event, current=current):
+            index = row.get_selected()
+            if index == current():      # also true while the list is being filled
+                return
+            assigner = (action.event_manager.get_event_assigner_by_id(domain.ops[index - 1].id)
+                        if index > 0 else None)
+            action.set_event_assignment(event, assigner)
+
+        show()
+        row.connect("notify::selected", picked)
+        rows.append(row)
+    return rows
 
 
 def build(action):
@@ -440,12 +477,18 @@ def build(action):
                       lambda: scope.write("icon", None))
     scope.add("icon", icon)
     look = [name.row, icon.row]
+    sides = {}
     if action.is_dial:
         look.append(field(ui.switch, "icons", "Show icon or artwork", "").row)
         look.append(field(ui.spin, "height", "Bar height", "Pixels",
                           *prefs.LIMITS["height"], 1, 0).row)
     if domain.bar == "position":
-        look.append(field(ui.switch, "side_labels", "Show L and R", "Marks the left and right ends").row)
+        for key, title in (("left_icon", "Left icon"), ("right_icon", "Right icon")):
+            side = ui.picture(title, lambda key=key: choose_icon(scope, sides[key], key),
+                              lambda key=key: scope.write(key, None))
+            sides[key] = scope.add(key, side)
+            look.append(side.row)
+        look.append(field(ui.switch, "side_labels", "Show L and R", "Letters at the ends when there is no icon").row)
         look.append(field(ui.switch, "ticks", "Show tick marks", "").row)
     if domain.meter:
         if action.is_dial:
@@ -455,8 +498,8 @@ def build(action):
         look.append(field(ui.switch, "show_peak", "Show peak marker", "").row)
         look.append(field(ui.switch, "latch", "Keep clipping indicator until reset", "").row)
 
-    controls = [field(ui.spin, "step", "Step", "Percent of the range per click",
-                      0.001, 100, 0.1, 3).row]
+    controls = gesture_rows(action, domain) + [
+        field(ui.spin, "step", "Step", "Percent of the range per click", 0.001, 100, 0.1, 3).row]
 
     names = [("colour", "Bar colour", "Automatic follows the kind of control")]
     if domain.bar == "position":
@@ -542,7 +585,7 @@ def plugin_area(plugin):
         ("colour", "Bar colour", "Automatic follows the kind of control"),
         ("background", "Track colour", ""), ("activity", "Activity colour", ""),
         ("peak_colour", "Peak colour", ""))]
-    fonts = font_rows(plugin)
+    fonts = font_row(plugin) + font_row(plugin, "info_font", "Info font", "Values and status under the name")
     for title, subtitle, rows in (("Font", "Names on dials", fonts), ("Bars", "Size and shape", bars),
                                   ("Activity meters", "Inset, peak and clipping", meters),
                                   ("Controls", "Defaults for every action", controls),
@@ -553,7 +596,7 @@ def plugin_area(plugin):
     return group
 
 
-def font_rows(plugin):
+def font_row(plugin, key="font", title="Name font", subtitle="Names and titles · 8–22 px"):
     """The host's own font chooser, with its own revert button."""
     try:
         from src.backend.DeckManagement.HelperMethods import (
@@ -561,24 +604,24 @@ def font_rows(plugin):
         from src.windows.mainWindow.elements.Sidebar.elements.LabelEditor import FontChooserButton
     except ImportError:
         return []
-    row = Adw.ActionRow(title="Name font", subtitle="Names and titles · 8–22 px")
+    row = Adw.ActionRow(title=title, subtitle=subtitle)
     chooser = FontChooserButton()
     row.add_suffix(chooser)
 
     def show():
-        chosen = prefs.font_choice(plugin.get_settings()) or {
+        chosen = prefs.font_choice(plugin.get_settings(), key) or {
             "family": find_fallback_font(), "size": prefs.DEFAULTS["title_size"],
             "weight": 400, "style": "normal"}
         chooser.button.set_font_desc(get_pango_font_description(
             chosen["family"], chosen["size"], chosen["weight"], chosen["style"]))
-        chooser.revert_button.set_visible(prefs.font_choice(plugin.get_settings()) is not None)
+        chooser.revert_button.set_visible(prefs.font_choice(plugin.get_settings(), key) is not None)
 
     def save(value):
         settings = dict(plugin.get_settings())
         if value is None:
-            settings.pop("font", None)
+            settings.pop(key, None)
         else:
-            settings["font"] = value
+            settings[key] = value
         plugin.set_settings(settings)
         plugin.restyle()
         show()

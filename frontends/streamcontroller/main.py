@@ -345,7 +345,9 @@ class SurfaceAction(ActionCore):
                      settings.get("activity", ""), settings.get("peak_colour", ""),
                      prefs.plugin_font(self.plugin_base), settings.get("left_colour", ""),
                      settings.get("right_colour", ""), settings.get("handle_colour", ""),
-                     settings["ticks"], settings["side_labels"])
+                     settings["ticks"], settings["side_labels"],
+                     settings.get("left_icon", ""), settings.get("right_icon", ""),
+                     prefs.plugin_font(self.plugin_base, "info_font"))
         if self.last != signature:
             self.dial_base = dial.header(*signature)
             image = dial.paint(self.dial_base, self.bar)
