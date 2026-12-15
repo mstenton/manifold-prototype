@@ -23,7 +23,7 @@ def font(size, bold=True, path=None):
     return ImageFont.load_default(size=size)
 
 
-def label(draw, xy, text, size, width, colour=WHITE, bold=True, path=None):
+def label(draw, xy, text, size, width, colour=WHITE, bold=True, path=None, centre=False):
     face = font(size, bold, path)
     text = " ".join(text.split())[:96]
     if face.getlength(text) > width:
@@ -35,7 +35,7 @@ def label(draw, xy, text, size, width, colour=WHITE, bold=True, path=None):
             else:
                 hi = mid - 1
         text = text[:lo] + "…"
-    draw.text(xy, text, anchor="lm", font=face, fill=colour)
+    draw.text(xy, text, anchor="mm" if centre else "lm", font=face, fill=colour)
 
 
 @lru_cache(maxsize=64)
@@ -91,9 +91,12 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
         tint = ImageColor.getrgb(MUTED)
     track = level if ready and level is not None else 0
     media = kind in ("players", "last-player")
-    start = 61 if icons else 8
-    art_icon = custom_icon(icon) if icons and icon and icon.startswith("/") else None
-    if art_icon:
+    split = kind == "balance"       # side marks above the bar, no main icon
+    start = 61 if icons and not split else 8
+    art_icon = custom_icon(icon) if icons and icon and icon.startswith("/") and not split else None
+    if split:
+        pass
+    elif art_icon:
         image.paste(art_icon, (30-art_icon.width//2, 34-art_icon.height//2), art_icon)
     elif icons and pixels and media and not icon:
         art = Image.frombytes("RGBA", (64, 64), pixels).resize((48, 48), Image.Resampling.LANCZOS)
@@ -105,9 +108,12 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
         glyph = badge(kind, tint, muted, playing)
         image.paste(glyph, (6, 11), glyph)
     width = 193 - start
+    if split:
+        width = 104
     if font(size, True, font_path).getlength(title[:96]) > width:
         size = max(14, size - 3)
-    label(draw, (start, 19), title, size, width, path=font_path)
+    label(draw, (100 if split else start, 19 if not split else 24), title, size, width,
+          path=font_path, centre=split)
     if message or not ready:
         value = message or "Unavailable"
     elif kind == "balance":
@@ -117,7 +123,8 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
         value = detail or ("Playing" if playing else "Paused")
     else:
         value = "Muted" if muted else f"{track/10:g}%" if level is not None else detail
-    label(draw, (start, 47), value, 23 if len(value) <= 7 else 15, width, tint, path=info_path or font_path)
+    label(draw, (100 if split else start, 52 if split else 47), value, 23 if len(value) <= 7 else 15,
+          width, tint, path=info_path or font_path, centre=split)
     y = 92 - height
     border = min(border, (height-6)//2)
     h = height - 2*border
@@ -130,7 +137,12 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
     if kind == "balance":
         balance_bar(image, draw, (x, y, w, h), track, tint, ticks, side_labels,
                     rgb(left_colour, tint), rgb(right_colour, tint), rgb(handle_colour, (245, 248, 255)),
-                    side_icon(left_icon, h), side_icon(right_icon, h))
+                    None, None)
+        for art, text, cell in ((side_icon(left_icon, 40), "L", 6), (side_icon(right_icon, 40), "R", 154)):
+            if art:
+                image.paste(art, (cell + (40 - art.width) // 2, 6 + (40 - art.height) // 2), art)
+            elif side_labels:
+                draw.text((cell + 20, 28), text, font=font(30, True), anchor="mm", fill=(176, 188, 204))
     elif length and (volume or media):
         image.paste(tint, (x,y,x+length,y+h), rounded(length,h,max(0,radius-border)))
     inset = min(inset, (h-4)//2)
@@ -154,7 +166,7 @@ def balance_bar(image, draw, box, track, tint, ticks, side_labels, left, right, 
     a fill from the centre to the handle in the colour of the side it leans to,
     and a tall, narrow handle with fully rounded ends standing across the track."""
     x, y, w, h = box
-    end = h + 2                                  # room for a side mark at each end
+    end = 6
     handle_w = max(8, round(h * .5))
     inner = w - 2 * end
     centre = x + w / 2
@@ -171,12 +183,6 @@ def balance_bar(image, draw, box, track, tint, ticks, side_labels, left, right, 
             draw.line((tick, y + h // 2 + slim // 2 + 1, tick, y + h // 2 + slim // 2 + size), fill=faint)
     lean = left if at < centre else right
     pill(image, round(min(at, centre)), top, round(abs(at - centre)), slim, lean)
-    for art, text, cell in ((left_art, "L", x), (right_art, "R", x + w - end)):
-        if art:
-            image.paste(art, (cell + (end - art.width) // 2, y + (h - art.height) // 2), art)
-        elif side_labels:
-            draw.text((cell + end / 2, y + h / 2 + 1), text, font=font(max(10, h - 9), True),
-                      anchor="mm", fill=(176, 188, 204))
     pill(image, round(at - handle_w / 2), y - 1, handle_w, h + 2, grip)
 
 

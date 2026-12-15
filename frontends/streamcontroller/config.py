@@ -490,10 +490,12 @@ def build(action):
     icon = ui.picture("Icon", lambda: choose_icon(scope, icon),
                       lambda: scope.write("icon", None))
     scope.add("icon", icon)
-    look = [name.row, icon.row]
+    # A balance tile has side icons instead of a main one.
+    look = [name.row] if domain.bar == "position" else [name.row, icon.row]
     sides = {}
-    if action.is_dial:
+    if action.is_dial and domain.bar != "position":
         look.append(field(ui.switch, "icons", "Show icon or artwork", "").row)
+    if action.is_dial:
         look.append(field(ui.spin, "height", "Bar height", "Pixels",
                           *prefs.LIMITS["height"], 1, 0).row)
     if domain.bar == "position":
