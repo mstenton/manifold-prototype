@@ -135,6 +135,26 @@ class Frontend(unittest.TestCase):
             a.update_meter()
             self.assertEqual(count,a.set_media.call_count)
 
+    def test_dial_limit_and_target_transition(self):
+        a = self.action
+        a.is_dial = True
+        a.settings["targets"][0]["appearance"] = {"name":"Mix A", "step":"5"}
+        a.sync()
+        full = {"status":"Ready","card":{"progress":1000},"actions":[]}
+        a.changed(a.slot, full, None)
+        self.assertEqual(a.appearance()["name"], "Mix A")
+        count = a.set_media.call_count
+        a.gesture("right")
+        a.bridge.invoke.assert_not_called()
+        a.gesture("touch")
+        self.assertNotIn("name", a.appearance())
+        a.changed(a.slot, {"status":"ReadRequired"}, None)
+        a.gesture("left")
+        self.assertEqual(a.set_media.call_count, count)
+        a.changed(a.slot, full, None)
+        self.assertIsNone(a.pending_status)
+        self.assertEqual(a.set_media.call_count, count+1)
+
     def test_dial_peak_decays_and_clip_expires(self):
         a = self.action
         a.is_dial = True

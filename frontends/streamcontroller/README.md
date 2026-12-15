@@ -82,3 +82,7 @@ options. Turn off the volume fill for an activity-only display.
 Search available targets with Find, then Add. Active target selects a
 saved item for Move up or Remove. Appearance includes corner radius,
 border, track colour and independent activity and peak controls.
+
+Expand Individual target settings and select a mix to override its name,
+dial step, colours or icon. Choose image accepts PNG, JPEG and WebP.
+Clear an override to use the action default. Keep the image at its path.

@@ -66,6 +66,18 @@ def badge(kind, colour, muted, playing):
     return image.crop((40, 40, 200, 200)).resize((46, 46), Image.Resampling.LANCZOS)
 
 
+@lru_cache(maxsize=32)
+def custom_icon(path):
+    try:
+        with Image.open(path, formats=("PNG", "JPEG", "WEBP")) as src:
+            if src.width * src.height > 16000000:
+                return None
+            src.thumbnail((48, 48), Image.Resampling.LANCZOS)
+            return src.convert("RGBA")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+
+
 def header(kind, title, detail, level, muted, playing, colour, icon, pixels, message, ready, icons=True, size=18, height=22, volume=True, radius=8, border=2, inset=3, peak_width=5, background="", activity="", peak_colour=""):
     """Render once per card change. Artwork and names stay local to this action."""
     image = Image.new("RGB", (200, 100), "black")
@@ -79,7 +91,10 @@ def header(kind, title, detail, level, muted, playing, colour, icon, pixels, mes
     track = level if ready and level is not None else 0
     media = kind in ("players", "last-player")
     start = 61 if icons else 8
-    if icons and pixels and media and not icon:
+    art_icon = custom_icon(icon) if icons and icon and icon.startswith("/") else None
+    if art_icon:
+        image.paste(art_icon, (30-art_icon.width//2, 34-art_icon.height//2), art_icon)
+    elif icons and pixels and media and not icon:
         art = Image.frombytes("RGBA", (64, 64), pixels).resize((48, 48), Image.Resampling.LANCZOS)
         mask = rounded(48, 48, 7)
         image.paste(art, (6, 10), mask)

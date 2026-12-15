@@ -43,6 +43,7 @@ class SurfaceAction(ActionCore):
         self.visibility_timer = None
         self.meter_timer = self.bar = None
         self.active = False
+        self.pending_status = None
         self.feedback = None
         self.last = None
         self.current = {}
@@ -125,7 +126,25 @@ class SurfaceAction(ActionCore):
         self.sync()
         return False
 
+    def cancel_status(self):
+        if self.pending_status:
+            GLib.source_remove(self.pending_status)
+            self.pending_status = None
+
+    def defer_status(self, message=None):
+        if self.pending_status:
+            return
+        slot = self.slot
+
+        def display():
+            self.pending_status = None
+            if slot is self.slot and self.visible():
+                self.draw(message)
+            return False
+        self.pending_status = GLib.timeout_add(300, display)
+
     def release(self):
+        self.cancel_status()
         if self.visibility_timer:
             GLib.source_remove(self.visibility_timer)
             self.visibility_timer = None
@@ -180,7 +199,10 @@ class SurfaceAction(ActionCore):
             self.visibility_timer = GLib.timeout_add(200, self.check_visibility)
             if meter:
                 self.meter_timer = GLib.timeout_add(40, self.update_meter)
-            self.draw("Connecting")
+            if self.is_dial:
+                self.defer_status("Connecting")
+            else:
+                self.draw("Connecting")
         except Refused as error:
             self.draw(str(error))
 
@@ -188,6 +210,11 @@ class SurfaceAction(ActionCore):
         if slot is not self.slot or not self.visible():
             return
         self.current, self.pixels = snapshot, pixels
+        if self.is_dial and snapshot.get("status") not in ("Ready", "UnknownOutcome", "TimedOut", "Denied"):
+            self.bar = self.dial_base = self.last = None
+            self.defer_status()
+            return
+        self.cancel_status()
         if snapshot.get("level") is None or snapshot.get("status") != "Ready":
             self.bar = None
             self.latched = False
@@ -216,9 +243,19 @@ class SurfaceAction(ActionCore):
         self.perform(self.slot, self.current, action, gesture)
 
     def perform(self, slot, snapshot, action, gesture, prefix=""):
-        settings = self.get_settings()
+        settings = self.appearance()
+        if self.is_dial and gesture in ("left", "right"):
+            if not snapshot or self.pending_status:
+                return
+            level = snapshot.get("level", snapshot.get("card", {}).get("progress"))
+            if action in ("audio-set-level", "balance-adjust") and (
+                    (gesture == "right" and level == 1000) or
+                    (gesture == "left" and level == 0)):
+                return
         offer = next((a for a in snapshot.get("actions", []) if a["id"] == action), None)
         if not offer or offer["reason"] or snapshot["status"] != "Ready":
+            if self.is_dial and snapshot.get("status") != "Ready":
+                return
             self.flash("Unavailable")
             return
         argument = None
@@ -262,7 +299,7 @@ class SurfaceAction(ActionCore):
             kind = "bus"
             snapshot = self.bus_state or {}
         card = snapshot.get("card", {})
-        title = card.get("title") or self.active_target().get("label") or "Unavailable"
+        title = card.get("title") or self.active_target().get("label") or kind.title()
         if kind not in ("bus", "monitor"):
             title = settings.get("name") or self.active_target().get("name") or title
         details = card.get("details", [])
@@ -285,8 +322,11 @@ class SurfaceAction(ActionCore):
             self.set_media(image=dial.paint(self.dial_base, self.bar))
             self.last = signature
 
+    def appearance(self):
+        return {**self.get_settings(), **self.active_target().get("appearance", {})}
+
     def draw(self, message=None):
-        settings = self.get_settings()
+        settings = self.appearance()
         if self.is_dial:
             self.draw_dial(settings, message)
             return
@@ -398,6 +438,7 @@ class SurfaceAction(ActionCore):
                 settings.update(targets=saved, index=index)
                 self.set_settings(settings)
                 self.sync()
+                rebuild_styles()
                 if self.domain in ("inputs", "outputs"):
                     refresh_meters()
 
@@ -407,7 +448,64 @@ class SurfaceAction(ActionCore):
             control.connect("clicked", lambda _, value=mode: targets(value))
             order.add_suffix(control)
         targets(None)
-        appearance = Adw.ExpanderRow(title="Appearance")
+        styles = Adw.ExpanderRow(title="Individual target settings")
+        rows.append(styles)
+        groups = []
+
+        def rebuild_styles():
+            for old in groups:
+                styles.remove(old)
+            groups.clear()
+            for target in self.get_settings().get("targets", []):
+                group = Adw.ExpanderRow(title=target.get("label") or target.get("name") or "Target", use_markup=False)
+                styles.add_row(group)
+                groups.append(group)
+                style = target.get("appearance", {})
+
+                def store(key, value, selector=target["selector"]):
+                    settings = self.get_settings()
+                    for item in settings["targets"]:
+                        if item["selector"] == selector:
+                            custom = item.setdefault("appearance", {})
+                            if value:
+                                custom[key] = value
+                            else:
+                                custom.pop(key, None)
+                    self.set_settings(settings)
+                    if self.visible() and self.active_target().get("selector") == selector:
+                        self.draw()
+
+                for key, title in [("name", "Display name"), ("step", "Dial step (%)"),
+                                   ("colour", "Accent colour"), ("background", "Track colour"),
+                                   ("activity", "Activity colour"), ("peak_colour", "Peak colour")]:
+                    entry = Adw.EntryRow(title=title)
+                    entry.set_text(str(style.get(key, "")))
+                    entry.connect("changed", lambda widget, k=key, save=store: save(k, widget.get_text()))
+                    group.add_row(entry)
+                icon = Adw.EntryRow(title="Icon text or image path")
+                icon.set_text(style.get("icon", ""))
+                icon.connect("changed", lambda widget, save=store: save("icon", widget.get_text()))
+                choose = Gtk.Button(label="Choose image")
+                icon.add_suffix(choose)
+
+                def browse(button, entry=icon):
+                    dialog = Gtk.FileDialog(title="Choose a PNG, JPEG or WebP icon")
+                    def picked(source, result):
+                        try:
+                            path = source.open_finish(result).get_path()
+                            if path and dial.custom_icon(path):
+                                entry.set_text(path)
+                            elif path:
+                                entry.set_title("Unsupported image")
+                        except GLib.Error:
+                            pass
+                    dialog.open(button.get_root(), None, picked)
+
+                choose.connect("clicked", browse)
+                group.add_row(icon)
+
+        rebuild_styles()
+        appearance = Adw.ExpanderRow(title="Appearance defaults")
         rows.append(appearance)
 
         def switch(group, key, title):
