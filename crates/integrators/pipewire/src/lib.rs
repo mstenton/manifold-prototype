@@ -1,0 +1,79 @@
+//! Daemon-side handle. A global search for players must not even start the
+//! output worker. Each Core holds its own leases on one supervised process.
+use manifold_integrator::Integrator;
+use manifold_integrator_sandbox::{Codec, SharedWorker, Worker};
+use manifold_protocols::{
+    AUDIO_COMMAND, AUDIO_GRAPH, AudioGraph, AudioInventory, AudioRequest, OUTPUTS_CHANGED,
+};
+use manifold_vocab::{
+    IntegratorEvent, InvocationRequest, Lease, Outcome, RequestKind, SourceRequest, SourceResponse,
+    SubscriptionName, Unavailable,
+};
+use std::sync::{OnceLock, mpsc::Sender};
+
+#[derive(Default)]
+pub struct Outputs {
+    remote: OnceLock<Box<dyn Integrator>>,
+    events: OnceLock<Sender<IntegratorEvent>>,
+}
+
+pub fn codecs() -> Vec<Codec> {
+    vec![
+        Codec::new::<AudioInventory, AudioGraph>(AUDIO_GRAPH),
+        Codec::invoke::<AudioRequest>(AUDIO_COMMAND),
+    ]
+}
+
+impl Outputs {
+    fn worker(&self) -> &dyn Integrator {
+        static ONE: SharedWorker = SharedWorker::new();
+        self.remote
+            .get_or_init(|| {
+                let remote = ONE.integrator(Worker {
+                    binary: "manifold-pipewire-worker",
+                    codecs: codecs(),
+                    allowed: vec![],
+                    kinds: &[AUDIO_GRAPH, AUDIO_COMMAND],
+                    subscriptions: &[OUTPUTS_CHANGED],
+                    session_environment: false,
+                    credential_file: None,
+                });
+                if let Some(events) = self.events.get() {
+                    remote.set_event_sender(events.clone());
+                }
+                remote
+            })
+            .as_ref()
+    }
+}
+
+impl Integrator for Outputs {
+    fn serves(&self) -> Vec<RequestKind> {
+        [AUDIO_GRAPH, AUDIO_COMMAND]
+            .map(|name| RequestKind(name.into()))
+            .into()
+    }
+    fn subscriptions(&self) -> Vec<SubscriptionName> {
+        vec![SubscriptionName(OUTPUTS_CHANGED.into())]
+    }
+    fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
+        if let Some(remote) = self.remote.get() {
+            remote.set_event_sender(sender.clone())
+        }
+        let _ = self.events.set(sender);
+    }
+    fn grant_lease(&self, lease: &Lease) {
+        self.worker().grant_lease(lease)
+    }
+    fn release_lease(&self, lease: &Lease) {
+        if let Some(remote) = self.remote.get() {
+            remote.release_lease(lease)
+        }
+    }
+    fn source(&self, r: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+        self.worker().source(r)
+    }
+    fn invoke(&self, r: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        self.worker().invoke(r)
+    }
+}

@@ -2139,6 +2139,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-adapter-level"
+version = "0.1.0"
+dependencies = [
+ "manifold-adapter",
+ "manifold-protocols",
+ "manifold-vocab",
+]
+
+[[package]]
 name = "manifold-adapter-media"
 version = "0.1.0"
 dependencies = [
@@ -2149,15 +2158,6 @@ dependencies = [
 
 [[package]]
 name = "manifold-adapter-notification"
-version = "0.1.0"
-dependencies = [
- "manifold-adapter",
- "manifold-protocols",
- "manifold-vocab",
-]
-
-[[package]]
-name = "manifold-adapter-output"
 version = "0.1.0"
 dependencies = [
  "manifold-adapter",
@@ -2418,19 +2418,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "manifold-integrator-audio"
-version = "0.1.0"
-dependencies = [
- "manifold-integrator",
- "manifold-integrator-sandbox",
- "manifold-protocols",
- "manifold-vocab",
- "pipewire",
- "rustix",
- "serde_json",
-]
-
-[[package]]
 name = "manifold-integrator-brave"
 version = "0.1.0"
 dependencies = [
@@ -2566,6 +2553,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-integrator-pipewire"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator",
+ "manifold-integrator-sandbox",
+ "manifold-protocols",
+ "manifold-vocab",
+ "pipewire",
+ "serde_json",
+]
+
+[[package]]
 name = "manifold-integrator-process"
 version = "0.1.0"
 dependencies = [
@@ -2651,18 +2650,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "manifold-pipewire-worker"
-version = "0.1.0"
-dependencies = [
- "manifold-integrator",
- "manifold-integrator-sandbox",
- "manifold-protocols",
- "manifold-vocab",
- "pipewire",
- "serde_json",
-]
-
-[[package]]
 name = "manifold-protocols"
 version = "0.1.0"
 dependencies = [
@@ -2681,6 +2668,15 @@ name = "manifold-provider-applications"
 version = "0.1.0"
 dependencies = [
  "manifold-desktop-entry",
+ "manifold-protocols",
+ "manifold-provider",
+ "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-provider-audio"
+version = "0.1.0"
+dependencies = [
  "manifold-protocols",
  "manifold-provider",
  "manifold-vocab",
@@ -2780,15 +2776,6 @@ dependencies = [
 name = "manifold-provider-pins"
 version = "0.1.0"
 dependencies = [
- "manifold-provider",
- "manifold-vocab",
-]
-
-[[package]]
-name = "manifold-provider-players"
-version = "0.1.0"
-dependencies = [
- "manifold-protocols",
  "manifold-provider",
  "manifold-vocab",
 ]
@@ -2897,9 +2884,9 @@ dependencies = [
  "manifold-adapter-editor",
  "manifold-adapter-file",
  "manifold-adapter-game",
+ "manifold-adapter-level",
  "manifold-adapter-media",
  "manifold-adapter-notification",
- "manifold-adapter-output",
  "manifold-adapter-pin",
  "manifold-adapter-player",
  "manifold-adapter-query",
@@ -2913,7 +2900,6 @@ dependencies = [
  "manifold-core",
  "manifold-desktop-entry",
  "manifold-integrator",
- "manifold-integrator-audio",
  "manifold-integrator-brave",
  "manifold-integrator-clipboard",
  "manifold-integrator-command",
@@ -2927,6 +2913,7 @@ dependencies = [
  "manifold-integrator-mpv",
  "manifold-integrator-notifications",
  "manifold-integrator-pass",
+ "manifold-integrator-pipewire",
  "manifold-integrator-process",
  "manifold-integrator-qutebrowser",
  "manifold-integrator-sandbox",
@@ -2937,6 +2924,7 @@ dependencies = [
  "manifold-protocols",
  "manifold-provider",
  "manifold-provider-applications",
+ "manifold-provider-audio",
  "manifold-provider-browser",
  "manifold-provider-clipboard",
  "manifold-provider-counter",
@@ -2948,7 +2936,6 @@ dependencies = [
  "manifold-provider-notifications",
  "manifold-provider-pass",
  "manifold-provider-pins",
- "manifold-provider-players",
  "manifold-provider-repository",
  "manifold-provider-saved",
  "manifold-provider-stdin",

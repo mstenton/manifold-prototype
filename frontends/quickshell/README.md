@@ -71,8 +71,8 @@ waiting. It lasts until the shell is restarted.
 A preset is a way in with a name: the bar's chords (summon the bar, then `p`) and a
 compositor binding both choose from the same list. The daemon has `search`,
 `clipboard`, `emoji`, `pass`, `browser`, `music`, `players` (every MPRIS player),
-`outputs` (opens `@system #audio`), `games`, `windows` and `here` (about the
-window in front). `players`, `outputs` and `here` have no default keys.
+`outputs` (opens `@audio #outputs`), `games`, `windows` and `here` (about the
+window in front). `v` opens outputs. `players` and `here` have no default keys.
 Config can add presets or replace a built-in by name:
 
 ```toml
@@ -86,10 +86,9 @@ attach = false        # true is about the window in front (§8.3)
 bar = false           # true puts its first three lines in the bar
 ```
 
-`@system` shows one **Audio** row with the default output and output count.
-Open it to browse the outputs, or type a device name in System to find it
-directly. `@system #audio` goes straight to the list, as do older launch
-commands that name the `outputs` Provider.
+`@audio` lists outputs and media players. Filter with `#outputs`, `#players`
+or `#playing`. The old `@system #audio` and `@players` queries still work,
+as do launch commands naming `outputs` or `players`.
 
 The Ctrl keys the hints show can be moved, or taken away:
 

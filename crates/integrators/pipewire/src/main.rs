@@ -3,7 +3,7 @@ mod gain;
 mod graph;
 
 use manifold_integrator::Integrator;
-use manifold_integrator_sandbox::{Codec, Manifest, serve};
+use manifold_integrator_sandbox::{Manifest, serve};
 use manifold_protocols::*;
 use manifold_vocab::{
     IntegratorEvent, InvocationRequest, Lease, Outcome, RequestKind, SourceRequest, SourceResponse,
@@ -153,10 +153,7 @@ fn main() {
         events: Mutex::default(),
         stop: Mutex::default(),
     };
-    let codecs = vec![
-        Codec::new::<AudioInventory, AudioGraph>(AUDIO_GRAPH),
-        Codec::invoke::<AudioRequest>(AUDIO_COMMAND),
-    ];
+    let codecs = manifold_integrator_pipewire::codecs();
     if let Err(error) = serve(Box::new(worker), codecs, &manifest) {
         eprintln!("manifold-pipewire-worker: {error}");
         std::process::exit(1)

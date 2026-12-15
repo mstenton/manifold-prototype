@@ -13,9 +13,9 @@ use manifold_adapter_container::ContainerAdapter;
 use manifold_adapter_editor::EditorAdapter;
 use manifold_adapter_file::FileAdapter;
 use manifold_adapter_game::{ContactAdapter, GameAdapter, GamePlaceAdapter};
+use manifold_adapter_level::ControlAdapter;
 use manifold_adapter_media::{MediaAdapter, MusicLibraryAdapter};
 use manifold_adapter_notification::NotificationAdapter;
-use manifold_adapter_output::OutputAdapter;
 use manifold_adapter_pin::PinAdapter;
 use manifold_adapter_player::PlayerAdapter;
 use manifold_adapter_query::QueryAdapter;
@@ -27,7 +27,6 @@ use manifold_adapter_window::WindowAdapter;
 use manifold_adapter_workspace::WorkspaceAdapter;
 use manifold_core::Core;
 use manifold_integrator::Integrator;
-use manifold_integrator_audio::AudioIntegrator;
 use manifold_integrator_clipboard::ClipboardIntegrator;
 use manifold_integrator_command::CommandIntegrator;
 use manifold_integrator_counter::CounterIntegrator;
@@ -39,6 +38,7 @@ use manifold_integrator_mpris::MprisIntegrator;
 use manifold_integrator_mpv::MpvIntegrator;
 use manifold_integrator_notifications::NotificationsIntegrator;
 use manifold_integrator_pass::PassIntegrator;
+use manifold_integrator_pipewire::Outputs;
 use manifold_integrator_process::ProcessIntegrator;
 use manifold_integrator_qutebrowser::QutebrowserIntegrator;
 use manifold_integrator_stdin::StdinIntegrator;
@@ -47,6 +47,7 @@ use manifold_integrator_steam::SteamIntegrator;
 use manifold_integrator_system::SystemIntegrator;
 use manifold_provider::Provider;
 use manifold_provider_applications::{ApplicationsProvider, WorkspacesProvider};
+use manifold_provider_audio::AudioProvider;
 use manifold_provider_browser::BrowserProvider;
 use manifold_provider_clipboard::ClipboardProvider;
 use manifold_provider_counter::CounterProvider;
@@ -58,7 +59,6 @@ use manifold_provider_music::MusicProvider;
 use manifold_provider_notifications::NotificationsProvider;
 use manifold_provider_pass::PassProvider;
 use manifold_provider_pins::PinsProvider;
-use manifold_provider_players::PlayersProvider;
 use manifold_provider_repository::RepositoryProvider;
 use manifold_provider_stdin::StdinProvider;
 use manifold_provider_system::SystemProvider;
@@ -73,7 +73,7 @@ const FIRST_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(
 
 /// The global session. Order only breaks ties between equal weights (§10.6).
 /// Domains that must be addressed are here so that `@` can reach them (§8.5).
-const GLOBAL: &str = "apps,workspaces,games,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,players,system,web";
+const GLOBAL: &str = "apps,workspaces,games,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,audio,system,web";
 const LEGACY_OUTPUTS: &str = "outputs";
 const LEGACY_YOUTUBE: &str = "yt";
 const DEFAULT_SEARCH_URL: &str = "https://search.brave.com/search?q={query}";
@@ -156,8 +156,8 @@ fn default_presets() -> Vec<manifold_config::Preset> {
         ("pass", Some('p'), "pass", "", false, false),
         ("browser", Some('b'), "browser", "", false, false),
         ("music", Some('m'), "music", "", false, false),
-        ("players", None, "players", "", false, false),
-        ("outputs", None, "system", "#audio", false, false),
+        ("players", None, "audio", "#players", false, false),
+        ("outputs", Some('v'), "audio", "#outputs", false, false),
         ("games", Some('g'), "games", "", false, false),
         ("windows", Some('w'), "apps", "#running", true, false),
         // About the window in front: for a compositor binding.
@@ -316,7 +316,7 @@ fn global_without(disabled: &[String]) -> (String, Vec<manifold_config::Problem>
     let mut problems = Vec::new();
     let known: Vec<_> = GLOBAL.split(',').collect();
     for name in disabled {
-        if name != LEGACY_YOUTUBE && !known.contains(&name.as_str()) {
+        if name != "players" && name != LEGACY_YOUTUBE && !known.contains(&name.as_str()) {
             problems.push(manifold_config::Problem {
                 at: "[providers] disable".to_string(),
                 message: format!("`{name}` is not in the default session"),
@@ -326,7 +326,11 @@ fn global_without(disabled: &[String]) -> (String, Vec<manifold_config::Problem>
     let kept: Vec<_> = known
         .iter()
         .copied()
-        .filter(|name| !disabled.iter().any(|off| off == name))
+        .filter(|name| {
+            !disabled
+                .iter()
+                .any(|off| off == name || (off == "players" && *name == "audio"))
+        })
         .collect();
     if kept.is_empty() {
         problems.push(manifold_config::Problem {
@@ -438,16 +442,18 @@ pub fn begin_with(core: &mut Core, names: Option<&str>, start: Option<&str>) {
     let alone = names.is_some_and(|names| !names.contains(',')) || prompt().is_some();
     // The pins are listed under their own scope, which is the one Provider
     // searched; the others are there only to say what a pinned Item is.
-    let scope = if names == Some("pins") {
+    let scope = if names == Some("system") {
+        Some("@system".into())
+    } else if names == Some("pins") {
         Some("@pins".to_string())
     } else {
         alone.then(|| core.sole_scope()).flatten()
     };
     let start = start.unwrap_or_default();
-    // Older launchers named the outputs Provider directly. Keep that
-    // invocation opening the same picker, through System's new filter (§8).
+    // All aliases commit the canonical scope and qualifiers (§8, §12).
     let start = match names {
-        Some(LEGACY_OUTPUTS) => format!("#audio {start}"),
+        Some(LEGACY_OUTPUTS) => format!("#outputs {start}"),
+        Some("players") => format!("#players {start}"),
         Some(LEGACY_YOUTUBE) => format!("#youtube {start}"),
         _ => start.to_string(),
     };
@@ -503,7 +509,7 @@ pub const PROVIDERS: &[&str] = &[
     "clipboard",
     "notifications",
     "pins",
-    "players",
+    "audio",
     "browser",
     "pass",
     "web",
@@ -513,10 +519,9 @@ pub const PROVIDERS: &[&str] = &[
 /// Whether every name is one `core_for` can build. A daemon calls this on what
 /// a client sends: a client must not be able to end it with a misspelling.
 pub fn check_providers(names: &str) -> Result<(), String> {
-    match names
-        .split(',')
-        .find(|name| ![LEGACY_OUTPUTS, LEGACY_YOUTUBE].contains(name) && !PROVIDERS.contains(name))
-    {
+    match names.split(',').find(|name| {
+        ![LEGACY_OUTPUTS, "players", LEGACY_YOUTUBE].contains(name) && !PROVIDERS.contains(name)
+    }) {
         Some(name) => Err(format!("unrecognised provider: {name}")),
         None => Ok(()),
     }
@@ -555,11 +560,14 @@ fn build(names: Option<&str>) -> Core {
         let mut all: Vec<&str> = names
             .split(',')
             .map(|name| match name {
-                LEGACY_OUTPUTS => "system",
+                LEGACY_OUTPUTS | "players" => "audio",
                 LEGACY_YOUTUBE => "web",
                 _ => name,
             })
             .collect();
+        if names == "system" {
+            all.push("audio");
+        }
         if all.contains(&"pins") {
             for live in LIVE_PROVIDERS {
                 if !all.contains(live) {
@@ -620,7 +628,7 @@ fn build(names: Option<&str>) -> Core {
                 "clipboard" => Box::new(ClipboardProvider),
                 "notifications" => Box::new(NotificationsProvider),
                 "pins" => Box::new(PinsProvider::new(pin_book())),
-                "players" => Box::new(PlayersProvider),
+                "audio" => Box::new(AudioProvider),
                 "browser" => Box::new(BrowserProvider::from_environment()),
                 "pass" => Box::new(PassProvider::default()),
                 "web" => Box::new(
@@ -703,7 +711,9 @@ fn build(names: Option<&str>) -> Core {
         Box::new(ContactAdapter),
         Box::new(GamePlaceAdapter),
         Box::new(PlayerAdapter),
-        Box::new(OutputAdapter),
+        Box::new(ControlAdapter::Default),
+        Box::new(ControlAdapter::Mute),
+        Box::new(ControlAdapter::Level),
         Box::new(EditorAdapter),
         Box::new(ChoiceAdapter),
     ];
@@ -717,7 +727,7 @@ fn build(names: Option<&str>) -> Core {
     // never asks a window question, a web search or a video, and each of those
     // is a process of its own that costs a spawn, confinement and a handshake
     // before the session can open. It does not start them (§1.2).
-    const LIVE_ONLY: &[&str] = &["notifications", "pins", "players", "system", "music"];
+    const LIVE_ONLY: &[&str] = &["notifications", "pins", "audio", "system", "music"];
     let live_only =
         names.is_some_and(|names| names.split(',').all(|name| LIVE_ONLY.contains(&name)));
     let mut integrators: Vec<Box<dyn Integrator>> = vec![
@@ -735,7 +745,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(SteamIntegrator::from_environment()),
         Box::new(EmacsIntegrator::default()),
         Box::new(MprisIntegrator::default()),
-        Box::new(AudioIntegrator::default()),
+        Box::new(Outputs::default()),
         Box::new(StdoutIntegrator::new(chosen())),
     ];
     if !live_only {
@@ -764,6 +774,8 @@ fn build(names: Option<&str>) -> Core {
     if let Some(record) = usage_record() {
         core.record_usage_in(record);
     }
+    core.alias_query(Some("system"), "#audio", "audio", "outputs");
+    core.alias_query(None, "@players", "audio", "players");
     core.use_pins(pin_book());
     core.add_value_provider(Box::new(ValuesProvider));
     core.set_key_overrides(config().keys.iter().map(|(action, key)| {
@@ -854,7 +866,7 @@ mod config_tests {
         assert!(problems.is_empty());
         assert_eq!(
             session,
-            "apps,workspaces,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,players,system,web"
+            "apps,workspaces,editor,repository,browser,files,music,emoji,clipboard,notifications,pass,audio,system,web"
         );
     }
 

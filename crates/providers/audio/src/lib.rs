@@ -1,0 +1,329 @@
+//! Audio composes two independent sources. Each view leases only what it lists (§4.6, §6.2).
+mod outputs;
+use manifold_protocols::OUTPUTS_CHANGED;
+use manifold_provider::{Completes, SigilCandidate};
+use manifold_vocab::{Conditions, Meaning, Modifier, Section, SectionId};
+use std::collections::BTreeMap;
+
+use manifold_protocols::{Player, PlayerListRequest};
+use manifold_provider::{
+    Arranges, Provider, SearchResult, SourceAccess,
+    score::{Score, Used},
+};
+use manifold_vocab::{
+    Attribute, AttributeName, AttributeShape, Facet, FacetContract, Item, ItemId, LiveOrdering,
+    LiveResultSet, ModifierId, PresentationHints, Registrations, RequestKind, ScopeName,
+    SourceRequest, SubscriptionName, Unavailable,
+};
+
+const PROVENANCE: &str = "audio";
+const PLAYER_FACET: &str = "media-player";
+const ID_ATTRIBUTE: &str = "player-id";
+const STATE_ATTRIBUTE: &str = "player-state";
+
+pub struct AudioProvider;
+
+fn item(mut player: Player) -> Item {
+    for field in [&mut player.name, &mut player.title, &mut player.artist] {
+        *field = field.split_whitespace().collect::<Vec<_>>().join(" ");
+        field.retain(|c| !c.is_control());
+    }
+    let state: Vec<&str> = [
+        (player.playing, "playing"),
+        (player.can_play_pause, "toggle"),
+        (player.can_next, "next"),
+        (player.can_previous, "previous"),
+    ]
+    .into_iter()
+    .filter_map(|(holds, name)| holds.then_some(name))
+    .collect();
+    let text = |name: &str, value: String| (AttributeName::new(name), Attribute::Text(value));
+    // The song is what is looked for; the player says whose it is.
+    let (primary, supporting) = if player.title.is_empty() {
+        (player.name.clone(), Vec::new())
+    } else {
+        let by: Vec<String> = [player.artist, player.name]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect();
+        (player.title, vec![by.join(" · ")])
+    };
+    Item {
+        identity: ItemId::from_str(&format!("player:{}", player.id)),
+        kind: "MediaPlayer".to_string(),
+        facets: std::iter::once(Facet(PLAYER_FACET.into()))
+            .chain(player.playing.then(|| Facet("audio-playing".into())))
+            .collect(),
+        attributes: BTreeMap::from([
+            text(ID_ATTRIBUTE, player.id),
+            text("player-owner", player.owner),
+            text(STATE_ATTRIBUTE, state.join(",")),
+        ]),
+        provenance: PROVENANCE.to_string(),
+        presentation_hints: PresentationHints {
+            found_in: None,
+            gauges: Default::default(),
+            glyph: if player.playing {
+                "\u{f04b}"
+            } else {
+                "\u{f04c}"
+            }
+            .to_string(),
+            primary,
+            supporting,
+            bound_slots: Vec::new(),
+            trailing: Vec::new(),
+            visual: None,
+        },
+    }
+}
+
+impl Provider for AudioProvider {
+    fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
+        Some(self)
+    }
+
+    fn arranges(&self) -> Option<&dyn Arranges> {
+        Some(self)
+    }
+
+    fn completes(&self) -> Option<&dyn Completes> {
+        Some(self)
+    }
+
+    fn registrations(&self) -> Registrations {
+        Registrations {
+            facets: [
+                PLAYER_FACET,
+                "audio-playing",
+                "audio-output",
+                "level",
+                "mute",
+                "default",
+            ]
+            .map(|name| (Facet(name.into()), FacetContract::None))
+            .into(),
+            attribute_names: [
+                "player-owner",
+                ID_ATTRIBUTE,
+                STATE_ATTRIBUTE,
+                "output-id",
+                "output-state",
+                "audio-generation",
+                "audio-serial",
+            ]
+            .map(|name| (AttributeName::new(name), AttributeShape::Text))
+            .into(),
+            scope: Some(ScopeName(PROVENANCE.into())),
+            scope_card: Some(manifold_vocab::ScopeCard::new("\u{f028}", "Audio")),
+            ..Default::default()
+        }
+    }
+
+    fn search(&self, query: &str, mods: &[ModifierId], source: &dyn SourceAccess) -> SearchResult {
+        self.search_scoped(
+            query,
+            mods,
+            &Conditions::default(),
+            source,
+            usize::MAX,
+            false,
+        )
+    }
+
+    fn search_scoped(
+        &self,
+        query: &str,
+        mods: &[ModifierId],
+        conditions: &Conditions,
+        source: &dyn SourceAccess,
+        _: usize,
+        addressed: bool,
+    ) -> SearchResult {
+        if !mods.is_empty() {
+            return SearchResult::default();
+        }
+        let mut result = SearchResult::default();
+        if wants(OUTPUTS_CHANGED, conditions, addressed) {
+            result = outputs::search(query, source);
+        }
+        if wants("players.changed", conditions, addressed) {
+            let players = players(query, source, requires(conditions, "audio-playing"));
+            result.items.extend(players.items);
+            result.reason = result.reason.or(players.reason);
+        }
+        result
+    }
+}
+
+fn requires(c: &Conditions, name: &str) -> bool {
+    c.facet(&Facet(name.into())) == Some(true)
+}
+fn wants(name: &str, c: &Conditions, addressed: bool) -> bool {
+    let outputs = requires(c, "audio-output");
+    match name {
+        OUTPUTS_CHANGED => {
+            (addressed || outputs) && !requires(c, PLAYER_FACET) && !requires(c, "audio-playing")
+        }
+        "players.changed" => !outputs,
+        _ => false,
+    }
+}
+
+impl Completes for AudioProvider {
+    fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
+        [
+            ("outputs", "audio-output", "Playback destinations"),
+            ("players", PLAYER_FACET, "Media players"),
+            ("playing", "audio-playing", "Playing now"),
+        ]
+        .into_iter()
+        .filter(|(name, _, _)| name.starts_with(partial))
+        .map(|(name, facet, detail)| {
+            SigilCandidate::Modifier(
+                Modifier::new(
+                    ModifierId::from_str(&format!("audio:{name}")),
+                    &format!("#{name}"),
+                    "\u{f028}",
+                )
+                .about(detail)
+                .meaning(Meaning::Facet {
+                    facet: Facet(facet.into()),
+                    present: true,
+                }),
+            )
+        })
+        .collect()
+    }
+}
+
+fn players(query: &str, source: &dyn SourceAccess, playing: bool) -> SearchResult {
+    let players = source
+        .source(&SourceRequest {
+            kind: RequestKind("player-list".into()),
+            payload: Box::new(PlayerListRequest),
+        })
+        .and_then(|response| {
+            response
+                .payload
+                .downcast::<Vec<Player>>()
+                .map_err(|_| Unavailable::Failed)
+        });
+    let players = match players {
+        Ok(players) => *players,
+        Err(reason) => {
+            return SearchResult {
+                items: Vec::new(),
+                reason: Some(reason),
+            };
+        }
+    };
+    let query = query.to_lowercase();
+    SearchResult {
+        items: players
+            .into_iter()
+            .filter(|player| !playing || player.playing)
+            .filter(|player| {
+                let words =
+                    format!("{} {} {}", player.name, player.title, player.artist).to_lowercase();
+                query.split_whitespace().all(|word| words.contains(word))
+            })
+            .map(item)
+            .collect(),
+        reason: None,
+    }
+}
+impl manifold_provider::Ranks for AudioProvider {
+    /// A player's name is new each time it starts, so there is nothing to learn.
+    fn usage_key(&self, _: &Item) -> Option<Vec<u8>> {
+        None
+    }
+    fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
+        Score::new(query)
+            .used(used)
+            .name(&item.presentation_hints.primary)
+            .kind(10)
+            .total()
+    }
+}
+
+impl Arranges for AudioProvider {
+    fn sections(&self) -> Vec<Section> {
+        [("audio-outputs", "Audio outputs"), ("players", "Players")]
+            .map(|(id, heading)| Section {
+                id: SectionId(id.into()),
+                heading: heading.into(),
+                holds_in_search: false,
+            })
+            .into()
+    }
+    fn section_for(&self, item: &Item) -> Option<SectionId> {
+        Some(SectionId(
+            if item.kind == "AudioOutput" {
+                "audio-outputs"
+            } else {
+                "players"
+            }
+            .into(),
+        ))
+    }
+    fn live_result_sets(&self) -> Vec<LiveResultSet> {
+        [OUTPUTS_CHANGED, "players.changed"]
+            .map(|name| LiveResultSet {
+                section: None,
+                subscription: SubscriptionName(name.into()),
+                ordering: LiveOrdering::Stable,
+            })
+            .into()
+    }
+    fn watches_listing(
+        &self,
+        subscription: &SubscriptionName,
+        conditions: &Conditions,
+        addressed: bool,
+        _: Option<&Item>,
+    ) -> bool {
+        wants(&subscription.0, conditions, addressed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_vocab::SourceResponse;
+
+    struct Two;
+
+    impl SourceAccess for Two {
+        fn source(&self, _: &SourceRequest) -> Result<SourceResponse, Unavailable> {
+            let player = |id: &str, title: &str, playing| Player {
+                id: id.to_string(),
+                owner: ":1.5".into(),
+                can_play_pause: true,
+                name: id.to_string(),
+                playing,
+                title: title.to_string(),
+                artist: "Aria".to_string(),
+                can_next: true,
+                can_previous: false,
+            };
+            Ok(SourceResponse {
+                payload: Box::new(vec![player("vlc", "Dawn", true), player("web", "", false)]),
+            })
+        }
+    }
+
+    #[test]
+    fn a_player_is_found_by_its_song_or_its_name() {
+        let mixed = AudioProvider.search_scoped("", &[], &Conditions::default(), &Two, 10, true);
+        assert_eq!(mixed.items.len(), 2);
+        assert!(mixed.reason.is_some());
+        assert_eq!(players("", &Two, true).items.len(), 1);
+        let found = AudioProvider.search("dawn", &[], &Two).items;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].presentation_hints.primary, "Dawn");
+        assert_eq!(found[0].presentation_hints.supporting, ["Aria · vlc"]);
+        let all = AudioProvider.search("", &[], &Two).items;
+        assert_eq!(all[1].presentation_hints.primary, "web");
+    }
+}

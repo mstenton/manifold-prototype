@@ -58,6 +58,7 @@ fn audio_baseline() {
     for sample in 0..11 {
         let runtime = home.join(format!("daemon-{sample}"));
         std::fs::create_dir(&runtime).unwrap();
+        std::fs::hard_link(home.join("run/pipewire-0"), runtime.join("pipewire-0")).unwrap();
         let socket = runtime.join("manifold/daemon.sock");
         let cold = Instant::now();
         let daemon = Daemon(
@@ -147,6 +148,42 @@ fn audio_baseline() {
                     } else {
                         "Mute: no"
                     }
+                );
+            }
+        }
+        if sample == 0 {
+            for (providers, start, output, player) in [
+                ("audio,system", "@audio", true, true),
+                ("audio,system", "@audio #outputs", true, false),
+                ("audio,system", "@audio #players", false, true),
+                ("audio,system", "@audio #playing", false, false),
+                ("audio,system", "@system #audio", true, false),
+                ("system", "#audio", true, false),
+                ("audio,system", "@players", false, true),
+                ("audio,system", "", false, true),
+            ] {
+                let mut session = RemoteSession::connect(
+                    &socket,
+                    Hello {
+                        version: VERSION,
+                        providers: Some(providers.into()),
+                        start: Some(start.into()),
+                        initial_query: Some("fixture".into()),
+                        ..Hello::default()
+                    },
+                )
+                .unwrap();
+                let cards = session
+                    .frame()
+                    .cards
+                    .iter()
+                    .map(|c| c.spec.primary.clone())
+                    .collect::<Vec<_>>();
+                let has = |text: &str| cards.iter().any(|s| s.contains(text));
+                assert_eq!(
+                    (has("Manifold Fixture"), has("Fixture track")),
+                    (output, player),
+                    "{providers} {start} {cards:?}"
                 );
             }
         }

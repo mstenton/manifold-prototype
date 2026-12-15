@@ -33,10 +33,10 @@ manifold-integrator = { path = "../../integrator" }
 manifold-integrator-clipboard = { path = "../../integrators/clipboard" }
 manifold-integrator-notifications = { path = "../../integrators/notifications" }
 manifold-integrator-mpris = { path = "../../integrators/mpris" }
-manifold-integrator-audio = { path = "../../integrators/audio" }
-manifold-adapter-output = { path = "../../adapters/output" }
+manifold-integrator-pipewire = { path = "../../integrators/pipewire" }
+manifold-adapter-level = { path = "../../adapters/level" }
 manifold-adapter-player = { path = "../../adapters/player" }
-manifold-provider-players = { path = "../../providers/players" }
+manifold-provider-audio = { path = "../../providers/audio" }
 manifold-integrator-command = { path = "../../integrators/command" }
 manifold-integrator-brave = { path = "../../integrators/brave" }
 manifold-integrator-sandbox = { path = "../../integrators/sandbox" }

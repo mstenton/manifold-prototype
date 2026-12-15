@@ -8,7 +8,7 @@ production worker, policy change or new authority is needed for the experiment.
 ## Reproduce
 
 ```sh
-cargo build --release -p manifold-integrator-audio --example audio_confinement --features confinement-proof
+cargo build --release -p manifold-integrator-pipewire --example audio_confinement
 scripts/audio-private --confinement target/release/examples/audio_confinement
 ```
 

@@ -8,9 +8,6 @@
 //! offers its readings as related items (§13.3), and a reading offers its
 //! device, so each is one selection from the other.
 //!
-//! Audio outputs are another part of System, listed when the scope is
-//! addressed or `#audio` asks for them (§4.6, §8.1).
-//!
 //! Every reading is a live card (§10.5): a bar, a graph or a state over a
 //! marker that says the same in words. None of it is read here. This Provider
 //! declares what each card is and which subscription fills it; the Integrator
@@ -18,7 +15,6 @@
 //! bound value only holds its lease while it is on screen, so a search that
 //! lists these cards starts nothing by itself.
 
-mod audio;
 mod inventory;
 mod pci;
 
@@ -34,9 +30,8 @@ use manifold_provider::{
     score::{Score, Used},
 };
 use manifold_vocab::{
-    Attribute, AttributeName, AttributeShape, BoundSlot, CardKey, CardSlot, CommittedToken,
-    CommittedTokenKind, Conditions, Detail, Facet, FacetContract, Gauges, Item, ItemId,
-    LiveOrdering, LiveResultSet, Meaning, Meter, Modifier, ModifierId, PresentationHints,
+    Attribute, AttributeName, AttributeShape, BoundSlot, CardSlot, Conditions, Detail, Facet,
+    FacetContract, Gauges, Item, ItemId, Meaning, Meter, Modifier, ModifierId, PresentationHints,
     Registrations, RelationName, RelationOffer, ScopeCard, ScopeName, Section, SectionId, Series,
     Status, StatusLevel, SubscriptionName, VisualProminence,
 };
@@ -312,16 +307,10 @@ impl Provider for SystemProvider {
         Some(self)
     }
 
-    fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
-        Some(self)
-    }
-
     fn registrations(&self) -> Registrations {
         Registrations {
             facets: vec![
                 (Facet(READING_FACET.to_string()), FacetContract::None),
-                (Facet(audio::FACET.to_string()), FacetContract::None),
-                (Facet("container".into()), FacetContract::None),
                 (
                     Facet(manifold_vocab::LIVE_FACET.to_string()),
                     FacetContract::None,
@@ -331,14 +320,6 @@ impl Provider for SystemProvider {
                 (AttributeName::new(KEY), AttributeShape::Text),
                 (AttributeName::new(CLASS_ATTRIBUTE), AttributeShape::Text),
                 (AttributeName::new(QUANTITY_ATTRIBUTE), AttributeShape::Text),
-                (
-                    AttributeName::new(audio::ID_ATTRIBUTE),
-                    AttributeShape::Text,
-                ),
-                (
-                    AttributeName::new(audio::STATE_ATTRIBUTE),
-                    AttributeShape::Text,
-                ),
             ],
             relation_names: vec![RelationName::new(MONITORING), RelationName::new(DEVICE)],
             scope: Some(ScopeName("system".to_string())),
@@ -365,20 +346,8 @@ impl Provider for SystemProvider {
         query: &str,
         modifiers: &[ModifierId],
         conditions: &Conditions,
-        source: &dyn SourceAccess,
-        limit: usize,
-    ) -> SearchResult {
-        self.search_scoped(query, modifiers, conditions, source, limit, false)
-    }
-
-    fn search_scoped(
-        &self,
-        query: &str,
-        modifiers: &[ModifierId],
-        conditions: &Conditions,
-        source: &dyn SourceAccess,
-        _limit: usize,
-        addressed: bool,
+        _: &dyn SourceAccess,
+        _: usize,
     ) -> SearchResult {
         // Anything still forwarded is another Provider's, and cannot be honoured
         // (§10.1).
@@ -386,26 +355,10 @@ impl Provider for SystemProvider {
             return SearchResult::default();
         }
         let query = query.to_lowercase();
-        let mut result = if audio::requested(conditions, addressed) {
-            if !audio::explicitly_requested(conditions) && audio::describes_group(&query) {
-                SearchResult {
-                    items: vec![audio::group(source)],
-                    reason: None,
-                }
-            } else {
-                audio::search(&query, source)
-            }
-        } else {
-            SearchResult::default()
+        let mut result = SearchResult {
+            items: self.search_hardware(&query, conditions),
+            reason: None,
         };
-        if !conditions
-            .either(&AttributeName::new(CLASS_ATTRIBUTE))
-            .is_some_and(|classes| classes.len() == 1 && classes.contains(audio::CLASS))
-        {
-            result
-                .items
-                .extend(self.search_hardware(&query, conditions));
-        }
         result
             .items
             .retain(|item| !conditions.refutes(item, |_| false));
@@ -454,20 +407,13 @@ impl SystemProvider {
 
 impl manifold_provider::Ranks for SystemProvider {
     fn usage_key(&self, item: &Item) -> Option<Vec<u8>> {
-        // Choosing an output says nothing about which is wanted next.
-        (item.kind != "AudioOutput").then(|| item.identity.recorded().to_vec())
+        Some(item.identity.recorded().to_vec())
     }
 
     fn weight(&self, item: &Item, query: &str, used: Used) -> i64 {
         let mut score = Score::new(query)
             .used(used)
             .name(&item.presentation_hints.primary);
-        if item.kind == "AudioOutput" {
-            return score.kind(10).total();
-        }
-        if item.kind == audio::CONTAINER_KIND {
-            return score.kind(11).also("sound").also("outputs").total();
-        }
         match self.subject(&self.inventory(), item) {
             Some(Subject::Device(device)) => {
                 score = score.kind(12);
@@ -484,34 +430,6 @@ impl manifold_provider::Ranks for SystemProvider {
             None => {}
         }
         score.total()
-    }
-}
-
-impl manifold_provider::Browses for SystemProvider {
-    fn search_within(
-        &self,
-        container: &Item,
-        query: &str,
-        modifiers: &[ModifierId],
-        source: &dyn SourceAccess,
-        _limit: usize,
-    ) -> Option<SearchResult> {
-        audio::is_container(container).then(|| {
-            if modifiers.is_empty() {
-                audio::search(&query.to_lowercase(), source)
-            } else {
-                SearchResult::default()
-            }
-        })
-    }
-
-    fn commit(&self, item: &Item) -> Option<CommittedToken> {
-        audio::is_container(item).then(|| CommittedToken {
-            key: CardKey::Item(item.identity.clone()),
-            label: item.presentation_hints.primary.clone(),
-            glyph: item.presentation_hints.glyph.clone(),
-            kind: CommittedTokenKind::Container,
-        })
     }
 }
 
@@ -538,12 +456,6 @@ impl manifold_provider::Completes for SystemProvider {
         });
         kinds
             .chain(classes)
-            .chain(std::iter::once((
-                CLASS_MODIFIER,
-                "\u{f028}",
-                audio::CLASS,
-                "Where sound goes".to_string(),
-            )))
             .chain(quantities)
             .filter(|(_, _, name, _)| name.starts_with(partial))
             .map(|(prefix, glyph, name, detail)| {
@@ -644,46 +556,14 @@ impl manifold_provider::Arranges for SystemProvider {
                 heading: "Readings".to_string(),
                 holds_in_search: false,
             },
-            Section {
-                id: SectionId(audio::SECTION.to_string()),
-                heading: "Audio outputs".to_string(),
-                holds_in_search: false,
-            },
         ]
     }
     fn section_for(&self, item: &Item) -> Option<SectionId> {
         let section = match item.kind.as_str() {
-            "Device" | audio::CONTAINER_KIND => DEVICES,
-            "AudioOutput" => audio::SECTION,
+            "Device" => DEVICES,
             _ => READINGS,
         };
         Some(SectionId(section.to_string()))
-    }
-
-    fn search_failure_section(&self) -> Option<SectionId> {
-        Some(SectionId(audio::SECTION.to_string()))
-    }
-
-    fn live_result_sets(&self) -> Vec<LiveResultSet> {
-        vec![LiveResultSet {
-            // Keep listening when there are no outputs yet (§7.1).
-            section: None,
-            subscription: SubscriptionName(audio::CHANGED.into()),
-            ordering: LiveOrdering::Stable,
-        }]
-    }
-
-    fn watches_listing(
-        &self,
-        _: &SubscriptionName,
-        conditions: &Conditions,
-        addressed: bool,
-        container: Option<&Item>,
-    ) -> bool {
-        match container {
-            Some(container) => audio::is_container(container),
-            None => audio::requested(conditions, addressed),
-        }
     }
 }
 
