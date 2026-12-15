@@ -32,13 +32,14 @@ type Properties = HashMap<String, OwnedValue>;
 /// Runs `ask` on a thread of its own and waits only so long. One that never
 /// returns is left behind.
 fn within<T: Send + 'static>(
+    limit: Duration,
     ask: impl FnOnce() -> Result<T, Unavailable> + Send + 'static,
 ) -> Result<T, Unavailable> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     // A timeout does not cancel an already dispatched bus call.
     static PENDING: AtomicUsize = AtomicUsize::new(0);
     PENDING
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
             (n < 4).then_some(n + 1)
         })
         .map_err(|_| Unavailable::TimedOut)?;
@@ -49,7 +50,7 @@ fn within<T: Send + 'static>(
         let _ = answer.send(result);
     });
     answered
-        .recv_timeout(ANSWER_WITHIN)
+        .recv_timeout(limit)
         .unwrap_or(Err(Unavailable::TimedOut))
 }
 
@@ -143,7 +144,7 @@ fn owner(bus: &Connection, id: &str) -> Option<String> {
 
 fn players() -> Result<Vec<Player>, Unavailable> {
     let bus = bus()?;
-    within(move || {
+    within(Duration::from_millis(30), move || {
         let names: Vec<String> = bus
             .call_method(
                 Some("org.freedesktop.DBus"),
@@ -185,7 +186,7 @@ fn command(request: &PlayerCommandRequest) -> Result<Outcome, Unavailable> {
         request.owner.clone(),
         request.command,
     );
-    within(move || {
+    within(ANSWER_WITHIN, move || {
         if id == PROXY || owner(&bus, &id).as_ref() != Some(&live) {
             return Ok(Outcome::SubjectGone);
         }
@@ -212,11 +213,44 @@ fn command(request: &PlayerCommandRequest) -> Result<Outcome, Unavailable> {
 /// however many Cores there are.
 #[derive(Default)]
 struct Subscriber {
+    // Only watched snapshots can be reused across keystrokes. Never hold
+    // this lock over a bus call or publish across an intervening signal.
+    snapshot: Mutex<Snapshot>,
     sender: Mutex<Option<Sender<IntegratorEvent>>>,
     leases: Mutex<BTreeSet<Lease>>,
     watch: Mutex<Option<Arc<Sender<()>>>>,
 }
 
+#[derive(Default)]
+struct Snapshot {
+    revision: u64,
+    players: Option<Vec<Player>>,
+}
+impl Subscriber {
+    fn invalidate(&self) {
+        let mut cache = self.snapshot.lock().unwrap();
+        cache.revision = cache.revision.wrapping_add(1);
+        cache.players = None;
+    }
+    fn list(&self) -> Result<Vec<Player>, Unavailable> {
+        if self.leases.lock().unwrap().is_empty() {
+            return players();
+        }
+        let revision = {
+            let cache = self.snapshot.lock().unwrap();
+            if let Some(list) = &cache.players {
+                return Ok(list.clone());
+            }
+            cache.revision
+        };
+        let list = players()?;
+        let mut cache = self.snapshot.lock().unwrap();
+        if cache.revision == revision {
+            cache.players = Some(list.clone());
+        }
+        Ok(list)
+    }
+}
 static SUBSCRIBERS: Mutex<Vec<std::sync::Weak<Subscriber>>> = Mutex::new(Vec::new());
 
 fn changed() {
@@ -224,6 +258,7 @@ fn changed() {
         let Some(subscriber) = held.upgrade() else {
             return false;
         };
+        subscriber.invalidate();
         if let Some(sender) = subscriber.sender.lock().expect("sender").as_ref() {
             for lease in subscriber.leases.lock().expect("leases").iter() {
                 let _ = sender.send(IntegratorEvent::Invalidate(lease.clone()));
@@ -290,7 +325,7 @@ impl Integrator for MprisIntegrator {
             return Err(Unavailable::Failed);
         }
         Ok(SourceResponse {
-            payload: Box::new(players()?),
+            payload: Box::new(self.subscriber.list()?),
         })
     }
 
@@ -332,6 +367,7 @@ impl Integrator for MprisIntegrator {
         let mut leases = self.subscriber.leases.lock().unwrap();
         if leases.remove(lease) && leases.is_empty() {
             self.subscriber.watch.lock().unwrap().take();
+            self.subscriber.invalidate();
         }
     }
 }
