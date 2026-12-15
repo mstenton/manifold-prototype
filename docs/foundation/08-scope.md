@@ -39,3 +39,5 @@ This is one mechanism whether the result is a single item or a set: a Section so
 A Provider may declare that its domain answers only once addressed by its scope. It then contributes nothing to the global scope — no items and no Modifiers — and behaves as any other when addressed, or when it is the session's only Provider.
 
 The declaration is for content that must not surface while someone is looking for something else: secrets, clipboard history, and sets so large and so loosely named that they would match nearly any query. It is a property of the domain, stated by its owner, not a ranking: a weight low enough to hide a card would still show it whenever nothing else matched.
+
+A disposable PipeWire fixture may exercise explicit topology preview, creation, routing and rollback through the audio Integrator. Only objects created by the isolated owner are eligible for removal. This grants no desktop worker permission. [Decision and evidence](../decisions/2026-12-15-private-graph.md).
