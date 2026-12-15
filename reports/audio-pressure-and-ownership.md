@@ -64,3 +64,17 @@ Observe both afterwards. Report partial application with desired and observed
 values. Do not retry an uncertain command. Explicit centre returns both
 sides to their saved bases. External changes remain observable and never
 silently redefine those bases.
+
+## Native trial
+
+In the isolated worker a generated mono tone yielded RMS 0.708 and peak
+1.000 with clipping indicated. Muting the fixture produced measured zero.
+The native integration test checks the same target with two independent
+holders and observes removal through pw-dump after the second release.
+The daemon fixture confirms that a microphone meter has no tap before
+visibility, receives an RMS marker while visible and loses the tap on hide.
+Use `@audio #meters` for passive outputs. Input metering requires
+`@audio #meters #inputs` and an exact source key. The meter card is
+read-only. The relay suppresses unchanged values. A stale window reports
+unavailability rather than fabricating silence. Peak hold, a resettable
+clip latch and surface animation are still frontend work.

@@ -146,6 +146,7 @@ impl Provider for AudioProvider {
                 "audio-diagnostics",
                 "audio-choice",
                 "audio-device",
+                "audio-meter",
                 "audio-cycle",
                 manifold_vocab::LIVE_FACET,
                 "audio-movable",
@@ -229,6 +230,7 @@ fn requires(c: &Conditions, name: &str) -> bool {
 }
 fn wants(name: &str, c: &Conditions, addressed: bool) -> bool {
     let outputs = [
+        "audio-meter",
         "audio-cycle",
         "audio-device",
         "audio-app",
@@ -257,6 +259,11 @@ impl Completes for AudioProvider {
     fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
         [
             ("outputs", "audio-output", "Playback destinations"),
+            (
+                "meters",
+                "audio-meter",
+                "Visible output meters, add #inputs and a unique name to activate a microphone",
+            ),
             ("inputs", "audio-input", "Capture sources"),
             (
                 "cycle",

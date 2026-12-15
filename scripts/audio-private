@@ -28,6 +28,7 @@ wireplumber.profiles = {
     pw = config / "pipewire/pipewire.conf.d"
     pw.mkdir(parents=True)
     (pw / "private.conf").write_text("""
+context.spa-libs = { audiotestsrc = audiotestsrc/libspa-audiotestsrc }
 context.objects = [
     { factory = adapter args = {
         factory.name = support.null-audio-sink

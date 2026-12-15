@@ -270,6 +270,28 @@ fn streams(remote: &Remote, original: LiveObject) {
     );
     until(|| find(NodeClass::Playback).is_some_and(|n| n.downstream == [other.target.live]));
 
+    measure(remote, input.target.live, false);
+    assert!(Command::new("pw-cli").args(["create-node","adapter",r#"{ factory.name=audiotestsrc node.name=mf_tone media.class=Audio/Source object.linger=true audio.position=[ MONO ] audio.channels=1 node.param.PortConfig={ direction=Output mode=dsp format={ mediaType=audio mediaSubtype=raw format=F32P rate=48000 channels=1 position=[ MONO ] } } }"#]).status().unwrap().success());
+    let tone = || {
+        inventory(remote)
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find(|n| n.target.key.0 == "mf_tone")
+    };
+    until(|| tone().is_some());
+    let tone = tone().unwrap();
+    assert_eq!(
+        change(tone.target.clone(), AudioCommand::SetLevel(100000)),
+        Ok(Outcome::Succeeded)
+    );
+    measure(remote, tone.target.live, true);
+    assert_eq!(
+        change(tone.target.clone(), AudioCommand::SetMute(true)),
+        Ok(Outcome::Succeeded)
+    );
+    measure(remote, tone.target.live, false);
+
     let second = play();
     let playback = || {
         inventory(remote)
@@ -306,4 +328,45 @@ fn streams(remote: &Remote, original: LiveObject) {
     until(|| playback().len() == 1);
     assert_ne!(group(false), Ok(Outcome::Succeeded));
     assert_eq!(playback()[0].muted, Some(true));
+}
+
+fn measure(remote: &Remote, live: LiveObject, tone: bool) {
+    use manifold_vocab::IntegratorEvent;
+    let holder = remote.another();
+    let (tx, rx) = std::sync::mpsc::channel();
+    holder.set_event_sender(tx);
+    let lease = Lease {
+        element: LeaseElement::SelectionView,
+        subscription: SubscriptionName(live.meter_key()),
+    };
+    holder.grant_lease(&lease);
+    let expiry = Instant::now() + Duration::from_secs(3);
+    loop {
+        let event = rx
+            .recv_timeout(expiry.saturating_duration_since(Instant::now()))
+            .expect("no sample");
+        if let IntegratorEvent::Latest(batch) = event {
+            let samples = batch.drain().collect::<Vec<_>>();
+            if samples.iter().any(|s| {
+                s.field == "signal"
+                    && s.value.as_ref().is_ok_and(|v| {
+                        eprintln!("signal {v}");
+                        v.contains("peak ") && v.contains("peak 0.000") != tone
+                    })
+            }) {
+                break;
+            }
+        }
+    }
+    let watching = || {
+        String::from_utf8_lossy(&Command::new("pw-dump").output().unwrap().stdout)
+            .contains("manifold-meter-")
+    };
+    assert!(watching());
+    let other = remote.another();
+    other.grant_lease(&lease);
+    holder.release_lease(&lease);
+    assert!(watching());
+    other.release_lease(&lease);
+    until(|| !watching());
 }

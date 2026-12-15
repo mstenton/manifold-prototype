@@ -2,6 +2,7 @@
 mod device;
 mod gain;
 mod graph;
+mod meter;
 
 use manifold_integrator::Integrator;
 use manifold_integrator_sandbox::{Manifest, serve};
@@ -30,6 +31,7 @@ struct Worker {
     socket: Option<(u64, u64, i64, i64)>,
     generation: u64,
     events: Mutex<Option<Sender<IntegratorEvent>>>,
+    taps: Mutex<std::collections::BTreeMap<String, pipewire::channel::Sender<()>>>,
     stop: Mutex<Option<pipewire::channel::Sender<()>>>,
 }
 
@@ -78,6 +80,31 @@ impl Integrator for Worker {
         *self.events.lock().unwrap() = Some(sender)
     }
     fn grant_lease(&self, lease: &Lease) {
+        if let Some(LiveObject { generation, serial }) =
+            manifold_integrator_pipewire::meter_target(&lease.subscription)
+        {
+            let Some(events) = self.events.lock().unwrap().clone() else {
+                return;
+            };
+            let mut taps = self.taps.lock().unwrap();
+            if generation != self.generation || self.check().is_err() || taps.len() >= 32 {
+                let _ = events.send(IntegratorEvent::BindValue(manifold_vocab::BindValue {
+                    lease: lease.clone(),
+                    field: "signal".into(),
+                    value: Err(Unavailable::NotApplicable),
+                }));
+                return;
+            }
+            let (stop, rx) = pipewire::channel::channel();
+            if let Some(old) = taps.insert(lease.subscription.0.clone(), stop) {
+                let _ = old.send(());
+            }
+            let lease = lease.clone();
+            std::thread::spawn(move || {
+                meter::run(LiveObject { generation, serial }, lease, rx, events)
+            });
+            return;
+        }
         if lease.subscription.0 != OUTPUTS_CHANGED {
             return;
         }
@@ -118,7 +145,13 @@ impl Integrator for Worker {
             }
         });
     }
-    fn release_lease(&self, _: &Lease) {
+    fn release_lease(&self, lease: &Lease) {
+        if lease.subscription.0 != OUTPUTS_CHANGED {
+            if let Some(stop) = self.taps.lock().unwrap().remove(&lease.subscription.0) {
+                let _ = stop.send(());
+            }
+            return;
+        }
         if let Some(stop) = self.stop.lock().unwrap().take() {
             let _ = stop.send(());
         }
@@ -137,6 +170,9 @@ fn main() {
     let manifest = Manifest {
         read: [
             "/usr/share/pipewire/client.conf",
+            "/usr/lib/pipewire-0.3/libpipewire-module-client-node.so",
+            "/usr/lib/pipewire-0.3/libpipewire-module-adapter.so",
+            "/usr/lib/spa-0.2/audioconvert/libspa-audioconvert.so",
             "/usr/lib/pipewire-0.3/libpipewire-module-protocol-native.so",
             "/usr/lib/pipewire-0.3/libpipewire-module-metadata.so",
             "/usr/lib/spa-0.2/support/libspa-support.so",
@@ -153,6 +189,7 @@ fn main() {
         socket,
         events: Mutex::default(),
         stop: Mutex::default(),
+        taps: Mutex::default(),
     };
     let codecs = manifold_integrator_pipewire::codecs();
     if let Err(error) = serve(Box::new(worker), codecs, &manifest) {

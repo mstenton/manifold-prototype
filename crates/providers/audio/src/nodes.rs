@@ -43,6 +43,9 @@ fn render(
     if requires(conditions, "audio-app") {
         return groups(&graph, query);
     }
+    if requires(conditions, "audio-meter") {
+        return meters(&graph, query, conditions);
+    }
     let names: BTreeMap<_, _> = graph
         .nodes
         .iter()
@@ -230,6 +233,73 @@ fn item(node: AudioNode, unique: bool, default: bool, extra: Vec<String>) -> Ite
             glyph: if muted { "\u{f026}" } else { "\u{f028}" }.into(),
             ..Default::default()
         },
+    }
+}
+
+fn meters(graph: &AudioGraph, query: &str, c: &Conditions) -> SearchResult {
+    use manifold_vocab::{BoundSlot, CardSlot, Meter};
+    let input = requires(c, "audio-input");
+    let class = if input {
+        NodeClass::Input
+    } else {
+        NodeClass::Output
+    };
+    let nodes = graph
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.class == class
+                && query.to_lowercase().split_whitespace().all(|word| {
+                    n.description.to_lowercase().contains(word)
+                        || n.target.key.0.to_lowercase().contains(word)
+                })
+        })
+        .collect::<Vec<_>>();
+    let permitted = !input || (nodes.len() == 1 && nodes[0].target.key.0 == query.trim());
+    let items = nodes
+        .into_iter()
+        .map(|n| {
+            let mut card = item(n.clone(), true, false, vec![]);
+            card.identity = ItemId::from_str(&n.target.live.meter_key());
+            card.kind = "AudioMeter".into();
+            card.facets
+                .retain(|f| matches!(f.0.as_str(), "audio-input" | "audio-output" | "audio-bus"));
+            card.facets.insert(Facet("audio-meter".into()));
+            card.attributes.clear();
+            let hints = &mut card.presentation_hints;
+            if input {
+                hints.supporting.push(n.target.key.0.clone());
+            }
+            if permitted {
+                hints.trailing = vec!["Waiting for signal".into()];
+                hints.gauges.meter = Some(Meter {
+                    permille: 0,
+                    text: 0,
+                });
+                hints.bound_slots = [(CardSlot::Marker(0), "signal"), (CardSlot::Meter, "peak")]
+                    .into_iter()
+                    .map(|(slot, field)| BoundSlot {
+                        slot,
+                        subscription: SubscriptionName(n.target.live.meter_key()),
+                        field: field.into(),
+                    })
+                    .collect();
+                if input {
+                    hints
+                        .supporting
+                        .push("Microphone active while visible".into());
+                }
+            } else {
+                hints
+                    .supporting
+                    .push("Use the exact source key to activate its meter".into());
+            }
+            card
+        })
+        .collect();
+    SearchResult {
+        items,
+        reason: None,
     }
 }
 
@@ -557,6 +627,7 @@ mod tests {
             let key = NodeKey("sink".into());
             let nodes = (0..self.0)
                 .map(|serial| AudioNode {
+                    channels: vec![],
                     target: AudioTarget {
                         key: key.clone(),
                         live: LiveObject {

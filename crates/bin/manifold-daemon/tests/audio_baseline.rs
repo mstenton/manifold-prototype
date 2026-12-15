@@ -187,6 +187,9 @@ fn audio_baseline() {
                 );
             }
         }
+        if sample == 0 {
+            visible_meter(&socket);
+        }
         if sample == 10 {
             std::thread::sleep(Duration::from_millis(500));
             for task in std::fs::read_dir(format!("/proc/{}/task", daemon.0.id()))
@@ -210,5 +213,61 @@ fn audio_baseline() {
             let after = counters(daemon.0.id());
             println!("idle {before:?} {after:?}");
         }
+    }
+}
+
+fn visible_meter(socket: &std::path::Path) {
+    use manifold_core::VisibilityReport;
+    let watching = || {
+        String::from_utf8_lossy(&Command::new("pw-dump").output().unwrap().stdout)
+            .contains("manifold-meter-")
+    };
+    assert!(!watching());
+    assert!(Command::new("pw-cli").args(["create-node","adapter","{ factory.name=support.null-audio-sink node.name=mf_mic media.class=Audio/Source/Virtual object.linger=true audio.position=[ FL FR ] }"]).status().unwrap().success());
+    let mut session = RemoteSession::connect(
+        socket,
+        Hello {
+            version: VERSION,
+            providers: Some("audio".into()),
+            start: Some("#meters #inputs".into()),
+            initial_query: Some("mf_mic".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cards = session
+        .frame()
+        .cards
+        .iter()
+        .filter(|c| c.spec.supporting.iter().any(|s| s == "mf_mic"))
+        .map(|c| c.key.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(cards.len(), 1);
+    assert!(!watching());
+    session.report_visibility(VisibilityReport {
+        cards,
+        context_panel: false,
+    });
+    let start = Instant::now();
+    while !session
+        .frame()
+        .cards
+        .iter()
+        .any(|c| c.spec.markers.iter().any(|m| m.contains("RMS")))
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "meter never updated"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(watching());
+    session.report_visibility(VisibilityReport::default());
+    while watching() {
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "meter still active"
+        );
+        std::thread::sleep(Duration::from_millis(20));
     }
 }

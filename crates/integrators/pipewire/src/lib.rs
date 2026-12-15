@@ -53,6 +53,9 @@ impl Integrator for Outputs {
             .map(|name| RequestKind(name.into()))
             .into()
     }
+    fn serves_subscription(&self, name: &SubscriptionName) -> bool {
+        name.0 == OUTPUTS_CHANGED || meter_target(name).is_some()
+    }
     fn subscriptions(&self) -> Vec<SubscriptionName> {
         vec![SubscriptionName(OUTPUTS_CHANGED.into())]
     }
@@ -76,4 +79,16 @@ impl Integrator for Outputs {
     fn invoke(&self, r: &InvocationRequest) -> Result<Outcome, Unavailable> {
         self.worker().invoke(r)
     }
+}
+
+pub fn meter_target(name: &SubscriptionName) -> Option<manifold_protocols::LiveObject> {
+    if name.family() != manifold_protocols::AUDIO_METER {
+        return None;
+    }
+    let mut parts = name.members();
+    let live = manifold_protocols::LiveObject {
+        generation: parts.next()?.parse().ok()?,
+        serial: parts.next()?.parse().ok()?,
+    };
+    (name.0 == live.meter_key()).then_some(live)
 }

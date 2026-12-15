@@ -11,6 +11,7 @@ pub struct Controls {
     pub mute_writable: bool,
     pub writable: bool,
     pub level_writable: bool,
+    positions: Vec<u32>,
     channels: Vec<f32>,
     scalar: Option<f32>,
 }
@@ -19,6 +20,9 @@ impl Controls {
     pub fn observe(&mut self, property: Property) {
         let write = !property.flags.contains(PropertyFlags::READONLY);
         match (property.key, property.value) {
+            (pipewire::spa::sys::SPA_PROP_channelMap, Value::ValueArray(ValueArray::Id(map))) => {
+                self.positions = map.iter().map(|v| v.0).collect();
+            }
             (CHANNELS, Value::ValueArray(ValueArray::Float(channels)))
                 if !channels.is_empty() && channels.iter().all(|v| v.is_finite() && *v >= 0.) =>
             {
@@ -39,6 +43,24 @@ impl Controls {
         }
     }
 
+    pub fn layout(&self) -> Vec<manifold_protocols::AudioChannel> {
+        if self.positions.len() != self.channels.len() {
+            return vec![];
+        }
+        let max = self.peak().unwrap_or_default();
+        self.positions
+            .iter()
+            .zip(&self.channels)
+            .map(|(&position, &v)| manifold_protocols::AudioChannel {
+                position,
+                ratio: if max == 0. {
+                    1_000_000
+                } else {
+                    (v / max * 1_000_000.).round() as u32
+                },
+            })
+            .collect()
+    }
     fn peak(&self) -> Option<f32> {
         self.channels
             .iter()

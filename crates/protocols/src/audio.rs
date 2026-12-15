@@ -4,10 +4,16 @@ use serde::{Deserialize, Serialize};
 pub const AUDIO_GRAPH: &str = "audio-output-list";
 pub const AUDIO_COMMAND: &str = "audio-output-command";
 pub const OUTPUTS_CHANGED: &str = "audio.outputs.changed";
+pub const AUDIO_METER: &str = "audio.meter";
 pub const FULL_LEVEL: u32 = 100_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioInventory;
+impl LiveObject {
+    pub fn meter_key(self) -> String {
+        format!("{AUDIO_METER}/{}/{}", self.generation, self.serial)
+    }
+}
 
 /// A name can survive a reconnect. A live handle never does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,7 +69,14 @@ pub struct AudioCapabilities {
     pub movable: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioChannel {
+    pub position: u32,
+    /// Linear gain relative to the loudest channel, in millionths.
+    pub ratio: u32,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioNode {
+    pub channels: Vec<AudioChannel>,
     pub target: AudioTarget,
     pub description: String,
     pub class: NodeClass,

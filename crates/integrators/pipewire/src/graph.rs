@@ -137,6 +137,7 @@ impl State {
                 downstream
             };
             let mut item = AudioNode {
+                channels: vec![],
                 target: node.target.clone(),
                 class: node.class,
                 description: node.description.clone(),
@@ -157,6 +158,7 @@ impl State {
             };
             if let Some(sink) = &node.sink {
                 let controls = sink.controls.borrow();
+                item.channels = controls.layout();
                 item.milli_percent = controls.level();
                 item.muted = controls.mute;
                 let activity = sink.activity.borrow();
@@ -515,6 +517,9 @@ pub fn observe(
             let Some(name) = p.get("node.name").filter(|s| !s.is_empty()) else {
                 return;
             };
+            if name.starts_with("manifold-meter-") {
+                return;
+            }
             let class = match p.get("media.class") {
                 Some("Audio/Sink" | "Audio/Sink/Virtual") => NodeClass::Output,
                 Some("Audio/Source" | "Audio/Source/Virtual") => NodeClass::Input,
