@@ -1,0 +1,9 @@
+[package]
+name = "manifold-system-worker"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-integrator-sandbox = { path = "../../integrators/sandbox" }
+manifold-integrator-system = { path = "../../integrators/system" }
+

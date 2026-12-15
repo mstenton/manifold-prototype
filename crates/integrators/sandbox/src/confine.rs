@@ -32,6 +32,10 @@ pub struct Manifest {
 /// Order matters and is not negotiable: `no_new_privs` first so that nothing the
 /// worker runs can regain privilege, a core dump refused, then the ruleset.
 pub fn confine(manifest: &Manifest) -> Result<(), String> {
+    restrict(manifest, true)
+}
+
+pub(crate) fn restrict(manifest: &Manifest, executable: bool) -> Result<(), String> {
     rustix::thread::set_no_new_privs(true).map_err(|e| format!("no_new_privs: {e}"))?;
     rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
         .map_err(|e| format!("dumpable: {e}"))?;
@@ -52,7 +56,10 @@ pub fn confine(manifest: &Manifest) -> Result<(), String> {
         .create()
         .map_err(|e| e.to_string())?;
 
-    let read = AccessFs::from_read(abi);
+    let mut read = AccessFs::from_read(abi);
+    if !executable {
+        read &= !AccessFs::Execute;
+    }
     // Writing a file is not connecting to a socket there.
     let write = AccessFs::from_all(abi) & !AccessFs::ResolveUnix;
     for (paths, access) in [(&manifest.read, read), (&manifest.write, write)] {

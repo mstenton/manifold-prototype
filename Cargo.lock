@@ -2644,7 +2644,23 @@ version = "0.1.0"
 dependencies = [
  "manifold-integrator",
  "manifold-protocols",
+ "manifold-system-catalogue",
  "manifold-vocab",
+ "rustix",
+ "serde_json",
+]
+
+[[package]]
+name = "manifold-integrator-systemd"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "futures-lite",
+ "manifold-integrator",
+ "manifold-vocab",
+ "serde_json",
+ "zbus",
 ]
 
 [[package]]
@@ -2831,6 +2847,7 @@ version = "0.1.0"
 dependencies = [
  "manifold-protocols",
  "manifold-provider",
+ "manifold-system-catalogue",
  "manifold-vocab",
 ]
 
@@ -2873,6 +2890,21 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+]
+
+[[package]]
+name = "manifold-system-catalogue"
+version = "0.1.0"
+dependencies = [
+ "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-system-worker"
+version = "0.1.0"
+dependencies = [
+ "manifold-integrator-sandbox",
+ "manifold-integrator-system",
 ]
 
 [[package]]
@@ -2942,6 +2974,7 @@ dependencies = [
  "manifold-integrator-stdout",
  "manifold-integrator-steam",
  "manifold-integrator-system",
+ "manifold-integrator-systemd",
  "manifold-protocols",
  "manifold-provider",
  "manifold-provider-applications",

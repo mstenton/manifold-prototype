@@ -29,7 +29,7 @@ pub use confine::{Manifest, confine};
 pub use hosted::{CREDENTIAL_FILE_VARIABLE, SharedWorker, Worker, credential_file};
 pub use proxy::{Allowed, PROXY_VARIABLE, Proxy, proxy_port};
 pub use remote::Remote;
-pub use worker::serve;
+pub use worker::{serve, serve_reader};
 
 type Erased = Box<dyn Any + Send + Sync>;
 type Json = serde_json::Value;

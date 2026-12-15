@@ -204,6 +204,7 @@ pub struct Reading {
 
 #[derive(Clone, Debug, Default)]
 pub struct Inventory {
+    pub(crate) selectors: std::collections::BTreeMap<String, String>,
     pub devices: Vec<Device>,
     pub readings: Vec<Reading>,
 }
@@ -236,6 +237,43 @@ impl Inventory {
         found.interfaces(&sys);
         found.batteries(&sys);
         found.sensors(&sys);
+        for entry in manifold_system_catalogue::discover(root) {
+            use manifold_system_catalogue::Source::*;
+            let (class, quantity) = match entry.source {
+                Ranking | Uptime => (Class::Other, Quantity::Usage),
+                Core => (Class::Cpu, Quantity::Usage),
+                Clock => (Class::Cpu, Quantity::Frequency),
+                Gtt => (Class::Gpu, Quantity::Usage),
+                Network(_) => (Class::Network, Quantity::Traffic),
+                Disk(_) | Filesystem(_) => (Class::Storage, Quantity::Traffic),
+                Sensor(_) | EnergyRate => (Class::Other, Quantity::Power),
+                Supply(_) => (Class::Battery, Quantity::Power),
+            };
+            found.readings.push(Reading {
+                subscription: entry.name.0,
+                device: found.device(&entry.device).map(|d| d.key.clone()),
+                class,
+                quantity,
+                name: entry.label,
+                subtitle: None,
+                shape: Shape::Graph { detail: false },
+                source: format!(
+                    "/{}",
+                    entry
+                        .path
+                        .strip_prefix(root)
+                        .unwrap_or(&entry.path)
+                        .display()
+                ),
+            });
+        }
+        for reading in &found.readings {
+            if let Some(id) =
+                manifold_system_catalogue::identity::stable(&sys, &reading.subscription)
+            {
+                found.selectors.insert(reading.subscription.clone(), id);
+            }
+        }
         found.devices.sort_by_key(|device| device.class);
         // By part, then by what is measured of it. Stable, so sensors keep
         // the order the chip lists them in.

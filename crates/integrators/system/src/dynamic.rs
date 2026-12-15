@@ -257,6 +257,15 @@ impl Dynamic {
         }
     }
 
+    pub fn warming(&self, key: &str) -> bool {
+        self.counters.contains_key(key)
+    }
+
+    pub fn retain(&mut self, active: &impl Fn(&str) -> bool) {
+        self.history.retain(|key, _| active(key));
+        self.counters.retain(|key, _| active(key));
+    }
+
     /// `value` pushed on `key`'s history, which is then written as thousandths
     /// of the larger of `floor` and the largest sample in the window.
     fn graph(&mut self, key: &str, value: f64, floor: f64) -> String {
@@ -281,7 +290,7 @@ impl Dynamic {
             .insert(key.to_string(), (counters.0, counters.1, now));
         let (was_in, was_out, then) = before?;
         let seconds = now.duration_since(then).as_secs_f64();
-        (seconds > 0.0).then(|| {
+        (seconds > 0.0 && counters.0 >= was_in && counters.1 >= was_out).then(|| {
             (
                 counters.0.saturating_sub(was_in) as f64 / seconds,
                 counters.1.saturating_sub(was_out) as f64 / seconds,
@@ -328,6 +337,7 @@ impl Dynamic {
         };
         let degrees = milli as f64 / 1000.0;
         vec![
+            crate::sample::measure(milli, "m°C", None),
             ("text", Ok(format!("{degrees:.0}°C"))),
             (
                 "meter",
@@ -344,6 +354,7 @@ impl Dynamic {
         };
         let floor = number(&dir.join(format!("{sensor}_max"))).map_or(FAN_FLOOR, |max| max as f64);
         vec![
+            crate::sample::measure(rpm, "rpm", None),
             ("text", Ok(format!("{rpm} RPM"))),
             ("history", Ok(self.graph(key, rpm as f64, floor))),
             level(if rpm > 0 {
@@ -373,6 +384,7 @@ impl Dynamic {
             }
         };
         vec![
+            crate::sample::measure(value, "µW", Some(limit)),
             ("text", Ok(say(watts))),
             ("meter", Ok(permille.to_string())),
             ("detail", Ok(format!("of {} limit", say(limit_watts)))),
@@ -391,6 +403,7 @@ impl Dynamic {
         };
         let permille = (percent * 10).min(1000) as u16;
         vec![
+            crate::sample::measure(permille, "permille", Some(1000)),
             ("text", Ok(format::percent(permille))),
             ("history", Ok(self.graph(key, f64::from(permille), 1000.0))),
             level(graded(f64::from(permille), 600.0, 850.0)),
@@ -407,6 +420,7 @@ impl Dynamic {
         };
         let permille = (used * 1000 / total).min(1000) as u16;
         vec![
+            crate::sample::measure(used, "B", Some(total)),
             ("text", Ok(format::percent(permille))),
             ("meter", Ok(permille.to_string())),
             (
@@ -438,6 +452,7 @@ impl Dynamic {
             return Vec::new();
         };
         vec![
+            crate::sample::measure((read + written) as u64, "B/s", None),
             ("text", Ok(format!("read {}", format::rate(read)))),
             ("detail", Ok(format!("write {}", format::rate(written)))),
             ("history", Ok(self.graph(key, read + written, IO_FLOOR))),
@@ -460,6 +475,7 @@ impl Dynamic {
             return Vec::new();
         };
         vec![
+            crate::sample::measure((down + up) as u64, "B/s", None),
             ("text", Ok(format!("↓ {}", format::rate(down)))),
             ("detail", Ok(format!("↑ {}", format::rate(up)))),
             ("history", Ok(self.graph(key, down + up, NETWORK_FLOOR))),
@@ -476,6 +492,7 @@ impl Dynamic {
         let status = status.trim();
         let permille = (percent * 10).min(1000) as u16;
         vec![
+            crate::sample::measure(permille, "permille", Some(1000)),
             ("text", Ok(format::percent(permille))),
             ("meter", Ok(permille.to_string())),
             ("detail", Ok(status.to_string())),
@@ -495,6 +512,7 @@ impl Dynamic {
         let average = now.iter().sum::<u64>() / now.len() as u64;
         let ghz = |khz: u64| format!("{:.2} GHz", khz as f64 / 1e6);
         vec![
+            crate::sample::measure(average, "kHz", Some(highest)),
             ("text", Ok(ghz(average))),
             (
                 "meter",

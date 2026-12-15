@@ -42,6 +42,7 @@ manifold-integrator-brave = { path = "../../integrators/brave" }
 manifold-integrator-sandbox = { path = "../../integrators/sandbox" }
 manifold-integrator-counter = { path = "../../integrators/counter" }
 manifold-integrator-system = { path = "../../integrators/system" }
+manifold-integrator-systemd = { path = "../../integrators/systemd" }
 manifold-integrator-filesystem = { path = "../../integrators/filesystem" }
 manifold-integrator-steam = { path = "../../integrators/steam" }
 manifold-integrator-git = { path = "../../integrators/git" }

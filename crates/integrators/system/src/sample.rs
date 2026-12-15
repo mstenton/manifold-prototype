@@ -44,7 +44,7 @@ pub fn parse_stat(text: &str) -> Option<CpuTimes> {
 /// How busy the processor was between two readings, in thousandths.
 pub fn busy_permille(before: CpuTimes, now: CpuTimes) -> Option<u16> {
     let total = now.total.checked_sub(before.total).filter(|t| *t > 0)?;
-    let busy = now.busy.saturating_sub(before.busy);
+    let busy = now.busy.checked_sub(before.busy)?;
     Some((busy * 1000 / total).min(1000) as u16)
 }
 
@@ -116,6 +116,8 @@ pub struct Sampler {
     network_history: VecDeque<f64>,
     swap: Option<(u64, u64)>,
     /// What there is one of per thing the machine has.
+    rankings: crate::ranking::Rankings,
+    extra: crate::extra::Extra,
     dynamic: Dynamic,
     /// Where `proc/` and `sys/` are: `/`, except under test.
     root: PathBuf,
@@ -149,19 +151,40 @@ impl Sampler {
             network: None,
             network_history: VecDeque::new(),
             swap: None,
+            rankings: Default::default(),
+            extra: crate::extra::Extra::new(&root),
             dynamic: Dynamic::new(root.join("sys")),
             root,
         }
     }
 
     /// One reading of the real machine.
-    pub fn read(&mut self) {
+    pub fn read(&mut self, active: impl Fn(&str) -> bool) {
+        self.rankings.scan(&self.root, &active, Instant::now());
+        self.extra.begin(&active);
+        self.dynamic.retain(&active);
         let read = |path: &str| fs::read_to_string(self.root.join(path)).unwrap_or_default();
         let (stat, meminfo, loadavg, net_dev) = (
-            read("proc/stat"),
-            read("proc/meminfo"),
-            read("proc/loadavg"),
-            read("proc/net/dev"),
+            if active(CPU) {
+                read("proc/stat")
+            } else {
+                String::new()
+            },
+            if active(MEMORY) || active(SWAP) {
+                read("proc/meminfo")
+            } else {
+                String::new()
+            },
+            if active(LOAD) {
+                read("proc/loadavg")
+            } else {
+                String::new()
+            },
+            if active(NETWORK) {
+                read("proc/net/dev")
+            } else {
+                String::new()
+            },
         );
         self.feed(&Inputs {
             stat: &stat,
@@ -172,31 +195,47 @@ impl Sampler {
         });
     }
 
+    pub fn warming(&self, key: &str) -> bool {
+        match key {
+            CPU => self.cpu_before.is_some(),
+            NETWORK => self.net_before.is_some(),
+            _ => self.dynamic.warming(key) || self.extra.warming(key),
+        }
+    }
+
     pub fn feed(&mut self, inputs: &Inputs<'_>) {
-        if let Some(now) = parse_stat(inputs.stat) {
+        self.cpu = None;
+        self.network = None;
+        let current = parse_stat(inputs.stat);
+        if let Some(now) = current {
             self.cpu = self
                 .cpu_before
-                .and_then(|before| busy_permille(before, now))
-                .or(self.cpu);
+                .and_then(|before| busy_permille(before, now));
             self.cpu_before = Some(now);
             if let Some(cpu) = self.cpu {
                 push(&mut self.cpu_history, cpu);
             }
         }
-        self.memory = parse_meminfo(inputs.meminfo).or(self.memory);
-        self.swap = parse_swap(inputs.meminfo).or(self.swap);
-        if let Some(load) = parse_loadavg(inputs.loadavg) {
-            self.load = Some(load);
+        if self.cpu.is_none() {
+            self.cpu_history.clear();
+            self.cpu_before = current;
+        }
+        self.memory = parse_meminfo(inputs.meminfo);
+        self.swap = parse_swap(inputs.meminfo);
+        self.load = parse_loadavg(inputs.loadavg);
+        if let Some(load) = self.load {
             let per_thread = load[0] / self.threads as f32;
             push(
                 &mut self.load_history,
                 (per_thread * 1000.0).clamp(0.0, 1000.0) as u16,
             );
+        } else {
+            self.load_history.clear();
         }
         if let Some((received, sent)) = parse_net_dev(inputs.net_dev) {
             if let Some((was_received, was_sent, then)) = self.net_before {
                 let seconds = inputs.now.duration_since(then).as_secs_f64();
-                if seconds > 0.0 {
+                if seconds > 0.0 && received >= was_received && sent >= was_sent {
                     let rates = (
                         received.saturating_sub(was_received) as f64 / seconds,
                         sent.saturating_sub(was_sent) as f64 / seconds,
@@ -206,6 +245,11 @@ impl Sampler {
                 }
             }
             self.net_before = Some((received, sent, inputs.now));
+        } else {
+            self.net_before = None;
+        }
+        if self.network.is_none() {
+            self.network_history.clear();
         }
     }
 }
@@ -231,6 +275,34 @@ fn join(samples: &VecDeque<u16>) -> String {
         .map(u16::to_string)
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// Native values, independent of launcher formatting (§10.5).
+pub(crate) fn timestamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub(crate) fn measure(value: impl Into<i128>, unit: &str, maximum: Option<u64>) -> Field {
+    measure_at(value, unit, maximum, timestamp())
+}
+
+pub(crate) fn measure_at(
+    value: impl Into<i128>,
+    unit: &str,
+    maximum: Option<u64>,
+    stamp: u64,
+) -> Field {
+    (
+        "measure",
+        Ok(serde_json::json!({
+            "status":"ok", "value":value.into(), "unit":unit, "maximum":maximum,
+            "timestamp":stamp
+        })
+        .to_string()),
+    )
 }
 
 pub(crate) fn level(level: StatusLevel) -> Field {
@@ -259,6 +331,7 @@ pub fn fields(subscription: &str, sampler: &mut Sampler) -> Vec<Field> {
                 return Vec::new();
             };
             vec![
+                measure(cpu, "permille", Some(1000)),
                 ("text", Ok(format::percent(cpu))),
                 ("history", Ok(join(&sampler.cpu_history))),
                 level(graded(f64::from(cpu), 600.0, 850.0)),
@@ -271,6 +344,7 @@ pub fn fields(subscription: &str, sampler: &mut Sampler) -> Vec<Field> {
             let used = total.saturating_sub(available);
             let permille = (used * 1000 / total).min(1000) as u16;
             vec![
+                measure(used * 1024, "B", Some(total * 1024)),
                 ("text", Ok(format::percent(permille))),
                 ("meter", Ok(permille.to_string())),
                 (
@@ -290,6 +364,7 @@ pub fn fields(subscription: &str, sampler: &mut Sampler) -> Vec<Field> {
             };
             let per_thread = f64::from(load[0]) / sampler.threads as f64;
             vec![
+                measure((load[0] * 1000.).round() as i64, "milliload", None),
                 ("text", Ok(format!("{:.2}", load[0]))),
                 ("history", Ok(join(&sampler.load_history))),
                 (
@@ -319,6 +394,7 @@ pub fn fields(subscription: &str, sampler: &mut Sampler) -> Vec<Field> {
                 .join(",");
             let busy = received + sent > 10.0 * 1024.0;
             vec![
+                measure((received + sent) as u64, "B/s", None),
                 ("text", Ok(format!("↓ {}", format::rate(received)))),
                 ("detail", Ok(format!("↑ {}", format::rate(sent)))),
                 ("history", Ok(history)),
@@ -336,6 +412,7 @@ pub fn fields(subscription: &str, sampler: &mut Sampler) -> Vec<Field> {
             let used = total.saturating_sub(free);
             let permille = (used * 1000 / total).min(1000) as u16;
             vec![
+                measure(used * 1024, "B", Some(total * 1024)),
                 ("text", Ok(format::percent(permille))),
                 ("meter", Ok(permille.to_string())),
                 (
@@ -350,7 +427,16 @@ pub fn fields(subscription: &str, sampler: &mut Sampler) -> Vec<Field> {
             ]
         }
         // Everything else is one of something the machine has.
-        other => sampler.dynamic.fields(other, Instant::now()),
+        key if key.starts_with("system.top_") => sampler.rankings.fields(key),
+        other => {
+            let now = Instant::now();
+            let values = sampler.dynamic.fields(other, now);
+            if values.is_empty() {
+                sampler.extra.fields(other, now)
+            } else {
+                values
+            }
+        }
     }
 }
 
@@ -486,6 +572,18 @@ mod tests {
         let history: u16 = value(&fields, "history").parse().unwrap();
         assert!(history < 50, "{history}");
         assert_eq!(value(&fields, "level"), "inactive");
+    }
+
+    #[test]
+    fn a_gap_invalidates_rate_baselines_and_history() {
+        let mut sampler = fed();
+        sampler.read(|_| false);
+        assert!(sampler.cpu_before.is_none() && sampler.net_before.is_none());
+        assert!(sampler.cpu_history.is_empty() && sampler.network_history.is_empty());
+        assert!(sampler.memory.is_none() && sampler.load.is_none());
+        sampler.read(|key| key == MEMORY);
+        assert!(sampler.memory.is_some());
+        assert!(sampler.cpu_before.is_none() && sampler.net_before.is_none());
     }
 
     #[test]

@@ -29,6 +29,25 @@ pub fn serve(
     manifest: &Manifest,
 ) -> Result<(), String> {
     confine(manifest)?;
+    run(integrator, codecs)
+}
+
+/// File readers perform discovery only after the read-only sandbox is active.
+pub fn serve_reader(
+    open: impl FnOnce() -> Box<dyn Integrator>,
+    read: Vec<std::path::PathBuf>,
+) -> Result<(), String> {
+    crate::confine::restrict(
+        &Manifest {
+            read,
+            ..Default::default()
+        },
+        false,
+    )?;
+    run(open(), vec![])
+}
+
+fn run(integrator: Box<dyn Integrator>, codecs: Vec<Codec>) -> Result<(), String> {
     let out = Arc::new(Mutex::new(std::io::stdout()));
     let say = {
         let out = Arc::clone(&out);

@@ -7,3 +7,6 @@ edition = "2024"
 manifold-integrator = { path = "../../integrator" }
 manifold-protocols = { path = "../../protocols" }
 manifold-vocab = { path = "../../vocab" }
+serde_json = "1"
+manifold-system-catalogue = { path = "../../system-catalogue" }
+rustix = { version = "1", features = ["fs","param"] }

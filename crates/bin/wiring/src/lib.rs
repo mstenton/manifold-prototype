@@ -45,7 +45,6 @@ use manifold_integrator_qutebrowser::QutebrowserIntegrator;
 use manifold_integrator_stdin::StdinIntegrator;
 use manifold_integrator_stdout::StdoutIntegrator;
 use manifold_integrator_steam::SteamIntegrator;
-use manifold_integrator_system::SystemIntegrator;
 use manifold_provider::Provider;
 use manifold_provider_applications::{ApplicationsProvider, WorkspacesProvider};
 use manifold_provider_audio::AudioProvider;
@@ -621,7 +620,7 @@ fn build(names: Option<&str>) -> Core {
                 })) as Box<dyn Provider>,
                 "repository" => Box::new(RepositoryProvider::from_environment()),
                 "counter" => Box::new(CounterProvider::new()),
-                "system" => Box::new(SystemProvider::new()),
+                "system" => Box::new(SystemProvider::new().with_managers()),
                 "games" => Box::new(GamesProvider::default()),
                 "editor" => Box::new(EditorProvider::default()),
                 "music" => Box::new(MusicProvider::new()),
@@ -751,7 +750,6 @@ fn build(names: Option<&str>) -> Core {
         Box::new(GitIntegrator),
         Box::new(FilesystemIntegrator::default()),
         Box::new(CounterIntegrator::new()),
-        Box::new(SystemIntegrator::new()),
         Box::new(MpdIntegrator::new()),
         Box::new(MpvIntegrator::default()),
         Box::new(ProcessIntegrator),
@@ -767,6 +765,21 @@ fn build(names: Option<&str>) -> Core {
         Box::new(Outputs::with_pairs(configuration.audio_pairs.clone())),
         Box::new(StdoutIntegrator::new(chosen())),
     ];
+    if names.is_none_or(|list| list.split(',').any(|n| n == "system")) {
+        static SYSTEM: manifold_integrator_sandbox::SharedWorker =
+            manifold_integrator_sandbox::SharedWorker::new();
+        let worker = SYSTEM.integrator(manifold_integrator_sandbox::Worker {
+            binary: "manifold-system-worker",
+            codecs: vec![],
+            allowed: vec![],
+            kinds: &[],
+            subscriptions: &[],
+            session_environment: false,
+            credential_file: None,
+        });
+        integrators.push(Box::new(manifold_integrator_system::Hosted(worker)));
+        integrators.push(Box::new(manifold_integrator_systemd::Managers::default()));
+    }
     if !live_only {
         integrators.push(hyprland_worker());
         if (inline_results || suggestions)

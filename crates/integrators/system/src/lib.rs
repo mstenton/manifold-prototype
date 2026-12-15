@@ -9,7 +9,9 @@
 //! other role learns what a reading means.
 
 mod dynamic;
+mod extra;
 mod format;
+mod ranking;
 mod sample;
 
 use std::{
@@ -26,8 +28,8 @@ use std::{
 
 use manifold_integrator::Integrator;
 use manifold_vocab::{
-    BindValue, IntegratorEvent, InvocationRequest, Lease, LeaseElement, Outcome, RequestKind,
-    SubscriptionName, Unavailable,
+    BindValue, IntegratorEvent, InvocationRequest, Lease, Outcome, RequestKind, SubscriptionName,
+    Unavailable,
 };
 
 use sample::{Sampler, fields};
@@ -80,6 +82,11 @@ impl SystemIntegrator {
             .into_iter()
             .chain(dynamic::discover(&root.join("sys")))
             .map(SubscriptionName)
+            .chain(
+                manifold_system_catalogue::discover(root)
+                    .into_iter()
+                    .map(|e| e.name),
+            )
             .collect();
         Self {
             shared: Arc::default(),
@@ -113,7 +120,7 @@ impl Integrator for SystemIntegrator {
     /// is there: the names above are what was found at the start, and are only
     /// what Core is told when it loads.
     fn serves_subscription(&self, name: &SubscriptionName) -> bool {
-        self.names.contains(name) || dynamic::serves(&self.root.join("sys"), name)
+        self.names.contains(name) || late(&self.root, name)
     }
 
     fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
@@ -121,8 +128,8 @@ impl Integrator for SystemIntegrator {
     }
 
     fn grant_lease(&self, lease: &Lease) {
-        // Only a card or panel with a value to bind has any use for a reading.
-        if matches!(lease.element, LeaseElement::Section(_)) {
+        // A confined worker receives a generation-tagged Section lease (§6.2).
+        if !self.serves_subscription(&lease.subscription) {
             return;
         }
         self.shared.leases.lock().unwrap().insert(lease.clone());
@@ -144,9 +151,11 @@ impl Integrator for SystemIntegrator {
 
 /// Reads and reports until no lease is held.
 fn sampling(shared: &Shared, sender: &Sender<IntegratorEvent>, root: PathBuf) {
+    let sys = root.join("sys");
     let mut sampler = Sampler::at(root);
     // A baseline for the rates, before the first real reading.
-    sampler.read();
+    let initial = shared.leases.lock().unwrap().clone();
+    sampler.read(|key| initial.iter().any(|l| l.subscription.0 == key));
     thread::sleep(FIRST);
     loop {
         let leases: Vec<Lease> = shared.leases.lock().unwrap().iter().cloned().collect();
@@ -160,15 +169,42 @@ fn sampling(shared: &Shared, sender: &Sender<IntegratorEvent>, root: PathBuf) {
             }
             continue;
         }
-        sampler.read();
         // Each subscription is read once however many leases hold it: a graph
         // keeps its history as it is read, and two cards on one reading
         // would otherwise draw it twice as fast.
         let subscriptions: BTreeSet<&SubscriptionName> =
             leases.iter().map(|lease| &lease.subscription).collect();
+        sampler.read(|key| subscriptions.iter().any(|n| n.0 == key));
         let readings: Vec<_> = subscriptions
             .into_iter()
-            .map(|name| (name, fields(&name.0, &mut sampler)))
+            .map(|name| {
+                let source = manifold_system_catalogue::identity::stable(&sys, &name.0);
+                let mut values = fields(&name.0, &mut sampler);
+                if !values.iter().any(|(field, _)| *field == "measure") {
+                    let status = if values.is_empty() && sampler.warming(&name.0) {
+                        "warming"
+                    } else {
+                        "unavailable"
+                    };
+                    values.push((
+                        "measure",
+                        Ok(serde_json::json!({"status":status}).to_string()),
+                    ));
+                }
+                // Never let a cached selector follow a reused kernel slot (§6.2).
+                if let Some((_, Ok(raw))) = values.iter_mut().find(|(k, _)| *k == "measure")
+                    && let Ok(mut sample) = serde_json::from_str::<serde_json::Value>(raw)
+                {
+                    if source.is_none()
+                        || source != manifold_system_catalogue::identity::stable(&sys, &name.0)
+                    {
+                        sample = serde_json::json!({"status":"unavailable"});
+                    }
+                    sample["source"] = serde_json::json!(source);
+                    *raw = sample.to_string();
+                }
+                (name, values)
+            })
             .collect();
         for lease in &leases {
             let Some((_, said)) = readings
@@ -193,6 +229,43 @@ fn sampling(shared: &Shared, sender: &Sender<IntegratorEvent>, root: PathBuf) {
     }
 }
 
+fn late(root: &Path, name: &SubscriptionName) -> bool {
+    name.0.starts_with("system.")
+        && name.is_well_formed()
+        && (dynamic::serves(&root.join("sys"), name)
+            || manifold_system_catalogue::discover(root)
+                .iter()
+                .any(|e| e.name == *name))
+}
+
+/// The remote advertises the boot inventory. Validate late members locally
+/// before forwarding their leases to the worker (§6.2).
+pub struct Hosted(pub Box<dyn Integrator>);
+impl Integrator for Hosted {
+    fn serves(&self) -> Vec<RequestKind> {
+        vec![]
+    }
+    fn invoke(&self, _: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        Err(Unavailable::NotApplicable)
+    }
+    fn subscriptions(&self) -> Vec<SubscriptionName> {
+        self.0.subscriptions()
+    }
+    fn serves_subscription(&self, name: &SubscriptionName) -> bool {
+        name.0.starts_with("system.")
+            && (self.0.serves_subscription(name) || late(Path::new("/"), name))
+    }
+    fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
+        self.0.set_event_sender(sender);
+    }
+    fn grant_lease(&self, lease: &Lease) {
+        self.0.grant_lease(lease);
+    }
+    fn release_lease(&self, lease: &Lease) {
+        self.0.release_lease(lease);
+    }
+}
+
 #[cfg(test)]
 mod baseline {
     use super::*;
@@ -208,7 +281,7 @@ mod baseline {
             let mut times = Vec::new();
             for _ in 0..101 {
                 let start = Instant::now();
-                sampler.read();
+                sampler.read(|key| active.iter().any(|n| n.0 == key));
                 for name in &active {
                     black_box(fields(&name.0, &mut sampler));
                 }

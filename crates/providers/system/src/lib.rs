@@ -199,10 +199,44 @@ fn device_item(device: &Device) -> Item {
     }
 }
 
-fn reading_item(reading: &Reading) -> Item {
+fn reading_item(reading: &Reading, inventory: &Inventory) -> Item {
     // A reading says which part it is of and what it measures, so that a
     // request for either is a test on the item and not this Provider's logic.
     let mut attributes = key_attributes(format!("reading:{}", reading.subscription));
+    if let Some(stable) = inventory.selectors.get(&reading.subscription) {
+        let category = match reading.subscription.as_str() {
+            key if key.starts_with("system.top_") => "Processes",
+            key if key.starts_with("system.failed_") => "Services",
+            "system.uptime" => "System",
+            _ => match reading.class {
+                Class::Cpu => "CPU",
+                Class::Gpu => "GPU",
+                Class::Other => "Sensors",
+                Class::Storage => "Storage",
+                Class::Network => "Network",
+                Class::Memory => "Memory",
+                Class::Battery => "Power",
+            },
+        };
+        attributes.insert(
+            AttributeName::new("measurement-category"),
+            Attribute::Text(category.into()),
+        );
+        if let Some(device) = reading
+            .device
+            .as_deref()
+            .and_then(|key| inventory.device(key))
+        {
+            attributes.insert(
+                AttributeName::new("measurement-device"),
+                Attribute::Text(device.short.clone()),
+            );
+        }
+        attributes.insert(
+            AttributeName::new("measurement-id"),
+            Attribute::Text(stable.clone()),
+        );
+    }
     attributes.insert(
         AttributeName::new(CLASS_ATTRIBUTE),
         Attribute::Text(reading.class.name().to_string()),
@@ -233,6 +267,7 @@ enum Subject<'a> {
 }
 
 pub struct SystemProvider {
+    managers: bool,
     root: PathBuf,
     found: Mutex<Option<(Instant, Arc<Inventory>)>>,
 }
@@ -244,6 +279,12 @@ impl Default for SystemProvider {
 }
 
 impl SystemProvider {
+    /// Enable only alongside the independent manager Integrator.
+    pub fn with_managers(mut self) -> Self {
+        self.managers = true;
+        self
+    }
+
     pub fn new() -> Self {
         Self::at(&inventory::real_root())
     }
@@ -252,6 +293,7 @@ impl SystemProvider {
     /// `/`, except under test.
     pub fn at(root: &Path) -> Self {
         Self {
+            managers: false,
             root: root.to_path_buf(),
             found: Mutex::new(None),
         }
@@ -264,7 +306,26 @@ impl SystemProvider {
         match &*found {
             Some((when, inventory)) if when.elapsed() < STALE_AFTER => Arc::clone(inventory),
             _ => {
-                let inventory = Arc::new(Inventory::discover(&self.root));
+                let mut inventory = Inventory::discover(&self.root);
+                if self.managers {
+                    for scope in ["user", "system"] {
+                        let subscription = format!("system.failed_{scope}");
+                        inventory
+                            .selectors
+                            .insert(subscription.clone(), subscription.clone());
+                        inventory.readings.push(Reading {
+                            subscription,
+                            device: None,
+                            class: Class::Other,
+                            quantity: Quantity::Usage,
+                            name: format!("Failed {scope} units"),
+                            subtitle: None,
+                            shape: Shape::Graph { detail: false },
+                            source: "Service manager".into(),
+                        });
+                    }
+                }
+                let inventory = Arc::new(inventory);
                 *found = Some((Instant::now(), Arc::clone(&inventory)));
                 inventory
             }
@@ -400,7 +461,7 @@ impl SystemProvider {
                         query,
                     )
             })
-            .map(reading_item);
+            .map(|r| reading_item(r, &inventory));
         devices.chain(readings).collect()
     }
 }
@@ -526,7 +587,7 @@ impl manifold_provider::Relates for SystemProvider {
             Subject::Device(device) if *relation == RelationName::new(MONITORING) => Some(
                 inventory
                     .monitoring(&device.key)
-                    .map(reading_item)
+                    .map(|r| reading_item(r, &inventory))
                     .collect(),
             ),
             Subject::Reading(reading) if *relation == RelationName::new(DEVICE) => Some(
