@@ -182,6 +182,52 @@ impl State {
             .iter()
             .find(|(_, n)| n.target == request.target)
             .ok_or(Unavailable::NotApplicable)?;
+        if let Some(group) = &request.group {
+            if !matches!(node.class, NodeClass::Playback | NodeClass::Capture)
+                || !matches!(
+                    request.command,
+                    AudioCommand::SetLevel(_)
+                        | AudioCommand::StepLevel(_)
+                        | AudioCommand::SetMute(_)
+                )
+            {
+                return Err(Unavailable::NotApplicable);
+            }
+            let mut members = self
+                .nodes
+                .values()
+                .filter(|n| {
+                    n.class == node.class
+                        && n.sink.as_ref().is_some_and(|s| {
+                            let activity = s.activity.borrow();
+                            !activity.monitor
+                                && activity.application_id.as_ref() == Some(&group.application)
+                        })
+                })
+                .collect::<Vec<_>>();
+            members.sort_by_key(|n| n.target.live.serial);
+            if !group.serials.contains(&node.target.live.serial)
+                || members
+                    .iter()
+                    .map(|n| n.target.live.serial)
+                    .ne(group.serials.iter().copied())
+            {
+                return Err(Unavailable::NotApplicable);
+            }
+            // Validate the entire frozen membership and serialize every change
+            // before issuing the first write. PipeWire has no multi-node transaction.
+            let changes = members
+                .iter()
+                .map(|n| {
+                    let sink = n.sink.as_ref().ok_or(Unavailable::NotApplicable)?;
+                    Ok((sink, prepare(sink, request.command)?))
+                })
+                .collect::<Result<Vec<_>, Unavailable>>()?;
+            for (sink, bytes) in changes {
+                write(sink, &bytes)?;
+            }
+            return Ok(());
+        }
         let endpoint = matches!(node.class, NodeClass::Output | NodeClass::Input);
         if endpoint
             && self
@@ -241,25 +287,32 @@ impl State {
             );
             return Ok(());
         }
-        if !sink.writable {
-            return Err(Unavailable::NotApplicable);
-        }
-        let change = sink
-            .controls
-            .borrow()
-            .change(request.command)
-            .ok_or(Unavailable::NotApplicable)?;
-        let props = Value::Object(Object {
-            type_: pw::spa::sys::SPA_TYPE_OBJECT_Props,
-            id: ParamType::Props.as_raw(),
-            properties: vec![change],
-        });
-        let (bytes, _) = PodSerializer::serialize(Cursor::new(Vec::new()), &props)
-            .map_err(|_| Unavailable::Failed)?;
-        let pod = Pod::from_bytes(bytes.get_ref()).ok_or(Unavailable::Failed)?;
-        sink.proxy.set_param(ParamType::Props, 0, pod);
-        Ok(())
+        write(sink, &prepare(sink, request.command)?)
     }
+}
+fn prepare(sink: &Sink, command: AudioCommand) -> Result<Vec<u8>, Unavailable> {
+    if !sink.writable {
+        return Err(Unavailable::NotApplicable);
+    }
+    let change = sink
+        .controls
+        .borrow()
+        .change(command)
+        .ok_or(Unavailable::NotApplicable)?;
+    let props = Value::Object(Object {
+        type_: pw::spa::sys::SPA_TYPE_OBJECT_Props,
+        id: ParamType::Props.as_raw(),
+        properties: vec![change],
+    });
+    let (bytes, _) = PodSerializer::serialize(Cursor::new(Vec::new()), &props)
+        .map_err(|_| Unavailable::Failed)?;
+    Pod::from_bytes(bytes.get_ref()).ok_or(Unavailable::Failed)?;
+    Ok(bytes.into_inner())
+}
+fn write(sink: &Sink, bytes: &[u8]) -> Result<(), Unavailable> {
+    let pod = Pod::from_bytes(bytes).ok_or(Unavailable::Failed)?;
+    sink.proxy.set_param(ParamType::Props, 0, pod);
+    Ok(())
 }
 
 fn bind_sink(proxy: pw::node::Node, writable: bool) -> Sink {

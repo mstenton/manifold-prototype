@@ -27,6 +27,9 @@ pub(super) fn search(
             };
         }
     };
+    if requires(conditions, "audio-app") {
+        return groups(&graph, query);
+    }
     let names: BTreeMap<_, _> = graph
         .nodes
         .iter()
@@ -38,7 +41,10 @@ pub(super) fn search(
         .filter(|n| n.class != NodeClass::Processor)
         .collect();
     let mut counts = BTreeMap::new();
-    for n in &outputs {
+    for n in outputs
+        .iter()
+        .filter(|n| matches!(n.class, NodeClass::Input | NodeClass::Output))
+    {
         *counts
             .entry((n.class == NodeClass::Input, n.target.key.0.clone()))
             .or_insert(0) += 1
@@ -208,6 +214,131 @@ fn item(node: AudioNode, unique: bool, default: bool, extra: Vec<String>) -> Ite
             glyph: if muted { "\u{f026}" } else { "\u{f028}" }.into(),
             ..Default::default()
         },
+    }
+}
+
+fn groups(graph: &AudioGraph, query: &str) -> SearchResult {
+    let mut apps = BTreeMap::new();
+    for n in &graph.nodes {
+        if !n.monitor && matches!(n.class, NodeClass::Capture | NodeClass::Playback) {
+            let key = n
+                .application_id
+                .clone()
+                .unwrap_or_else(|| format!("session:{}", n.target.live.serial));
+            apps.entry((n.class == NodeClass::Capture, key))
+                .or_insert_with(Vec::new)
+                .push(n);
+        }
+    }
+    let mut items = vec![];
+    for ((capture, key), mut members) in apps {
+        members.sort_by_key(|n| n.target.live.serial);
+        let mut n = members[0].clone();
+        let label = n
+            .application
+            .as_deref()
+            .unwrap_or(&n.description)
+            .to_owned();
+        let words = format!("{label} {key}").to_lowercase();
+        if !query
+            .to_lowercase()
+            .split_whitespace()
+            .all(|w| words.contains(w))
+        {
+            continue;
+        }
+        n.description = label;
+        let identified = n.application_id.is_some();
+        n.capabilities.movable = false;
+        n.capabilities.write_level =
+            identified && members.iter().all(|n| n.capabilities.write_level);
+        n.capabilities.write_mute = identified && members.iter().all(|n| n.capabilities.write_mute);
+        n.muted = Some(members.iter().all(|n| n.muted == Some(true)));
+        n.milli_percent = members.iter().filter_map(|n| n.milli_percent).max();
+        let serials = members
+            .iter()
+            .map(|n| n.target.live.serial.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let direction = if capture { "capture" } else { "playback" };
+        let mut details = vec![format!("{} {direction} stream(s)", members.len())];
+        if !identified {
+            details.push("No application ID".into());
+        }
+        if n.muted == Some(false) && members.iter().any(|m| m.muted == Some(true)) {
+            details.push("Partly muted".into());
+        }
+        let generation = n.target.live.generation;
+        let mut app = item(n, true, false, details);
+        app.kind = "AudioApplication".into();
+        app.identity = ItemId::from_str(&format!(
+            "audio-app:{generation}:{direction}:{key}:{serials}"
+        ));
+        app.facets.remove(&Facet("audio-stream".into()));
+        app.facets.remove(&Facet("audio-recording".into()));
+        app.facets
+            .extend([Facet("audio-app".into()), Facet("container".into())]);
+        app.attributes.insert(
+            AttributeName::new("audio-members"),
+            Attribute::Text(serials),
+        );
+        app.attributes.insert(
+            AttributeName::new("audio-application"),
+            Attribute::Text(key),
+        );
+        items.push(app);
+    }
+    SearchResult {
+        items,
+        reason: None,
+    }
+}
+
+impl manifold_provider::Browses for AudioProvider {
+    fn commit(&self, item: &Item) -> Option<manifold_vocab::CommittedToken> {
+        (item.provenance == PROVENANCE && item.kind == "AudioApplication").then(|| {
+            manifold_vocab::CommittedToken {
+                key: manifold_vocab::CardKey::Item(item.identity.clone()),
+                label: item.presentation_hints.primary.clone(),
+                glyph: item.presentation_hints.glyph.clone(),
+                kind: manifold_vocab::CommittedTokenKind::Container,
+            }
+        })
+    }
+    fn search_within(
+        &self,
+        container: &Item,
+        query: &str,
+        _: &[ModifierId],
+        source: &dyn SourceAccess,
+        limit: usize,
+    ) -> Option<SearchResult> {
+        if container.provenance != PROVENANCE || container.kind != "AudioApplication" {
+            return None;
+        }
+        let Attribute::Text(serials) = container
+            .attributes
+            .get(&AttributeName::new("audio-members"))?
+        else {
+            return None;
+        };
+        let generation = AttributeName::new("audio-generation");
+        let mut result = search(query, source, &Conditions::default());
+        result.items.retain_mut(|item| {
+            let Some(Attribute::Text(serial)) =
+                item.attributes.get(&AttributeName::new("audio-serial"))
+            else {
+                return false;
+            };
+            let member = item.attributes.get(&generation) == container.attributes.get(&generation)
+                && serials.split(',').any(|s| s == serial);
+            if member {
+                item.facets.insert(Facet("audio-app".into()));
+            }
+            member
+        });
+        result.items.truncate(limit);
+        Some(result)
     }
 }
 

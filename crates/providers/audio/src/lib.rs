@@ -79,6 +79,9 @@ fn item(mut player: Player) -> Item {
 }
 
 impl Provider for AudioProvider {
+    fn browses(&self) -> Option<&dyn manifold_provider::Browses> {
+        Some(self)
+    }
     fn ranks(&self) -> Option<&dyn manifold_provider::Ranks> {
         Some(self)
     }
@@ -103,6 +106,8 @@ impl Provider for AudioProvider {
                 "audio-recording",
                 "audio-diagnostics",
                 "audio-movable",
+                "audio-app",
+                "container",
                 "level",
                 "mute",
                 "default",
@@ -117,6 +122,8 @@ impl Provider for AudioProvider {
                 "output-state",
                 "audio-generation",
                 "audio-serial",
+                "audio-application",
+                "audio-members",
             ]
             .map(|name| (AttributeName::new(name), AttributeShape::Text))
             .into(),
@@ -167,6 +174,7 @@ fn requires(c: &Conditions, name: &str) -> bool {
 }
 fn wants(name: &str, c: &Conditions, addressed: bool) -> bool {
     let outputs = [
+        "audio-app",
         "audio-output",
         "audio-input",
         "audio-stream",
@@ -190,6 +198,7 @@ impl Completes for AudioProvider {
         [
             ("outputs", "audio-output", "Playback destinations"),
             ("inputs", "audio-input", "Capture sources"),
+            ("apps", "audio-app", "Applications with audio streams"),
             ("streams", "audio-stream", "Playback and capture streams"),
             ("recording", "audio-recording", "Active capture clients"),
             ("buses", "audio-bus", "Virtual endpoints"),

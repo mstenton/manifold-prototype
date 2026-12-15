@@ -126,6 +126,7 @@ fn native_controls_live_changes_and_stale_rejection() {
         remote.invoke(&InvocationRequest {
             kind: RequestKind(AUDIO_COMMAND.into()),
             payload: Box::new(AudioRequest {
+                group: None,
                 target: node.target.clone(),
                 command,
             }),
@@ -186,13 +187,22 @@ fn streams(remote: &Remote, original: LiveObject) {
     for (name, class) in [("mic", "Audio/Source/Virtual"), ("other", "Audio/Sink")] {
         assert!(Command::new("pw-cli").args(["create-node","adapter",&format!("{{ factory.name=support.null-audio-sink node.name={name} media.class={class} object.linger=true audio.position=[ FL FR ] }}")]).status().unwrap().success());
     }
-    let _play = Service(
-        Command::new("pw-cat")
-            .args(["-p", "--raw", "-"])
-            .stdin(std::fs::File::open("/dev/zero").unwrap())
-            .spawn()
-            .unwrap(),
-    );
+    let play = || {
+        Service(
+            Command::new("pw-cat")
+                .args([
+                    "-p",
+                    "--raw",
+                    "--properties",
+                    "{ application.id=org.manifold.fixture }",
+                    "-",
+                ])
+                .stdin(std::fs::File::open("/dev/zero").unwrap())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let _play = play();
     let _record = Service(
         Command::new("pw-cat")
             .args(["-r", "--raw", "-"])
@@ -225,7 +235,11 @@ fn streams(remote: &Remote, original: LiveObject) {
     let change = |target: AudioTarget, command| {
         remote.invoke(&InvocationRequest {
             kind: RequestKind(AUDIO_COMMAND.into()),
-            payload: Box::new(AudioRequest { target, command }),
+            payload: Box::new(AudioRequest {
+                group: None,
+                target,
+                command,
+            }),
         })
     };
     assert_eq!(
@@ -246,8 +260,47 @@ fn streams(remote: &Remote, original: LiveObject) {
         Ok(Outcome::Succeeded)
     );
     assert_eq!(
-        change(stream.target, AudioCommand::MoveTo(other.target.live)),
+        change(
+            stream.target.clone(),
+            AudioCommand::MoveTo(other.target.live)
+        ),
         Ok(Outcome::Succeeded)
     );
     until(|| find(NodeClass::Playback).is_some_and(|n| n.downstream == [other.target.live]));
+
+    let second = play();
+    let playback = || {
+        inventory(remote)
+            .unwrap()
+            .nodes
+            .into_iter()
+            .filter(|n| n.class == NodeClass::Playback)
+            .collect::<Vec<_>>()
+    };
+    until(|| playback().len() == 2);
+    let application = stream.application_id.unwrap();
+    let mut serials = playback()
+        .iter()
+        .map(|n| n.target.live.serial)
+        .collect::<Vec<_>>();
+    serials.sort();
+    let group = |mute| {
+        remote.invoke(&InvocationRequest {
+            kind: RequestKind(AUDIO_COMMAND.into()),
+            payload: Box::new(AudioRequest {
+                target: stream.target.clone(),
+                command: AudioCommand::SetMute(mute),
+                group: Some(AudioGroup {
+                    application: application.clone(),
+                    serials: serials.clone(),
+                }),
+            }),
+        })
+    };
+    assert_eq!(group(true), Ok(Outcome::Succeeded));
+    until(|| playback().iter().all(|n| n.muted == Some(true)));
+    drop(second);
+    until(|| playback().len() == 1);
+    assert_ne!(group(false), Ok(Outcome::Succeeded));
+    assert_eq!(playback()[0].muted, Some(true));
 }

@@ -33,7 +33,13 @@ pub enum AudioCommand {
     MoveTo(LiveObject),
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioGroup {
+    pub application: String,
+    pub serials: Vec<u64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioRequest {
+    pub group: Option<AudioGroup>,
     pub target: AudioTarget,
     pub command: AudioCommand,
 }

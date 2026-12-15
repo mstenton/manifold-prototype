@@ -207,8 +207,30 @@ impl Adapter for ControlAdapter {
                 Some(InvocationRequest {
                     kind: RequestKind(AUDIO_COMMAND.into()),
                     payload: Box::new(AudioRequest {
+                        group: if subject[0].kind == "AudioApplication" {
+                            Some(manifold_protocols::AudioGroup {
+                                application: text(&subject[0], "audio-application")?.into(),
+                                serials: text(&subject[0], "audio-members")?
+                                    .split(',')
+                                    .map(str::parse)
+                                    .collect::<Result<_, _>>()
+                                    .ok()?,
+                            })
+                        } else {
+                            None
+                        },
                         target: target(&subject[0])?,
-                        command,
+                        command: if subject[0].kind == "AudioApplication"
+                            && command == AudioCommand::ToggleMute
+                        {
+                            AudioCommand::SetMute(
+                                !text(&subject[0], "output-state")?
+                                    .split(',')
+                                    .any(|s| s == "muted"),
+                            )
+                        } else {
+                            command
+                        },
                     }),
                 })
             })
