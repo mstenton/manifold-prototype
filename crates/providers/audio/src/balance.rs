@@ -6,6 +6,10 @@ fn percent(gain: u32) -> String {
 }
 fn card(view: BalanceView) -> Item {
     let mut supporting = vec![view.status];
+    // Which device is which: a pair's name says neither.
+    if let Some([left, right]) = &view.names {
+        supporting.push(format!("Left {left} · Right {right}"));
+    }
     let mut attributes = BTreeMap::new();
     let mut trailing = vec![];
     let mut gauges = manifold_vocab::Gauges::default();

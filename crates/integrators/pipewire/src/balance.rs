@@ -179,6 +179,7 @@ fn views(pairs: &Pairs, records: &Records, g: &AudioGraph) -> Vec<BalanceView> {
                 target: None,
                 status: String::new(),
                 levels: None,
+                names: None,
             };
             let Some(keys) = pairs.get(name) else {
                 result.status = "Saved · configuration missing".into();
@@ -189,6 +190,7 @@ fn views(pairs: &Pairs, records: &Records, g: &AudioGraph) -> Vec<BalanceView> {
                 Ok(nodes) => {
                     let live = nodes.map(|n| n.target.live);
                     result.levels = Some(nodes.map(|n| n.gain.unwrap()));
+                    result.names = Some(nodes.map(|n| n.description.clone()));
                     result.target = Some(BalanceTarget {
                         name: name.clone(),
                         keys: keys.clone(),

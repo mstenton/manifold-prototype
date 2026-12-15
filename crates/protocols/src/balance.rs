@@ -46,6 +46,8 @@ pub struct BalanceView {
     pub target: Option<BalanceTarget>,
     pub status: String,
     pub levels: Option<[u32; 2]>,
+    /// The left and right devices' names, once the pair resolves.
+    pub names: Option<[String; 2]>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BalanceWrite {
