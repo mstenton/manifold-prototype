@@ -4,7 +4,7 @@
 performance. The user approved the surface protocol, stored balance pairs
 with explicit restoration and isolated topology trials. No desktop changes.
 
-**Last implementation** — a467aa5 and db5026d stage reviewed synthetic page copies with exact rollback and reject incomplete records. 84a8d0e adds a last-player binding and handles
+**Last implementation** — 10a6de1 isolates retired player listeners. 7736b24 implements the approved optional meter feed, microphone opt-in and clipping display. a467aa5 and db5026d stage reviewed synthetic page copies with exact rollback and reject incomplete records. 84a8d0e adds a last-player binding and handles
 a race when attaching the first signal listener. 6891547 implements the
 private graph example. cf153ac adds balance records. 626c124 adds manual
 scenes. Earlier work covers stereo channels, policy settings, monitoring,
@@ -18,7 +18,7 @@ An external 25 percent change survived daemon restart until explicit
 Restore. A stale second scene target prevented the first write. Reusing
 a confirmation failed. After forcibly terminating the graph owner, all
 owned nodes disappeared and the original fixture retained its serial.
-A clean checkout at db5026d passed formatting, strict Clippy and 1,163
+A clean checkout at 10a6de1 passed formatting, strict Clippy and 1,164
 tests with 21 ignored. Separate private tests include delayed command
 effects, natural seek notifications and native tap release.
 
@@ -29,9 +29,7 @@ The player frame took 2.633 ms, up 0.418 ms from 626c124. See [hardware evidence
 [scenes](../../reports/audio-scenes.md) and
 [private graphs](../../reports/audio-private-graph.md).
 
-**Remaining work and gates** — The surface protocol excludes high-rate
-measurements pending a separate decision. Continue in crates/session,
-crates/integrators/pipewire and frontends/streamcontroller. The
+**Remaining work and gates** — Private trials measured 21 changing frames per second. Physical meter performance remains open. The
 [preview](../../reports/audio-preview.md) found eight instances on three
 pages. No installed records were copied. Explicit media bus migration remains unsupported. Review the [parity checklist](audio-parity.md)
 before migration. Physical Deck behaviour, artwork and preference migration,

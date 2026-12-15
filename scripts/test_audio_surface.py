@@ -1,5 +1,7 @@
 """Private real socket, output and synthetic player. Never use a desktop daemon."""
 import os
+import struct
+import tempfile
 import runpy
 import hashlib
 import socket
@@ -106,6 +108,30 @@ class SurfaceTests(unittest.TestCase):
             bound = self.bind(c,"outputs",n)
             c.call("Watch", binding=n, revision=bound["revision"],fields=["meter"])
         wait(lambda: taps()==1)
+        # A changing synthetic waveform defeats the relay's duplicate suppression.
+        with tempfile.TemporaryFile(dir=Path.home()) as signal:
+            for index in range(200):
+                amplitude = (index % 99 + 1) / 100
+                signal.write(struct.pack("<ffff", amplitude, amplitude, -amplitude, -amplitude) * 240)
+            signal.seek(0)
+            with subprocess.Popen(["pw-cat","-p","--raw","--target","manifold_fixture",
+                                   "--format","f32","--rate","48000","--channels","2","-"],
+                                  stdin=signal) as player:
+                frames = []
+                start = time.monotonic()
+                while time.monotonic()-start < 1:
+                    if b"\n" not in c.buffer and not select.select([c.sock], [], [], .04)[0]:
+                        continue
+                    c.receive()
+                    if 3 in c.meters:
+                        revision, sample = c.meters.pop(3)
+                        self.assertEqual(revision, bound["revision"])
+                        if sample and sample[1]:
+                            self.assertTrue(0 <= sample[0] <= sample[1] <= 1000)
+                            frames.append(tuple(sample))
+                player.terminate()
+                print("Active meter frames in one second",len(frames))
+                self.assertTrue(2 <= len(set(frames)) <= len(frames) <= 27)
         c.call("Release",binding=3,revision=bound["revision"])
         self.assertEqual(taps(),1)
         c.close()

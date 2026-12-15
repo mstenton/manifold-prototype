@@ -17,7 +17,7 @@ checks below establish which parts are ready for further testing.
 | Media | Transport, local artwork, progress and last playing | Artwork preferences and host presentation |
 | Media volume | Declared application controls | Legacy explicit bus selection |
 | Balance | Shared bases, overlap rejection and manual restore | Legacy ratio import and review |
-| Metering | Shared RMS, peak, clipping and tap cleanup | Surface transport, smoothing, hold and latch |
+| Metering | Shared taps, surface transport, smoothing, peak hold, latch and cleanup | Physical redraw and clipping visibility |
 | Appearance | Label rendering, colour and display deduplication | Asset, font and geometry migration |
 | Persistence | Synthetic page copies and exact original bytes | Review of each installed record |
 | Gestures | Custom mappings and signed steps | Conversion of host assignments |

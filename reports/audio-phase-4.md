@@ -82,3 +82,13 @@ visibility could be reported.
 The simulated display verified a half-volume width of 68 pixels on a
 136-pixel scale, smoothing, peak hold, clipping reset, stale clearing and
 target cycling. Real display timing and sustained hardware load remain open.
+
+A changing synthetic waveform on the private sink produced 21 nonzero
+updates in one second on each of three consecutive runs after 10a6de1.
+The suite checks that RMS never exceeds peak. Before the listener fix,
+one run failed during last-player discovery. A retired listener could
+invalidate a later subscription. The regression test now injects an old
+seek and checks that it cannot affect the new subscription. Fifteen
+consecutive last-player trials and three full surface suites passed.
+The private launch budget passed at 7736b24. The clean checkout at
+10a6de1 passed formatting, strict Clippy and 1,164 tests with 21 ignored.
