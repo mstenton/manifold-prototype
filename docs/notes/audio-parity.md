@@ -5,6 +5,12 @@ deliberately changed and accepted only with linked evidence. See the
 [Manifold inventory](../../reports/audio-baseline.md) for current launcher contracts.
 Paths below are relative to the read-only ~/Projects/MonolithAudio checkout.
 
+## Phase 2 evidence
+
+[Private mixer checks](../../reports/audio-phase-2.md) cover input mute,
+active capture links, grouped writes, stale membership and stream movement.
+Physical ports and Stream Deck mappings remain unverified.
+
 ## Phase 1 evidence
 
 [Native parity tests](../../reports/audio-phase-1.md) verify launcher output

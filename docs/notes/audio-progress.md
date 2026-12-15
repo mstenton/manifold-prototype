@@ -1,13 +1,11 @@
 # Audio handoff · 15 December 2026
 
-**Current phase and task** — Phase 1 complete. Continue Phase 2 device
-and stream management, starting with typed subjects for inputs, playback
-and capture. Keep the private fixtures isolated from hardware.
+**Current phase and task** — Phase 3 media progress and relationships.
+Phase 2 private device and stream checks passed. No live changes.
 
-**Last completed implementation commit** — b7c9834 checks graph cycles and
-release of the final PipeWire connection. 3db62a2 moves output and player
-discovery to Audio. 85a67f3 registers exact aliases in Core. 1a0a743 bounds
-media discovery and invalidates cached player state on signals.
+**Last completed implementation commit** — 5fc4d68 resolves visible pins
+and ordered selectors. d2e255a adds device choices, ae6c086 coordinates
+application groups and ff1e644 adds native input and stream controls.
 
 **Verified behaviour** — The private daemon renders both subjects under
 Audio, each filtered view and both legacy launches. A paused player is
@@ -15,8 +13,8 @@ absent from playing. Ordinary global searches find players and omit
 outputs. The standalone System alias resolves on a fresh Core. The raw
 terminal presents the fixture views. Private native control, external
 invalidation, worker restart, stale identity rejection and subscription
-release passed. The clean checkout passed 1145 workspace tests with 20
-ignored, formatting and strict Clippy. Private tests run separately.
+release passed. The Phase 2 workspace passed 1149 workspace tests with 20
+ignored and strict Clippy passed. Formatting on the committed Phase 1 tree passed. Private tests run separately.
 
 **Measurements and regressions** — Cold and warm output frame medians
 improved to 14.743 and 0.766 ms. A first player frame rose slightly to
@@ -28,14 +26,18 @@ one slow bus participant. Window timing needs an isolated compositor.
 retirement was performed. The existing presentation edits include a
 formatting difference in Core tests. Leave those changes alone.
 
-**Decisions and evidence** — [Scope](../decisions/2026-12-15-audio-scope.md),
+**Decisions and evidence** — [Mixer tests](../../reports/audio-phase-2.md), [Scope](../decisions/2026-12-15-audio-scope.md),
 [private report](../../reports/audio-phase-1.md), [parity](audio-parity.md).
 
-**Next task and relevant files** — Extend the private fixture and
-crates/integrators/pipewire, protocols, providers/audio and adapters/level.
-Use serial and generation for transient streams and reject ambiguous saved
-selectors. Read the [roadmap](audio-stack.md) for the remaining acceptance
-cases and hardware boundaries.
+**Next task and relevant files** — Work in crates/integrators/mpris,
+protocols, providers/audio and adapters/player. Verify the fixture's
+NaturalTransition signal against its stale position property. Keep native
+player volume distinct from graph-backed stream and bus targets. Reject
+display-name, PID, default-sink and ambiguous associations. The private
+backend can exercise grouped playback, capture and moves. Phase 2's profile
+and port tests use synthetic parameters. Capture activity cannot establish
+recording to disk. See the [roadmap](audio-stack.md) for reference semantics
+and the subsequent general Stream Deck protocol.
 
 **Required approval gate** — The user requested continuous phase work.
 Keep live changes, migration and retirement outside private verification.

@@ -18,7 +18,7 @@ key. A user override can still change it.
   The unscoped search includes the player and excludes the sink. The old
   player implementation used addressed-only search despite the inventory's
   global visibility claim. The new behaviour follows the approved roadmap.
-- [Provider](../crates/providers/audio/src/outputs.rs) and
+- [Provider](../crates/providers/audio/src/nodes.rs) and
   [control tests](../crates/adapters/level/src/lib.rs) cover duplicate
   names, missing services, read-only capabilities, fractional amplified
   volume, display whitespace and command identity. Unique names retain
