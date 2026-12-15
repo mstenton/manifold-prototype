@@ -145,7 +145,8 @@ that discovery alone leaves gain unchanged.
 - [ ] Copy accepted records only, retain originals, document and test rollback.
 - [ ] Verify migrated fixtures privately with a single controller.
 - [x] Obtain permission for installation and a [read-only Deck trial](../../reports/audio-phase-4.md).
-- [ ] Obtain approval for interactive hardware tests with a single controller.
+- [x] Obtain approval for interactive hardware tests with a single controller.
+- [ ] Resolve [window-rule collisions and page links](../../reports/audio-preview.md) before another trial.
 - [ ] Verify Deck behaviour and recovery, then record explicit acceptance.
 - [ ] Obtain separate permission to disable the old service. Retain rollback
   materials until removal is separately approved.

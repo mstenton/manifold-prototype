@@ -36,6 +36,7 @@ class SurfaceAction(ActionCore):
         super().__init__(*args, **kwargs)
         self.has_configuration = True
         self.slot = None
+        self.visibility_timer = None
         self.meter_timer = self.bar = None
         self.active = False
         self.feedback = None
@@ -94,7 +95,19 @@ class SurfaceAction(ActionCore):
             self.draw()
         return True
 
+    def check_visibility(self):
+        # StreamController ticks only the active page. A cached page can
+        # disappear without removal and without receiving one final tick.
+        if self.visible():
+            return True
+        self.visibility_timer = None
+        self.sync()
+        return False
+
     def release(self):
+        if self.visibility_timer:
+            GLib.source_remove(self.visibility_timer)
+            self.visibility_timer = None
         if self.meter_timer:
             GLib.source_remove(self.meter_timer)
         self.meter_timer = self.bar = None
@@ -140,6 +153,7 @@ class SurfaceAction(ActionCore):
             if isinstance(selector, dict) and domain in legacy and selector.get("domain") == legacy[domain]:
                 domain = legacy[domain]
             self.slot = self.bridge.show(selector, self.changed, domain, meter)
+            self.visibility_timer = GLib.timeout_add(200, self.check_visibility)
             if meter:
                 self.meter_timer = GLib.timeout_add(40, self.update_meter)
             self.draw("Connecting")

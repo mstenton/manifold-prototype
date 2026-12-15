@@ -54,6 +54,18 @@ class Frontend(unittest.TestCase):
         self.action.bridge.show.side_effect = lambda s, cb, domain, meter: SimpleNamespace(selector=s, meter=meter, sample=None)
         self.action.on_ready()
 
+    def test_hidden_cached_page_releases_without_a_host_tick(self):
+        a = self.action
+        slot = a.slot
+        delay, check = main.GLib.timeout_add.call_args.args
+        self.assertEqual(delay, 200)
+        self.assertTrue(check())
+        a.page.deck_controller.get_page_for_input.return_value = object()
+        self.assertFalse(check())
+        a.bridge.hide.assert_called_once_with(slot)
+        self.assertIsNone(a.slot)
+        self.assertIsNone(a.visibility_timer)
+
     def test_fractional_steps_custom_gesture_and_hidden_page(self):
         a = self.action
         a.settings.update(step="0.125", press="test", colour="#00ff00", icon="M")

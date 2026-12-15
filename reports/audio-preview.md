@@ -87,3 +87,27 @@ reachability. Running `restore-controller` switches to the corresponding
 original before enabling the old service. The separate `rollback.sh`
 restores the pre-installation daemon after verifying deployed file hashes.
 Keep the rollback material. Only the check mode was used during migration.
+
+## Trial stopped after dial failure
+
+The host's foreground-window rule reselected the original page while its
+controller was stopped. The original and the copy had the same rule and
+the host used the first match. A copied page link also retained an
+original audio destination. The cached Manifold page kept its socket
+because the host only ticks visible actions. A frontend regression now
+simulates hiding a cached page without a final tick. The plugin checks
+visibility while it has a binding and releases hidden demand.
+
+The previous service was restored and remains enabled. Both migrated
+copies were archived outside the host page directory. After restarting
+StreamController, logs confirmed four original actions and the Manifold
+socket had no Deck connection. The original page's saved balance position
+subsequently differed from the trial backup. Preserve the newer value.
+The restore helper intentionally refuses changed originals. Do not reuse
+the old pair record or page hashes without reviewing them.
+
+Future trials need a separate page with no inherited window rules and no
+links into the old audio controls. Explicitly verify host page routing
+and hardware behaviour before retirement. The StreamController integration
+is an optional client. Native audio discovery, actions, settings, metering
+and balance do not require the plugin.
