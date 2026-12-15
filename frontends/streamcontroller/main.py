@@ -136,6 +136,9 @@ class SurfaceAction(ActionCore):
         self.release()
         try:
             domain = "playback" if self.monitoring else self.domain
+            legacy = {"inputs": "device-inputs", "players": "fixed-players", "playback": "monitor-streams"}
+            if isinstance(selector, dict) and domain in legacy and selector.get("domain") == legacy[domain]:
+                domain = legacy[domain]
             self.slot = self.bridge.show(selector, self.changed, domain, meter)
             if meter:
                 self.meter_timer = GLib.timeout_add(40, self.update_meter)
@@ -337,8 +340,8 @@ class SurfaceAction(ActionCore):
             latch.connect("notify::active", lambda widget, _: self.save("latch", widget.get_active()))
             rows.extend([enable, latch])
         if self.domain in ("players", "last-player"):
-            ids.extend(["bus-level", "bus-mute"])
-            labels.extend(["Shared bus level", "Shared bus mute"])
+            ids.extend(["bus-level", "bus-mute", "bus-mode"])
+            labels.extend(["Shared bus level", "Shared bus mute", "Switch playback / volume"])
         for gesture in EVENTS:
             row = Adw.ComboRow(title=gesture.title(), model=Gtk.StringList.new(labels))
             selected = self.get_settings().get(gesture, self.defaults.get(gesture))
@@ -462,10 +465,40 @@ class Balance(SurfaceAction):
 
 
 class Player(SurfaceAction):
+    volume_mode = False
+    mode_timer = None
     bus_slot = None
     bus_state = None
 
+    def end_mode(self):
+        if self.mode_timer:
+            GLib.source_remove(self.mode_timer)
+        self.mode_timer = None
+        self.volume_mode = False
+
+    def arm_mode(self):
+        self.end_mode()
+        self.volume_mode = True
+
+        def expire():
+            self.mode_timer = None
+            self.volume_mode = False
+            if self.visible():
+                self.draw()
+            return False
+        self.mode_timer = GLib.timeout_add(5000, expire)
+
+    def draw(self, message=None):
+        if self.volume_mode and not message:
+            state = self.bus_state or {}
+            card = state.get("card", {})
+            message = "Bus " + card.get("title", "unavailable")
+            if card.get("details"):
+                message = card["details"][0] + " · " + message
+        super().draw(message)
+
     def release_bus(self):
+        self.end_mode()
         if self.bus_slot:
             self.bridge.hide(self.bus_slot)
         self.bus_slot = self.bus_state = None
@@ -490,9 +523,30 @@ class Player(SurfaceAction):
             self.bus_state = snapshot
             if snapshot["status"] in ("UnknownOutcome", "TimedOut"):
                 self.flash("Check bus")
+            elif self.volume_mode and not self.feedback:
+                self.draw()
 
     def gesture(self, gesture):
-        action = self.get_settings().get(gesture)
+        if not self.visible():
+            return
+        action = self.get_settings().get(gesture, self.defaults.get(gesture))
+        if action == "bus-mode":
+            if self.volume_mode:
+                self.end_mode()
+            elif self.bus_slot:
+                self.arm_mode()
+            else:
+                self.flash("Choose bus")
+                return
+            self.draw()
+            return
+        if self.volume_mode and action in ("player-next", "player-previous", "play-pause"):
+            self.arm_mode()
+            if action == "play-pause":
+                action = "bus-mute"
+            else:
+                gesture = "left" if action == "player-previous" else "right"
+                action = "bus-level"
         if action not in ("bus-level", "bus-mute"):
             return super().gesture(gesture)
         if not self.visible():

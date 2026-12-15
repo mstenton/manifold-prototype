@@ -85,13 +85,16 @@ def migrate(data, review):
                   "Unrecognized target")
             for key in ("name", "label"):
                 check(isinstance(target.get(key, ""), str), "Invalid target label")
-            verify_selector(target.get("selector"), domain)
+            expected = {"inputs": "device-inputs", "players": "fixed-players"}.get(domain)
+            check(isinstance(target.get("selector"), dict), "Missing selector")
+            actual = target["selector"].get("domain")
+            verify_selector(target.get("selector"), expected if expected and actual == expected else domain)
             if "bus" in target:
                 check(kind == "media", "Only media actions can select a volume bus")
                 verify_selector(target["bus"], "buses")
             if "monitor" in target:
-                check(domain == "inputs", "Monitoring requires an input")
-                verify_selector(target["monitor"], "playback")
+                check(domain == "inputs" and isinstance(target["monitor"], dict), "Monitoring requires an input and selector")
+                verify_selector(target["monitor"], "monitor-streams" if target["monitor"].get("domain") == "monitor-streams" else "playback")
             check(target["selector"]["key"] not in keys, "Duplicate reviewed target")
             keys.add(target["selector"]["key"])
         if kind == "endpoint":

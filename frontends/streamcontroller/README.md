@@ -67,3 +67,10 @@ Shared bus level to the dial directions or Shared bus mute to a button.
 These controls affect every stream on that virtual output. Clear removes
 the association. Missing buses leave transport available and bus gestures
 unavailable. There is no fallback to the default sink.
+
+For migrated media controls, Switch playback / volume selects the explicit
+bus for five seconds after the last gesture. While selected, next and
+previous adjust gain and play/pause toggles bus mute. A second mode
+gesture returns immediately. The original host assignments determine
+which physical gesture enters this mode. Missing buses never redirect
+those gestures to player playback.

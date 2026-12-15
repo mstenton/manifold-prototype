@@ -61,3 +61,29 @@ checked separately. A missing property leaves the relationship unresolved.
 Explicit imported pair declarations use `imported-pairs-v1.json` in the
 daemon balance state directory. User configuration takes precedence.
 A record alone never creates a declaration. Original settings are preserved.
+
+## Installed copies and recovery
+
+Two of the three original pages contained all eight audio instances.
+The approved migration produced separate Manifold 1 and Manifold 3 copies.
+Each retained four dial positions, the original output order and active
+entry, custom names, percentage steps and host gesture assignments.
+The two identical stereo pairs use one imported record. No balance
+restore ran. Microphone metering remains opt-in. Appearance and artwork
+preferences are not fully transferred.
+
+The installed host loaded the eight new actions. Both copies were selected
+through StreamController and the first copy reselected. All twenty binding
+checks resolved before and after restarting Manifold. The host opened a
+new socket after the restart. Hashes of all original pages matched.
+StreamController logged a page settings UI error on the original and
+migrated pages. Successful page switches do not establish physical
+gesture acceptance. The startup default still points to an original page.
+
+The private backup directory under Manifold state contains original bytes,
+review files, candidate copies, release hashes and the previous daemon.
+Run its `restore-controller --check` to verify original pages and host
+reachability. Running `restore-controller` switches to the corresponding
+original before enabling the old service. The separate `rollback.sh`
+restores the pre-installation daemon after verifying deployed file hashes.
+Keep the rollback material. Only the check mode was used during migration.
