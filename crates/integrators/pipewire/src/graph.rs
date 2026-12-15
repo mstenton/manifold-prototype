@@ -60,6 +60,7 @@ struct Node {
 
 #[derive(Default)]
 struct State {
+    device_controls: BTreeMap<u32, crate::device::Device>,
     devices: BTreeMap<u32, AudioDevice>,
     nodes: BTreeMap<u32, Node>,
     links: BTreeMap<u32, (u32, u32)>,
@@ -75,7 +76,17 @@ impl State {
 
     fn snapshot(&self) -> AudioGraph {
         let mut graph = AudioGraph {
-            devices: self.devices.values().cloned().collect(),
+            devices: self
+                .devices
+                .iter()
+                .map(|(id, device)| {
+                    let mut d = device.clone();
+                    if let Some(proxy) = self.device_controls.get(id) {
+                        d.choices = proxy.choices();
+                    }
+                    d
+                })
+                .collect(),
             ..Default::default()
         };
         if let Some(meta) = self.metadata() {
@@ -177,6 +188,22 @@ impl State {
     }
 
     fn apply(&self, request: &AudioRequest) -> Result<(), Unavailable> {
+        if matches!(
+            request.command,
+            AudioCommand::SetProfile(_) | AudioCommand::SetPort { .. }
+        ) && request.group.is_none()
+        {
+            let (id, _) = self
+                .devices
+                .iter()
+                .find(|(_, d)| d.live == request.target.live)
+                .ok_or(Unavailable::NotApplicable)?;
+            return self
+                .device_controls
+                .get(id)
+                .ok_or(Unavailable::NotApplicable)?
+                .apply(request);
+        }
         let (&id, node) = self
             .nodes
             .iter()
@@ -452,10 +479,16 @@ pub fn observe(
                 return;
             };
             let live = LiveObject { generation, serial };
-            if global.type_ == ObjectType::Device {
+            if global.type_ == ObjectType::Device && p.get("media.class") == Some("Audio/Device") {
+                if let Ok(proxy) = registry.bind(global) {
+                    graph
+                        .device_controls
+                        .insert(id, crate::device::Device::bind(proxy, writable));
+                }
                 graph.devices.insert(
                     id,
                     AudioDevice {
+                        choices: vec![],
                         live,
                         description: p
                             .get("device.description")
@@ -514,6 +547,7 @@ pub fn observe(
             let mut graph = remove.borrow_mut();
             graph.nodes.remove(&id);
             graph.devices.remove(&id);
+            graph.device_controls.remove(&id);
             graph.links.remove(&id);
             graph.metadata.remove(&id);
         })

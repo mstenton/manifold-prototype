@@ -1,4 +1,5 @@
 //! Audio composes two independent sources. Each view leases only what it lists (§4.6, §6.2).
+mod devices;
 mod nodes;
 use manifold_protocols::OUTPUTS_CHANGED;
 use manifold_provider::{Completes, SigilCandidate};
@@ -105,6 +106,8 @@ impl Provider for AudioProvider {
                 "audio-bus",
                 "audio-recording",
                 "audio-diagnostics",
+                "audio-choice",
+                "audio-device",
                 "audio-movable",
                 "audio-app",
                 "container",
@@ -123,6 +126,8 @@ impl Provider for AudioProvider {
                 "audio-generation",
                 "audio-serial",
                 "audio-application",
+                "audio-index",
+                "audio-port-device",
                 "audio-members",
             ]
             .map(|name| (AttributeName::new(name), AttributeShape::Text))
@@ -174,6 +179,7 @@ fn requires(c: &Conditions, name: &str) -> bool {
 }
 fn wants(name: &str, c: &Conditions, addressed: bool) -> bool {
     let outputs = [
+        "audio-device",
         "audio-app",
         "audio-output",
         "audio-input",
@@ -198,6 +204,7 @@ impl Completes for AudioProvider {
         [
             ("outputs", "audio-output", "Playback destinations"),
             ("inputs", "audio-input", "Capture sources"),
+            ("devices", "audio-device", "Profiles and ports"),
             ("apps", "audio-app", "Applications with audio streams"),
             ("streams", "audio-stream", "Playback and capture streams"),
             ("recording", "audio-recording", "Active capture clients"),
@@ -284,6 +291,7 @@ impl Arranges for AudioProvider {
     fn sections(&self) -> Vec<Section> {
         [
             ("audio-outputs", "Audio outputs"),
+            ("audio-devices", "Devices"),
             ("audio-inputs", "Inputs"),
             ("audio-streams", "Streams"),
             ("players", "Players"),
@@ -299,6 +307,7 @@ impl Arranges for AudioProvider {
         Some(SectionId(
             match item.kind.as_str() {
                 "AudioOutput" => "audio-outputs",
+                "AudioDevice" | "AudioProfile" | "AudioPort" => "audio-devices",
                 "AudioInput" => "audio-inputs",
                 "MediaPlayer" => "players",
                 _ => "audio-streams",

@@ -8,7 +8,11 @@ pub(super) fn search(
     source: &dyn SourceAccess,
     conditions: &Conditions,
 ) -> SearchResult {
-    let graph = source
+    let graph = inventory(source);
+    render(graph, conditions, query)
+}
+fn inventory(source: &dyn SourceAccess) -> Result<Box<AudioGraph>, Unavailable> {
+    source
         .source(&SourceRequest {
             kind: RequestKind(AUDIO_GRAPH.into()),
             payload: Box::new(AudioInventory),
@@ -17,7 +21,13 @@ pub(super) fn search(
             r.payload
                 .downcast::<AudioGraph>()
                 .map_err(|_| Unavailable::Failed)
-        });
+        })
+}
+fn render(
+    graph: Result<Box<AudioGraph>, Unavailable>,
+    conditions: &Conditions,
+    query: &str,
+) -> SearchResult {
     let graph = match graph {
         Ok(g) => g,
         Err(reason) => {
@@ -27,6 +37,9 @@ pub(super) fn search(
             };
         }
     };
+    if requires(conditions, "audio-device") {
+        return devices::list(&graph.devices, None, query);
+    }
     if requires(conditions, "audio-app") {
         return groups(&graph, query);
     }
@@ -296,13 +309,13 @@ fn groups(graph: &AudioGraph, query: &str) -> SearchResult {
 
 impl manifold_provider::Browses for AudioProvider {
     fn commit(&self, item: &Item) -> Option<manifold_vocab::CommittedToken> {
-        (item.provenance == PROVENANCE && item.kind == "AudioApplication").then(|| {
-            manifold_vocab::CommittedToken {
-                key: manifold_vocab::CardKey::Item(item.identity.clone()),
-                label: item.presentation_hints.primary.clone(),
-                glyph: item.presentation_hints.glyph.clone(),
-                kind: manifold_vocab::CommittedTokenKind::Container,
-            }
+        (item.provenance == PROVENANCE
+            && matches!(item.kind.as_str(), "AudioApplication" | "AudioDevice"))
+        .then(|| manifold_vocab::CommittedToken {
+            key: manifold_vocab::CardKey::Item(item.identity.clone()),
+            label: item.presentation_hints.primary.clone(),
+            glyph: item.presentation_hints.glyph.clone(),
+            kind: manifold_vocab::CommittedTokenKind::Container,
         })
     }
     fn search_within(
@@ -313,6 +326,15 @@ impl manifold_provider::Browses for AudioProvider {
         source: &dyn SourceAccess,
         limit: usize,
     ) -> Option<SearchResult> {
+        if container.provenance == PROVENANCE && container.kind == "AudioDevice" {
+            return Some(match inventory(source) {
+                Ok(graph) => devices::list(&graph.devices, Some(container), query),
+                Err(reason) => SearchResult {
+                    items: vec![],
+                    reason: Some(reason),
+                },
+            });
+        }
         if container.provenance != PROVENANCE || container.kind != "AudioApplication" {
             return None;
         }

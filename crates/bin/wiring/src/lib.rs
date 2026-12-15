@@ -715,6 +715,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(ControlAdapter::Mute),
         Box::new(ControlAdapter::Level),
         Box::new(ControlAdapter::Move),
+        Box::new(ControlAdapter::Device),
         Box::new(EditorAdapter),
         Box::new(ChoiceAdapter),
     ];

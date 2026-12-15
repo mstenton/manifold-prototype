@@ -13,6 +13,7 @@ pub enum ControlAdapter {
     Mute,
     Default,
     Move,
+    Device,
 }
 
 fn text<'a>(item: &'a Item, key: &str) -> Option<&'a str> {
@@ -32,6 +33,7 @@ impl ControlAdapter {
             Self::Level => "level",
             Self::Mute => "mute",
             Self::Default => "default",
+            Self::Device => "audio-choice",
             Self::Move => "audio-movable",
         };
         if !item.facets.contains(&Facet(facet.into())) {
@@ -44,6 +46,32 @@ impl ControlAdapter {
                 .any(|v| v == s)
         };
         match self {
+            Self::Device => {
+                let Some(index) = text(item, "audio-index").and_then(|v| v.parse().ok()) else {
+                    return vec![];
+                };
+                match item.kind.as_str() {
+                    "AudioProfile" => vec![(
+                        "audio-profile",
+                        "Set profile",
+                        "\u{f00c}",
+                        AudioCommand::SetProfile(index),
+                    )],
+                    "AudioPort" => text(item, "audio-port-device")
+                        .and_then(|v| v.parse().ok())
+                        .map(|device| {
+                            (
+                                "audio-port",
+                                "Use port",
+                                "\u{f00c}",
+                                AudioCommand::SetPort { index, device },
+                            )
+                        })
+                        .into_iter()
+                        .collect(),
+                    _ => vec![],
+                }
+            }
             Self::Default if !holds("default") => vec![(
                 "output-default",
                 if item.kind == "AudioInput" {

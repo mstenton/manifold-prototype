@@ -31,6 +31,8 @@ pub enum AudioCommand {
     ToggleMute,
     MakeDefault,
     MoveTo(LiveObject),
+    SetProfile(i32),
+    SetPort { index: i32, device: i32 },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioGroup {
@@ -77,7 +79,33 @@ pub struct AudioNode {
     pub downstream: Vec<LiveObject>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceChoice {
+    pub key: String,
+    pub description: String,
+    pub index: i32,
+    pub port: bool,
+    pub device: Option<i32>,
+    pub selected: bool,
+    pub writable: bool,
+}
+impl DeviceChoice {
+    pub fn command(&self) -> Option<AudioCommand> {
+        if !self.writable {
+            return None;
+        }
+        Some(if self.port {
+            AudioCommand::SetPort {
+                index: self.index,
+                device: self.device?,
+            }
+        } else {
+            AudioCommand::SetProfile(self.index)
+        })
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioDevice {
+    pub choices: Vec<DeviceChoice>,
     pub live: LiveObject,
     pub description: String,
 }

@@ -1,4 +1,5 @@
 //! Native output worker (§5.1, §6.2, §15). No session environment or D-Bus.
+mod device;
 mod gain;
 mod graph;
 
