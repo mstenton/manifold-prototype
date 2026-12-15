@@ -32,7 +32,7 @@ struct Worker {
     generation: u64,
     events: Mutex<Option<Sender<IntegratorEvent>>>,
     taps: Mutex<std::collections::BTreeMap<String, pipewire::channel::Sender<()>>>,
-    stop: Mutex<Option<pipewire::channel::Sender<()>>>,
+    stop: Mutex<std::collections::BTreeMap<String, pipewire::channel::Sender<()>>>,
 }
 
 impl Worker {
@@ -48,17 +48,18 @@ impl Worker {
 
 impl Integrator for Worker {
     fn serves(&self) -> Vec<RequestKind> {
-        [AUDIO_GRAPH, AUDIO_COMMAND]
+        [AUDIO_GRAPH, AUDIO_SETTINGS, AUDIO_COMMAND]
             .map(|s| RequestKind(s.into()))
             .into()
     }
     fn source(&self, req: &SourceRequest) -> Result<SourceResponse, Unavailable> {
-        if !req.payload.is::<AudioInventory>() {
+        let settings = req.payload.is::<AudioSettingsInventory>();
+        if !settings && !req.payload.is::<AudioInventory>() {
             return Err(Unavailable::NotApplicable);
         }
         self.check()?;
         Ok(SourceResponse {
-            payload: Box::new(graph::observe(self.generation, None, None)?),
+            payload: Box::new(graph::observe(self.generation, settings, None, None)?),
         })
     }
     fn invoke(&self, req: &InvocationRequest) -> Result<Outcome, Unavailable> {
@@ -70,11 +71,19 @@ impl Integrator for Worker {
         if request.target.live.generation != self.generation {
             return Ok(Outcome::SubjectGone);
         }
-        graph::observe(self.generation, Some(request), None)?;
+        graph::observe(
+            self.generation,
+            graph::settings_command(request),
+            Some(request),
+            None,
+        )?;
         Ok(Outcome::Succeeded)
     }
     fn subscriptions(&self) -> Vec<SubscriptionName> {
-        vec![SubscriptionName(OUTPUTS_CHANGED.into())]
+        vec![
+            SubscriptionName(OUTPUTS_CHANGED.into()),
+            SubscriptionName(SETTINGS_CHANGED.into()),
+        ]
     }
     fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
         *self.events.lock().unwrap() = Some(sender)
@@ -105,7 +114,10 @@ impl Integrator for Worker {
             });
             return;
         }
-        if lease.subscription.0 != OUTPUTS_CHANGED {
+        if !matches!(
+            lease.subscription.0.as_str(),
+            OUTPUTS_CHANGED | SETTINGS_CHANGED
+        ) {
             return;
         }
         let Some(events) = self.events.lock().unwrap().clone() else {
@@ -116,7 +128,10 @@ impl Integrator for Worker {
         let path = self.path.clone();
         let original = self.socket;
         let (tx, rx) = pipewire::channel::channel();
-        *self.stop.lock().unwrap() = Some(tx);
+        self.stop
+            .lock()
+            .unwrap()
+            .insert(lease.subscription.0.clone(), tx);
         std::thread::spawn(move || {
             // Only the missing-backend case needs a retry timer. There is
             // no permission to watch the containing directory.
@@ -139,20 +154,30 @@ impl Integrator for Worker {
             let notify = || {
                 let _ = events.send(IntegratorEvent::Invalidate(lease.clone()));
             };
-            if graph::observe(generation, None, Some((rx, &notify))).is_err() {
+            if graph::observe(
+                generation,
+                lease.subscription.0 == SETTINGS_CHANGED,
+                None,
+                Some((rx, &notify)),
+            )
+            .is_err()
+            {
                 notify();
                 std::process::exit(1)
             }
         });
     }
     fn release_lease(&self, lease: &Lease) {
-        if lease.subscription.0 != OUTPUTS_CHANGED {
+        if !matches!(
+            lease.subscription.0.as_str(),
+            OUTPUTS_CHANGED | SETTINGS_CHANGED
+        ) {
             if let Some(stop) = self.taps.lock().unwrap().remove(&lease.subscription.0) {
                 let _ = stop.send(());
             }
             return;
         }
-        if let Some(stop) = self.stop.lock().unwrap().take() {
+        if let Some(stop) = self.stop.lock().unwrap().remove(&lease.subscription.0) {
             let _ = stop.send(());
         }
     }

@@ -43,6 +43,12 @@ fn backend(runtime: &Path) -> (Service, Service) {
     let server = Service(Command::new("pipewire").spawn().unwrap());
     until(|| UnixStream::connect(runtime.join("pipewire-0")).is_ok());
 
+    let policy = policy();
+    until(|| observed_mute() == Some(false));
+    (policy, server)
+}
+
+fn policy() -> Service {
     let policy = Service(
         Command::new("wireplumber")
             .args(["-p", "private"])
@@ -58,8 +64,7 @@ fn backend(runtime: &Path) -> (Service, Service) {
             .stdout
             .starts_with(b"Value:")
     });
-    until(|| observed_mute() == Some(false));
-    (policy, server)
+    policy
 }
 
 fn inventory(remote: &Remote) -> Option<AudioGraph> {
@@ -106,6 +111,7 @@ fn native_controls_live_changes_and_stale_rejection() {
         },
         vec![
             Codec::new::<AudioInventory, AudioGraph>(AUDIO_GRAPH),
+            Codec::new::<AudioSettingsInventory, AudioGraph>(AUDIO_SETTINGS),
             Codec::invoke::<AudioRequest>(AUDIO_COMMAND),
         ],
     )
@@ -118,7 +124,7 @@ fn native_controls_live_changes_and_stale_rejection() {
         subscription: SubscriptionName(OUTPUTS_CHANGED.into()),
     };
     remote.grant_lease(&lease);
-    let services = backend(&runtime);
+    let mut services = backend(&runtime);
     until(|| output(&remote).is_some());
     let node = output(&remote).unwrap();
     assert_eq!(node.milli_percent, Some(FULL_LEVEL));
@@ -165,6 +171,7 @@ fn native_controls_live_changes_and_stale_rejection() {
     );
     assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
     assert_eq!(output(&remote).unwrap().milli_percent, Some(42000));
+    preferences(&remote, &mut services.0);
     streams(&remote, node.target.live);
     drop(services);
     until(|| output(&remote).is_none());
@@ -369,4 +376,75 @@ fn measure(remote: &Remote, live: LiveObject, tone: bool) {
     assert!(watching());
     other.release_lease(&lease);
     until(|| !watching());
+}
+
+fn preferences(remote: &Remote, service: &mut Service) {
+    let read = || {
+        remote
+            .source(&SourceRequest {
+                kind: RequestKind(AUDIO_SETTINGS.into()),
+                payload: Box::new(AudioSettingsInventory),
+            })
+            .unwrap()
+            .payload
+            .downcast::<AudioGraph>()
+            .unwrap()
+            .settings
+            .into_iter()
+            .find(|s| s.target.key.0 == "linking.pause-playback")
+            .unwrap()
+    };
+    let initial = read();
+    assert!(initial.writable && initial.persistent && initial.boolean);
+    assert_eq!(initial.saved, None);
+    let run = |command| {
+        remote.invoke(&InvocationRequest {
+            kind: RequestKind(AUDIO_COMMAND.into()),
+            payload: Box::new(AudioRequest {
+                target: initial.target.clone(),
+                group: None,
+                associated_application: None,
+                command,
+            }),
+        })
+    };
+    assert_ne!(
+        run(AudioCommand::SetDuckLevel(20000)),
+        Ok(Outcome::Succeeded)
+    );
+    assert_eq!(
+        run(AudioCommand::SetPreference(false)),
+        Ok(Outcome::Succeeded)
+    );
+    until(|| read().current == "false");
+    assert_eq!(run(AudioCommand::SavePreference), Ok(Outcome::Succeeded));
+    until(|| read().saved.as_deref() == Some("false"));
+    assert_eq!(run(AudioCommand::ResetPreference), Ok(Outcome::Succeeded));
+    until(|| read().current == initial.default_value);
+    let independent = Command::new("wpctl")
+        .args(["settings", "linking.pause-playback"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&independent.stdout).contains("true (Saved: false)"));
+    // Allow the private policy service's delayed state write, then replace
+    // only that child. Retired metadata handles must not authorize changes.
+    std::thread::sleep(Duration::from_millis(1500));
+    service.0.kill().unwrap();
+    service.0.wait().unwrap();
+    *service = policy();
+    until(|| read().current == "false");
+    assert_ne!(run(AudioCommand::ForgetPreference), Ok(Outcome::Succeeded));
+    assert_eq!(
+        remote.invoke(&InvocationRequest {
+            kind: RequestKind(AUDIO_COMMAND.into()),
+            payload: Box::new(AudioRequest {
+                target: read().target,
+                command: AudioCommand::ForgetPreference,
+                associated_application: None,
+                group: None
+            })
+        }),
+        Ok(Outcome::Succeeded)
+    );
+    until(|| read().saved.is_none());
 }

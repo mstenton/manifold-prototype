@@ -2561,6 +2561,7 @@ version = "0.1.0"
 dependencies = [
  "manifold-integrator",
  "manifold-integrator-sandbox",
+ "manifold-integrator-wireplumber",
  "manifold-protocols",
  "manifold-vocab",
  "pipewire",
@@ -2639,6 +2640,15 @@ dependencies = [
  "manifold-integrator",
  "manifold-protocols",
  "manifold-vocab",
+]
+
+[[package]]
+name = "manifold-integrator-wireplumber"
+version = "0.1.0"
+dependencies = [
+ "manifold-protocols",
+ "manifold-vocab",
+ "pipewire",
 ]
 
 [[package]]

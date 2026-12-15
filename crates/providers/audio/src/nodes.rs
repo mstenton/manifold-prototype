@@ -8,7 +8,20 @@ pub(super) fn search(
     source: &dyn SourceAccess,
     conditions: &Conditions,
 ) -> SearchResult {
-    let graph = inventory(source);
+    let graph = if requires(conditions, "audio-setting") {
+        source
+            .source(&SourceRequest {
+                kind: RequestKind(manifold_protocols::AUDIO_SETTINGS.into()),
+                payload: Box::new(manifold_protocols::AudioSettingsInventory),
+            })
+            .and_then(|r| {
+                r.payload
+                    .downcast::<AudioGraph>()
+                    .map_err(|_| Unavailable::Failed)
+            })
+    } else {
+        inventory(source)
+    };
     render(graph, conditions, query)
 }
 fn inventory(source: &dyn SourceAccess) -> Result<Box<AudioGraph>, Unavailable> {
@@ -37,6 +50,9 @@ fn render(
             };
         }
     };
+    if requires(conditions, "audio-setting") {
+        return devices::settings(&graph, query);
+    }
     if requires(conditions, "audio-device") {
         return devices::list(&graph.devices, None, query);
     }

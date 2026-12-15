@@ -723,6 +723,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(ControlAdapter::Level),
         Box::new(ControlAdapter::Move),
         Box::new(ControlAdapter::Device),
+        Box::new(ControlAdapter::Preference),
         Box::new(EditorAdapter),
         Box::new(ChoiceAdapter),
     ];

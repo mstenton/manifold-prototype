@@ -1,6 +1,8 @@
 //! Places sound can go, each addressed by its own name.
 use serde::{Deserialize, Serialize};
 
+pub const AUDIO_SETTINGS: &str = "audio-settings";
+pub const SETTINGS_CHANGED: &str = "audio.settings.changed";
 pub const AUDIO_GRAPH: &str = "audio-output-list";
 pub const AUDIO_COMMAND: &str = "audio-output-command";
 pub const OUTPUTS_CHANGED: &str = "audio.outputs.changed";
@@ -9,6 +11,8 @@ pub const FULL_LEVEL: u32 = 100_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioInventory;
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioSettingsInventory;
 impl LiveObject {
     pub fn meter_key(self) -> String {
         format!("{AUDIO_METER}/{}/{}", self.generation, self.serial)
@@ -31,6 +35,11 @@ pub struct AudioTarget {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AudioCommand {
+    SetPreference(bool),
+    ResetPreference,
+    SavePreference,
+    ForgetPreference,
+    SetDuckLevel(u32),
     SetLevel(u32),
     StepLevel(i32),
     SetMute(bool),
@@ -130,6 +139,7 @@ pub struct AudioLink {
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioGraph {
+    pub settings: Vec<AudioSetting>,
     pub devices: Vec<AudioDevice>,
     pub nodes: Vec<AudioNode>,
     pub links: Vec<AudioLink>,
@@ -177,4 +187,17 @@ impl AudioGraph {
         }
         targets
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioSetting {
+    pub target: AudioTarget,
+    pub name: String,
+    pub description: String,
+    pub current: String,
+    pub default_value: String,
+    pub saved: Option<String>,
+    pub writable: bool,
+    pub persistent: bool,
+    pub boolean: bool,
 }

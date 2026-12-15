@@ -14,6 +14,7 @@ pub enum ControlAdapter {
     Default,
     Move,
     Device,
+    Preference,
 }
 
 fn text<'a>(item: &'a Item, key: &str) -> Option<&'a str> {
@@ -33,6 +34,7 @@ impl ControlAdapter {
             Self::Level => "level",
             Self::Mute => "mute",
             Self::Default => "default",
+            Self::Preference => "audio-preference",
             Self::Device => "audio-choice",
             Self::Move => "audio-movable",
         };
@@ -46,6 +48,41 @@ impl ControlAdapter {
                 .any(|v| v == s)
         };
         match self {
+            Self::Preference => [
+                holds("on").then_some((
+                    "audio-disable",
+                    "Disable for this session",
+                    "\u{f204}",
+                    AudioCommand::SetPreference(false),
+                )),
+                holds("off").then_some((
+                    "audio-enable",
+                    "Enable for this session",
+                    "\u{f205}",
+                    AudioCommand::SetPreference(true),
+                )),
+                Some((
+                    "audio-reset",
+                    "Reset session to default",
+                    "\u{f0e2}",
+                    AudioCommand::ResetPreference,
+                )),
+                holds("persistent").then_some((
+                    "audio-save",
+                    "Save current value for future sessions",
+                    "\u{f0c7}",
+                    AudioCommand::SavePreference,
+                )),
+                (holds("persistent") && holds("saved")).then_some((
+                    "audio-forget",
+                    "Remove saved override",
+                    "\u{f1f8}",
+                    AudioCommand::ForgetPreference,
+                )),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             Self::Device => {
                 let Some(index) = text(item, "audio-index").and_then(|v| v.parse().ok()) else {
                     return vec![];
@@ -156,6 +193,20 @@ fn argument_action(adapter: &ControlAdapter, subject: &[Item]) -> Option<Action>
         return None;
     };
     let (id, label, argument) = match adapter {
+        ControlAdapter::Preference
+            if item.facets.contains(&Facet("audio-preference".into()))
+                && text(item, "output-state")?
+                    .split(',')
+                    .any(|v| v == "percentage") =>
+        {
+            (
+                "audio-set-duck",
+                "Set ducking level (%)",
+                ArgumentRequirement::Text {
+                    initial: String::new(),
+                },
+            )
+        }
         ControlAdapter::Level if item.facets.contains(&Facet("level".into())) => (
             "audio-set-level",
             "Set level (%) or adjust (+/−)",
@@ -236,6 +287,10 @@ impl Adapter for ControlAdapter {
     ) -> Vec<InvocationRequest> {
         let command = if argument_action(self, subject).is_some_and(|a| a.id == *action) {
             match (self, argument) {
+                (Self::Preference, Some(Argument::Text(input))) => match level(input) {
+                    Some(AudioCommand::SetLevel(v)) => Some(AudioCommand::SetDuckLevel(v)),
+                    _ => None,
+                },
                 (Self::Level, Some(Argument::Text(input))) => level(input),
                 (Self::Move, Some(Argument::Item(endpoint))) => {
                     target(endpoint).map(|t| AudioCommand::MoveTo(t.live))

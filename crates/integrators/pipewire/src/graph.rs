@@ -60,6 +60,7 @@ struct Node {
 
 #[derive(Default)]
 struct State {
+    settings: manifold_integrator_wireplumber::Settings,
     device_controls: BTreeMap<u32, crate::device::Device>,
     devices: BTreeMap<u32, AudioDevice>,
     nodes: BTreeMap<u32, Node>,
@@ -76,6 +77,7 @@ impl State {
 
     fn snapshot(&self) -> AudioGraph {
         let mut graph = AudioGraph {
+            settings: self.settings.inventory(),
             devices: self
                 .devices
                 .iter()
@@ -191,6 +193,9 @@ impl State {
     }
 
     fn apply(&self, request: &AudioRequest) -> Result<(), Unavailable> {
+        if settings_command(request) {
+            return self.settings.apply(request);
+        }
         if let Some(application) = &request.associated_application
             && !self
                 .snapshot()
@@ -441,8 +446,19 @@ fn bind_defaults(proxy: pw::metadata::Metadata, writable: bool) -> Metadata {
     }
 }
 
+pub fn settings_command(request: &AudioRequest) -> bool {
+    matches!(
+        request.command,
+        AudioCommand::SetPreference(_)
+            | AudioCommand::ResetPreference
+            | AudioCommand::SavePreference
+            | AudioCommand::ForgetPreference
+            | AudioCommand::SetDuckLevel(_)
+    )
+}
 pub fn observe(
     generation: u64,
+    settings: bool,
     command: Option<&AudioRequest>,
     watch: Option<(pw::channel::Receiver<()>, &dyn Fn())>,
 ) -> Result<AudioGraph, Unavailable> {
@@ -477,6 +493,20 @@ pub fn observe(
             let writable = global.permissions.contains(Rights::W | Rights::X);
             let number = |key| p.get(key).and_then(|v| v.parse::<u32>().ok());
             let mut graph = add.borrow_mut();
+            let Some(serial) = p.get("object.serial").and_then(|v| v.parse().ok()) else {
+                return;
+            };
+            let live = LiveObject { generation, serial };
+            if settings {
+                if global.type_ == ObjectType::Metadata
+                    && let Some(name) = p.get("metadata.name")
+                    && manifold_integrator_wireplumber::Settings::recognizes(name)
+                    && let Ok(proxy) = registry.bind(global)
+                {
+                    graph.settings.bind(id, name, live, writable, proxy);
+                }
+                return;
+            }
             if global.type_ == ObjectType::Metadata
                 && p.get("metadata.name") == Some("default")
                 && let Ok(proxy) = registry.bind(global)
@@ -488,10 +518,6 @@ pub fn observe(
             {
                 graph.links.insert(id, (a, b));
             }
-            let Some(serial) = p.get("object.serial").and_then(|v| v.parse().ok()) else {
-                return;
-            };
-            let live = LiveObject { generation, serial };
             if global.type_ == ObjectType::Device && p.get("media.class") == Some("Audio/Device") {
                 if let Ok(proxy) = registry.bind(global) {
                     graph
@@ -566,6 +592,7 @@ pub fn observe(
             graph.device_controls.remove(&id);
             graph.links.remove(&id);
             graph.metadata.remove(&id);
+            graph.settings.remove(id);
         })
         .register();
     let failed = Rc::new(Cell::new(false));

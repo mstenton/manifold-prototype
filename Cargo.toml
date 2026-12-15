@@ -16,6 +16,7 @@ members = [
     "crates/adapters/player",
     "crates/adapters/level",
     "crates/integrators/pipewire",
+    "crates/integrators/wireplumber",
     "crates/providers/audio",
     "crates/integrators/mpris",
     "crates/adapters/application",

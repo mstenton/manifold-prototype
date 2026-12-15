@@ -3,7 +3,8 @@
 use manifold_integrator::Integrator;
 use manifold_integrator_sandbox::{Codec, SharedWorker, Worker};
 use manifold_protocols::{
-    AUDIO_COMMAND, AUDIO_GRAPH, AudioGraph, AudioInventory, AudioRequest, OUTPUTS_CHANGED,
+    AUDIO_COMMAND, AUDIO_GRAPH, AUDIO_SETTINGS, AudioGraph, AudioInventory, AudioRequest,
+    AudioSettingsInventory, OUTPUTS_CHANGED, SETTINGS_CHANGED,
 };
 use manifold_vocab::{
     IntegratorEvent, InvocationRequest, Lease, Outcome, RequestKind, SourceRequest, SourceResponse,
@@ -20,6 +21,7 @@ pub struct Outputs {
 pub fn codecs() -> Vec<Codec> {
     vec![
         Codec::new::<AudioInventory, AudioGraph>(AUDIO_GRAPH),
+        Codec::new::<AudioSettingsInventory, AudioGraph>(AUDIO_SETTINGS),
         Codec::invoke::<AudioRequest>(AUDIO_COMMAND),
     ]
 }
@@ -33,8 +35,8 @@ impl Outputs {
                     binary: "manifold-pipewire-worker",
                     codecs: codecs(),
                     allowed: vec![],
-                    kinds: &[AUDIO_GRAPH, AUDIO_COMMAND],
-                    subscriptions: &[OUTPUTS_CHANGED],
+                    kinds: &[AUDIO_GRAPH, AUDIO_SETTINGS, AUDIO_COMMAND],
+                    subscriptions: &[OUTPUTS_CHANGED, SETTINGS_CHANGED],
                     session_environment: false,
                     credential_file: None,
                 });
@@ -49,15 +51,18 @@ impl Outputs {
 
 impl Integrator for Outputs {
     fn serves(&self) -> Vec<RequestKind> {
-        [AUDIO_GRAPH, AUDIO_COMMAND]
+        [AUDIO_GRAPH, AUDIO_SETTINGS, AUDIO_COMMAND]
             .map(|name| RequestKind(name.into()))
             .into()
     }
     fn serves_subscription(&self, name: &SubscriptionName) -> bool {
-        name.0 == OUTPUTS_CHANGED || meter_target(name).is_some()
+        name.0 == OUTPUTS_CHANGED || name.0 == SETTINGS_CHANGED || meter_target(name).is_some()
     }
     fn subscriptions(&self) -> Vec<SubscriptionName> {
-        vec![SubscriptionName(OUTPUTS_CHANGED.into())]
+        vec![
+            SubscriptionName(OUTPUTS_CHANGED.into()),
+            SubscriptionName(SETTINGS_CHANGED.into()),
+        ]
     }
     fn set_event_sender(&self, sender: Sender<IntegratorEvent>) {
         if let Some(remote) = self.remote.get() {

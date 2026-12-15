@@ -1,7 +1,7 @@
 //! Audio composes two independent sources. Each view leases only what it lists (§4.6, §6.2).
 mod devices;
 mod nodes;
-use manifold_protocols::OUTPUTS_CHANGED;
+use manifold_protocols::{OUTPUTS_CHANGED, SETTINGS_CHANGED};
 use manifold_provider::{Completes, SigilCandidate};
 use manifold_vocab::{Conditions, Meaning, Modifier, Section, SectionId};
 use std::collections::BTreeMap;
@@ -145,6 +145,8 @@ impl Provider for AudioProvider {
                 "audio-recording",
                 "audio-diagnostics",
                 "audio-choice",
+                "audio-setting",
+                "audio-preference",
                 "audio-device",
                 "audio-meter",
                 "audio-cycle",
@@ -209,7 +211,9 @@ impl Provider for AudioProvider {
             return SearchResult::default();
         }
         let mut result = SearchResult::default();
-        if wants(OUTPUTS_CHANGED, conditions, addressed) {
+        if wants(OUTPUTS_CHANGED, conditions, addressed)
+            || wants(SETTINGS_CHANGED, conditions, addressed)
+        {
             result = if requires(conditions, "audio-cycle") {
                 nodes::cycle(&self.cycle, query, source)
             } else {
@@ -229,7 +233,11 @@ fn requires(c: &Conditions, name: &str) -> bool {
     c.facet(&Facet(name.into())) == Some(true)
 }
 fn wants(name: &str, c: &Conditions, addressed: bool) -> bool {
+    if requires(c, "audio-setting") {
+        return name == SETTINGS_CHANGED;
+    }
     let outputs = [
+        "audio-setting",
         "audio-meter",
         "audio-cycle",
         "audio-device",
@@ -270,6 +278,7 @@ impl Completes for AudioProvider {
                 "audio-cycle",
                 "Saved endpoints in configured order",
             ),
+            ("settings", "audio-setting", "Audio policy settings"),
             ("devices", "audio-device", "Profiles and ports"),
             ("apps", "audio-app", "Applications with audio streams"),
             ("streams", "audio-stream", "Playback and capture streams"),
@@ -365,6 +374,7 @@ impl Arranges for AudioProvider {
     fn sections(&self) -> Vec<Section> {
         [
             ("audio-outputs", "Audio outputs"),
+            ("audio-settings", "Settings"),
             ("audio-devices", "Devices"),
             ("audio-inputs", "Inputs"),
             ("audio-streams", "Streams"),
@@ -381,6 +391,7 @@ impl Arranges for AudioProvider {
         Some(SectionId(
             match item.kind.as_str() {
                 "AudioOutput" => "audio-outputs",
+                "AudioSetting" => "audio-settings",
                 "AudioDevice" | "AudioProfile" | "AudioPort" => "audio-devices",
                 "AudioInput" => "audio-inputs",
                 "MediaPlayer" => "players",
@@ -390,7 +401,7 @@ impl Arranges for AudioProvider {
         ))
     }
     fn live_result_sets(&self) -> Vec<LiveResultSet> {
-        [OUTPUTS_CHANGED, "players.changed"]
+        [OUTPUTS_CHANGED, SETTINGS_CHANGED, "players.changed"]
             .map(|name| LiveResultSet {
                 section: None,
                 subscription: SubscriptionName(name.into()),

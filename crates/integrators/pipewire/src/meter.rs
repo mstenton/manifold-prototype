@@ -102,7 +102,7 @@ fn capture(
     stop: pw::channel::Receiver<()>,
     send: impl Fn(&str, Result<String, Unavailable>) + 'static,
 ) -> Result<(), Unavailable> {
-    let graph = crate::graph::observe(live.generation, None, None)?;
+    let graph = crate::graph::observe(live.generation, false, None, None)?;
     let node = graph
         .nodes
         .iter()
