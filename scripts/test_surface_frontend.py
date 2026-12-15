@@ -51,7 +51,7 @@ class Frontend(unittest.TestCase):
         main.GLib.idle_add.side_effect = lambda fn: fn()
         self.action = main.Output()
         self.action.settings = {"targets": [{"selector": "alpha"}, {"selector": "beta"}]}
-        self.action.bridge.show.side_effect = lambda s, cb: SimpleNamespace(selector=s)
+        self.action.bridge.show.side_effect = lambda s, cb, domain: SimpleNamespace(selector=s)
         self.action.on_ready()
 
     def test_fractional_steps_custom_gesture_and_hidden_page(self):
@@ -73,6 +73,26 @@ class Frontend(unittest.TestCase):
         self.assertIsNone(a.slot)
         a.gesture("left")
         self.assertEqual(a.bridge.invoke.call_count, 2)
+
+    def test_monitor_idle_return_and_mute_are_parameter_specific(self):
+        a = main.Microphone()
+        a.settings = {"targets": [{"selector": "mic", "monitor": "stream"}], "touch": "monitor"}
+        a.bridge.show.side_effect = lambda s, cb, domain: SimpleNamespace(selector=s)
+        a.on_ready()
+        a.gesture("touch")
+        self.assertEqual(a.slot.selector, "stream")
+        a.changed(a.slot, {"status":"Ready", "actions":[{"id":"output-mute","reason":None,
+                   "schema":"none","label":"Mute"}]}, None)
+        a.gesture("press")
+        a.bridge.invoke.assert_called_with(a.slot, "output-mute", None)
+        delay, expire = main.GLib.timeout_add.call_args.args
+        self.assertEqual(delay, 5000)
+        expire()
+        self.assertEqual(a.slot.selector, "mic")
+        a.gesture("touch")
+        a.on_disconnect()
+        self.assertFalse(a.monitoring)
+        self.assertIsNone(a.monitor_timer)
 
     def test_page_copy_cycle_artwork_and_disposal(self):
         a = self.action

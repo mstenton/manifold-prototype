@@ -177,6 +177,7 @@ impl Provider for AudioProvider {
                 "audio-generation",
                 "audio-serial",
                 "audio-application",
+                "audio-stream-application",
                 "audio-index",
                 "audio-port-device",
                 "audio-members",

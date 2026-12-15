@@ -26,7 +26,10 @@ class Bridge:
         self.worker = threading.Thread(target=self._run, daemon=True)
         self.worker.start()
 
-    def show(self, selector, notify):
+    def show(self, selector, notify, domain=None):
+        # Validate the protocol envelope only. The key belongs to Core.
+        if domain is not None and (not isinstance(selector, dict) or selector.get("domain") != domain):
+            raise Refused("Invalid selection")
         slot = Slot(selector, notify)
         with self.lock:
             for number in range(64):

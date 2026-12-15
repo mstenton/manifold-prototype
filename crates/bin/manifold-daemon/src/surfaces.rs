@@ -44,6 +44,30 @@ pub fn domain(name: &str) -> Option<Domain> {
             identify: endpoint,
             actions: LEVEL,
         },
+        // The user chooses one existing stream. A shared destination can
+        // never satisfy this domain, even if it has the same name.
+        "playback" => Domain {
+            open: || audio("@audio #streams"),
+            identify: |i| {
+                if i.provenance != "audio" || i.kind != "PlaybackStream" {
+                    return None;
+                }
+                let app = text(i, "audio-stream-application")?;
+                let name = text(i, "output-id")?;
+                Some((
+                    format!("{}:{app}{name}", app.len()),
+                    format!(
+                        "{}:{}",
+                        text(i, "audio-generation")?,
+                        text(i, "audio-serial")?
+                    ),
+                ))
+            },
+            actions: &[
+                ("audio-set-level", Schema::Delta),
+                ("output-mute", Schema::None),
+            ],
+        },
         "players" => Domain {
             open: || audio("@audio #players"),
             identify: |i| {

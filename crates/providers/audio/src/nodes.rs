@@ -229,7 +229,7 @@ fn item(node: AudioNode, unique: bool, default: bool, extra: Vec<String>) -> Ite
     } else {
         format!("session-{prefix}:{}:{}", live.generation, live.serial)
     };
-    Item {
+    let mut card = Item {
         identity: ItemId::from_str(&identity),
         kind: kind.into(),
         facets,
@@ -252,7 +252,14 @@ fn item(node: AudioNode, unique: bool, default: bool, extra: Vec<String>) -> Ite
             glyph: if muted { "\u{f026}" } else { "\u{f028}" }.into(),
             ..Default::default()
         },
+    };
+    if stream && let Some(id) = node.application_id {
+        card.attributes.insert(
+            AttributeName::new("audio-stream-application"),
+            Attribute::Text(id),
+        );
     }
+    card
 }
 
 fn meters(graph: &AudioGraph, query: &str, c: &Conditions) -> SearchResult {

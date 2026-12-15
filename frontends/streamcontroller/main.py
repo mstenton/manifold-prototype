@@ -28,6 +28,8 @@ LEVEL = {"key": "output-mute", "press": "output-mute", "left": "audio-set-level"
 
 class SurfaceAction(ActionCore):
     defaults = LEVEL
+    monitoring = False
+    monitor_timer = None
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -75,6 +77,11 @@ class SurfaceAction(ActionCore):
             GLib.source_remove(self.feedback)
             self.feedback = None
 
+    def active_target(self):
+        settings = self.get_settings()
+        targets = settings.get("targets", [])
+        return targets[settings.get("index", 0) % len(targets)] if targets else {}
+
     def sync(self):
         if not self.visible():
             self.release()
@@ -85,12 +92,16 @@ class SurfaceAction(ActionCore):
             self.release()
             self.draw("Choose target")
             return
-        selector = targets[settings.get("index", 0) % len(targets)]["selector"]
+        selector = self.active_target().get("monitor" if self.monitoring else "selector")
+        if not selector:
+            self.release()
+            self.draw("Unavailable")
+            return
         if self.slot and self.slot.selector == selector:
             return
         self.release()
         try:
-            self.slot = self.bridge.show(selector, self.changed)
+            self.slot = self.bridge.show(selector, self.changed, "playback" if self.monitoring else self.domain)
             self.draw("Connecting")
         except Refused as error:
             self.draw(str(error))
@@ -155,7 +166,7 @@ class SurfaceAction(ActionCore):
         card = self.current.get("card", {})
         if self.current.get("status") != "Ready":
             message = message or self.current.get("status", "Offline")
-        title = settings.get("name") or card.get("title", "")
+        title = "Monitor" if self.monitoring else settings.get("name") or card.get("title", "")
         detail = " · ".join(card.get("details", []))
         colour = settings.get("colour") or "#52dfbf"
         icon = settings.get("icon") or card.get("glyph", "")
@@ -238,8 +249,8 @@ class SurfaceAction(ActionCore):
             row.connect("changed", lambda widget, k=key: self.save(k, widget.get_text()))
             rows.append(row)
         offers = self.current.get("actions", [])
-        ids = ["cycle"] + [a["id"] for a in offers]
-        labels = ["Cycle"] + [a["label"] for a in offers]
+        ids = ["cycle"] + (["monitor"] if self.domain == "inputs" else []) + [a["id"] for a in offers]
+        labels = ["Cycle"] + (["Monitoring mode"] if self.domain == "inputs" else []) + [a["label"] for a in offers]
         for gesture in EVENTS:
             row = Adw.ComboRow(title=gesture.title(), model=Gtk.StringList.new(labels))
             selected = self.get_settings().get(gesture, self.defaults.get(gesture))
@@ -269,6 +280,91 @@ class Output(SurfaceAction):
 
 class Microphone(SurfaceAction):
     domain = "inputs"
+
+    def end_monitor(self):
+        if self.monitor_timer:
+            GLib.source_remove(self.monitor_timer)
+        self.monitor_timer = None
+        self.monitoring = False
+
+    def sync(self):
+        if not self.visible():
+            self.end_monitor()
+        super().sync()
+
+    def on_removed_from_cache(self):
+        self.end_monitor()
+        super().on_removed_from_cache()
+
+    on_disconnect = on_removed_from_cache
+
+    def gesture(self, gesture):
+        if not self.visible():
+            return
+        settings = self.get_settings()
+        action = settings.get(gesture, self.defaults.get(gesture))
+        if action == "monitor":
+            if not self.active_target().get("monitor"):
+                self.flash("Choose stream")
+                return
+            if self.monitoring:
+                self.end_monitor()
+            else:
+                self.monitoring = True
+            self.sync()
+        elif action == "cycle" and self.monitoring:
+            self.end_monitor()
+            self.sync()
+            return
+        else:
+            super().gesture(gesture)
+        if self.monitoring:
+            if self.monitor_timer:
+                GLib.source_remove(self.monitor_timer)
+
+            def expire():
+                self.monitor_timer = None
+                self.monitoring = False
+                self.sync()
+                return False
+            self.monitor_timer = GLib.timeout_add(5000, expire)
+
+    def get_config_rows(self):
+        rows = super().get_config_rows()
+        refresh = Adw.ActionRow(title="Existing monitor playback stream")
+        choose = Adw.ComboRow(title="For the selected input")
+        found = []
+
+        def update(results):
+            found[:] = results
+            choose.set_model(Gtk.StringList.new([name for name, _ in results]))
+
+        def save(clear):
+            settings = self.get_settings()
+            targets = [dict(t) for t in settings.get("targets", [])]
+            if not targets:
+                return
+            target = targets[settings.get("index", 0) % len(targets)]
+            if clear:
+                target.pop("monitor", None)
+                if settings.get("touch") == "monitor" and not any(t.get("monitor") for t in targets):
+                    settings.pop("touch")
+            elif choose.get_selected() < len(found):
+                target["monitor"] = found[choose.get_selected()][1]
+                settings.setdefault("touch", "monitor")
+            else:
+                return
+            settings["targets"] = targets
+            self.set_settings(settings)
+            self.end_monitor()
+            self.sync()
+
+        for label, callback in [("Find", lambda _: self.bridge.discover("playback", update)),
+                                ("Use", lambda _: save(False)), ("Clear", lambda _: save(True))]:
+            button = Gtk.Button(label=label)
+            button.connect("clicked", callback)
+            refresh.add_suffix(button)
+        return rows + [refresh, choose]
 
 
 class Player(SurfaceAction):

@@ -84,6 +84,42 @@ class SurfaceTests(unittest.TestCase):
         c = self.client()
         self.assertEqual(c.call("Bind", binding=4, selector=saved)["status"], "Ready")
 
+    def test_monitor_stays_on_one_explicit_stream(self):
+        c = self.client()
+        def playback():
+            proc = subprocess.Popen(["pw-cat", "-p", "--raw", "--properties",
+                                     "{ application.id=org.manifold.monitor node.name=mf_monitor }", "-"],
+                                    stdin=open_zero)
+            self.addCleanup(proc.wait, 3)
+            self.addCleanup(proc.terminate)
+            return proc
+        def discover():
+            return c.call("Discover", domain="playback")["items"]
+        self.assertFalse(discover())
+        with open("/dev/zero", "rb") as open_zero:
+            first = playback()
+            wait(lambda: len(discover()) == 1)
+            target = self.bind(c, "playback")
+            current = dict(binding=1, revision=target["revision"])
+            c.call("Watch", fields=["card"], **current)
+            c.call("Invoke", action="output-mute", argument=None, **current)
+            wait(lambda: "Muted" in str(c.call("Read", **current)["card"]))
+            self.assertNotIn("Muted", str(self.bind(c, "outputs", 2)["card"]))
+            other = playback()
+            wait(lambda: len(discover()) == 2)
+            self.assertEqual(c.call("Read", **current)["status"], "Ambiguous")
+            first.terminate()
+            first.wait(3)
+            wait(lambda: len(discover()) == 1)
+            with self.assertRaisesRegex(Refused, "Stale"):
+                c.call("Invoke", action="output-mute", argument=None, **current)
+            self.assertEqual(c.call("Read", **current)["status"], "Ready")
+            other.terminate()
+            other.wait(3)
+            wait(lambda: not discover())
+            self.assertEqual(c.call("Read", **current)["status"], "Missing")
+            self.assertNotIn("Muted", str(self.bind(c, "outputs", 2)["card"]))
+
     def test_non_audio_and_denials(self):
         c = self.client()
         counter = self.bind(c, "counter")

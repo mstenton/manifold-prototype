@@ -27,3 +27,14 @@ python3 -B scripts/test_surface_frontend.py
 The socket tests require disposable PipeWire, WirePlumber, Pulse and D-Bus
 services. The frontend test substitutes host callbacks and exercises Pillow.
 Neither test installs the plugin or opens a physical device.
+
+## Input monitoring
+
+Select the desired input first. In Existing monitor playback stream, use
+Find and Use to associate an existing playback stream with this input.
+Only streams with a declared application identity qualify. Touch enters
+monitoring mode unless you already assigned that gesture. The Monitor
+label identifies the active control. Mute and dial changes now act on the
+stream. After five idle seconds, or a second mode gesture, the microphone
+is selected again. Missing or ambiguous matches disable the control. No
+loopback is created and the shared output is never substituted.
