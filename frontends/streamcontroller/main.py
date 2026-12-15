@@ -171,8 +171,12 @@ class SurfaceAction(ActionCore):
                 self.set_settings(settings)
                 self.sync()
             return
-        offer = next((a for a in self.current.get("actions", []) if a["id"] == action), None)
-        if not offer or offer["reason"] or self.current["status"] != "Ready":
+        self.perform(self.slot, self.current, action, gesture)
+
+    def perform(self, slot, snapshot, action, gesture, prefix=""):
+        settings = self.get_settings()
+        offer = next((a for a in snapshot.get("actions", []) if a["id"] == action), None)
+        if not offer or offer["reason"] or snapshot["status"] != "Ready":
             self.flash("Unavailable")
             return
         argument = None
@@ -190,8 +194,8 @@ class SurfaceAction(ActionCore):
             self.flash("Unsupported")
             return
         try:
-            self.bridge.invoke(self.slot, action, argument)
-            self.flash(offer["label"] if argument is None else f"{argument / scale:+g}%")
+            self.bridge.invoke(slot, action, argument)
+            self.flash(prefix + (offer["label"] if argument is None else f"{argument / scale:+g}%"))
         except Refused as error:
             self.flash(str(error))
 
@@ -332,6 +336,9 @@ class SurfaceAction(ActionCore):
             latch.set_active(self.get_settings().get("latch") is True)
             latch.connect("notify::active", lambda widget, _: self.save("latch", widget.get_active()))
             rows.extend([enable, latch])
+        if self.domain in ("players", "last-player"):
+            ids.extend(["bus-level", "bus-mute"])
+            labels.extend(["Shared bus level", "Shared bus mute"])
         for gesture in EVENTS:
             row = Adw.ComboRow(title=gesture.title(), model=Gtk.StringList.new(labels))
             selected = self.get_settings().get(gesture, self.defaults.get(gesture))
@@ -455,6 +462,84 @@ class Balance(SurfaceAction):
 
 
 class Player(SurfaceAction):
+    bus_slot = None
+    bus_state = None
+
+    def release_bus(self):
+        if self.bus_slot:
+            self.bridge.hide(self.bus_slot)
+        self.bus_slot = self.bus_state = None
+
+    def release(self):
+        self.release_bus()
+        super().release()
+
+    def sync(self):
+        super().sync()
+        bus = self.active_target().get("bus") if self.slot else None
+        if self.bus_slot and self.bus_slot.selector != bus:
+            self.release_bus()
+        if bus and not self.bus_slot:
+            try:
+                self.bus_slot = self.bridge.show(bus, self.bus_changed, "buses")
+            except Refused as error:
+                self.flash(str(error))
+
+    def bus_changed(self, slot, snapshot, pixels):
+        if slot is self.bus_slot and self.visible():
+            self.bus_state = snapshot
+            if snapshot["status"] in ("UnknownOutcome", "TimedOut"):
+                self.flash("Check bus")
+
+    def gesture(self, gesture):
+        action = self.get_settings().get(gesture)
+        if action not in ("bus-level", "bus-mute"):
+            return super().gesture(gesture)
+        if not self.visible():
+            return
+        if (not self.bus_slot or not self.bus_state or self.bus_state.get("status") != "Ready"
+                or self.bus_slot.selector != self.active_target().get("bus")):
+            self.flash("Bus unavailable")
+            return
+        name = self.bus_state["card"]["title"]
+        command = "audio-set-level" if action == "bus-level" else "output-mute"
+        self.perform(self.bus_slot, self.bus_state, command, gesture, "Bus " + name[:6] + " ")
+
+    def get_config_rows(self):
+        rows = super().get_config_rows()
+        current = (self.bus_state or {}).get("card", {}).get("title", "No active bus")
+        row = Adw.ActionRow(title="Shared volume bus", subtitle=current + " · Changes all audio on this bus")
+        row.set_use_markup(False)
+        chooser = Adw.ComboRow(title="Virtual output")
+        found = []
+        selected = self.active_target().get("selector")
+
+        def update(results):
+            found[:] = results
+            chooser.set_model(Gtk.StringList.new([name for name, _ in results]))
+
+        def save(clear):
+            settings = self.get_settings()
+            targets = settings.get("targets", [])
+            if not targets or not selected or selected != self.active_target().get("selector"):
+                return
+            target = targets[settings.get("index", 0) % len(targets)]
+            if clear:
+                target.pop("bus", None)
+            elif chooser.get_selected() < len(found):
+                target["bus"] = found[chooser.get_selected()][1]
+            else:
+                return
+            self.set_settings(settings)
+            self.sync()
+
+        for label, callback in [("Find", lambda _: self.bridge.discover("buses", update)),
+                                ("Use", lambda _: save(False)), ("Clear", lambda _: save(True))]:
+            button = Gtk.Button(label=label)
+            button.connect("clicked", callback)
+            row.add_suffix(button)
+        return rows + [row, chooser]
+
     domain = "players"
     defaults = {"key": "play-pause", "press": "play-pause", "touch": "cycle",
                 "left": "player-previous", "right": "player-next"}

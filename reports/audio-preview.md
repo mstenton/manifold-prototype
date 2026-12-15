@@ -40,8 +40,8 @@ A changed page, unreviewed action, ambiguous output, duplicate target,
 missing gesture conversion or incompatible selector stops staging.
 
 The operator reviews any dial and gesture conversions. A microphone needs
-a separate playback selector. Explicit media volume bus migration remains
-unsupported. Never activate a candidate while the previous controller is
+a separate playback selector. An explicit media bus requires a reviewed `bus` selector from
+the virtual outputs in the `buses` domain. Missing choices block staging. Never activate a candidate while the previous controller is
 running. Discarding an uninstalled candidate leaves the original in place.
 The private test staged duplicate output instances, resolved both through
 the daemon, rejected a modified page and proved byte-for-byte restoration

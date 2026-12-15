@@ -15,7 +15,7 @@ checks below establish which parts are ready for further testing.
 | Outputs | Cycling, separate copies, mute and level | Physical binding identity and page order |
 | Inputs | Separate monitor mute and idle return | Parent device identity and migrated capture relationships |
 | Media | Transport, local artwork, progress and last playing | Artwork preferences and host presentation |
-| Media volume | Declared application controls | Legacy explicit bus selection |
+| Media volume | Declared application controls and explicit virtual bus removal | Installed bus identity and gesture review |
 | Balance | Shared bases, overlap rejection and manual restore | Legacy ratio import and review |
 | Metering | Shared taps, surface transport, smoothing, peak hold, latch and cleanup | Physical redraw and clipping visibility |
 | Appearance | Label rendering, colour and display deduplication | Asset, font and geometry migration |

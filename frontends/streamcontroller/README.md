@@ -59,3 +59,11 @@ activity bar stays inside the volume range. White marks the peak held for
 400 ms. Red indicates clipping. Enable the latch and assign Reset clipping
 to a gesture to keep the indicator until reset. Changing targets or hiding
 the control clears it. Missing measurements leave normal controls usable.
+
+## Shared media volume
+
+Select a player, then use Find and Use under Shared volume bus. Assign
+Shared bus level to the dial directions or Shared bus mute to a button.
+These controls affect every stream on that virtual output. Clear removes
+the association. Missing buses leave transport available and bus gestures
+unavailable. There is no fallback to the default sink.

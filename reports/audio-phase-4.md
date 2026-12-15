@@ -92,3 +92,12 @@ seek and checks that it cannot affect the new subscription. Fifteen
 consecutive last-player trials and three full surface suites passed.
 The private launch budget passed at 7736b24. The clean checkout at
 10a6de1 passed formatting, strict Clippy and 1,164 tests with 21 ignored.
+
+## Explicit shared bus
+
+The private player and its selected virtual output use independent
+bindings. The fixture excluded an ordinary sink, required a reviewed
+bus selector during staging and adjusted the virtual sink from 100 to
+97.5 percent. Removal produced Missing and rejected mute while play/pause
+remained available. A sink without visible virtual metadata is ineligible.
+The host callback fixture also checked separate dispatch and page release.

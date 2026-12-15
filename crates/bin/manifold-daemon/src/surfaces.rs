@@ -79,6 +79,24 @@ pub fn domain(name: &str) -> Option<Domain> {
             identify: endpoint,
             actions: LEVEL,
         },
+        "buses" => Domain {
+            meter: None,
+            open: || audio("@audio #outputs"),
+            identify: |i| {
+                if i.kind != "AudioOutput"
+                    || !i
+                        .facets
+                        .contains(&manifold_vocab::Facet("audio-bus".into()))
+                {
+                    return None;
+                }
+                endpoint(i)
+            },
+            actions: &[
+                ("audio-set-level", Schema::Delta),
+                ("output-mute", Schema::None),
+            ],
+        },
         "inputs" => Domain {
             meter: Some((true, meter, level)),
             open: || audio("@audio #inputs"),

@@ -81,11 +81,14 @@ def migrate(data, review):
         check(isinstance(targets, list) and targets, "Missing reviewed targets")
         keys = set()
         for target in targets:
-            check(isinstance(target, dict) and set(target) <= {"selector", "monitor", "name", "label"},
+            check(isinstance(target, dict) and set(target) <= {"selector", "monitor", "bus", "name", "label"},
                   "Unrecognized target")
             for key in ("name", "label"):
                 check(isinstance(target.get(key, ""), str), "Invalid target label")
             verify_selector(target.get("selector"), domain)
+            if "bus" in target:
+                check(kind == "media", "Only media actions can select a volume bus")
+                verify_selector(target["bus"], "buses")
             if "monitor" in target:
                 check(domain == "inputs", "Monitoring requires an input")
                 verify_selector(target["monitor"], "playback")
@@ -115,7 +118,10 @@ def migrate(data, review):
         if kind == "media":
             check(report["components"][0] == ("last playing" if domain == "last-player"
                                               else "fixed player"), "Player mode mismatch")
-            check(report["components"][1] == "no explicit bus", "Volume relationship needs migration")
+            bus = report["components"][1]
+            check((bus == "no explicit bus" and "bus" not in targets[0]) or
+                  (bus == "exact node candidate" and "bus" in targets[0]),
+                  "Review the explicit volume bus")
         if saved.get("custom_name"):
             new["name"] = saved["custom_name"]
         if saved.get("dial_step") is not None:

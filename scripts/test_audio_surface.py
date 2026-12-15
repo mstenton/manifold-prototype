@@ -137,6 +137,41 @@ class SurfaceTests(unittest.TestCase):
         c.close()
         wait(lambda: taps()==0)
 
+    def test_y_explicit_virtual_bus(self):
+        c = self.client()
+        self.assertFalse(c.call("Discover",domain="buses")["items"])
+        player = self.bind(c,"players")
+        subprocess.run(["pw-cli","create-node","adapter",
+                        "{ factory.name=support.null-audio-sink node.name=mf_bus node.virtual=true media.class=Audio/Sink/Virtual object.linger=true audio.position=[ FL FR ] }"],check=True)
+        bus_id = next(obj["id"] for obj in json.loads(subprocess.check_output(["pw-dump"]))
+                      if obj.get("info", {}).get("props", {}).get("node.name") == "mf_bus")
+        try:
+            wait(lambda: c.call("Discover",domain="buses")["items"])
+            bus = self.bind(c,"buses",2)
+            args = dict(binding=2,revision=bus["revision"])
+            self.assertNotIn("output-default", str(bus["actions"]))
+            row = {"selection":{"identity":"fixture"},"volume_bus":{"version":2,
+                   "properties":{"node.name":"mf_bus","media.class":"Audio/Sink/Virtual"}}}
+            source = json.dumps({"id":"org_monolith_Audio::media","settings":{
+                "action_configuration":{"version":1,"media_bindings":[row]}}}).encode()
+            target = {"selector":player["selector"]}
+            review = {"sha256":hashlib.sha256(source).hexdigest(),"actions":[{
+                "domain":"players","accepted":True,"settings":{"targets":[target],"left":"bus-level"}}]}
+            migrate = runpy.run_path(str(ROOT/"scripts/audio-stage"))["migrate"]
+            with self.assertRaisesRegex(ValueError,"explicit volume bus"):
+                migrate(source,review)
+            target["bus"] = bus["selector"]
+            candidate = json.loads(migrate(source,review))
+            self.assertEqual(candidate["settings"]["targets"][0]["bus"],bus["selector"])
+            c.call("Invoke",**args,action="audio-set-level",argument=-2500)
+            wait(lambda: "97.5%" in str(c.call("Read",**args)["card"]))
+        finally:
+            subprocess.run(["pw-cli","destroy",str(bus_id)],check=True)
+        wait(lambda: c.call("Read",**args)["status"]=="Missing")
+        with self.assertRaises(Refused):
+            c.call("Invoke",**args,action="output-mute",argument=None)
+        self.assertIn("play-pause",str(c.call("Read",binding=1,revision=player["revision"])))
+
     def test_z_balance_explicit_restore_after_restart(self):
         subprocess.run(["pw-cli","create-node","adapter",
                         "{ factory.name=support.null-audio-sink node.name=mf_other media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }"],check=True)

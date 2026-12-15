@@ -74,6 +74,26 @@ class Frontend(unittest.TestCase):
         a.gesture("left")
         self.assertEqual(a.bridge.invoke.call_count, 2)
 
+    def test_explicit_bus_is_independent_of_transport(self):
+        a = main.Player()
+        a.settings = {"targets":[{"selector":"player","bus":"mix"}],"left":"bus-level"}
+        a.bridge.show.side_effect = lambda s, cb, domain, meter="": SimpleNamespace(selector=s)
+        a.on_ready()
+        a.changed(a.slot, {"status":"Ready","actions":[{"id":"play-pause","schema":"none",
+                  "label":"Play","reason":None}]},None)
+        a.bus_changed(a.bus_slot, {"status":"Ready","card":{"title":"Mix"},
+                      "actions":[{"id":"audio-set-level","schema":"delta","reason":None,
+                                  "limits":{"scale":1000,"max":100000}}]}, None)
+        a.gesture("left")
+        a.bridge.invoke.assert_called_once_with(a.bus_slot,"audio-set-level",-2500)
+        a.bus_changed(a.bus_slot,{"status":"Missing"},None)
+        a.gesture("left")
+        self.assertEqual(a.bridge.invoke.call_count,1)
+        a.gesture("key")
+        a.bridge.invoke.assert_called_with(a.slot,"play-pause",None)
+        a.on_disconnect()
+        self.assertIsNone(a.bus_slot)
+
     def test_meter_containment_hold_reset_and_release(self):
         a = self.action
         a.settings["targets"][0]["meter"] = True

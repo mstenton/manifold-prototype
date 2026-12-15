@@ -31,7 +31,7 @@ The player frame took 2.633 ms, up 0.418 ms from 626c124. See [hardware evidence
 
 **Remaining work and gates** — Private trials measured 21 changing frames per second. Physical meter performance remains open. The
 [preview](../../reports/audio-preview.md) found eight instances on three
-pages. No installed records were copied. Explicit media bus migration remains unsupported. Review the [parity checklist](audio-parity.md)
+pages. No installed records were copied. Reviewed explicit media bus selectors passed synthetic staging and removal checks. Review the [parity checklist](audio-parity.md)
 before migration. Physical Deck behaviour, artwork and preference migration,
 effects, advanced policy and reversible temporary controls remain open.
 Do not install, change the desktop graph or disable the old service.
