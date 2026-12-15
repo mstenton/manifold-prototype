@@ -163,6 +163,16 @@ class SurfaceTests(unittest.TestCase):
         review.write_text(json.dumps({"sha256":hashlib.sha256(original).hexdigest(),
                                       "actions":[accepted, accepted]}))
         stage = runpy.run_path(str(ROOT/"scripts/audio-stage"))["stage"]
+        migrate = runpy.run_path(str(ROOT/"scripts/audio-stage"))["migrate"]
+        for kind, domain in [("balance", "balance"), ("audio-input", "inputs")]:
+            broken = json.dumps({"id": "org_monolith_Audio::" + kind, "settings": {}}).encode()
+            target = {"selector": dict(selector, domain=domain)}
+            if domain == "inputs":
+                target["monitor"] = dict(selector, domain="playback")
+            with self.assertRaisesRegex(ValueError, "legacy relationship"):
+                migrate(broken, {"sha256": hashlib.sha256(broken).hexdigest(),
+                                 "actions": [{"accepted": True, "domain": domain,
+                                              "settings": {"targets": [target]}}]})
         staged = stage(source, review, root)
         self.assertEqual(source.read_bytes(), original)
         self.assertEqual((staged/"original.page").read_bytes(),original)

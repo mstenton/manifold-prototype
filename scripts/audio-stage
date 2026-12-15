@@ -41,7 +41,7 @@ def check(test, reason):
 
 def verify_selector(selector, domain):
     check(isinstance(selector, dict) and set(selector) == {"version", "key", "domain"}
-          and selector["version"] == 1 and selector["domain"] == domain
+          and type(selector["version"]) is int and selector["version"] == 1 and selector["domain"] == domain
           and isinstance(selector["key"], str) and re.fullmatch("[a-f0-9]{40}", selector["key"]),
           "Expected a reviewed version 1 selector")
 
@@ -104,6 +104,12 @@ def migrate(data, review):
                     dest["name"] = source["custom_name"]
         else:
             check(len(targets) == 1, "Expected one reviewed subject")
+        if kind in ("audio-input", "balance"):
+            components = report.get("components", [])
+            supported = {"exact node candidate", "requires hardware metadata",
+                         "requires compound selector"}
+            check(len(components) == 2 and all(c in supported for c in components),
+                  "Invalid or unresolved legacy relationship")
         if kind == "audio-input":
             check("monitor" in targets[0], "Review the monitoring stream explicitly")
         if kind == "media":
