@@ -192,3 +192,35 @@ fn sampling(shared: &Shared, sender: &Sender<IntegratorEvent>, root: PathBuf) {
         thread::sleep(TICK);
     }
 }
+
+#[cfg(test)]
+mod baseline {
+    use super::*;
+    use std::{hint::black_box, time::Instant};
+
+    #[test]
+    #[ignore = "release sampling benchmark on the local machine"]
+    fn tick_cost() {
+        let names = SystemIntegrator::new().subscriptions();
+        for count in [1, 10, 40] {
+            let active: BTreeSet<_> = names.iter().cycle().take(count).collect();
+            let mut sampler = Sampler::new();
+            let mut times = Vec::new();
+            for _ in 0..101 {
+                let start = Instant::now();
+                sampler.read();
+                for name in &active {
+                    black_box(fields(&name.0, &mut sampler));
+                }
+                times.push(start.elapsed());
+            }
+            times.sort();
+            eprintln!(
+                "{count} leases, {} sources, median {:?}, p95 {:?}",
+                active.len(),
+                times[50],
+                times[95]
+            );
+        }
+    }
+}
