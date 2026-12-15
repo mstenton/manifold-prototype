@@ -111,6 +111,26 @@ pub fn domain(name: &str) -> Option<Domain> {
                 actions: &[("scene-apply", Schema::Confirmation)],
             }
         }
+        "balance" => Domain {
+            open: || audio("@audio #balance"),
+            identify: |i| {
+                if i.provenance != "audio" || i.kind != "AudioBalance" {
+                    return None;
+                }
+                Some((
+                    i.presentation_hints.primary.clone(),
+                    text(i, "balance-binding")?,
+                ))
+            },
+            actions: &[
+                ("balance-capture", Schema::Confirmation),
+                ("balance-adjust", Schema::Delta),
+                ("balance-center", Schema::None),
+                ("balance-restore", Schema::None),
+                ("balance-left", Schema::Value),
+                ("balance-right", Schema::Value),
+            ],
+        },
         "counter" => Domain {
             open: || {
                 let mut core = manifold_wiring::core_for("counter");

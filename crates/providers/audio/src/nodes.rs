@@ -666,6 +666,7 @@ mod tests {
             let nodes = (0..self.0)
                 .map(|serial| AudioNode {
                     cyclic: false,
+                    gain: Some(1_000_000),
                     channels: vec![],
                     target: AudioTarget {
                         key: key.clone(),

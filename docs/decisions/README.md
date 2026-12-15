@@ -35,3 +35,4 @@ Decisions moved out of the foundation on 2026-12-12 carry the date they first ap
 | 2026-12-15 | [Audio owns output and player discovery](2026-12-15-audio-scope.md) | §4.6, §8 |
 | 2026-12-15 | [A meter uses a visible card lease](2026-12-15-audio-meter-leases.md) | §6.2, §10.4, §15 |
 | 2026-12-15 | [Independent hardware sessions](2026-12-15-surface-sessions.md) | §4.2, §6.2, §9.1, §11, §15 |
+| 2026-12-15 | [Balance records and manual restoration](2026-12-15-balance-ownership.md) | §5.13, §6.2, §14, §15 |

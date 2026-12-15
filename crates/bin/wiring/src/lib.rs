@@ -727,6 +727,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(ControlAdapter::Right),
         Box::new(ControlAdapter::Stereo),
         Box::new(manifold_adapter_level::SceneAdapter),
+        Box::new(manifold_adapter_level::BalanceAdapter),
         Box::new(ControlAdapter::Move),
         Box::new(ControlAdapter::Device),
         Box::new(ControlAdapter::Preference),
@@ -763,7 +764,7 @@ fn build(names: Option<&str>) -> Core {
         Box::new(MprisIntegrator::with_local_artwork(
             configuration.local_artwork.unwrap_or(true),
         )),
-        Box::new(Outputs::default()),
+        Box::new(Outputs::with_pairs(configuration.audio_pairs.clone())),
         Box::new(StdoutIntegrator::new(chosen())),
     ];
     if !live_only {

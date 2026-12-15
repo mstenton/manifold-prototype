@@ -105,6 +105,32 @@ impl Controls {
             .or(self.scalar)
     }
 
+    pub fn linear_gain(&self) -> Option<u32> {
+        self.peak().map(|v| (v * 1_000_000.).round() as u32)
+    }
+    pub fn balance(&self, base: &manifold_protocols::BalanceBase, gain: u32) -> Option<Property> {
+        if !self.writable
+            || !self.level_writable
+            || gain > 1_000_000
+            || self
+                .layout()
+                .iter()
+                .map(|c| c.position)
+                .ne(base.channels.iter().map(|c| c.position))
+        {
+            return None;
+        }
+        let values = base
+            .channels
+            .iter()
+            .map(|c| (gain as f64 * c.ratio as f64 / 1e12) as f32)
+            .collect();
+        Some(Property::new(
+            CHANNELS,
+            Value::ValueArray(ValueArray::Float(values)),
+        ))
+    }
+
     pub fn level(&self) -> Option<u32> {
         self.peak()
             .map(|v| (v.cbrt() * FULL_LEVEL as f32).round() as u32)

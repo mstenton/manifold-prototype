@@ -170,7 +170,10 @@ class SurfaceAction(ActionCore):
         if self.current.get("status") != "Ready":
             message = message or self.current.get("status", "Offline")
         title = "Monitor" if self.monitoring else settings.get("name") or card.get("title", "")
-        detail = " · ".join(card.get("details", []))
+        details = card.get("details", [])
+        detail = " · ".join(details)
+        if self.domain == "balance" and len(details) > 1:
+            detail = details[1].split(" · ")[0]
         colour = settings.get("colour") or "#52dfbf"
         icon = settings.get("icon") or card.get("glyph", "")
         signature = (message, title, detail, colour, icon, card.get("progress"), self.pixels)
@@ -251,7 +254,7 @@ class SurfaceAction(ActionCore):
             row.set_text(str(self.get_settings().get(key, "" if key != "step" else "2.5")))
             row.connect("changed", lambda widget, k=key: self.save(k, widget.get_text()))
             rows.append(row)
-        offers = self.current.get("actions", [])
+        offers = [a for a in self.current.get("actions", []) if a["schema"] in ("none", "delta")]
         ids = ["cycle"] + (["monitor"] if self.domain == "inputs" else []) + [a["id"] for a in offers]
         labels = ["Cycle"] + (["Monitoring mode"] if self.domain == "inputs" else []) + [a["label"] for a in offers]
         for gesture in EVENTS:
@@ -370,6 +373,12 @@ class Microphone(SurfaceAction):
         return rows + [refresh, choose]
 
 
+class Balance(SurfaceAction):
+    domain = "balance"
+    defaults = {"key": "balance-center", "press": "balance-center", "touch": "cycle",
+                "left": "balance-adjust", "right": "balance-adjust"}
+
+
 class Player(SurfaceAction):
     domain = "players"
     defaults = {"key": "play-pause", "press": "play-pause", "touch": "cycle",
@@ -381,7 +390,7 @@ class ManifoldPlugin(PluginBase):
         super().__init__()
         self.register()
         self.bridge = Bridge(dispatch)
-        for cls, label in [(Output, "Output"), (Microphone, "Input"), (Player, "Player")]:
+        for cls, label in [(Output, "Output"), (Microphone, "Input"), (Player, "Player"), (Balance, "Balance")]:
             self.add_action_holder(ActionHolder(
                 plugin_base=self, action_core=cls, action_id_suffix=cls.domain,
                 action_name=label, action_support={Input.Key: ActionInputSupport.UNTESTED,

@@ -2561,6 +2561,7 @@ dependencies = [
 name = "manifold-integrator-pipewire"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
  "manifold-integrator",
  "manifold-integrator-sandbox",
  "manifold-integrator-wireplumber",

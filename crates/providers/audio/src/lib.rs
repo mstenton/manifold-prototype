@@ -1,4 +1,5 @@
 //! Audio composes two independent sources. Each view leases only what it lists (§4.6, §6.2).
+mod balance;
 mod devices;
 mod nodes;
 mod paths;
@@ -151,6 +152,7 @@ impl Provider for AudioProvider {
                 "audio-choice",
                 "audio-scene",
                 "scene-ready",
+                "audio-balance",
                 "audio-setting",
                 "audio-preference",
                 "audio-device",
@@ -187,6 +189,8 @@ impl Provider for AudioProvider {
                 "audio-port-device",
                 "audio-members",
                 "scene-changes",
+                "balance-binding",
+                "balance-target",
             ]
             .map(|name| (AttributeName::new(name), AttributeShape::Text))
             .into(),
@@ -223,7 +227,9 @@ impl Provider for AudioProvider {
         if wants(OUTPUTS_CHANGED, conditions, addressed)
             || wants(SETTINGS_CHANGED, conditions, addressed)
         {
-            result = if requires(conditions, "audio-scene") {
+            result = if requires(conditions, "audio-balance") {
+                balance::search(query, source)
+            } else if requires(conditions, "audio-scene") {
                 scenes::search(&self.scenes, query, source)
             } else if requires(conditions, "audio-cycle") {
                 nodes::cycle(&self.cycle, query, source)
@@ -247,7 +253,11 @@ fn wants(name: &str, c: &Conditions, addressed: bool) -> bool {
     if requires(c, "audio-setting") {
         return name == SETTINGS_CHANGED;
     }
+    if name == manifold_protocols::BALANCE_CHANGED {
+        return requires(c, "audio-balance");
+    }
     let outputs = [
+        "audio-balance",
         "audio-scene",
         "audio-setting",
         "audio-meter",
@@ -279,6 +289,11 @@ fn wants(name: &str, c: &Conditions, addressed: bool) -> bool {
 impl Completes for AudioProvider {
     fn modifier_candidates(&self, partial: &str) -> Vec<SigilCandidate> {
         [
+            (
+                "balance",
+                "audio-balance",
+                "Balance two independent targets",
+            ),
             ("outputs", "audio-output", "Playback destinations"),
             (
                 "meters",
@@ -394,6 +409,7 @@ impl Arranges for AudioProvider {
         [
             ("audio-outputs", "Audio outputs"),
             ("audio-paths", "Signal paths"),
+            ("audio-balances", "Balance pairs"),
             ("audio-scenes", "Scenes"),
             ("audio-settings", "Settings"),
             ("audio-devices", "Devices"),
@@ -413,6 +429,7 @@ impl Arranges for AudioProvider {
             match item.kind.as_str() {
                 "AudioOutput" => "audio-outputs",
                 "AudioPath" => "audio-paths",
+                "AudioBalance" => "audio-balances",
                 "AudioScene" => "audio-scenes",
                 "AudioSetting" => "audio-settings",
                 "AudioDevice" | "AudioProfile" | "AudioPort" => "audio-devices",
@@ -424,13 +441,18 @@ impl Arranges for AudioProvider {
         ))
     }
     fn live_result_sets(&self) -> Vec<LiveResultSet> {
-        [OUTPUTS_CHANGED, SETTINGS_CHANGED, "players.changed"]
-            .map(|name| LiveResultSet {
-                section: None,
-                subscription: SubscriptionName(name.into()),
-                ordering: LiveOrdering::Stable,
-            })
-            .into()
+        [
+            OUTPUTS_CHANGED,
+            SETTINGS_CHANGED,
+            "players.changed",
+            manifold_protocols::BALANCE_CHANGED,
+        ]
+        .map(|name| LiveResultSet {
+            section: None,
+            subscription: SubscriptionName(name.into()),
+            ordering: LiveOrdering::Stable,
+        })
+        .into()
     }
     fn watches_listing(
         &self,

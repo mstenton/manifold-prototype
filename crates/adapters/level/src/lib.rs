@@ -1,4 +1,6 @@
 //! Three independent actionable shapes. Only the declared capability bids (§4.1).
+mod balance;
+pub use balance::BalanceAdapter;
 use manifold_adapter::Adapter;
 use manifold_protocols::{
     AUDIO_COMMAND, AudioCommand, AudioRequest, AudioTarget, LiveObject, NodeKey,

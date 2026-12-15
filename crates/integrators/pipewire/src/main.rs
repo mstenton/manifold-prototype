@@ -48,9 +48,15 @@ impl Worker {
 
 impl Integrator for Worker {
     fn serves(&self) -> Vec<RequestKind> {
-        [AUDIO_GRAPH, AUDIO_SETTINGS, AUDIO_COMMAND, AUDIO_SCENE]
-            .map(|s| RequestKind(s.into()))
-            .into()
+        [
+            AUDIO_GRAPH,
+            AUDIO_SETTINGS,
+            AUDIO_COMMAND,
+            AUDIO_SCENE,
+            BALANCE_WRITE,
+        ]
+        .map(|s| RequestKind(s.into()))
+        .into()
     }
     fn source(&self, req: &SourceRequest) -> Result<SourceResponse, Unavailable> {
         let settings = req.payload.is::<AudioSettingsInventory>();
@@ -63,6 +69,20 @@ impl Integrator for Worker {
         })
     }
     fn invoke(&self, req: &InvocationRequest) -> Result<Outcome, Unavailable> {
+        if let Some(pair) = req.payload.downcast_ref::<BalanceWrite>() {
+            self.check()?;
+            let after = graph::observe(
+                self.generation,
+                false,
+                Some(graph::Change::Balance(pair)),
+                None,
+            )?;
+            return if pair.matches(&after) {
+                Ok(Outcome::Succeeded)
+            } else {
+                Err(Unavailable::Failed)
+            };
+        }
         if let Some(scene) = req.payload.downcast_ref::<SceneRequest>() {
             self.check()?;
             let after = graph::observe(

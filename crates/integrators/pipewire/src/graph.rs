@@ -140,6 +140,7 @@ impl State {
             };
             let mut item = AudioNode {
                 cyclic: cyclic(id, &edges),
+                gain: None,
                 channels: vec![],
                 target: node.target.clone(),
                 class: node.class,
@@ -162,6 +163,7 @@ impl State {
             if let Some(sink) = &node.sink {
                 let controls = sink.controls.borrow();
                 item.channels = controls.layout();
+                item.gain = controls.linear_gain();
                 item.milli_percent = controls.level();
                 item.muted = controls.mute;
                 let activity = sink.activity.borrow();
@@ -362,6 +364,9 @@ fn prepare(sink: &Sink, command: AudioCommand) -> Result<Vec<u8>, Unavailable> {
         .borrow()
         .change(command)
         .ok_or(Unavailable::NotApplicable)?;
+    encode(change)
+}
+fn encode(change: pw::spa::pod::Property) -> Result<Vec<u8>, Unavailable> {
     let props = Value::Object(Object {
         type_: pw::spa::sys::SPA_TYPE_OBJECT_Props,
         id: ParamType::Props.as_raw(),
@@ -477,6 +482,7 @@ pub fn settings_command(request: &AudioRequest) -> bool {
 }
 pub enum Change<'a> {
     One(&'a AudioRequest),
+    Balance(&'a BalanceWrite),
     Scene(&'a SceneRequest),
 }
 fn scene_node<'a>(graph: &'a AudioGraph, change: &SceneChange) -> Option<&'a AudioNode> {
@@ -503,6 +509,32 @@ pub fn matches_scene(graph: &AudioGraph, scene: &SceneRequest) -> bool {
     })
 }
 impl State {
+    fn apply_balance(&self, request: &BalanceWrite) -> Result<(), Unavailable> {
+        let graph = self.snapshot();
+        let pair = request
+            .validate(&graph)
+            .map_err(|_| Unavailable::NotApplicable)?;
+        let gains = request.record.desired().ok_or(Unavailable::NotApplicable)?;
+        let mut changes = vec![];
+        for (i, n) in pair.into_iter().enumerate() {
+            let sink = self
+                .nodes
+                .values()
+                .find(|v| v.target == n.target)
+                .and_then(|v| v.sink.as_ref())
+                .ok_or(Unavailable::NotApplicable)?;
+            let change = sink
+                .controls
+                .borrow()
+                .balance(&request.record.bases[i], gains[i])
+                .ok_or(Unavailable::NotApplicable)?;
+            changes.push((sink, encode(change)?));
+        }
+        for (sink, pod) in changes {
+            write(sink, &pod)?
+        }
+        Ok(())
+    }
     fn apply_scene(&self, scene: &SceneRequest) -> Result<(), Unavailable> {
         if !(1..=16).contains(&scene.0.len()) {
             return Err(Unavailable::NotApplicable);
@@ -734,6 +766,7 @@ pub fn observe(
     sync()?;
     if let Some(request) = command {
         match request {
+            Change::Balance(b) => state.borrow().apply_balance(b)?,
             Change::One(r) => state.borrow().apply(r)?,
             Change::Scene(s) => state.borrow().apply_scene(s)?,
         }

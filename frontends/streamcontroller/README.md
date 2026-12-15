@@ -38,3 +38,10 @@ label identifies the active control. Mute and dial changes now act on the
 stream. After five idle seconds, or a second mode gesture, the microphone
 is selected again. Missing or ambiguous matches disable the control. No
 loopback is created and the shared output is never substituted.
+
+## Balance
+
+Create and capture the pair under `@audio #balance` first. Bind each page
+copy to the same named pair. Turn to adjust position, press to centre and
+assign Restore to a gesture to reapply the saved position explicitly.
+See [the balance controls](../../reports/audio-pressure-and-ownership.md).

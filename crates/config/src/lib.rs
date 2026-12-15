@@ -77,6 +77,7 @@ fn scene(name: &str, value: &Value) -> Option<Vec<AudioGoal>> {
 pub struct Config {
     /// Ordered endpoint selectors. Missing entries retain their positions.
     pub audio_cycle: Vec<String>,
+    pub audio_pairs: std::collections::BTreeMap<String, [String; 2]>,
     pub audio_scenes: std::collections::BTreeMap<String, Vec<AudioGoal>>,
     pub media_targets: std::collections::BTreeMap<String, String>,
     pub local_artwork: Option<bool>,
@@ -254,6 +255,40 @@ impl Config {
                 "audio" => match value.as_table() {
                     Some(table) => {
                         for (key, value) in table {
+                            if key == "balance"
+                                && let Some(pairs) = value.as_table()
+                            {
+                                for (name, value) in pairs {
+                                    if let Some(keys) =
+                                        strings(value).and_then(|v| <[String; 2]>::try_from(v).ok())
+                                        && !name.trim().is_empty()
+                                        && name.len() <= 128
+                                        && !name.contains(char::is_control)
+                                        && keys[0] != keys[1]
+                                        && keys.iter().all(|k| {
+                                            k.len() <= 512
+                                                && !k.contains(char::is_control)
+                                                && k.split_once(':').is_some_and(|(kind, key)| {
+                                                    !key.is_empty()
+                                                        && match kind {
+                                                            "input" | "output" => true,
+                                                            "playback" | "capture" => key
+                                                                .split_once('/')
+                                                                .is_some_and(|(a, b)| {
+                                                                    !a.is_empty() && !b.is_empty()
+                                                                }),
+                                                            _ => false,
+                                                        }
+                                                })
+                                        })
+                                    {
+                                        config.audio_pairs.insert(name.clone(), keys);
+                                    } else {
+                                        config.problems.push(Problem::new(format!("[audio.balance] {name}"),"expected two distinct endpoint or application stream selectors"))
+                                    }
+                                }
+                                continue;
+                            }
                             if key == "scenes"
                                 && let Some(scenes) = value.as_table()
                             {

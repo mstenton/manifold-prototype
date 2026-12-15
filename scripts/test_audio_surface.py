@@ -37,6 +37,7 @@ class SurfaceTests(unittest.TestCase):
             raise RuntimeError("Private config required")
         config.mkdir(exist_ok=True)
         with (config / "config.toml").open("x") as fixture:
+            fixture.write('[audio.balance]\nDesk=["output:manifold_fixture","output:mf_other"]\n')
             fixture.write('[audio.scenes.Meeting]\n"output:manifold_fixture" = {level=42}\n')
         cls.daemon = subprocess.Popen([ROOT / "target/debug/manifold-daemon"])
         wait(cls.path.exists)
@@ -56,6 +57,43 @@ class SurfaceTests(unittest.TestCase):
         choices = client.call("Discover", domain=domain)["items"]
         assert len(choices) == 1, choices
         return client.call("Bind", binding=number, candidate=choices[0]["candidate"])
+
+    def test_z_balance_explicit_restore_after_restart(self):
+        subprocess.run(["pw-cli","create-node","adapter",
+                        "{ factory.name=support.null-audio-sink node.name=mf_other media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }"],check=True)
+        a = self.client()
+        b = self.client()
+        wait(lambda: len(a.call("Discover", domain="outputs")["items"]) == 2)
+        initial = self.bind(a,"balance")
+        self.assertIn("Capture", str(initial))
+        args = dict(binding=1, revision=initial["revision"])
+        def invoke(client, opts, name, arg=None):
+            return client.call("Invoke", **opts, action="balance-" + name, argument=arg)
+        token = invoke(a,args,"capture")["challenge"]
+        a.call("Confirm",**args,challenge=token,accept=True)
+        second = b.call("Bind",binding=1,selector=initial["selector"])
+        copy = dict(binding=1,revision=second["revision"])
+        b.call("Watch",**copy,fields=["card"])
+        invoke(a,args,"left",50000)
+        invoke(a,args,"adjust",100000)
+        wait(lambda: "Position 100%" in str(b.call("Read",**copy)))
+        self.assertIn("Observed 0.00% / 100.00%", str(b.call("Read",**copy)))
+        invoke(b,copy,"center")
+        self.assertIn("Observed 50.00% / 100.00%", str(a.call("Read",**args)))
+        subprocess.run(["wpctl","set-volume","@DEFAULT_AUDIO_SINK@","0.25"],check=True)
+        wait(lambda: "Observed levels differ" in str(a.call("Read",**args)))
+        a.close()
+        b.close()
+        type(self).daemon.terminate()
+        type(self).daemon.wait(5)
+        type(self).daemon = subprocess.Popen([ROOT / "target/debug/manifold-daemon"])
+        time.sleep(.15)
+        c = self.client()
+        restored = c.call("Bind",binding=1,selector=initial["selector"])
+        self.assertIn("25.00%",str(restored))
+        args["revision"]=restored["revision"]
+        invoke(c,args,"restore")
+        self.assertIn("Observed 50.00% / 100.00%",str(c.call("Read",**args)))
 
     def test_independent_bindings_and_fresh_arguments(self):
         a, b = self.client(), self.client()

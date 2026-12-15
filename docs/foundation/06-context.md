@@ -42,3 +42,5 @@ A pending bound value may be replaced by a newer observation of the same field o
 *Consequence:* the thread-safety requirement is one event type wide; everything else may remain single-threaded and reference-counted. Core is owned by one thread, in the daemon as in any process (§15). *Decided 2026-12-12 that residency does not reopen this: [residency-did-not-reopen](../decisions/2026-12-12-residency-did-not-reopen.md).*
 
 A visible measurement may activate the selected source only on explicit demand. Release the measurement on the last lease and never substitute another source on loss. [Audio meter leases](../decisions/2026-12-15-audio-meter-leases.md).
+
+A saved two-target balance is durable user state owned by the audio Integrator. Its existence grants no live demand. Restoration is an explicit action. Restart, reconnection and external level events never reapply it. [Decision and evidence](../decisions/2026-12-15-balance-ownership.md).

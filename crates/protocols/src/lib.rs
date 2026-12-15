@@ -3,6 +3,8 @@
 mod application;
 mod audio;
 pub use audio::*;
+mod balance;
+pub use balance::*;
 mod browser;
 mod choose;
 mod clipboard;

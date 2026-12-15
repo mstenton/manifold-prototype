@@ -11,6 +11,7 @@ manifold-integrator-wireplumber = { path = "../wireplumber" }
 manifold-vocab = { path = "../../vocab" }
 pipewire = "0.10.1"
 serde_json = "1"
+getrandom = "0.4"
 
 [[bin]]
 name = "manifold-pipewire-worker"

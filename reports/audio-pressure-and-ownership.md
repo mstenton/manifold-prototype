@@ -78,3 +78,29 @@ Use `@audio #meters` for passive outputs. Input metering requires
 read-only. The relay suppresses unchanged values. A stale window reports
 unavailability rather than fabricating silence. Peak hold, a resettable
 clip latch and surface animation are still frontend work.
+
+## Approved manual restoration
+
+Declare each pair once. The following fixture names are examples.
+
+```toml
+[audio.balance]
+Desk = ["output:manifold_fixture", "output:mf_other"]
+```
+
+Use `input:node-name`, `output:node-name`, `playback:application-id/node-name`
+or `capture:application-id/node-name`. Open `@audio #balance` and confirm
+capture before use. Choose independent signal paths. A stream and its
+downstream sink compound attenuation. Sink changes affect every client.
+A dial adjusts a signed percentage. Centre resets the position and returns
+both bases. Restore reapplies the saved position. Base percentages use
+the normal cubic display scale. Attenuation multiplies linear gain.
+Forget drops only the saved record. Recreate after changing selectors
+or channel layouts. Resolve overlapping declarations before capture.
+
+The file is `$XDG_STATE_HOME/manifold/balance/pairs-v1.json` with the usual
+`~/.local/state` fallback. Missing declarations retain records. No observer
+writes gains. Private clients shared one Desk record. Setting a 50 percent
+left base, moving fully right, then centring restored 50 and 100 percent.
+A separate 25 percent change survived daemon restart and only an explicit
+Restore returned both levels. No desktop configuration was written.
