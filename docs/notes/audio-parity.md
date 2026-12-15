@@ -5,6 +5,13 @@ deliberately changed and accepted only with linked evidence. See the
 [Manifold inventory](../../reports/audio-baseline.md) for current launcher contracts.
 Paths below are relative to the read-only ~/Projects/MonolithAudio checkout.
 
+## Phase 1 evidence
+
+[Native parity tests](../../reports/audio-phase-1.md) verify launcher output
+controls, player discovery, identity rejection and demand release with
+private fixtures. The StreamController records below have not been migrated.
+Hardware mappings, saved cycling targets and physical acceptance remain open.
+
 ## Phase 0 evidence
 
 [Private trials](../../reports/audio-phase-0.md) cover a synthetic mute

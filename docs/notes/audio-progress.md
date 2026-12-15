@@ -1,43 +1,41 @@
 # Audio handoff · 15 December 2026
 
-**Current phase and task** — Phase 0A–0E complete for architecture review.
-Stop before Phase 1. No new audio scope, installation, hardware changes or
-migration have been made.
+**Current phase and task** — Phase 1 complete. Continue Phase 2 device
+and stream management, starting with typed subjects for inputs, playback
+and capture. Keep the private fixtures isolated from hardware.
 
-**Last completed implementation commit** — 671c179 separates native
-acknowledgement from observed mute. c0ebfa3 bounds worker writes, 4c03795
-covers delayed media effects, 607ad20 tests concurrent clients, d253cfd
-relays live values and 76ae005 establishes the confinement experiment.
+**Last completed implementation commit** — b7c9834 checks graph cycles and
+release of the final PipeWire connection. 3db62a2 moves output and player
+discovery to Audio. 85a67f3 registers exact aliases in Core. 1a0a743 bounds
+media discovery and invalidates cached player state on signals.
 
-**Verified behaviour** — Private PipeWire discovery and control and a
-WirePlumber settings read succeeded through one native socket. Missing or
-replaced sockets required worker recreation. The relay shared one subscription,
-coalesced a stalled holder's updates, rejected stale generations, released
-demand and recovered without replaying an interrupted action. A Standing
-client retained its cursor and lease across 25 launcher replacement cycles.
-The raw terminal showed both audio views. On the clean committed checkout,
-1,144 workspace tests passed, 20 ignored. Formatting, strict Clippy and
-in-process budget checks passed. Cargo warned about two optional dependencies
-used only in the experiment.
+**Verified behaviour** — The private daemon renders both subjects under
+Audio, each filtered view and both legacy launches. A paused player is
+absent from playing. Ordinary global searches find players and omit
+outputs. The standalone System alias resolves on a fresh Core. The raw
+terminal presents the fixture views. Private native control, external
+invalidation, worker restart, stale identity rejection and subscription
+release passed. The clean checkout passed 1145 workspace tests with 20
+ignored, formatting and strict Clippy. Private tests run separately.
 
-**Measurements and regressions** — Median output session Frame was 20.502 ms
-cold and 7.174 ms warm. Supervised recovery took 1.006 s against 1.396 ms
-for immediate fresh-worker rediscovery. The slow receiver got one final value
-after 50,000 samples. A delayed player applied Next after the caller timed out.
-See the review for regressions, readback timing and recommendations.
+**Measurements and regressions** — Cold and warm output frame medians
+improved to 14.743 and 0.766 ms. A first player frame rose slightly to
+2.200 ms. The in-process budget passed. Idle daemon voluntary context
+switches rose by two per second. Player discovery remains sensitive to
+one slow bus participant. Window timing needs an isolated compositor.
 
-**Outstanding blockers** — Fresh window callbacks still need an isolated
-compositor or permission for live testing. Existing presentation edits remain
-uncommitted and include a rustfmt difference. The standing-role experiment
-does not establish per-client environment isolation or a hardware protocol.
+**Outstanding blockers** — No installation, hardware acceptance or
+retirement was performed. The existing presentation edits include a
+formatting difference in Core tests. Leave those changes alone.
 
-**Decisions and evidence** — [Review](../../reports/audio-phase-0.md),
-[worker values](../decisions/2026-12-15-worker-values.md),
-[confinement](../../reports/audio-confinement.md),
-[baseline](../../reports/audio-baseline.md).
+**Decisions and evidence** — [Scope](../decisions/2026-12-15-audio-scope.md),
+[private report](../../reports/audio-phase-1.md), [parity](audio-parity.md).
 
-**Next task and required approval gate** — Await architecture and worker-model
-approval. After approval read the [roadmap](audio-stack.md) and
-[parity inventory](audio-parity.md), then record the reversal of 1b37b56
-with its foundation update before replacing discovery. Keep MonolithAudio
-read-only and use scripts/audio-private throughout.
+**Next task and relevant files** — Extend the private fixture and
+crates/integrators/pipewire, protocols, providers/audio and adapters/level.
+Use serial and generation for transient streams and reject ambiguous saved
+selectors. Read the [roadmap](audio-stack.md) for the remaining acceptance
+cases and hardware boundaries.
+
+**Required approval gate** — The user requested continuous phase work.
+Keep live changes, migration and retirement outside private verification.
