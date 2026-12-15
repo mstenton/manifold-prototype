@@ -1,9 +1,23 @@
 # MonolithAudio migration checklist
 
-All replacement capabilities are **outstanding**. Record preserved, improved or
+Hardware acceptance remains **outstanding**. Record preserved, improved or
 deliberately changed and accepted only with linked evidence. See the
 [Manifold inventory](../../reports/audio-baseline.md) for current launcher contracts.
 Paths below are relative to the read-only ~/Projects/MonolithAudio checkout.
+
+## Later private evidence
+
+[Media checks](../../reports/audio-phase-3.md) cover seek precedence,
+transport identity, local art, player volume and declared application
+relationships. Saved preferences and artwork still need migration.
+The [surface proposal](surface-protocol.md) awaits protocol approval.
+[Meter trials](../../reports/audio-pressure-and-ownership.md) cover shared
+tap lifetime and synthetic signal measurements. Page gestures, hold and
+latch, temporary monitoring and durable pair controls remain open.
+The [read-only preview](../../reports/audio-preview.md) classifies eight
+instances without resolving physical devices. No records were migrated.
+[Policy trials](../../reports/audio-phase-7.md) cover private settings and
+restart behaviour. Signal inspection is read-only.
 
 ## Phase 2 evidence
 
