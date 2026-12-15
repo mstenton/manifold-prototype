@@ -373,7 +373,8 @@ impl Surface {
             )
             .map_err(reason)?;
         match outcome {
-            Outcome::Succeeded | Outcome::SubjectGone => Ok(json!({"status":"Succeeded"})),
+            Outcome::Succeeded => Ok(json!({"status":"Succeeded"})),
+            Outcome::SubjectGone => Err("Stale"),
             _ => Err("UnknownOutcome"),
         }
     }

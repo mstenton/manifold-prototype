@@ -12,6 +12,7 @@ class Slot:
     selector: dict
     notify: object
     revision: int = 0
+    epoch: int = 0
     image: int = 0
     pixels: bytes = None
 
@@ -49,9 +50,10 @@ class Bridge:
             raise Refused("Busy") from None
 
     def invoke(self, slot, action, argument=None):
-        if not slot or not slot.revision:
-            raise Refused("Offline")
-        self._submit(("invoke", slot, slot.revision, action, argument))
+        with self.lock:
+            if not slot or not slot.revision or not slot.epoch:
+                raise Refused("Offline")
+            self._submit(("invoke", slot, slot.epoch, slot.revision, action, argument))
 
     def discover(self, domain, callback):
         self._submit(("discover", domain, callback))
@@ -108,6 +110,7 @@ class Bridge:
                 if n not in active:
                     try:
                         bound = client.call("Bind", binding=n, selector=slot.selector)
+                        slot.epoch = client.epoch
                         slot.revision = bound["revision"]
                         active[n] = slot
                         result = client.call("Watch", binding=n, revision=slot.revision,
@@ -126,15 +129,18 @@ class Bridge:
                 except Refused:
                     self.dispatch(task[2], [])
             elif task:
-                _, slot, revision, action, argument = task
+                _, slot, epoch, revision, action, argument = task
                 with self.lock:
                     number = next((n for n, s in self.visible.items() if s is slot), None)
-                if active.get(number) is slot and revision == slot.revision:
+                if active.get(number) is slot and epoch == client.epoch and revision == slot.revision:
                     try:
                         client.call("Invoke", binding=number, revision=revision,
                                     action=action, argument=argument)
                     except Refused as error:
                         self.dispatch(slot.notify, slot, {"status": str(error)}, None)
+                    except (OSError, ValueError, KeyError):
+                        self.dispatch(slot.notify, slot, {"status": "UnknownOutcome"}, None)
+                        raise
                     client.changed.add((number, revision))
             if not active and self.commands.empty():
                 return
@@ -162,7 +168,7 @@ class Bridge:
                 with self.lock:
                     slots = list(self.visible.values())
                 for slot in slots:
-                    slot.revision = slot.image = 0
+                    slot.epoch = slot.revision = slot.image = 0
                     slot.pixels = None
                     self.dispatch(slot.notify, slot, {"status": "Offline"}, None)
                 # An interrupted action may already have run. Nothing queued

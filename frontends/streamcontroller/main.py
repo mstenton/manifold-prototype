@@ -110,6 +110,9 @@ class SurfaceAction(ActionCore):
         if slot is not self.slot or not self.visible():
             return
         self.current, self.pixels = snapshot, pixels
+        if snapshot["status"] in ("UnknownOutcome", "TimedOut"):
+            self.flash("Check result")
+            return
         if not self.feedback or snapshot["status"] != "Ready":
             self.draw()
 
