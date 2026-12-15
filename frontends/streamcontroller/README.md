@@ -45,3 +45,8 @@ Create and capture the pair under `@audio #balance` first. Bind each page
 copy to the same named pair. Turn to adjust position, press to centre and
 assign Restore to a gesture to reapply the saved position explicitly.
 See [the balance controls](../../reports/audio-pressure-and-ownership.md).
+
+The Last playing action follows an unambiguous start or resume during
+visible demand. Choose it while one player is active. A paused selection
+survives while watched. Hiding the last holder clears history. No paused
+player is guessed after a fresh connection.

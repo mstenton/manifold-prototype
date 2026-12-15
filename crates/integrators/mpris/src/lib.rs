@@ -338,16 +338,22 @@ impl Subscriber {
         if self.leases.lock().unwrap().is_empty() {
             return players();
         }
-        let revision = {
-            let cache = self.snapshot.lock().unwrap();
-            if let Some(list) = cache.at(Instant::now()) {
-                return Ok(list);
+        // Registration closes the property/signal race by invalidating once
+        // when the watch is ready. Never return an unclassified response
+        // across that boundary. Retry one observation, never a command.
+        for _ in 0..2 {
+            let revision = {
+                let cache = self.snapshot.lock().unwrap();
+                if let Some(list) = cache.at(Instant::now()) {
+                    return Ok(list);
+                }
+                cache.revision
+            };
+            let list = players()?;
+            let mut cache = self.snapshot.lock().unwrap();
+            if cache.revision != revision {
+                continue;
             }
-            cache.revision
-        };
-        let list = players()?;
-        let mut cache = self.snapshot.lock().unwrap();
-        if cache.revision == revision {
             cache.store(list, Instant::now());
             let list = cache.players.clone().unwrap();
             drop(cache);
@@ -356,7 +362,7 @@ impl Subscriber {
             }
             return Ok(list);
         }
-        Ok(list)
+        Err(Unavailable::TimedOut)
     }
 }
 static SUBSCRIBERS: Mutex<Vec<std::sync::Weak<Subscriber>>> = Mutex::new(Vec::new());

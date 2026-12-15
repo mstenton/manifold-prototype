@@ -32,6 +32,23 @@ const LEVEL: &[(&str, Schema)] = &[
     ("output-default", Schema::None),
     ("output-mute", Schema::None),
 ];
+const TRANSPORT: &[(&str, Schema)] = &[
+    ("play-pause", Schema::None),
+    ("player-next", Schema::None),
+    ("player-previous", Schema::None),
+    ("player-louder", Schema::None),
+    ("player-quieter", Schema::None),
+];
+fn player(i: &Item) -> Option<(String, String)> {
+    if i.provenance != "audio" || i.kind != "MediaPlayer" {
+        return None;
+    }
+    let stable = text(i, "player-desktop").or_else(|| text(i, "player-id"))?;
+    Some((
+        stable,
+        format!("{}:{}", text(i, "player-owner")?, text(i, "player-id")?),
+    ))
+}
 pub fn domain(name: &str) -> Option<Domain> {
     Some(match name {
         "outputs" => Domain {
@@ -70,23 +87,21 @@ pub fn domain(name: &str) -> Option<Domain> {
         },
         "players" => Domain {
             open: || audio("@audio #players"),
+            identify: player,
+            actions: TRANSPORT,
+        },
+        "last-player" => Domain {
+            open: || audio("@audio #last"),
             identify: |i| {
-                if i.provenance != "audio" || i.kind != "MediaPlayer" {
+                if !i
+                    .facets
+                    .contains(&manifold_vocab::Facet("audio-last".into()))
+                {
                     return None;
                 }
-                let stable = text(i, "player-desktop").or_else(|| text(i, "player-id"))?;
-                Some((
-                    stable,
-                    format!("{}:{}", text(i, "player-owner")?, text(i, "player-id")?),
-                ))
+                Some(("last-player".into(), player(i)?.1))
             },
-            actions: &[
-                ("play-pause", Schema::None),
-                ("player-next", Schema::None),
-                ("player-previous", Schema::None),
-                ("player-louder", Schema::None),
-                ("player-quieter", Schema::None),
-            ],
+            actions: TRANSPORT,
         },
         "scenes" => {
             Domain {

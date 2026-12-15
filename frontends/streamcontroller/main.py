@@ -385,12 +385,16 @@ class Player(SurfaceAction):
                 "left": "player-previous", "right": "player-next"}
 
 
+class LastPlayer(Player):
+    domain = "last-player"
+
+
 class ManifoldPlugin(PluginBase):
     def __init__(self):
         super().__init__()
         self.register()
         self.bridge = Bridge(dispatch)
-        for cls, label in [(Output, "Output"), (Microphone, "Input"), (Player, "Player"), (Balance, "Balance")]:
+        for cls, label in [(Output, "Output"), (Microphone, "Input"), (Player, "Player"), (LastPlayer, "Last playing"), (Balance, "Balance")]:
             self.add_action_holder(ActionHolder(
                 plugin_base=self, action_core=cls, action_id_suffix=cls.domain,
                 action_name=label, action_support={Input.Key: ActionInputSupport.UNTESTED,

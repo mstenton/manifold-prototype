@@ -128,6 +128,20 @@ class SurfaceTests(unittest.TestCase):
         c = self.client()
         self.assertEqual(c.call("Bind", binding=4, selector=saved)["status"], "Ready")
 
+    def test_last_playing_is_scoped_to_visible_history(self):
+        c = self.client()
+        self.assertFalse(c.call("Discover",domain="last-player")["items"])
+        player = self.bind(c,"players")
+        c.call("Invoke",binding=1,revision=player["revision"],action="play-pause",argument=None)
+        wait(lambda: c.call("Discover",domain="last-player")["items"])
+        last = self.bind(c,"last-player",2)
+        ref = dict(binding=2,revision=last["revision"])
+        c.call("Watch",**ref,fields=["card","progress"])
+        c.call("Invoke",**ref,action="play-pause",argument=None)
+        wait(lambda: any(a["label"]=="Play" for a in c.call("Read",**ref).get("actions",[])))
+        c.call("Release",**ref)
+        self.assertEqual(c.call("Bind",binding=2,selector=last["selector"])["status"], "Missing")
+
     def test_monitor_stays_on_one_explicit_stream(self):
         c = self.client()
         def playback():
