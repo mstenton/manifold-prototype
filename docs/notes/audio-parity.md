@@ -10,10 +10,17 @@ Paths below are relative to the read-only ~/Projects/MonolithAudio checkout.
 [Media checks](../../reports/audio-phase-3.md) cover seek precedence,
 transport identity, local art, player volume and declared application
 relationships. Saved preferences and artwork still need migration.
-The [surface proposal](surface-protocol.md) awaits protocol approval.
+The [approved surface protocol](surface-protocol.md) now has a
+[private client and host callback tests](../../reports/audio-phase-4.md).
+Independent output and input bindings, local cycling, player transport,
+last playing, signed gestures, monitoring and reconnection have private
+coverage. The [private graph trial](../../reports/audio-private-graph.md)
+and [scene checks](../../reports/audio-scenes.md) do not authorize any
+desktop changes.
 [Meter trials](../../reports/audio-pressure-and-ownership.md) cover shared
-tap lifetime and synthetic signal measurements. Page gestures, hold and
-latch, temporary monitoring and durable pair controls remain open.
+tap lifetime and synthetic signal measurements. Durable pair records are shared across
+page copies. Restore is deliberately manual, including after restart.
+This is the approved ownership model. Physical parity remains open.
 The [read-only preview](../../reports/audio-preview.md) classifies eight
 instances without resolving physical devices. No records were migrated.
 [Policy trials](../../reports/audio-phase-7.md) cover private settings and

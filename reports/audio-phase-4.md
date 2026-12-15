@@ -1,0 +1,51 @@
+# Persistent hardware sessions and StreamController
+
+The [protocol decision](../docs/decisions/2026-12-15-surface-sessions.md)
+and [client guide](../frontends/streamcontroller/README.md) describe the
+ownership split. Build the daemon and native worker before running the
+fixture. Use `scripts/audio-private python3 -B scripts/test_audio_surface.py`
+and `python3 -B scripts/test_surface_frontend.py`. The latter substitutes
+the host API and renders using Pillow. No plugin was installed.
+
+## Private evidence
+
+Two simultaneous clients bound the same output. A signed 2.5 percent change
+appeared on the second client. Launching the ordinary counter session and
+replacing the first client's binding left the second intact. The same
+protocol discovered the non-audio counter. Eight clients were accepted.
+The ninth received Busy. A client sending without reading did not prevent
+a different client from binding. Old revisions, wrong epochs, duplicate
+requests, out-of-range dial arguments, unknown domains, a large message and
+an incompatible handshake were rejected.
+
+The client restored only the surviving page copy after daemon loss.
+A second stream with identical identifying metadata disabled the monitoring
+control. Removing the first stream required Read before controlling its
+replacement. Removing both gave Missing. Stream mute never muted the sink.
+Simulated host actions verified 0.125 percent steps, gesture assignment,
+the five-second idle return, display deduplication, artwork rendering and
+page release. The artwork worker only returns fixed-size RGBA from its
+bounded decoded cache. No host path crosses the surface socket.
+
+Starting a player exposed a race between discovery and the first signal
+registration. One observation may now be retried when invalidated. Commands
+are never retried. Pausing while watching kept the last player selected.
+Release and fresh binding left the paused player unresolved. Repeated tests
+passed after the change. [Manual scenes](audio-scenes.md) exercise stale
+and single-use confirmations. [Balance tests](audio-pressure-and-ownership.md)
+cover page copies and manual restoration.
+
+## Timing and limits
+
+At 626c124 eleven private release samples gave median output frames of
+14.759 ms cold and 0.832 ms warm, a 2.215 ms player frame and a 0.538 ms
+mute action. The five-second daemon idle interval held at 20,660 KiB with
+zero additional CPU ticks and 55 voluntary switches. The earlier Phase 1
+warm median was 0.766 ms. These measurements predate the later balance
+and last-player changes and exclude hardware display costs.
+
+A physical Deck, host page lifecycle, real Flatpak socket visibility,
+custom font and icon assets, migrated preferences, and performance under a
+real hardware workload remain unverified. The plugin only maps gestures to
+no-argument actions and declared dial deltas. Use launcher confirmations
+for capture and other changes requiring review.

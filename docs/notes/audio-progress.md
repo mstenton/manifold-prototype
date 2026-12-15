@@ -1,43 +1,40 @@
 # Audio handoff · 15 December 2026
 
-**Current task** — Phase 4A needs a decision on the
-[surface protocol](surface-protocol.md). Phase 4B has no implementation.
-Independent work reached private metering, read-only migration preview,
-WirePlumber settings and read-only signal inspection. No desktop changes.
+**Current task** — Complete remaining private parity work and verify
+performance. The user approved the surface protocol, stored balance pairs
+with explicit restoration and isolated topology trials. No desktop changes.
 
-**Last implementation and tests** — 705042a verifies microphone privacy.
-071b027 covers daemon views and duck level. 98db7dc adds paths, 511ec25
-adds policy settings and 35f47c5 adds on-demand meters.
+**Last implementation** — 84a8d0e adds a last-player binding and handles
+a race when attaching the first signal listener. 6891547 implements the
+private graph example. cf153ac adds balance records. 626c124 adds manual
+scenes. Earlier work covers stereo channels, policy settings, monitoring,
+a hardware client and authenticated surface sessions.
 
-**Verified** — The private daemon and terminal rendered fixture outputs,
-players, settings and paths. Native tests exercised control, stream moves,
-membership changes, stale handles and worker recovery. Natural seek
-notifications overrode a stale property. The tone measured 0.708 RMS and
-1.000 peak, then zero after mute. A visible partial microphone search
-started no capture. A visible exact match acquired a tap and hiding released
-it. WirePlumber saved an override, reset the session value and restored
-the saved value after private restart. An obsolete handle failed.
-See [media](../../reports/audio-phase-3.md), [policy](../../reports/audio-phase-7.md)
-and [parity](audio-parity.md).
+**Verified** — Private tests exercise simultaneous clients, launcher
+coexistence, stale actions, missing and ambiguous streams, signed dials,
+page disposal, reconnection, monitoring mute and the five-second idle
+return. The private worker restored independent 50 and 100 percent bases.
+An external 25 percent change survived daemon restart until explicit
+Restore. A stale second scene target prevented the first write. Reusing
+a confirmation failed. After forcibly terminating the graph owner, all
+owned nodes disappeared and the original fixture retained its serial.
+A clean checkout at cf153ac passed formatting, strict Clippy and 1,163
+tests with 21 ignored. Separate private tests include delayed command
+effects, natural seek notifications and native tap release.
 
-**Measurements and limitations** — The synthetic pressure test delivered
-695 control acknowledgements during 50,000 updates with median 9.858 µs.
-This excludes native processing and rendering. Release output frames took
-14.654 ms cold and 0.816 ms warm at median. Warm rose 50 µs from Phase 1.
-The clean workspace passed 1,156 tests with 21 ignored, formatting and
-strict Clippy. Player discovery still has
-a shared 30 ms timeout. History lasts only while leased. Legacy remote
-artwork preferences, physical profile and port behaviour, Deck gestures,
-meter animation, temporary monitoring and durable balance remain open.
+**Measurements** — At 626c124 release medians were 14.759 ms cold and
+0.832 ms warm for outputs. Warm rose 66 µs compared with Phase 1.
+The player frame took 2.215 ms. See [hardware evidence](../../reports/audio-phase-4.md),
+[balance](../../reports/audio-pressure-and-ownership.md),
+[scenes](../../reports/audio-scenes.md) and
+[private graphs](../../reports/audio-private-graph.md).
 
-**Next task** — After protocol approval, start with negotiation, bounded
-messages and simultaneous isolated connections in crates/session. Exercise
-stale revisions, disconnect and slow readers before integrating a private
-StreamController client. Keep subject and action validation in Core.
-The [balance proposal](../../reports/audio-pressure-and-ownership.md)
-needs a separate ownership decision before persistent restoration.
-[Preview](../../reports/audio-preview.md) found eight instances on three
-pages. None were copied. Retain the originals through hardware acceptance.
-Installation, real hardware tests, retirement, topology creation and
-automatic routing remain gated. Scenes and automation are outstanding.
-Leave unrelated Core, vocabulary, frontend and research edits untouched.
+**Remaining work and gates** — The surface protocol excludes high-rate
+measurements pending a separate decision. Continue in crates/session,
+crates/integrators/pipewire and frontends/streamcontroller. The
+[preview](../../reports/audio-preview.md) found eight instances on three
+pages. No records were copied. Review the [parity checklist](audio-parity.md)
+before migration. Physical Deck behaviour, artwork and preference migration,
+effects, advanced policy and reversible temporary controls remain open.
+Do not install, change the desktop graph or disable the old service.
+Preserve the unrelated Core, vocabulary, frontend and research edits.
