@@ -475,6 +475,16 @@ fn bind_sink(proxy: pw::node::Node, writable: bool) -> Sink {
                     .or_else(|| p.get("application.id"))
                     .filter(|v| !v.is_empty())
                     .map(|v| v.strip_suffix(".desktop").unwrap_or(v).to_owned());
+                // A loopback the user declared in their own PipeWire config has
+                // no application, but its node.name is declared and stable, so
+                // it can be named and chosen like one. The link group alone is
+                // dynamic (it carries a process id) and is not used.
+                if a.application_id.is_none() && p.get("node.link-group").is_some() {
+                    a.application_id = p
+                        .get("node.name")
+                        .filter(|n| !n.is_empty())
+                        .map(|n| format!("loopback:{n}"));
+                }
                 a.monitor = matches!(p.get("stream.monitor"), Some("true" | "1"))
                     || matches!(p.get("media.role"), Some("Monitor" | "DSP" | "Filter"))
                     || matches!(p.get("stream.capture.sink"), Some("true" | "1"));
