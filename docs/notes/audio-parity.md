@@ -141,10 +141,11 @@ that discovery alone leaves gain unchanged.
 
 ## Retirement gates
 
-- [ ] Preview read-only, report unsupported, missing and ambiguous records.
+- [x] Preview read-only, report unsupported, missing and ambiguous records.
 - [ ] Copy accepted records only, retain originals, document and test rollback.
 - [ ] Verify migrated fixtures privately with a single controller.
-- [ ] Obtain permission for installation and real hardware testing.
+- [x] Obtain permission for installation and a [read-only Deck trial](../../reports/audio-phase-4.md).
+- [ ] Obtain approval for interactive hardware tests with a single controller.
 - [ ] Verify Deck behaviour and recovery, then record explicit acceptance.
 - [ ] Obtain separate permission to disable the old service. Retain rollback
   materials until removal is separately approved.

@@ -101,3 +101,26 @@ bus selector during staging and adjusted the virtual sink from 100 to
 97.5 percent. Removal produced Missing and rejected mute while play/pause
 remained available. A sink without visible virtual metadata is ineligible.
 The host callback fixture also checked separate dispatch and page release.
+
+## Approved read-only installation trial · 15 December 2026
+
+Built the daemon and worker from a clean 94f8711 checkout. Added the
+repository URL required by StreamController 1.5.0-beta.16. Its installed
+Python environment registered five actions under an isolated home with
+the GTK image constructor stubbed. Installed the plugin, worker and daemon
+and verified the files against the release hashes. The previous daemon,
+page hashes, installed file hashes and a guarded rollback script reside in
+the private Manifold state directory. Rollback was syntax checked only.
+
+Temporarily stopped MonolithAudio and restarted the Manifold daemon.
+The installed client negotiated the meter feature and discovered seven
+outputs, one input, zero eligible virtual buses and two players. A card-only
+output watch returned Ready and was released. The running StreamController
+reported one connected Deck and the same active page before and after.
+Every page checksum matched. Both services were active after restoration.
+No page edits, audio commands, microphone watches or playback tests ran.
+
+The running host was not reloaded. No physical key, dial or display was
+exercised. The installed pages still belong to the previous controller.
+Explicit volume buses remain unresolved. Do not activate a second
+controller on those pages. Hardware acceptance and retirement are open.
