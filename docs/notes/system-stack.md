@@ -1,6 +1,6 @@
 # Manifold System Stack
 
-15 December 2026 · Plan, not yet started. Section numbers below are taken from
+15 December 2026 · Original roadmap. See [current trial status](system-progress.md) before using the historical gap analysis. Section numbers below are taken from
 the existing System and surface notes; re-open each section when its phase
 begins (CLAUDE.md: never paraphrase a boundary from memory).
 
@@ -428,5 +428,4 @@ into a coherent view and control surface for the machine without any read
 path gaining a write, any reading sampling unwatched, or any saved selector
 quietly pointing at a different device.
 
-**First task: Phase 0A, the read-only inventory of installed Monolith Status
-actions and of any other consumer of its D-Bus name.**
+**Next steps** are tracked in [system-progress.md](system-progress.md).

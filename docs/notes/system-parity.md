@@ -18,3 +18,26 @@
 | Lifecycle | Hotplug and naming | Late lease tested, saved selector recovery pending |
 | Lifecycle | Hidden pages, slow readers and overlapping registrations | Last release, idle counters, reconnect, no replay |
 | Cutover | Migration and rollback | Preview, physical trial, explicit acceptance and separate retirement |
+
+## Trial results · 16 December
+
+[Verification](../../reports/system-trial.md) covers all three installed
+selectors, mixed discovery, private worker recovery and no page writes.
+New sources include per-core usage and clocks, uptime, GTT, disk rates,
+IOPS and busy time, network counters and link state, local filesystem
+space, additional power and hwmon readings, failed counts and the leading
+process for CPU, memory, disk and GPU engine activity. No process is a target.
+
+Remaining before full parity:
+
+- Compare against the entire Status catalogue on the same machine. Unsupported
+  persistent identities stay local. Verify removable devices, supply identity,
+  powercap and known-range energy wrap, naming and inventory refresh. A
+  decreasing energy counter currently restarts the baseline.
+- Verify private-bus property changes, live manager recovery, sensor removal,
+  graph timing, history gaps, render cost and idle wakeups under realistic load.
+- Preview currently handles the installed selections and basic display choices.
+  Preserve legacy graph customisation, icon layout and all per-reading options
+  before enabling any migration. No page writer is installed.
+- Obtain physical acceptance and exercise rollback before any separate
+  retirement decision. Phases 6–10 remain expansion work.
