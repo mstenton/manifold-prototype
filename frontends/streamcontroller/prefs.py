@@ -14,15 +14,17 @@ DEFAULTS = {"bits": False, "fahrenheit": False, "metric_icon_size": 22,
             "height": 22, "radius": 8, "border": 2, "inset": 3, "peak_width": 5,
             "title_size": 18, "step": 2.5, "icons": True, "volume_fill": True,
             "show_peak": True, "latch": False, "ticks": True, "side_labels": True}
-LIMITS = {"metric_icon_size": (8, 32), "metric_icon_x": (-10, 60), "metric_icon_y": (-8, 60),
+LIMITS = {"icon_percent": (10, 150), "icon_dx": (-100, 100), "icon_dy": (-100, 100),
+          "graph_width": (1, 8), "graph_opacity": (0, 100), "graph_samples": (2, 120),
+          "metric_icon_size": (8, 32), "metric_icon_x": (-10, 60), "metric_icon_y": (-8, 60),
           "range_min": (-1e15, 1e15), "range_max": (0, 1e15),
           "height": (12, 28), "radius": (0, 20), "border": (0, 6), "inset": (0, 6),
           "peak_width": (2, 8), "title_size": (8, 22), "step": (0.001, 100)}
-COLOURS = ("colour", "background", "activity", "peak_colour",
+COLOURS = ("graph_line", "graph_fill", "colour", "background", "activity", "peak_colour",
            "left_colour", "right_colour", "handle_colour")
-FLAGS = ("bits", "fahrenheit", "graph", "show_amount", "show_total", "decimal_units", "icons", "volume_fill", "show_peak", "latch", "meter", "ticks", "side_labels")
+FLAGS = ("graph_smooth", "bits", "fahrenheit", "graph", "show_amount", "show_total", "decimal_units", "icons", "volume_fill", "show_peak", "latch", "meter", "ticks", "side_labels")
 TEXT = ("name", "icon", "left_icon", "right_icon")
-KEYS = tuple(DEFAULTS) + COLOURS + ("meter",) + TEXT
+KEYS = tuple(DEFAULTS) + ("icon_percent", "icon_dx", "icon_dy", "graph_width", "graph_opacity", "graph_samples", "graph_smooth") + COLOURS + ("meter",) + TEXT
 HEX = re.compile(r"#[0-9a-fA-F]{6}")
 
 

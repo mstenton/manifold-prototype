@@ -71,6 +71,33 @@ class Frontend(unittest.TestCase):
         self.action.bridge.show.side_effect = lambda s, cb, domain, meter: SimpleNamespace(selector=s, meter=meter, sample=None)
         self.action.on_ready()
 
+    def test_metric_key_uses_host_resolution_and_only_claims_unowned_new_keys(self):
+        a = main.Metric()
+        a.is_dial = False
+        manager = MagicMock()
+        manager.get_image_control_index.return_value = None
+        a.get_state = lambda: SimpleNamespace(action_permission_manager=manager)
+        a.has_custom_user_asset = lambda: False
+        a.page.get_all_actions_for_input.return_value = [a]
+        a.migrate()
+        manager.set_image_control_index.assert_called_once_with(0, reload_pages=False)
+        manager.set_image_control_index.reset_mock()
+        a.page.get_all_actions_for_input.return_value = [a, self.action]
+        a.migrate()
+        a.page.get_all_actions_for_input.return_value = [a]
+        a.has_custom_user_asset = lambda: True
+        a.migrate()
+        manager.set_image_control_index.assert_not_called()
+        a.settings = {"graph": True, "graph_opacity": 25, "graph_smooth": True}
+        for size in (72, 80, 96, 120, 144):
+            a.get_input = lambda: SimpleNamespace(get_image_size=lambda: (size, size))
+            for n in (0, 500, 1000):
+                a.current = {"status":"Ready", "card":{"title":"CPU usage"},
+                             "measure":{"value":n, "maximum":1000, "timestamp":n,
+                                        "unit":"permille", "status":"ok"}}
+                a.draw()
+            self.assertEqual(a.set_media.call_args.kwargs["image"].size, (size, size))
+
     def test_metric_samples_are_per_binding_and_gaps_are_not_zero(self):
         a = main.Metric()
         a.settings = {"graph": True, "targets": [{"selector": {"domain": "metrics", "key": "m"}}]}

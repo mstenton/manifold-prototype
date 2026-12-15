@@ -138,7 +138,7 @@ class Pages(unittest.TestCase):
                 action = Action(key)
                 action.is_dial = dial
                 rows = config.build(action)
-                self.assertEqual(titles(rows), (["Preview"] if dial else []) + [
+                self.assertEqual(titles(rows), (["Preview"] if dial or key == "metrics" else []) + [
                     "Target", "Customise", "Appearance", "Colours", "Controls"], (key, dial))
 
     def test_metric_browsing_does_not_bind(self):

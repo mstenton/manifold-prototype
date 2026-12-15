@@ -84,7 +84,8 @@ class Domain:
 
 
 DOMAINS = {d.key: d for d in (
-    Domain("metrics", "Metric", "System", (NEXT_TARGET,), noun="measurement", bar="metric"),
+    Domain("metrics", "Metric", "System",
+           (NEXT_TARGET, Op("next-metric-key", "Next measurement", "cycle", 0, "key")), noun="measurement", bar="metric"),
     Domain("outputs", "Output", "Audio", LEVEL, meter=True, noun="output"),
     Domain("inputs", "Input", "Audio",
            LEVEL[:5] + (Op("monitor", "Toggle monitoring", "monitor", 0, "hold"),) + LEVEL[5:],

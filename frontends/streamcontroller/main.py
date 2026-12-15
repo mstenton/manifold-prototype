@@ -642,11 +642,29 @@ class LastPlayer(Player):
 
 
 class Metric(SurfaceAction):
-    def migrate(self):
-        # System has no legacy Manifold Audio gesture mappings.
-        pass
-
     domain = "metrics"
+
+    def migrate(self):
+        # A reused key may retain an explicit null owner. The host uses
+        # setdefault on insertion and then silently drops set_media calls.
+        # Repair only a new sole action. Respect later manual choices.
+        if self.is_dial or self.get_settings() or not self.get_is_present():
+            return
+        state = self.get_state()
+        if state is None or self.has_custom_user_asset():
+            return
+        manager = state.action_permission_manager
+        if (manager.get_image_control_index() is None
+                and self.page.get_all_actions_for_input(self.input_ident, self.state) == [self]):
+            manager.set_image_control_index(0, reload_pages=False)
+
+    def tile_size(self):
+        get_size = getattr(self.get_input(), "get_image_size", None)
+        size = get_size() if get_size else None
+        if (isinstance(size, (tuple, list)) and len(size) == 2
+                and all(isinstance(n, int) and 32 <= n <= 2048 for n in size)):
+            return tuple(size)
+        return (200, 100) if self.is_dial else (144, 144)
 
     def release(self):
         self.plot = metric.Plot()
@@ -666,7 +684,7 @@ class Metric(SurfaceAction):
         if sample.get("process") and not style.get("name"):
             title = sample["process"]
         image = self.plot.render(self.is_dial, title, sample, style, message,
-                                 prefs.plugin_font(self.plugin_base))
+                                 prefs.plugin_font(self.plugin_base), self.tile_size())
         self.set_media(image=image)
         self.publish(image)
 

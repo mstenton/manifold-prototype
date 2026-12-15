@@ -26,11 +26,15 @@ def quantity(value, unit, decimal):
 
 class Plot:
     def __init__(self):
-        self.samples = deque(maxlen=60)
+        self.samples = deque(maxlen=120)
         self.timestamp = None
 
-    def render(self, wide, title, sample, style, message=None, face=None):
-        width, height = (200, 100) if wide else (144, 144)
+    def render(self, wide, title, sample, style, message=None, face=None, tile_size=None):
+        width, height = tile_size or ((200, 100) if wide else (144, 144))
+        scale = min(width / 200, height / 100) if wide else min(width, height) / 144
+
+        def px(n):
+            return max(1, round(n * scale))
         image = Image.new("RGB", (width, height), "#101720")
         draw = ImageDraw.Draw(image)
         colour = style.get("colour", "#52dfbf")
@@ -58,25 +62,44 @@ class Plot:
                 elif not style["show_amount"]:
                     label = f"{100 * value / maximum:.1f}%"
         icon = dial.custom_icon(style["icon"]) if style["icons"] and style.get("icon") else None
-        left = 10
-        if icon:
+        left = px(10)
+        value_left = 0
+        if icon and not wide and "icon_percent" in style:
+            # Status saved offsets as percentages from the centre of the tile.
             icon = icon.copy()
-            size = style["metric_icon_size"]
+            size = round(min(width, height) * style["icon_percent"] / 100 * style["metric_icon_size"] / 22)
             icon.thumbnail((size, size))
-            x = 9 + style["metric_icon_x"]
-            image.paste(icon, (x, 18 - icon.height//2 + style["metric_icon_y"]), icon)
-            left = x + icon.width + 5
-        dial.label(draw, (left, 18), title, style["title_size"], width-left-8, path=face)
-        size = 22 if wide else 25
-        while size > 10 and dial.font(size).getlength(label) > width-16:
+            x = round((width-icon.width)/2 + width * style.get("icon_dx", 0)/100 + style["metric_icon_x"]*scale)
+            y = round((height-icon.height)/2 + height * style.get("icon_dy", 0)/100 + style["metric_icon_y"]*scale)
+            image.paste(icon, (x, y), icon)
+            value_left = min(width//2, max(0, x+icon.width))
+        elif icon:
+            icon = icon.copy()
+            size = px(style["metric_icon_size"])
+            icon.thumbnail((size, size))
+            x = round((9 + style["metric_icon_x"]) * scale)
+            y = round((18 + style["metric_icon_y"]) * scale)
+            image.paste(icon, (x, y - icon.height//2), icon)
+            left = x + icon.width + px(5)
+        if not wide and label == "Choose target":
+            label = "Choose"
+        title_size = px(style["title_size"])
+        while not wide and title_size > max(8, px(12)) and dial.font(title_size, path=face).getlength(title) > width-left-px(8):
+            title_size -= 1
+        dial.label(draw, (left, px(18)), title, title_size, width-left-px(8), path=face)
+        size = px(22 if wide else 25)
+        while size > max(8, px(10)) and dial.font(size).getlength(label) > width-value_left-px(12):
             size -= 1
-        dial.label(draw, (width//2, 46 if wide else 61), label, size, width-12,
+        value_y = height//2 if value_left else px(46 if wide else 61)
+        dial.label(draw, ((width+value_left)//2, value_y), label, size, width-value_left-px(8),
                    colour if value is not None else "#a3b2c5", centre=True)
-        bottom = height - 10
-        top = (63 if wide else 86) if style["graph"] else bottom - style["height"]
-        draw.rounded_rectangle((9, top, width-9, bottom), 5, style.get("background", dial.TRACK))
+        bottom = height - px(10)
+        top = px(63 if wide else (104 if value_left else 86)) if style["graph"] else bottom - px(style["height"])
+        edge = px(9)
+        draw.rounded_rectangle((edge, top, width-edge, bottom), px(5), style.get("background", dial.TRACK))
+        samples = list(self.samples)[-style.get("graph_samples", 60):]
         typical = {"m°C": 100000, "rpm": 3000, "milliload": 1000}.get(sample.get("unit"), 1)
-        high = style["range_max"] or maximum or max([typical] + [x for x in self.samples if x is not None])
+        high = style["range_max"] or maximum or max([typical] + [x for x in samples if x is not None])
         low = style["range_min"]
         if low >= high:
             low = 0
@@ -85,20 +108,40 @@ class Plot:
             return max(0, min(1, (point-low)/(high-low)))
 
         if style["graph"]:
-            previous = None
-            for i, point in enumerate(self.samples, 60-len(self.samples)):
+            ink = ImageDraw.Draw(image, "RGBA")
+            line = style.get("graph_line", colour)
+            fill = style.get("graph_fill", line)
+            alpha = round(255 * style.get("graph_opacity", 0) / 100)
+            stroke = px(style.get("graph_width", 2))
+            count = style.get("graph_samples", 60)
+            pad = px(11)
+            def segment(points):
+                if len(points) == 1:
+                    x, y = points[0]
+                    ink.ellipse((x-1, y-1, x+1, y+1), line)
+                elif points:
+                    if alpha:
+                        ink.polygon([(points[0][0], bottom), *points, (points[-1][0], bottom)],
+                                    fill + f"{alpha:02x}")
+                    ink.line(points, line, stroke)
+
+            points = []
+            for i, point in enumerate(samples, count-len(samples)):
                 if point is None:
-                    previous = None
+                    segment(points)
+                    points = []
                     continue
-                x = 11 + round(i*(width-22)/59)
-                y = bottom-2-round(ratio(point)*(bottom-top-4))
-                if previous:
-                    draw.line((*previous, x, y), colour, 2)
-                else:
-                    draw.ellipse((x-1, y-1, x+1, y+1), colour)
-                previous = x, y
+                x = pad + round(i*(width-2*pad)/(count-1))
+                y = bottom-px(2)-round(ratio(point)*(bottom-top-2*px(2)))
+                if points and style.get("graph_smooth"):
+                    x0, y0 = points[-1]
+                    for column in range(x0+1, x):
+                        t = (column-x0)/(x-x0)
+                        points.append((column, round(y0+(y-y0)*t*t*(3-2*t))))
+                points.append((x, y))
+            segment(points)
         elif value is not None and not message:
-            length = round((width-18)*ratio(value))
+            length = round((width-2*edge)*ratio(value))
             if length:
-                draw.rounded_rectangle((9, top, 9+length, bottom), min(5, length//2), colour)
+                draw.rounded_rectangle((edge, top, edge+length, bottom), min(px(5), length//2), colour)
         return image

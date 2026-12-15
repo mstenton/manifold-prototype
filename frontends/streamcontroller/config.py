@@ -681,8 +681,8 @@ def build(action):
 
     # A picture of the tile, so a change can be seen without looking at the deck.
     rows_before = []
-    if action.is_dial:
-        picture, show = ui.preview(200, 100)
+    if action.is_dial or domain.bar == "metric":
+        picture, show = ui.preview(*((200, 100) if action.is_dial else (144, 144)))
         action.preview = show
         show(getattr(action, "shown", None))
         rows_before.append(picture)

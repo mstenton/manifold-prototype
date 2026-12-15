@@ -15,7 +15,10 @@ understands. Audio provides Output, Input, Player, Last playing and Balance.
 System adds Metric on keys and dials. Choose a category, optionally narrow by
 device, then choose a measurement and press Add. Browsing leaves the saved
 selection alone. Use Customise to change one saved reading. Touch cycles
-through the saved list. The plugin requests the daemon's measure feature
+through the saved list on a dial. Press a key to cycle its readings.
+Tiles use the host input dimensions and have a settings preview. If an
+existing tile stays blank, check the host image assignment and any custom
+media on that key. The plugin requests the daemon's measure feature
 automatically. A working System worker must be installed beside the daemon.
 
 The graph keeps 60 samples while visible and leaves gaps for unavailable
