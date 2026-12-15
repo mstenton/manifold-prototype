@@ -22,7 +22,12 @@ const PLAYER_FACET: &str = "media-player";
 const ID_ATTRIBUTE: &str = "player-id";
 const STATE_ATTRIBUTE: &str = "player-state";
 
-pub struct AudioProvider;
+#[derive(Default)]
+pub struct AudioProvider {
+    pub cycle: Vec<String>,
+}
+pub use manifold_protocols::OUTPUTS_CHANGED as AUDIO_SUBSCRIPTION;
+pub use nodes::refresh_pins;
 
 fn item(mut player: Player) -> Item {
     for field in [&mut player.name, &mut player.title, &mut player.artist] {
@@ -108,6 +113,8 @@ impl Provider for AudioProvider {
                 "audio-diagnostics",
                 "audio-choice",
                 "audio-device",
+                "audio-cycle",
+                manifold_vocab::LIVE_FACET,
                 "audio-movable",
                 "audio-app",
                 "container",
@@ -163,7 +170,11 @@ impl Provider for AudioProvider {
         }
         let mut result = SearchResult::default();
         if wants(OUTPUTS_CHANGED, conditions, addressed) {
-            result = nodes::search(query, source, conditions);
+            result = if requires(conditions, "audio-cycle") {
+                nodes::cycle(&self.cycle, query, source)
+            } else {
+                nodes::search(query, source, conditions)
+            };
         }
         if wants("players.changed", conditions, addressed) {
             let players = players(query, source, requires(conditions, "audio-playing"));
@@ -179,6 +190,7 @@ fn requires(c: &Conditions, name: &str) -> bool {
 }
 fn wants(name: &str, c: &Conditions, addressed: bool) -> bool {
     let outputs = [
+        "audio-cycle",
         "audio-device",
         "audio-app",
         "audio-output",
@@ -204,6 +216,11 @@ impl Completes for AudioProvider {
         [
             ("outputs", "audio-output", "Playback destinations"),
             ("inputs", "audio-input", "Capture sources"),
+            (
+                "cycle",
+                "audio-cycle",
+                "Saved endpoints in configured order",
+            ),
             ("devices", "audio-device", "Profiles and ports"),
             ("apps", "audio-app", "Applications with audio streams"),
             ("streams", "audio-stream", "Playback and capture streams"),
@@ -363,15 +380,16 @@ mod tests {
 
     #[test]
     fn a_player_is_found_by_its_song_or_its_name() {
-        let mixed = AudioProvider.search_scoped("", &[], &Conditions::default(), &Two, 10, true);
+        let mixed =
+            AudioProvider::default().search_scoped("", &[], &Conditions::default(), &Two, 10, true);
         assert_eq!(mixed.items.len(), 2);
         assert!(mixed.reason.is_some());
         assert_eq!(players("", &Two, true).items.len(), 1);
-        let found = AudioProvider.search("dawn", &[], &Two).items;
+        let found = AudioProvider::default().search("dawn", &[], &Two).items;
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].presentation_hints.primary, "Dawn");
         assert_eq!(found[0].presentation_hints.supporting, ["Aria · vlc"]);
-        let all = AudioProvider.search("", &[], &Two).items;
+        let all = AudioProvider::default().search("", &[], &Two).items;
         assert_eq!(all[1].presentation_hints.primary, "web");
     }
 }

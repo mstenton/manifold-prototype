@@ -627,8 +627,14 @@ fn build(names: Option<&str>) -> Core {
                 "emoji" => Box::new(EmojiProvider::from_environment()),
                 "clipboard" => Box::new(ClipboardProvider),
                 "notifications" => Box::new(NotificationsProvider),
-                "pins" => Box::new(PinsProvider::new(pin_book())),
-                "audio" => Box::new(AudioProvider),
+                "pins" => Box::new(PinsProvider::new(pin_book()).resolve(
+                    "audio",
+                    manifold_provider_audio::AUDIO_SUBSCRIPTION,
+                    manifold_provider_audio::refresh_pins,
+                )),
+                "audio" => Box::new(AudioProvider {
+                    cycle: configuration.audio_cycle.clone(),
+                }),
                 "browser" => Box::new(BrowserProvider::from_environment()),
                 "pass" => Box::new(PassProvider::default()),
                 "web" => Box::new(

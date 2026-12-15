@@ -34,6 +34,8 @@ const LARGEST: u64 = 256 * 1024;
 /// What the user has asked for beyond the defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
+    /// Ordered endpoint selectors. Missing entries retain their positions.
+    pub audio_cycle: Vec<String>,
     /// Provider names removed from the default session. Whether each names a
     /// real Provider is the caller's to check; this crate has no list.
     pub disabled: Vec<String>,
@@ -205,6 +207,36 @@ impl Config {
                 "preset" => config.read_presets(value),
                 "keys" => config.read_keys(value),
                 "web" => config.read_web(value),
+                "audio" => match value.as_table() {
+                    Some(table) => {
+                        for (key, value) in table {
+                            match (key.as_str(), strings(value)) {
+                                ("cycle", Some(keys))
+                                    if keys.iter().all(|k| {
+                                        k.split_once(':').is_some_and(|(kind, id)| {
+                                            matches!(kind, "input" | "output")
+                                                && !id.is_empty()
+                                                && !id.chars().any(char::is_control)
+                                        })
+                                    }) && keys
+                                        .iter()
+                                        .collect::<std::collections::BTreeSet<_>>()
+                                        .len()
+                                        == keys.len() =>
+                                {
+                                    config.audio_cycle = keys
+                                }
+                                _ => config.problems.push(Problem::new(
+                                    format!("[audio] {key}"),
+                                    "expected cycle with unique input: or output: node names",
+                                )),
+                            }
+                        }
+                    }
+                    None => config
+                        .problems
+                        .push(Problem::new("[audio]", "should be a table")),
+                },
                 other => config.problems.push(Problem::new(
                     format!("[{other}]"),
                     "not something this version reads",

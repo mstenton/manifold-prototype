@@ -148,6 +148,9 @@ fn item(node: AudioNode, unique: bool, default: bool, extra: Vec<String>) -> Ite
     let stream = facet == "audio-stream";
     let mut facets =
         std::collections::BTreeSet::from([Facet(facet.into()), Facet("audio-diagnostics".into())]);
+    if !stream && unique {
+        facets.insert(Facet(manifold_vocab::LIVE_FACET.into()));
+    }
     if !stream && node.virtual_node {
         facets.insert(Facet("audio-bus".into()));
     }
@@ -364,6 +367,78 @@ impl manifold_provider::Browses for AudioProvider {
     }
 }
 
+fn resolve(item: &mut Item, results: &SearchResult) {
+    if let Some(current) = results
+        .items
+        .iter()
+        .find(|candidate| candidate.identity == item.identity)
+    {
+        *item = current.clone();
+        return;
+    }
+    item.facets.retain(|f| {
+        matches!(
+            f.0.as_str(),
+            "audio-input" | "audio-output" | manifold_vocab::LIVE_FACET
+        )
+    });
+    item.attributes.clear();
+    item.presentation_hints.supporting = vec![
+        if results.reason.is_some() {
+            "Audio service unavailable"
+        } else {
+            "Missing or ambiguous endpoint"
+        }
+        .into(),
+    ];
+}
+pub fn refresh_pins(items: &mut [Item], source: &dyn SourceAccess) {
+    let results = search("", source, &Conditions::default());
+    for pin in items.iter_mut().filter(|i| i.provenance == PROVENANCE) {
+        resolve(pin, &results);
+    }
+}
+
+pub(super) fn cycle(keys: &[String], query: &str, source: &dyn SourceAccess) -> SearchResult {
+    let results = search("", source, &Conditions::default());
+    let mut items = vec![];
+    for key in keys {
+        let Some((kind, name)) = key.split_once(':') else {
+            continue;
+        };
+        let (kind, facet) = match kind {
+            "input" => ("AudioInput", "audio-input"),
+            "output" => ("AudioOutput", "audio-output"),
+            _ => continue,
+        };
+        let mut item = Item {
+            identity: ItemId::from_str(key),
+            kind: kind.into(),
+            facets: [Facet(facet.into())].into(),
+            attributes: Default::default(),
+            provenance: PROVENANCE.into(),
+            presentation_hints: PresentationHints {
+                primary: name.into(),
+                ..Default::default()
+            },
+        };
+        resolve(&mut item, &results);
+        item.facets.insert(Facet("audio-cycle".into()));
+        let words = format!("{key} {}", item.presentation_hints.primary).to_lowercase();
+        if query
+            .to_lowercase()
+            .split_whitespace()
+            .all(|w| words.contains(w))
+        {
+            items.push(item);
+        }
+    }
+    SearchResult {
+        items,
+        reason: results.reason,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,15 +493,44 @@ mod tests {
 
     #[test]
     fn a_missing_player_service_does_not_hide_outputs_or_invent_capabilities() {
-        let result =
-            AudioProvider.search_scoped("", &[], &Conditions::default(), &Fixture(1), 10, true);
+        let result = AudioProvider::default().search_scoped(
+            "",
+            &[],
+            &Conditions::default(),
+            &Fixture(1),
+            10,
+            true,
+        );
         let item = &result.items[0];
         assert_eq!(item.identity, ItemId::from_str("output:sink"));
         assert_eq!(item.presentation_hints.primary, "Fixture Speaker");
         assert_eq!(item.presentation_hints.supporting, ["In use · 105.125%"]);
         assert!(!item.facets.contains(&Facet("mute".into())));
         assert!(item.facets.contains(&Facet("level".into())));
-        assert!(AudioProvider.search("", &[], &Fixture(1)).items.is_empty());
+        assert!(
+            AudioProvider::default()
+                .search("", &[], &Fixture(1))
+                .items
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn missing_members_keep_their_place_and_ambiguous_pins_lose_controls() {
+        let keys = vec!["input:absent".into(), "output:sink".into()];
+        let mut list = cycle(&keys, "", &Fixture(1)).items;
+        assert_eq!(list[0].identity, ItemId::from_str("input:absent"));
+        assert!(list[0].attributes.is_empty());
+        assert!(list[1].facets.contains(&Facet("level".into())));
+        refresh_pins(&mut list, &Fixture(2));
+        assert!(list[1].attributes.is_empty());
+        assert!(
+            list[1]
+                .facets
+                .contains(&Facet(manifold_vocab::LIVE_FACET.into()))
+        );
+        refresh_pins(&mut list, &Fixture(1));
+        assert!(list[1].facets.contains(&Facet("level".into())));
     }
 
     #[test]

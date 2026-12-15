@@ -11,17 +11,73 @@ use manifold_vocab::{ModifierId, PinBook, Registrations, ScopeCard, ScopeName};
 
 const SCOPE: &str = "pins";
 
+/// Wiring supplies the owning domain's resolver. The book keeps the original
+/// selector even if the current snapshot is missing or ambiguous.
+struct Resolver {
+    provenance: &'static str,
+    subscription: manifold_vocab::SubscriptionName,
+    refresh: fn(&mut [manifold_vocab::Item], &dyn SourceAccess),
+}
 pub struct PinsProvider {
+    resolvers: Vec<Resolver>,
     book: PinBook,
 }
 
 impl PinsProvider {
     pub fn new(book: PinBook) -> Self {
-        Self { book }
+        Self {
+            book,
+            resolvers: vec![],
+        }
+    }
+    pub fn resolve(
+        mut self,
+        provenance: &'static str,
+        subscription: &str,
+        refresh: fn(&mut [manifold_vocab::Item], &dyn SourceAccess),
+    ) -> Self {
+        self.resolvers.push(Resolver {
+            provenance,
+            subscription: manifold_vocab::SubscriptionName(subscription.into()),
+            refresh,
+        });
+        self
     }
 }
 
+impl manifold_provider::Arranges for PinsProvider {
+    fn live_result_sets(&self) -> Vec<manifold_vocab::LiveResultSet> {
+        self.resolvers
+            .iter()
+            .map(|r| manifold_vocab::LiveResultSet {
+                subscription: r.subscription.clone(),
+                section: None,
+                ordering: manifold_vocab::LiveOrdering::Stable,
+            })
+            .collect()
+    }
+    fn watches_listing(
+        &self,
+        subscription: &manifold_vocab::SubscriptionName,
+        _: &manifold_vocab::Conditions,
+        _: bool,
+        container: Option<&manifold_vocab::Item>,
+    ) -> bool {
+        container.is_none()
+            && self.resolvers.iter().any(|r| {
+                r.subscription == *subscription
+                    && self
+                        .book
+                        .items()
+                        .iter()
+                        .any(|item| item.provenance == r.provenance)
+            })
+    }
+}
 impl Provider for PinsProvider {
+    fn arranges(&self) -> Option<&dyn manifold_provider::Arranges> {
+        Some(self)
+    }
     fn registrations(&self) -> Registrations {
         Registrations {
             scope: Some(ScopeName(SCOPE.to_string())),
@@ -33,16 +89,25 @@ impl Provider for PinsProvider {
     }
 
     /// Oldest pin first, so a pin does not move when another is added (§5.12).
-    fn search(&self, query: &str, modifiers: &[ModifierId], _: &dyn SourceAccess) -> SearchResult {
+    fn search(
+        &self,
+        query: &str,
+        modifiers: &[ModifierId],
+        source: &dyn SourceAccess,
+    ) -> SearchResult {
         // Declares no Modifiers, so under one it contributes nothing (§10.1).
         if !modifiers.is_empty() {
             return SearchResult::default();
         }
         let query = query.to_lowercase();
+        let mut items = self.book.items();
+        for r in &self.resolvers {
+            if items.iter().any(|item| item.provenance == r.provenance) {
+                (r.refresh)(&mut items, source);
+            }
+        }
         SearchResult {
-            items: self
-                .book
-                .items()
+            items: items
                 .into_iter()
                 .filter(|item| {
                     query.is_empty()
