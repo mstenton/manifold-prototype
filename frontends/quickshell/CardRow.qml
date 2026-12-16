@@ -228,6 +228,7 @@ Item {
                     maskEnabled: true
                     maskSource: round
                     opacity: art.status === Image.Ready ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Theme.animate } }
                 }
                 Rectangle {
                     visible: badge.status === Image.Ready
@@ -264,7 +265,7 @@ Item {
                 renderType: Text.NativeRendering
                 font.hintingPreference: Font.PreferFullHinting
                 id: glyph
-                visible: !root.graphWell && (!root.visual || art.status !== Image.Ready)
+                visible: !root.graphWell && (!root.visual || (art.status === Image.Null || art.status === Image.Error))
                     && root.note === ""
                 x: 10
                 anchors.verticalCenter: parent.verticalCenter

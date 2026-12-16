@@ -133,6 +133,18 @@ Item {
                 width: root.wellWidth
                 height: root.wellSide
                 readonly property string file: root.visual && root.visual.image ? root.visual.image.value : ""
+                // The heading and artwork can arrive in separate frames.
+                // Give a bound image a moment before showing its fallback.
+                Timer {
+                    id: awaitArt
+                    interval: 160
+                }
+                readonly property bool waitingForFile: visible && !root.pending
+                    && !!root.visual?.image?.binding && file === ""
+                onWaitingForFileChanged: {
+                    if (waitingForFile) awaitArt.restart()
+                    else awaitArt.stop()
+                }
                 Rectangle { anchors.fill: parent; radius: 8; color: Theme.raised }
                 Image {
                     id: art
@@ -212,7 +224,9 @@ Item {
                     renderType: Text.NativeRendering
                     font.hintingPreference: Font.PreferFullHinting
                     anchors.centerIn: parent
-                    visible: root.tiles.length === 0 && art.status !== Image.Ready && !(live.item && live.item.hasContent)
+                    visible: root.tiles.length === 0 && !awaitArt.running
+                        && (art.status === Image.Null || art.status === Image.Error)
+                        && !(live.item && live.item.hasContent)
                     text: root.visual ? root.visual.glyph : ""
                     textFormat: Text.PlainText
                     color: root.visual && root.visual.prominence === "Dominant" ? Theme.text : Theme.muted
