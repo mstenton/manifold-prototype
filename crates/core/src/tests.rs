@@ -784,6 +784,38 @@ fn visibility_leases_follow_the_viewport_without_rendering() {
 }
 
 #[test]
+fn a_live_heading_can_answer_with_the_fallback_itself() {
+    let mut heading = PanelValue {
+        value: "Idle".into(),
+        binding: Some(manifold_vocab::PanelBinding {
+            subscription: SubscriptionName("test.live".into()),
+            field: "title".into(),
+        }),
+    };
+    let lease = Lease {
+        element: LeaseElement::ContextPanel,
+        subscription: SubscriptionName("test.live".into()),
+    };
+    let mut unavailable = BTreeMap::new();
+    let mut values = BTreeMap::new();
+    assert!(apply_panel_binding(
+        &mut heading,
+        "heading",
+        &values,
+        &mut unavailable
+    ));
+    for answer in [Ok("Idle".into()), Err(Unavailable::NotRunning)] {
+        values.insert((lease.clone(), "title".into()), answer);
+        assert!(!apply_panel_binding(
+            &mut heading,
+            "heading",
+            &values,
+            &mut unavailable
+        ));
+    }
+}
+
+#[test]
 fn a_panel_lease_survives_a_layer_change_with_the_same_subscription() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let mut core = Core::new(

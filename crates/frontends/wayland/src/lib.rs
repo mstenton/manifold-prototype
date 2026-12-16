@@ -1311,6 +1311,7 @@ mod fixtures {
                     })
                     .collect(),
             },
+            heading_pending: false,
             bound_unavailable: Default::default(),
         }
     }

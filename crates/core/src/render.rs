@@ -257,6 +257,7 @@ impl Core {
         }?;
         Some(PresentedPanel {
             spec,
+            heading_pending: false,
             bound_unavailable: BTreeMap::new(),
         })
     }

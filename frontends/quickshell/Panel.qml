@@ -45,15 +45,20 @@ Item {
     visible: panel !== null
     implicitHeight: panel === null ? 0 : (headingOnly ? 26 : boxHeight)
 
-    // A panel that has changed into another fades in rather than switching.
-    property string identity: spec ? spec.heading.value : ""
-    onIdentityChanged: appear.restart()
-    NumberAnimation { id: appear; target: content; property: "opacity"; from: 0.25; to: 1; duration: Theme.animate }
+    // Keep the declared geometry while the first live answer is outstanding.
+    // A resolved heading can legitimately equal its fallback.
+    readonly property bool pending: !!(panel && panel.heading_pending)
 
 
     Item {
         id: content
         anchors.fill: parent
+        opacity: root.panel && !root.pending ? 1 : 0
+        Behavior on opacity {
+            id: fade
+            enabled: fade.targetValue === 1
+            NumberAnimation { duration: Theme.animate; easing.type: Easing.OutCubic }
+        }
 
         // Heading only: said quietly.
         Text {

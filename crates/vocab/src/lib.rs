@@ -393,6 +393,10 @@ pub struct PanelSpec {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PresentedPanel {
     pub spec: PanelSpec,
+    /// The heading is still its declared fallback, awaiting the first
+    /// subscription answer (§9.4). A real answer may have identical text.
+    #[serde(default)]
+    pub heading_pending: bool,
     pub bound_unavailable: BTreeMap<String, Unavailable>,
 }
 

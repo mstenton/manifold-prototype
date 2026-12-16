@@ -351,7 +351,7 @@ impl Core {
         }
         if let Some(panel) = &mut self.presented_panel {
             let mut unavailable = BTreeMap::new();
-            apply_panel_binding(
+            panel.heading_pending = apply_panel_binding(
                 &mut panel.spec.heading,
                 "heading",
                 &self.bound_values,

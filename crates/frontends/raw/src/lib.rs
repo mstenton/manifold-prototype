@@ -524,6 +524,7 @@ mod tests {
                 visual: None,
                 fields: Vec::new(),
             },
+            heading_pending: false,
             bound_unavailable: Default::default(),
         };
         assert_eq!(panel_rows(Some(&panel)), ["Actions for notes.txt"]);
@@ -547,6 +548,7 @@ mod tests {
                     progress: None,
                 }],
             },
+            heading_pending: false,
             bound_unavailable: Default::default(),
         };
         assert_eq!(panel_rows(Some(&panel)), ["Counter", "Value: 0"]);

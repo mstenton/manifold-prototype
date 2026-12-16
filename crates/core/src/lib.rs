@@ -818,21 +818,22 @@ fn action_panel(
     }
 }
 
+/// Returns whether this slot is still waiting for its first answer (§9.4).
 fn apply_panel_binding(
     value: &mut PanelValue,
     name: &str,
     values: &BTreeMap<(Lease, String), Result<String, Unavailable>>,
     unavailable: &mut BTreeMap<String, Unavailable>,
-) {
+) -> bool {
     let Some(binding) = &value.binding else {
-        return;
+        return false;
     };
     let lease = Lease {
         element: LeaseElement::ContextPanel,
         subscription: binding.subscription.clone(),
     };
     let Some(result) = values.get(&(lease, binding.field.clone())) else {
-        return;
+        return true;
     };
     match result {
         Ok(current) => {
@@ -842,6 +843,7 @@ fn apply_panel_binding(
             unavailable.insert(name.to_string(), reason.clone());
         }
     }
+    false
 }
 
 /// Back's id (§3.3, §4.2): fixed, because exactly one Control exists
