@@ -191,7 +191,10 @@ class SurfaceTests(unittest.TestCase):
         invoke(a,args,"left",50000)
         invoke(a,args,"adjust",100000)
         wait(lambda: "Position 100%" in str(b.call("Read",**copy)))
-        self.assertIn("Observed 0.00% / 100.00%", str(b.call("Read",**copy)))
+        details = b.call("Read", **copy)["card"]["details"]
+        self.assertTrue(any(line.startswith("Left ") and " · Right " in line for line in details))
+        self.assertIn("Desired 0.00% / 100.00%", details[-1])
+        self.assertIn("Observed 0.00% / 100.00%", details[-1])
         invoke(b,copy,"center")
         self.assertIn("Observed 50.00% / 100.00%", str(a.call("Read",**args)))
         subprocess.run(["wpctl","set-volume","@DEFAULT_AUDIO_SINK@","0.25"],check=True)
@@ -204,7 +207,9 @@ class SurfaceTests(unittest.TestCase):
         time.sleep(.15)
         c = self.client()
         restored = c.call("Bind",binding=1,selector=initial["selector"])
-        self.assertIn("25.00%",str(restored))
+        comparison = restored["card"]["details"][-1]
+        self.assertIn("Desired 50.00% / 100.00%", comparison)
+        self.assertIn("Observed 25.00% / 100.00%", comparison)
         args["revision"]=restored["revision"]
         invoke(c,args,"restore")
         self.assertIn("Observed 50.00% / 100.00%",str(c.call("Read",**args)))

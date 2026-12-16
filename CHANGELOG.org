@@ -12,6 +12,10 @@
   points to a short foundation and separate implementation evidence.
 - Project documentation moved to native Org. Runtime behaviour is unchanged.
 
+** Fixed
+- Audio balance cards now show desired and observed levels together so
+  the hardware snapshot retains both readings and the paired device names.
+
 ** Removed
 - Superseded Markdown entry points, frontend manuals and historical
   documents from their former locations. Their contents remain in the archive.

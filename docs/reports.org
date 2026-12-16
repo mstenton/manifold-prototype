@@ -109,3 +109,12 @@ string cannot reach the assertion. The snapshot alone cannot establish
 whether a fifth string was populated, whether the physical levels were
 correct or whether restoration after restart works. No behaviour or
 test expectations were changed.
+
+** Follow-up after the reset
+[2026-12-16] Reproduced on =bcd7532= and fixed in the Audio Provider.
+The card now places available desired and observed levels on one line.
+The four-detail limit and the separate device-name line remain intact.
+The private audio suite passed all 12 tests. After restart the fixture
+saw a desired left level of 50% and an observed 25% together. Explicit
+restore brought the observed level back to 50%. This used disposable
+PipeWire services and synthetic outputs.

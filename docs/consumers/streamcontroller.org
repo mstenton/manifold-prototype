@@ -51,7 +51,9 @@ and releases hidden slots. An invocation refers to a binding revision.
 On disconnect, restore visible demand and discard outstanding gestures.
 A lost reply cannot tell you whether the device already changed.
 See [[file:../implementation/protocols.org][surface messages]], [[file:../implementation/consumers.org][consumer responsibilities]] and [[file:../../scripts/test_surface_settings.py][settings tests]].
-Hardware card details are capped at four entries. The [[file:../reports.org::#balance-detail][balance fixture]]
-shows how a measurement can be absent from a snapshot even when the
-Provider supplied it.
+Hardware cards carry up to four detail lines. A saved balance pair shows
+status, device names, position and bases, then desired and observed levels
+together when available. After a restart, compare those readings before
+choosing Restore. A saved target can differ from the live levels. See
+the [[file:../reports.org::#balance-detail][balance fixture and fix]].
 The [[file:system-preview.org][system preview utility]] exercises the catalogue independently of a Deck.

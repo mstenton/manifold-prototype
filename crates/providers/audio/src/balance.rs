@@ -13,6 +13,7 @@ fn card(view: BalanceView) -> Item {
     let mut attributes = BTreeMap::new();
     let mut trailing = vec![];
     let mut gauges = manifold_vocab::Gauges::default();
+    let mut levels = Vec::new();
     if let Some(record) = &view.saved {
         trailing.push(format!("{}%", record.position as f64 / 1000.));
         gauges.meter = Some(manifold_vocab::Meter {
@@ -26,11 +27,15 @@ fn card(view: BalanceView) -> Item {
             percent(record.bases[1].gain)
         ));
         if let Some([left, right]) = record.desired() {
-            supporting.push(format!("Desired {} / {}", percent(left), percent(right)))
+            levels.push(format!("Desired {} / {}", percent(left), percent(right)));
         }
     }
     if let Some([left, right]) = view.levels {
-        supporting.push(format!("Observed {} / {}", percent(left), percent(right)))
+        levels.push(format!("Observed {} / {}", percent(left), percent(right)));
+    }
+    // Keep the comparison together so both readings fit the four-detail surface.
+    if !levels.is_empty() {
+        supporting.push(levels.join(" · "));
     }
     if let Some(target) = view.target.or_else(|| {
         view.saved.map(|saved| BalanceTarget {
