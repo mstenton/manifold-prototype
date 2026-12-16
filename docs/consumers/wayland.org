@@ -1,0 +1,42 @@
+#+title: manifold-wayland — window and chooser
+#+startup: showall
+#+options: ^:nil
+
+* How can a script get back the second line?
+Use the [[file:quickshell.org][build prerequisites]] and a Wayland compositor with layer-shell
+support. Build =cargo build --locked -p manifold-wayland=. In a graphical
+session run the following, move down once and press Enter.
+
+#+begin_src sh
+printf 'one\ntwo\n' | env -u MANIFOLD_PROVIDER MANIFOLD_STRICT=1 target/debug/manifold-wayland
+#+end_src
+
+Expected stdout is two followed by a newline. Leaving without choosing
+returns status 1. [[file:../../crates/bin/wiring/src/lib.rs][requested]] checks an explicit Provider override first.
+Otherwise a FIFO or regular file on stdin selects local streaming.
+A terminal or /dev/null selects the default named session.
+
+| Variable | Effect |
+|----------+----------------------------------------------------------|
+| MANIFOLD_STRICT | Presence suppresses free-text answers |
+| MANIFOLD_FORMAT | line or index, zero-based with -1 for typed text |
+| MANIFOLD_COLUMNS | Comma-separated tab fields starting at 1, display and match only |
+| MANIFOLD_PROMPT | Nonblank prompt pins the piped scope |
+| MANIFOLD_LINES | Parsed maximum number of cards to show |
+
+The input reader starts while wiring is built. A 25 ms grace interval
+allows short producers to finish. A slow one can populate the window
+later. [[file:../../crates/bin/wiring/tests/choose.rs][Chooser tests]] cover ordering, columns and late arrivals.
+
+* Why did a named launch fail instead?
+[[file:../../crates/bin/manifold-wayland/src/main.rs][run_remote]] sends providers, start, attachment flag and environment
+to the daemon. Try MANIFOLD_PROVIDER set to apps and MANIFOLD_START set
+to =#running= with the daemon installed. MANIFOLD_ATTACH requests window
+context. A failed connection ends the launch. The per-display
+[[file:../../crates/bin/manifold-wayland/src/instance.rs][instance claim]] can toggle a repeated named invocation or replace a
+different one.
+
+[[file:../../crates/frontends/wayland/src/lib.rs][run_composed]] draws both local and remote sessions, tracks visible
+cards, handles pointer events and resolves neutral keys. The held
+Backspace tests illustrate the value of [[file:../implementation/consumers.org][per-edit state]]. Holding the key
+at a chip boundary behaves differently from a fresh press.

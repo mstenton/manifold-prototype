@@ -1,0 +1,58 @@
+#+title: Integrators
+#+startup: overview
+#+options: ^:nil
+
+* If no player appears, did the search fail?
+An empty list of available players and a failed request can both leave
+the screen without a song. Inspect the result before changing the filter.
+
+** Follow a read
+In [[file:../../crates/providers/audio/src/lib.rs][player_list]], Audio asks for a player-list using a boxed
+PlayerListRequest. The Provider receives a borrowed SourceAccess. In a
+real Core its implementation is [[file:../../crates/core/src/lib.rs][SourceRouter::source]]. This excerpt
+is the entire selection rule after the function signature.
+
+#+begin_src rust
+let Some(integrator) = self
+    .integrators
+    .iter()
+    .find(|integrator| integrator.serves().contains(&request.kind))
+else {
+    return Err(Unavailable::NotApplicable);
+};
+integrator.source(request)
+#+end_src
+
+A match ends the search for a handler even if that handler later fails.
+[[file:../../crates/integrators/mpris/src/lib.rs][MprisIntegrator::source]] checks the payload, asks its subscriber for
+players, optionally looks up artwork and clears art URLs before returning
+a boxed vector. The Provider recovers =Vec<Player>= by downcasting. A
+wrong type becomes Failed. An error becomes an empty player contribution
+with a reason. A successful list is filtered by playing state and words
+in the player name, title and artist. Zero matches then has no reason.
+=search_scoped= can combine this with other audio results.
+
+** Which boundary am I crossing?
+| Need | Follow |
+|------+--------------------------------------------------------------|
+| MPD library and playback | [[file:../../crates/integrators/mpd/src/lib.rs][MpdIntegrator]] handles queue, library, artwork and transport requests |
+| Editor data | [[file:../../crates/integrators/emacs/src/lib.rs][Emacs]] connects the editor domain to an external program |
+| Input or answer | [[file:../../crates/integrators/stdin/src/lib.rs][Stdin]] reads arrivals and [[file:../../crates/integrators/stdout/src/lib.rs][Stdout]] writes choices |
+| Output levels | [[file:../../crates/integrators/pipewire/src/lib.rs][Outputs]] holds a lazy handle to a shared worker |
+| System readings | [[file:../../crates/integrators/system/src/lib.rs][Hosted]] connects to the [[file:../../crates/bin/manifold-system-worker/src/main.rs][system worker]] |
+| Window and web services | [[file:../../crates/bin/wiring/src/lib.rs][hyprland_worker and brave_worker]] construct confined handlers |
+
+Ordinary trait calls can stay local. The [[file:../../crates/integrators/sandbox/src/lib.rs][sandbox crate]] supplies codecs
+and a pipe protocol for crossing a process boundary. The launcher does
+not start every worker in every configuration. Check LIVE_ONLY and the
+credential branch in build. A YouTube worker [[file:../../crates/bin/manifold-youtube-worker/src/main.rs][binary]] remains in the
+workspace, while the current web search wiring selects Brave.
+
+** Events and effects
+The [[file:../../crates/integrator/src/lib.rs][Integrator trait]] separates source reads, probes, invocation and
+lease methods. MPRIS uses a player association probe and can subscribe
+while visible. When changing transport recovery, read
+=a_timeout_can_precede_a_real_effect_and_owner_churn_does_not_replay_it=
+in the MPRIS tests. A deadline can expire before a real effect becomes
+visible. Retrying a toggle could undo the user's first gesture.
+For a failure that needs no service, use [[file:../../crates/providers/stdin/src/lib.rs][a_missing_integrator_leaves_the_listing_as_it_was]].

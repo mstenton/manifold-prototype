@@ -1,0 +1,61 @@
+#+title: Items
+#+startup: overview
+#+options: ^:nil
+
+* If two lines say “two”, which one did I pick?
+Print the same word twice. It occupies two positions. Selecting the
+second must still work after filtering. A file presents the inverse
+problem. Two path names can look identical once invalid UTF-8 bytes are
+displayed as replacement characters.
+
+** Compare the constructors
+These excerpts come from [[file:../../crates/providers/stdin/src/lib.rs][line_item]] and [[file:../../crates/providers/files/src/lib.rs][item_from_path]] respectively.
+
+#+begin_src rust
+let identity = ItemId::from_str(&format!("{position}\0{line}"));
+#+end_src
+
+#+begin_src rust
+let identity = ItemId::from_os_str(path.as_os_str());
+#+end_src
+
+| Field | Piped line | Regular file |
+|-------+------------+-----------------------------|
+| identity | decimal position, NUL, original line | raw path bytes |
+| kind | Line | File |
+| provenance | stdin | files |
+| facets | empty | path, openable, possibly text and MIME facets |
+| attributes | optional text answer | typed path, sometimes MIME type |
+| presentation | selected columns or whole line | lossy basename, glyph, possible preview |
+
+A line's position is its input position even when a filter hides earlier
+lines. Reordering the original input changes identity. Renaming a file
+also changes its path-derived ID. Neither construction promises a durable
+identity for the underlying subject across arbitrary changes.
+
+** What can Rust prove?
+Open [[file:../../crates/vocab/src/lib.rs][Item, ItemId, Attribute and PresentationHints]]. Wrapping bytes in
+ItemId keeps them distinct from an ActionId. A BTreeSet removes duplicate
+facets. A BTreeMap associates one value with each AttributeName. Matching
+=Attribute::Path= gives access to path data without parsing display text.
+But kind and provenance are strings. A valid Rust Item can still claim
+a path facet and omit its path. Registration checks vocabulary agreement.
+Read an Adapter's pattern matches to see which evidence it really uses.
+
+** What changes on the way to a card?
+[[file:../../crates/core/src/search.rs][Found construction and join_sightings]] retain the author index alongside
+the Item. Core can ask that author for presentation without dispatching
+on a provenance string. For a visible key, [[file:../../crates/core/src/items.rs][item_card_spec]] obtains attributes
+and lets a Presents implementation refine hints. Off screen it uses the
+stored hints. =relation_items= can resolve related subjects through other
+Providers. Look for =an_empty_relation_is_resolved_once_then_cached= in
+[[file:../../crates/core/src/tests.rs][Core tests]] before changing when an empty answer expires.
+
+Compare two keys in [[file:../../crates/core/src/lib.rs][Core]]. RelationCacheKey includes the listing author,
+the ItemId, the relation name and the offering author. A cached answer
+to one question about a subject need not answer another. In contrast,
+identity also appears without an author in =CardKey::Item= and the map of
+folded sightings. Check the [[file:discovery.org][joining rule]] before assuming two domains
+share an identity namespace. To change column rendering, keep the answer
+and identity intact. [[file:../../crates/bin/wiring/tests/choose.rs][repeated_lines_are_each_offered_and_each_selectable]]
+and the columns fixture test those two obligations separately.

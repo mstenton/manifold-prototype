@@ -1,0 +1,100 @@
+#+title: Quickshell — desktop launcher, bar and toasts
+#+startup: overview
+#+options: ^:nil
+
+* How do I open a prompt from the desktop?
+The QML shell runs separately from the daemon. For a full build use
+stable Rust, a linker, pkg-config, Wayland, xkbcommon and PipeWire/SPA
+development files and libclang for binding generation. The desktop path
+also needs Quickshell, a Wayland compositor (the shortcuts here target
+Hyprland), a systemd user session and a private XDG_RUNTIME_DIR. Confined
+workers require [[file:../../crates/integrators/sandbox/src/confine.rs][Landlock ABI 9]]. Build first with
+=cargo build --workspace --locked=.
+
+** Installation changes the user session
+Read [[file:../../scripts/install-daemon][install-daemon]] before running it. It installs binaries to ~/.cargo/bin,
+copies user units and D-Bus activation metadata, enables the socket and
+service, stops the previous daemon for on-demand restart, removes the
+old toast unit, replaces installed shell files and installs a wrapper.
+Ensure ~/.local/bin exists and both bin directories are on PATH.
+It starts the shell when WAYLAND_DISPLAY is present. Reinstall after
+changes so the loaded files and binaries agree.
+
+#+begin_src sh
+./scripts/install-daemon
+manifold doctor
+quickshell ipc -p "${XDG_DATA_HOME:-$HOME/.local/share}/manifold/shell" call manifold preset search
+#+end_src
+
+Run [[file:../../scripts/manifold-shell][manifold-shell]] from compositor autostart for future logins. The
+wrapper passes the session environment. Set MANIFOLD_REDUCED_MOTION
+to 1 there to suppress motion. A running instance needs restarting.
+
+** Use the same IPC prefix with a different call
+| After call manifold | What happens |
+|---------------------+------------------------------------------------|
+| bar | Toggle the clock, pins and waiting items |
+| open "apps" "#running" | Ask for a filtered prompt |
+| preset here | Request attachment to the current window |
+| quiet on, off or toggle | Change unprompted notification display |
+| close or toggle | Dismiss or toggle the prompt |
+
+[[file:../../frontends/quickshell/Surface.qml][Surface.qml]] coordinates ambient cards, bar and prompt. In the bar use
+arrows to move and Enter or Tab to take a line into the prompt. Default
+preset keys include Space for search, p for pass, v for outputs, w for
+windows and a period for emoji. Quiet mode still lets critical notices
+through. For Hyprland tap, held-cycle and outside-click bindings see
+the [[file:../archive/frontends/quickshell/README.org][historical Lua examples]]. Check your compositor version before use.
+
+* Make a preset
+Add this to the [[file:manifold.org][configuration file]] and check it. A preset can replace
+a built-in by name. A key can transfer from another preset. Compare
+[[file:../../crates/bin/wiring/src/lib.rs][default_presets and merge_presets]].
+
+#+begin_src toml
+[[preset]]
+name = "folders"
+key = "d"
+providers = "files"
+start = "#dir"
+bar = false
+
+[keys]
+play = "ctrl+y"
+next = ""
+#+end_src
+
+The start expression commits before typing. The optional step flag
+begins one result down, attach requests window context and bar exposes
+a standing listing. An empty key override removes a binding.
+
+* Web results and privacy
+A global search can offer a browser handoff. In @web, suggestions may
+send text while typing. Enter can fetch inline results with a configured
+key. Try #videos, #images or #youtube within Web. Typing inside results
+filters them. Text Actions can use the original clipping behind a preview.
+The browser URL defaults to Brave. To customise it and turn off suggestions
+use this TOML table.
+
+#+begin_src toml
+[web]
+url = "https://search.brave.com/search?q={query}"
+suggestions = false
+#+end_src
+
+For inline access put the search key in a regular file brave-search-key
+beside config.toml, mode 0600. A separate Autosuggest key goes on the
+second line. Restart manifold-daemon.service after credential changes.
+A custom URL disables suggestions by default. Explicitly enabling them
+still uses Brave. See [[file:../../crates/integrators/brave/src/lib.rs][open_key and read_keys]] and [[file:../implementation/discovery.org][query offers]].
+
+* Follow a key
+[[file:../../frontends/quickshell/Session.qml][press, pump and accept]] queue Resolve and Intent exchanges. Ack can
+advance the queue before Render. [[file:../../frontends/quickshell/CardRow.qml][CardRow]] draws the resulting data.
+A local shortcut and a Core action are different decisions. Start with
+[[file:../../frontends/quickshell/tests/tst_logic.qml][logic tests]] for shell behaviours. They need no real prompt but cannot
+establish compositor focus. See [[file:../implementation/consumers.org][shared consumer responsibilities]].
+
+#+begin_src sh
+QT_QPA_PLATFORM=offscreen /usr/lib/qt6/bin/qmltestrunner -input frontends/quickshell/tests
+#+end_src

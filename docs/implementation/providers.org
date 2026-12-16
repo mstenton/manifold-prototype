@@ -1,0 +1,65 @@
+#+title: Providers
+#+startup: overview
+#+options: ^:nil
+
+* Should a downloaded file belong to Browser or Files?
+Browser can describe the file it found in Downloads. Files can find a
+path during its own walk. Both can state that the result has a path.
+The domain explains how the subject was found. The kind and facets let
+other code decide what to do with it.
+
+** Find the author
+The first fifteen rows follow [[file:../../crates/bin/wiring/src/lib.rs][GLOBAL]] in order. Links lead to the
+implementations. Check =registrations= for scope and vocabulary and
+=search= or its scoped overrides for the actual listing.
+
+| Launch name | Subjects and contribution |
+|-------------+-------------------------------------------------------|
+| [[file:../../crates/providers/applications/src/lib.rs][apps]] | Desktop entries and running windows |
+| [[file:../../crates/providers/applications/src/workspaces.rs][workspaces]] | Compositor workspaces, separate instance in the apps crate |
+| [[file:../../crates/providers/games/src/lib.rs][games]] | Games, collections, contacts and places |
+| [[file:../../crates/providers/editor/src/lib.rs][editor]] | Buffers, recent files and agenda entries |
+| [[file:../../crates/providers/repository/src/lib.rs][repository]] | Worktrees and the repository related to a path |
+| [[file:../../crates/providers/browser/src/lib.rs][browser]] | Pages, tabs, hosts and downloads |
+| [[file:../../crates/providers/files/src/lib.rs][files]] | Files, directories and content matches |
+| [[file:../../crates/providers/music/src/lib.rs][music]] | MPD queue entries, library tracks, albums and playlists |
+| [[file:../../crates/providers/emoji/src/lib.rs][emoji]] | Searchable characters from bundled data |
+| [[file:../../crates/providers/clipboard/src/lib.rs][clipboard]] | Clipboard history entries |
+| [[file:../../crates/providers/notifications/src/lib.rs][notifications]] | Notification history and current toasts |
+| [[file:../../crates/providers/pass/src/lib.rs][pass]] | Password-store entries |
+| [[file:../../crates/providers/audio/src/lib.rs][audio]] | Players, endpoints, streams, settings, scenes and balance |
+| [[file:../../crates/providers/system/src/lib.rs][system]] | Devices, readings and manager data |
+| [[file:../../crates/providers/web/src/lib.rs][web]] | Query offers, suggestions, page, image and video results |
+| [[file:../../crates/providers/counter/src/lib.rs][counter]] | Live demonstration, explicitly selectable |
+| [[file:../../crates/providers/pins/src/lib.rs][pins]] | Pinned subjects resolved with supporting Providers |
+| [[file:../../crates/providers/saved/src/lib.rs][saved]] | Saved queries and config problems under @searches |
+| [[file:../../crates/providers/stdin/src/lib.rs][local stdin]] | Piped lines and optionally a typed answer |
+| [[file:../../crates/providers/values/src/lib.rs][auxiliary values]] | Completion candidates, no ordinary result listing |
+
+** Build one result in your head
+In [[file:../../crates/providers/counter/src/lib.rs][CounterProvider::search]], a nonempty modifier slice returns an empty
+result. Otherwise the following expression gives the previous count.
+
+#+begin_src rust
+let count = self.searches.fetch_add(1, Ordering::Relaxed);
+#+end_src
+
+The first count is zero. An atomic lets the Provider change this counter
+through a shared reference. Relaxed ordering suffices for counting calls
+without using the counter to publish any other data. The Item keeps
+=system-counter= as identity and provenance, kind Counter and a formatted
+primary. A bound slot can later change what is displayed. A live number
+on screen therefore need not measure how many searches ran.
+
+** Where to add information
+Compare [[file:../../crates/providers/browser/src/lib.rs][the Download constructor]] with [[file:items.org][a Files Item]]. A Download states
+path and openable facets. Its kind still differs from File. If new
+information comes from a service, request it through SourceAccess. If
+only visible cards need it, inspect Presents and lazy attributes before
+adding work to every search. The [[file:../../crates/provider/src/lib.rs][Provider trait]] also exposes optional
+Completes, Ranks, Relates, Arranges and Browses capabilities. Returning
+=Some(self)= lets Core call that narrower trait on the same object.
+
+Use =downloads_are_files_newest_first= for the browser listing and
+=under_a_modifier_it_contributes_nothing= for the Counter gate. When
+adding a scope also check [[file:discovery.org][who can reach it]] and [[file:../../crates/bin/manifold-cli/tests/role_dependencies.rs][role dependencies]].

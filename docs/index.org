@@ -1,0 +1,30 @@
+#+title: Reading Manifold in Emacs
+#+startup: showall
+
+* First twenty minutes
+1. Read the [[file:foundation.org][five roles and the Item]]. Ask which part should know a file's path.
+2. Run the [[file:../README.org][two-line example]] and draw the [[file:architecture.org][process boundaries]].
+3. Follow [[file:architecture.org::#two][one row]] from standard input to the terminal. Predict what
+   changes when the query is only a prefix, then try it.
+
+Use TAB on a heading to fold it, C-c C-o to open a link and C-c & to
+return. In a linked Rust file, use C-s for the symbol named in the text.
+Source excerpts are for reading. Run shell examples from the project root.
+
+* Understand a frame
+- [[file:implementation/items.org][Items]] compares a line with a file. [[file:implementation/context.org][Context]] explains why the same
+  query can lead to different results.
+- [[file:implementation/core.org][Core]] connects registration to lifetime. [[file:implementation/discovery.org][Discovery]] separates
+  loading, addressing, searching and ranking.
+
+* Change a domain
+- Find the owner in [[file:implementation/providers.org][Providers]]. Follow an offer through [[file:implementation/adapters.org][Adapters]] and
+  [[file:implementation/actions.org][Actions]] or trace [[file:implementation/actions.org::#folded-action][a song acting on a file]] through an [[file:implementation/integrators.org][Integrator]]. Check [[file:implementation/protocols.org][boundary contracts]] before changing payloads.
+
+* Build or operate a consumer
+Start with [[file:implementation/consumers.org][what a consumer receives]]. Compare [[file:consumers/cli.org][CLI]], [[file:consumers/raw.org][raw terminal]],
+[[file:consumers/wayland.org][Wayland]], [[file:consumers/quickshell.org][Quickshell]], [[file:consumers/streamcontroller.org][StreamController]] and [[file:consumers/recording.org][transcript tests]].
+Use [[file:consumers/manifold.org][diagnostics]] for configuration and [[file:consumers/system-preview.org][system preview]] for old Status targets.
+
+* Keep track
+[[file:roadmap.org][Marcus’s notebook]] · [[file:decisions.org][Decisions]] · [[file:reports.org][Reports]] · [[file:../CHANGELOG.org][Changes]] · [[file:archive/index.org][Historical inventory]] · [[file:../agent.org][Agent guide]]

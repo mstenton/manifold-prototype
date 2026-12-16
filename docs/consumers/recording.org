@@ -1,0 +1,24 @@
+#+title: RecordingFrontend — a transcript in memory
+#+startup: showall
+#+options: ^:nil
+
+* Did the cursor pass through the right rows?
+Run the existing fixture from the workspace root. No display, runtime
+configuration or standalone recording binary is required.
+
+#+begin_src sh
+cargo test --locked -p manifold-core --test recording down_down_up
+#+end_src
+
+Read [[file:../../crates/core/tests/recording.rs][down_down_up_leaves_the_cursor_on_the_expected_item_and_the_transcript_shows_each_move]].
+The test controls Core, sends movement intents and retains a
+[[file:../../crates/frontends/recording/src/lib.rs][RecordingFrontend]]. The important configuration is which Providers,
+Adapters and example Items the fixture supplies. Each present call
+appends owned copies. Inspect =transcript()= by frame, then inspect the
+cursor and selected flags independently. The same final row could hide
+an incorrect intermediate move.
+
+The two-argument convenience method supplies no panel, sections or hints.
+Use the full [[file:../implementation/consumers.org][Frontend trait]] to record panels and sections. Even that
+implementation discards entry and hints. Test them on the presentation
+itself. A transcript proves neither text layout nor socket compatibility.

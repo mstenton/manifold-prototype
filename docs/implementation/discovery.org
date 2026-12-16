@@ -1,0 +1,120 @@
+#+title: Discovery
+#+startup: overview
+#+options: ^:nil
+
+* Why can I see @web without sending my typing to the web?
+A scope card tells you where you can ask. A result tells you which
+Provider answered. A local offer to open a search page is a third thing.
+Follow these decisions separately when debugging an apparently missing
+domain.
+
+** From launch to eligible authors
+1. [[file:../../crates/bin/wiring/src/lib.rs][GLOBAL, session_with and build]] select concrete instances. Defaults
+   respect disabled names. Explicit names take a different path.
+2. [[file:../../crates/core/src/lib.rs][Core::new]] builds scope modifiers from registrations. Typing =@= at
+   the root can show a name even when its service is down. See
+   [[file:../../crates/core/src/completion.rs][open_scope_candidates, scope_authors and scope_allows]].
+3. [[file:../../crates/core/src/render.rs][render_scope]] checks suggestions before searching. A bare empty
+   multi-Provider root without a container, scope, modifiers or pending
+   argument returns an empty item list. A lone Provider can list on empty
+   input. A committed container instead leads to =children_of=.
+4. [[file:../../crates/core/src/search.rs][search_all]] filters authors and maps modifiers to each. In a mixed
+   session emoji, clipboard, notifications, pass, pins and web declare
+   addressed-only access. The following registration expression explains
+   the single-Provider exception.
+
+#+begin_src rust
+.map(|provider| providers.len() > 1 && provider.registrations().addressed_only)
+#+end_src
+
+Eligibility and the addressed flag passed to an eligible Provider are
+separate. =domain_addressed= also recognises a typed argument picker
+whose required facets are all declared by that author. [[file:../../crates/providers/audio/src/lib.rs][Audio's wants]]
+can include players in a global search while reserving outputs for an
+addressed request or applicable conditions.
+
+** From eligible authors to rows
+=search_scoped= receives text (possibly empty), local modifier IDs,
+shared Conditions, SourceAccess, budget and addressed flag. The
+[[file:../../crates/provider/src/lib.rs][default implementation]] eventually calls search and truncates. A Provider
+can override it to prune earlier. Filtering after truncation can leave
+fewer rows than the limit even when later matches exist.
+
+SearchResult carries Items and an optional reason. Core checks conditions,
+tracks awaiting authors separately from failed ones, and sorts stably by
+weight. A requested ordering can take precedence over relevance. See
+[[file:../../crates/core/tests/sources.rs][source-count and ordering fixtures]]. A pending argument lists candidates
+individually. Ordinary results pass through =join_sightings=.
+
+Imagine one raw file and one recognised track with the same IdentityKey.
+The raw sighting folds into the track. Its best score and source count
+matter, and Core remembers the folded Item. With two recognitions the
+single-leader pattern =[leader]= fails, so Core declines to guess.
+[[file:../../crates/core/tests/sightings.rs][The song fixture]] also shows why addressing Files changes the outcome.
+The track author is absent from that search.
+
+Finally =query_offers= can ask an Arranges implementation for a local
+Item even where the normal search was gated. [[file:../../crates/providers/web/src/lib.rs][SearchProvider::query_offer]]
+builds the browser handoff. Inside @web, suggestions may send text to
+Brave when enabled. Filtering an opened result container is another path.
+
+** A small experiment in shared meaning
+Run two test modules. Both use fixtures. The tempo vocabulary belongs
+to the test and is not a stock Music filter.
+
+#+begin_src sh
+cargo test --locked -p manifold-core --test shared_modifiers --test declarative_modifiers
+#+end_src
+
+In [[file:../../crates/core/tests/shared_modifiers.rs][shared_modifiers]], type =#runn= in the fixture. Two authors offer one
+completion. Committing it leaves doom, firefox and kitty. Why does
+=#size= disappear from subsequent suggestions? Files did not offer the
+first request. In [[file:../../crates/core/src/completion.rs][modifiers_for]], the following line looks up the
+current author in a joint modifier.
+
+#+begin_src rust
+let (_, own) = members.into_iter().find(|(who, _)| *who == author)?;
+#+end_src
+
+Here the function returns an Option. The question mark returns None for
+a missing author. The surrounding filter_map in search_all drops that
+author. No error is displayed. This differs from the Result returned
+during [[file:core.org][registration]], where a conflict stops construction.
+
+Now read [[file:../../crates/core/tests/declarative_modifiers.rs][a_bound_filters_a_provider_that_never_read_it]]. Five tracks carry
+integer tempo attributes. The Provider offers a modifier with a declared
+Meaning and asserts it never receives that modifier ID. Core composes
+Conditions and applies =within_conditions= to returned Items. Predict the
+outcome for a tempo of exactly 100 before reading this assertion.
+
+#+begin_src rust
+assert_eq!(sorted(asked("#tempo(>100) ")), ["allegro", "presto"]);
+#+end_src
+
+Moderato is excluded. With a lazy attribute the test would ask a different
+question. The final filter rejects what it can refute without forcing a
+lazy read. A retained candidate can therefore mean “still possible”.
+The shared result budget also applies before joining sightings, so a
+collapsed listing can be shorter than the budget.
+
+** Discovery without fresh typing
+A scope can enumerate, a container can be browsed, [[file:items.org][relations]] can expose
+related Items, and a live subscription can rerun a listing while the
+buffer stays unchanged. See [[file:../../crates/bin/wiring/tests/choose.rs][the slow producer fixture]]. Hardware clients
+also [[file:protocols.org][discover candidates]] within host-defined domains. These paths still
+use particular scopes, Items and sessions. There is no general enumeration
+of all Actions independently of their subjects.
+
+** Rechecking the earlier investigation
+The [[file:../archive/notes/domain-consolidation-machinery.org][domain investigation]] usefully separates recipes, loaded Providers,
+addresses and global eligibility. Its roster has aged. At 7132742 GLOBAL
+contains 15 names. Audio owns players and outputs. Legacy launch names
+=players= and =outputs= resolve to audio, =yt= to web. A solitary legacy
+name adds the corresponding qualifier in =begin_with=. Wiring registers
+query aliases for @players and the old @system #audio path. It no longer
+installs the old pair of web bangs and fallbacks. Saved is conditional
+and registers @searches. Values is a separate completion helper.
+
+For a change to scope visibility run [[file:../../crates/core/tests/entry.rs][entry tests]] as well as the
+[[file:../../crates/bin/wiring/src/lib.rs][session_with tests]]. A successful construction test alone cannot show
+that a private domain stayed out of global matching.

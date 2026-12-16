@@ -1,0 +1,39 @@
+#+title: Historical • docs/decisions/2026-12-12-keys-are-asked.md
+#+startup: overview
+#+options: ^:nil
+
+* Historical record
+:PROPERTIES:
+:CUSTOM_ID: record
+:END:
+Original path =docs/decisions/2026-12-12-keys-are-asked.md= at =7132742=. [[file:../index.org][Inventory]]
+
+** A key is resolved by asking Core, not by a table the Frontend holds
+:PROPERTIES:
+:CUSTOM_ID: a-key-is-resolved-by-asking-core-not-by-a-table-the-frontend-holds
+:END:
+
+- *Date:* 2026-12-12
+- *Status:* in force
+- *Governs:* §9.5, §15
+
+*** The rule
+:PROPERTIES:
+:CUSTOM_ID: the-rule
+:END:
+
+A Frontend asks the Core what a key means now (=Request::Resolve=). It does not keep a copy of the binding table.
+
+*** Why
+:PROPERTIES:
+:CUSTOM_ID: why
+:END:
+
+The plan assumed a static table that a client could hold. Reading =Bindings= showed that suggested bindings are assigned per Layer (§9.5), so the same key means different things on different screens. A copy would be stale on the first Layer change. A round trip costs about 0.1 ms on the local socket.
+
+*** Revisit if
+:PROPERTIES:
+:CUSTOM_ID: revisit-if
+:END:
+
+The binding table becomes part of every frame (it is small), which would remove the round trip.

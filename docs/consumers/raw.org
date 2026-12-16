@@ -1,0 +1,32 @@
+#+title: manifold-raw — interactive terminal
+#+startup: showall
+#+options: ^:nil
+
+* What would this card say without images?
+Use a real terminal with a UTF-8 font. After the [[file:quickshell.org][workspace prerequisites]],
+build =cargo build --locked -p manifold-raw=. Start small.
+
+#+begin_src sh
+MANIFOLD_PROVIDER=counter target/debug/manifold-raw
+#+end_src
+
+The [[file:../../crates/bin/manifold-raw/src/main.rs][entry point]] builds its own Core through shared wiring and commits
+MANIFOLD_START before drawing. Try moving with arrows, typing a filter
+in a Files session, opening actions with Ctrl+A and backing out with Escape.
+A single named Provider opens as a pinned mode. Default desktop sources
+can still require installed workers and services even though the terminal
+runs without the daemon.
+
+* Follow the redraw
+[[file:../../crates/frontends/raw/src/lib.rs][run]] enables raw mode and arranges restoration on return or panic.
+=event_loop= brings keyboard and Integrator events together. The renderer
+distinguishes pinned tokens in parentheses from ordinary commitments in
+brackets. It prints supporting rows and section headings. Inspect
+=present_and_report= for the card keys reported back and the false panel
+visibility flag. See [[file:../implementation/consumers.org][why visibility matters]].
+
+For a single frame use ~MANIFOLD_RAW_ONESHOT=1~ in the environment.
+With redirected stdout, Screen prefers /dev/tty for drawing but falls
+back to stdout if it cannot open a terminal. A headless capture can
+therefore mix drawing with answer bytes. The Screen::choose tests in
+the renderer cover all three cases. For script choices see [[file:wayland.org][Wayland]].

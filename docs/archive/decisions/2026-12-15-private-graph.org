@@ -1,0 +1,32 @@
+#+title: Historical • docs/decisions/2026-12-15-private-graph.md
+#+startup: overview
+#+options: ^:nil
+
+* Historical record
+:PROPERTIES:
+:CUSTOM_ID: record
+:END:
+Original path =docs/decisions/2026-12-15-private-graph.md= at =7132742=. [[file:../index.org][Inventory]]
+
+** Opt-in topology changes in a disposable server
+:PROPERTIES:
+:CUSTOM_ID: opt-in-topology-changes-in-a-disposable-server
+:END:
+
+15 December 2026 · §4.1, §5.13, §8.1, §15
+
+The user approved graph management in isolated fixtures. This narrows the
+earlier [[file:2026-12-15-audio-scope.org][audio scope restriction]] only for an
+explicit private trial. Desktop graph creation, installation and routing
+policy remain outside the grant. No launcher command or daemon worker gains
+a topology capability.
+
+[[file:../../../crates/integrators/pipewire/src/graph.rs][Read-only traversal]]
+and [[file:../reports/audio-phase-7.org][the signal-path checks]] showed that
+channel links can repeat, return to their source or share a destination.
+An isolated trial must preview direction, port identity, occupancy and
+feedback before creating anything. Limit node and link lifetimes to owned
+proxies. Refuse existing names, ambiguous channels and stale previews.
+Dropping the owner must leave external objects alone. No default changes
+or user-owned configuration edits. Require a separate decision before
+exposing these operations beyond the disposable fixture.

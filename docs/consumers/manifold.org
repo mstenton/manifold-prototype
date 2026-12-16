@@ -1,0 +1,58 @@
+#+title: manifold — diagnostics and configuration
+#+startup: showall
+#+options: ^:nil
+
+* Is the installation broken or is one source missing?
+Build =cargo build --locked -p manifold= with the [[file:quickshell.org][desktop build dependencies]].
+Run these in your session. The socket check can activate a systemd unit.
+
+#+begin_src sh
+target/debug/manifold config check
+target/debug/manifold doctor
+#+end_src
+
+[[file:../../crates/bin/manifold/src/main.rs][check]] displays the config location and problems from
+[[file:../../crates/bin/wiring/src/lib.rs][check_config]]. Missing config uses defaults. Doctor reports protocol
+version, same-user socket reachability, configuration, default sources,
+desktop environment indicators and files found on PATH. It does not
+perform a launcher handshake. Missing optional programs are informational.
+A socket or configuration problem yields exit 1. Unknown usage yields 2.
+This is a terminal diagnostic alongside the [[file:../implementation/consumers.org][frame consumers]].
+
+* Try a configuration in isolation
+[[file:../../crates/config/src/lib.rs][Config::path]] looks for manifold/config.toml under XDG_CONFIG_HOME
+or ~/.config. Create a temporary configuration directory and point only
+the diagnostic at it. The following example leaves your real file alone.
+
+#+begin_src sh
+fixture=$(mktemp -d)
+mkdir "$fixture/manifold"
+printf '[providers]\ndisable = ["games"]\n' > "$fixture/manifold/config.toml"
+XDG_CONFIG_HOME="$fixture" target/debug/manifold config check
+#+end_src
+
+A valid file should end the report with “no problems”. Files writable
+by group or others are refused. Individual bad entries can generate
+diagnostics while valid entries remain. The daemon checks for changed
+configuration on a new launch. The environment override above affects
+only the diagnostic process.
+
+Here are additional TOML examples. A saved query is replayed against
+the available modifier vocabulary. A command declares an argument vector
+for a kind. Selecting it runs an external program. Checking the file
+does not run it.
+
+#+begin_src toml
+[[search]]
+name = "lua folders"
+query = "#dir lua"
+
+[[command]]
+name = "Show status"
+for = { kind = "Repository" }
+argv = ["git", "-C", "{path}", "status", "--short"]
+outcome = "show"
+#+end_src
+
+The other outcomes are run and copy. Compare [[file:../../crates/adapters/command/src/lib.rs][CommandAdapter]] with the
+[[file:../../crates/core/src/saved.rs][saved-query parser]]. Presets and web configuration are in [[file:quickshell.org][Quickshell]].

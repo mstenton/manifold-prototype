@@ -1,0 +1,27 @@
+#+title: System catalogue preview
+#+startup: showall
+#+options: ^:nil
+
+* Can I check old Status targets without changing a page?
+[[file:../../scripts/system_preview.py][system_preview.py]] is a development consumer of the same hardware
+protocol. Build the debug workspace first so target/debug contains the
+daemon and system worker. Use Python 3 and pass an explicit directory of
+copied page JSON. Without it the script looks under the user's Flatpak
+data. This smoke test supplies an empty temporary directory.
+
+#+begin_src sh
+pages=$(mktemp -d)
+python3 -B scripts/system_preview.py "$pages"
+#+end_src
+
+=private= starts a daemon with temporary home, runtime and bus paths.
+=catalogue= follows Discover continuation tokens for metrics. The script
+compares legacy records to candidates and checks matched selectors with
+Bind and Release. It prints aggregate counts. An empty directory tests
+connection and discovery only. No particular number of measurements is
+portable between machines.
+
+The command does not write pages. Its separate migrate_page helper
+constructs a proposed copy in memory. [[file:../../scripts/test_system_surface.py][System surface tests]] exercise
+ambiguity and layout preservation. See [[file:streamcontroller.org][StreamController]] for live rendering
+and [[file:../implementation/consumers.org][Consumers]] for the difference from launcher frames.

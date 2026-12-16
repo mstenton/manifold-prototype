@@ -1,0 +1,70 @@
+#+title: Core and ownership
+#+startup: overview
+#+options: ^:nil
+
+* Why can a second window open quickly with an empty prompt?
+A window can inherit the work of indexing files without inheriting the
+last person's cursor. Trace three owners before changing a cache.
+
+** Who chose the components?
+[[file:../../crates/bin/wiring/src/lib.rs][build]] maps an ordered name list to concrete instances. Compare the
+smaller [[file:../../crates/bin/manifold-cli/src/main.rs][CLI main]]. Each can put unrelated Rust types in one vector because
+a box owns an implementation and =dyn Provider= exposes the common methods.
+The method to call is chosen at runtime. Passing the vectors into
+[[file:../../crates/core/src/lib.rs][Core::new]] moves ownership. The builder no longer has a second mutable
+copy of the Providers.
+
+The following excerpt registers the defaults an Adapter claims.
+
+#+begin_src rust
+for (kind, action_id) in adapter.default_for_kinds() {
+    registry.register_default_action(kind, action_id)?;
+}
+#+end_src
+
+Read the question mark as “return this error to my caller if registration
+failed”. The [[file:../../crates/vocab/src/registry.rs][Registry]] accepts agreement on a default and rejects conflicting
+IDs. Two declarations of a scope name conflict even if spelt identically.
+Request kinds only record membership. This is why the order of handlers
+can matter later. The builders treat a registration conflict as fatal.
+An unknown daemon Provider list can instead fail =check_providers= before
+construction. Compare the [[file:../../crates/bin/manifold-daemon/tests/daemon.rs][daemon integration tests]].
+
+** Who keeps the interaction?
+[[file:../../crates/bin/manifold-daemon/src/main.rs][Cores::complete]] checks the configuration stamp, fills missing names
+and removes repeats in order. =open= indexes a HashMap by the resulting
+Provider string and Role. The stored generation decides when to rebuild.
+Changing the initial query alone does not allocate another cache entry.
+Changing the order of names can. The server also has a separate rule for
+replacing a client of the same role. See [[file:../../crates/session/src/server.rs][serve]].
+
+Within Core the [[file:../../crates/core/src/layer.rs][layer stack]] remembers what the person was doing below
+the current view. Back can expose the previous listing. A new launch is
+different. [[file:../../crates/core/src/session.rs][reset_session]] replaces the interaction, clears the attachment,
+pending display state and failures, calls end_launch hooks and releases
+leases. Provider indices, resolved relations and unexpired probe answers
+can survive. Run [[file:../../crates/core/tests/reset.rs][a_used_core_resets_to_what_a_new_one_shows]] if adding
+a field. Decide whether it describes the environment or this interaction.
+
+** Who handles a change?
+=Core::new= shares an event sender with Integrators. [[file:../../crates/core/src/render.rs][render]] runs due live
+refreshes before selecting a layer. A cursor move can reuse a result set.
+A changed query can replace it. Visibility feeds the leases refreshed in
+=presentation=, so a hidden card need not keep the same live work active.
+Follow [[file:../../crates/core/tests/hotplug_leases.rs][hotplug and lease tests]] when changing this path.
+
+A read goes through [[file:integrators.org][SourceRouter]]. An invocation takes a separate path
+through [[file:actions.org][invoke_request]]. Search failures can accompany a listing. An
+invocation stores a last outcome. A disconnected client is handled by
+the session server. Looking for one global error flag misses all three.
+
+** Before the first request
+[[file:../../crates/bin/manifold-daemon/src/main.rs][main]] first disables process dumps and acquires the listener. Either
+failure stops startup. Notification service failure is logged and other
+sessions can still run. The daemon prewarms notifications for Launcher
+and Toasts, pins for Pinned, and the default Launcher. Open errors during
+prewarming are discarded. On Hello the server resets the opened Core,
+applies launch parameters and forwards its events tagged with a generation.
+A replaced Core can thus be distinguished from its successor under the
+same key. The [[file:../../crates/session/src/server.rs][server's handle function]] is the place to inspect event
+ownership before changing the cache.

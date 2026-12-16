@@ -1,0 +1,49 @@
+#+title: Manifold
+#+startup: showall
+#+options: ^:nil
+
+A browser download has a URL in one conversation and a path on disk in
+another. Manifold's browser Provider can describe a download with a path.
+The same file Adapter that understands a result from Files can then offer
+file operations. The browser author doesn't have to implement those again.
+This is already useful even when two listings give the file different IDs.
+
+Manifold is a Linux-first Rust framework in active development. It powers
+a launcher, live status displays and controls. The [[file:docs/foundation.org][foundation]] describes
+the wider ambition. Universal identity across sources remains open.
+
+* Try a listing
+Use current stable Rust with Cargo (edition 2024), a Linux build environment
+with a linker, and access to the locked dependencies. From this checkout,
+run the one-shot terminal consumer. It needs neither daemon nor display.
+
+#+begin_src sh
+cargo build --locked -p manifold-cli
+printf 'one\ntwo\n' | env -u MANIFOLD_PROVIDER target/debug/manifold-cli two
+#+end_src
+
+Expected stdout is one row. The first character is a private-use glyph
+(U+F105) and may look like a square in your font.
+
+#+begin_example
+ two
+#+end_example
+
+Try removing the last word from the command to see both lines. Use =tw=
+instead and look for an extra row offering your own text. This program
+lists candidates and exits. To return an answer to a script, use the
+[[file:docs/consumers/wayland.org][Wayland chooser]]. Follow [[file:docs/architecture.org::#two][the journey of two]] to see why the rows differ.
+
+* Other ways in
+- [[file:docs/consumers/cli.org][CLI]] prints once. [[file:docs/consumers/raw.org][Raw]] runs an interactive terminal. [[file:docs/consumers/recording.org][Recording]] saves frames in tests.
+- [[file:docs/consumers/quickshell.org][Quickshell]] provides the desktop launcher and bar. [[file:docs/consumers/streamcontroller.org][StreamController]]
+  connects hardware controls. [[file:docs/consumers/manifold.org][manifold]] checks configuration and daemon health.
+- For a full build use =cargo build --workspace --locked=. See the
+  [[file:docs/consumers/quickshell.org][installation guide]] for system libraries, worker requirements and the
+  changes the installer makes to your user session.
+
+Start reading at the [[file:docs/index.org][Org guide]]. See [[file:CHANGELOG.org][changes]] and the [[file:agent.org][working agreement]].
+
+* Licence
+This checkout contains no project licence file or Cargo licence declaration.
+The bundled [[file:crates/providers/emoji/NOTICE.md][emoji data attribution]] applies to that data.

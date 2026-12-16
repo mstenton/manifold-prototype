@@ -1,0 +1,41 @@
+#+title: Working in Manifold
+#+startup: showall
+#+options: ^:nil
+
+* Before editing
+Read the [[file:docs/foundation.org][foundation]], [[file:docs/architecture.org][call path]] and relevant [[file:docs/index.org][chapters]]. Follow definitions
+and tests at the current revision. Old § references point into the
+[[file:docs/archive/foundation/00-index.org][historical model]]. Check [[file:docs/archive/foundation/05-invariants.org][invariants]] and, before adding a mechanism,
+[[file:docs/archive/foundation/16-rejected-alternatives.org][earlier alternatives]]. Treat the [[file:docs/archive/index.org][archive]] as history. Surface conflicts
+between intent and observed behaviour explicitly.
+
+Keep Providers and Adapters independent. Route external program protocols,
+processes and service connections through Integrators. Session transport
+has its own crate. Check the [[file:crates/bin/manifold-cli/tests/role_dependencies.rs][dependency test]] for the subset enforced.
+Keep a text or glyph path and check it in a terminal first. Explain the
+reason for a boundary change, the prior choice and the evidence together.
+
+* Verify from the workspace root
+Use =command ls= where ls is aliased. Follow [[file:.github/workflows/ci.yml][CI]] with a recent stable toolchain.
+
+#+begin_src sh
+cargo build --workspace --locked
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked --exclude manifold-integrator-sandbox
+#+end_src
+
+Include the sandbox locally on Landlock ABI 9 or later. Run relevant
+frontend fixtures too. For Core, Provider or frontend performance changes,
+measure with [[file:scripts/budget][scripts/budget]] and its =--window= mode on a suitable desktop.
+Report missing measurements. Explain any limit change. A skipped test
+provides no acceptance evidence.
+
+* Leave a reviewable change
+Respect existing edits and personal notes verbatim. The [[file:docs/roadmap.org][notebook]] gives
+context only. Keep drafts there, outside the foundation. Update affected
+chapters, consumer instructions and [[file:CHANGELOG.org][changes]] alongside behaviour. Link
+source and tests, explain consequential Rust idioms and distinguish
+observations from proposals. Record investigations in [[file:docs/reports.org][reports]] and lasting
+choices in [[file:docs/decisions.org][decisions]]. Stage named paths explicitly. Commit completed work
+in logical units unless instructed otherwise. Report unfinished work.

@@ -1,0 +1,26 @@
+#+title: Manifold decisions
+#+startup: overview
+#+options: ^:nil
+
+* Separate intent, implementation and the project record
+:PROPERTIES:
+:CUSTOM_ID: documentation-layers
+:END:
+[2026-12-16] Accepted for documentation
+
+** Context
+The [[file:archive/foundation/00-index.org][earlier foundation]] combined conceptual boundaries with numbered
+requirements and a particular first implementation. A reader following
+a live interaction had to decide which statements described running code.
+
+** Decision
+Keep the [[file:foundation.org][foundation]] short and representation-independent. Explain the
+current system in [[file:architecture.org][architecture]], implementation chapters and consumer
+guides with source and tests. Keep dated evidence, choices, unfinished
+ideas and history in the [[file:index.org][project record]].
+
+** Consequences
+A behaviour change can require a new example or a corrected chapter
+without changing the purpose of an Item. An observed difference goes in
+a report. A personal question can stay in the notebook without becoming
+a technical decision. Numbered citations survive in the [[file:archive/index.org][archive]].

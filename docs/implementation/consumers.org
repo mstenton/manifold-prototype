@@ -1,0 +1,49 @@
+#+title: Consumers
+#+startup: overview
+#+options: ^:nil
+
+* Can I draw the same listing twice without running the search twice?
+A frame is a description of what to show. Start with who keeps that
+description and for how long. A one-shot printer can finish before Core
+changes. A socket client can still be drawing after the daemon has moved
+on to another request.
+
+** Borrow, copy or subscribe
+[[file:../../crates/frontend/src/lib.rs][Frontend::present]] accepts an EntryView, optional panel, cards,
+sections and hints. [[file:../../crates/core/src/lib.rs][Presentation]] borrows data held by Core. In Rust the
+lifetime ties those references to the owner. Finish using them before
+mutably borrowing Core for the next operation. Compare these excerpts
+from [[file:../../crates/session/src/lib.rs][Frame::of]].
+
+#+begin_src rust
+tail: entry.tail.to_string(),
+#+end_src
+
+#+begin_src rust
+cards: presentation.cards.to_vec(),
+#+end_src
+
+The new String and vector belong to the Frame. An owned snapshot costs
+copies but can cross a socket and survive another render. Card keys
+identify rows across frames. Row numbers alone drift as results change.
+The entry caret counts UTF-8 bytes. A client indexing UTF-16 strings must
+convert before slicing. The caret and the cursor over cards are separate.
+
+** Implement an interaction
+1. For an interactive Rust view compare [[file:../../crates/frontends/wayland/src/lib.rs][handle_keys and present_and_report]]
+   with [[file:../../crates/frontends/raw/src/lib.rs][Raw's event_loop]]. Wayland uses a Session. Raw owns Core directly.
+2. Translate input to a neutral Key. Resolve it against the current
+   layer, then handle the returned Intent. An absent resolution can
+   leave nothing to do. Check for exit before requesting another frame.
+3. Choose layout, clipping, typography and which details fit. When using
+   sections, avoid printing the flat cards again. Report visible keys and
+   panel visibility so Core can manage work for live values.
+4. Process changes and wakeups even without a keystroke. A client may
+   redraw from a retained frame or request fresh state after a change.
+   [[file:protocols.org][Changed]] alone contains no new cards.
+
+[[file:../consumers/streamcontroller.org][Hardware controls]] use bindings and action IDs instead of a launcher
+cursor. [[file:../consumers/manifold.org][Diagnostics]] do not need a frame at all. For a renderer change
+use [[file:../consumers/recording.org][Recording]] to check semantic inputs and a separate frontend test for
+pixels or key translation. [[file:../../crates/core/tests/recording.rs][providers_without_sections_keep_the_flat_card_presentation]]
+is a useful first check. Compare [[file:../consumers/cli.org][CLI]], [[file:../consumers/raw.org][Raw]], [[file:../consumers/wayland.org][Wayland]] and [[file:../consumers/quickshell.org][Quickshell]].

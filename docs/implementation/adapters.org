@@ -1,0 +1,63 @@
+#+title: Adapters
+#+startup: overview
+#+options: ^:nil
+
+* How does a download acquire Copy without importing Files?
+Compare [[file:../../crates/providers/browser/src/lib.rs][Browser's Download]] with the opening of
+[[file:../../crates/adapters/file/src/lib.rs][FileAdapter::actions]]. The relevant excerpt is small.
+
+#+begin_src rust
+let path_facet = Facet(PATH_FACET.to_string());
+let matches =
+    !subject.is_empty() && subject.iter().all(|item| item.facets.contains(&path_facet));
+#+end_src
+
+The borrowed slice lets many Adapters inspect the same Items without
+taking ownership. The empty check matters because =all= over no elements
+returns true. Every member needs the path facet for this offer. The
+actual invocation still needs usable path attributes. Delete additionally
+needs enough data to construct its premise. Compare [[file:../../crates/adapters/choice/src/lib.rs][Choice]], which
+checks kind, and [[file:../../crates/adapters/text/src/lib.rs][Text]], which reads semantic text. A clipping's preview
+can be shorter than the text that goes to a search.
+
+** Follow two offers with the same name
+The [[file:../../crates/bin/wiring/src/lib.rs][Adapter vector in build]] supplies a stable iteration order for one Core.
+Inspect [[file:../../crates/core/src/invocation.rs][offered_actions_for]]. It enumerates the vector, asks each Adapter
+for actions, filters Pin and Unpin against actual pin membership and
+inserts =(adapter, action.id)= into a set. The first occurrence of that
+pair survives. Two different Adapters can therefore offer the same ID.
+The output vector preserves encounter order. The set only checks repeats.
+
+Premises can hide an offer or leave it visible with an unavailable reason.
+=default_action_for= takes the first matching offer for the registered
+default ID. A default ID conflict at registration is a separate issue
+from two valid offers. The ID is cloned before calling a method that
+mutably borrows Core, so the registry borrow need not span the call.
+
+** Find the relevant implementation
+A crate can hold several Adapters. Follow the constructor in build,
+then look for the subject guard and payload construction together.
+
+| Subject | Adapters worth comparing |
+|---------+-------------------------------------------------------------|
+| Launching and switching | [[file:../../crates/adapters/application/src/lib.rs][Application]], [[file:../../crates/adapters/window/src/lib.rs][Window]] and [[file:../../crates/adapters/workspace/src/lib.rs][Workspace]] |
+| Navigation | [[file:../../crates/adapters/container/src/lib.rs][Container]], [[file:../../crates/adapters/query/src/lib.rs][Query]], [[file:../../crates/adapters/pin/src/lib.rs][Pin]] and [[file:../../crates/adapters/repository/src/lib.rs][Repository]] |
+| Information to act on | [[file:../../crates/adapters/clipping/src/lib.rs][Clipping]], [[file:../../crates/adapters/secret/src/lib.rs][Secret]], [[file:../../crates/adapters/notification/src/lib.rs][Notification]] and [[file:../../crates/adapters/web/src/lib.rs][URL and tab]] |
+| Playback and controls | [[file:../../crates/adapters/media/src/lib.rs][Media and MusicLibrary]], [[file:../../crates/adapters/player/src/lib.rs][Player]], [[file:../../crates/adapters/level/src/lib.rs][Control, Scene and Balance]] |
+| Domain operations | [[file:../../crates/adapters/game/src/lib.rs][Game, Contact and GamePlace]], [[file:../../crates/adapters/editor/src/lib.rs][Editor]] and configured [[file:../../crates/adapters/command/src/lib.rs][commands]] |
+
+Notification is a useful second example. A single notification may carry
+answers supplied by its sender. A selection can offer Dismiss and Clear
+without assuming that every sender offered the same answers. Compare
+=a_set_affords_dismiss_and_clear_but_not_one_senders_answers= with the
+all-members path check above.
+
+** What to test before reordering
+[[file:../../crates/core/tests/invocation_routing.rs][same_action_id_from_two_adapters_survives_one_subjects_offer_set]]
+protects the pair rule. The neighbouring routing test checks which
+Adapter is called on different subjects. Both matter when changing
+deduplication. Historical expectations of deduplication by ID alone
+would erase information here. Read [[file:actions.org][the execution path]] before changing
+what an offer retains. For the first step of a new capability, decide
+whether the needed evidence is a kind, a facet, an attribute, or a
+world fact that requires a probe.

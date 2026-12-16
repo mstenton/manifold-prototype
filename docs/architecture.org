@@ -1,0 +1,153 @@
+#+title: Where a Manifold interaction runs
+#+startup: overview
+#+options: ^:nil
+
+* Which process owns the answer?
+Start by asking who owns the Core. In the small terminal example it lives
+until one listing has been printed. On the desktop it can outlive many
+windows. That difference determines what can be borrowed, what must be
+sent over a socket and which state needs clearing.
+
+#+begin_example
+manifold-cli     → its own Core → CliFrontend → printed listing
+manifold-raw     ↔ its own Core
+manifold-wayland ↔ LocalSession ↔ local Core          (piped content)
+                 ↔ RemoteSession ─┐                   (named providers)
+Quickshell QML  ─────────────────┤ Unix socket
+StreamController Python ─────────┘
+                                 ↓
+                    manifold-daemon / session server
+                    ├ launcher and display Cores
+                    └ hardware bindings and domain views
+#+end_example
+
+The arrows describe communication. A Core calls role implementations in
+its own process. Some Integrators delegate to workers. The [[file:consumers/manifold.org][diagnostics]]
+binary checks the installation. [[file:consumers/recording.org][Recording]] captures presentations in memory.
+
+| Foundation role | Where to follow it at 7132742 |
+|-----------------+----------------------------------------------|
+| Core | [[file:../crates/core/src/lib.rs][Core]] owns interaction and composition. [[file:../crates/bin/wiring/src/lib.rs][Wiring]] chooses instances. |
+| Provider | [[file:../crates/provider/src/lib.rs][Provider]] supplies Items and optional ranking, browsing and presentation capabilities. |
+| Adapter | [[file:../crates/adapter/src/lib.rs][Adapter]] offers Actions and constructs requests for subjects. |
+| Integrator | [[file:../crates/integrator/src/lib.rs][Integrator]] answers sources, performs requests, probes and supplies events. |
+| Consumer | [[file:../crates/frontend/src/lib.rs][Frontend]], [[file:../crates/session/src/lib.rs][Session]] and dedicated surface calls support different clients. |
+
+Two shared libraries are easy to miss. [[file:../crates/vocab/src/lib.rs][vocab]] defines the semantic values
+that different roles can use without importing one another. [[file:../crates/protocols/src/lib.rs][protocols]]
+contains concrete payloads. Neither is a central catalogue of every
+possible meaning. In particular, =Line= is a string the two sides agree on.
+
+* Walkthrough — why does two appear once?
+:PROPERTIES:
+:CUSTOM_ID: two
+:END:
+Run the [[file:../README.org][README example]]. Follow the symbol names below in order. The command
+gives the process two separate inputs. Standard input carries two lines,
+and the first argument supplies the question.
+
+** Read to the end
+[[file:../crates/bin/manifold-cli/src/main.rs][main]] checks MANIFOLD_PROVIDER. With it unset, [[file:../crates/providers/stdin/src/lib.rs][StdinProvider::from_stdin]]
+delegates to =from_reader=. The loop collects strings without the line
+endings. The question mark returns an I/O error immediately if a line
+cannot be read as UTF-8. The binary prints a diagnostic and exits 1.
+An open pipe with no EOF can therefore delay the very first listing.
+
+#+begin_src rust
+for line in io::BufReader::new(reader).lines() {
+    lines.push(line?);
+}
+#+end_src
+
+=restate= enumerates the owned strings and calls =line_item=. Position 1
+and the bytes of “two”, separated by a NUL, give the second [[file:implementation/items.org][Item]] its
+identity. Its kind is Line, provenance stdin, primary text two. No path,
+answer override or external lookup is needed.
+
+** Assemble once
+=main= puts the Provider in a vector of trait objects, supplies five
+Adapters and four Integrators, and calls [[file:../crates/core/src/lib.rs][Core::new]]. The registry learns
+the stdin scope and the shape of the optional answer attribute. Check the
+vectors yourself. This binary does not register ChoiceAdapter. It never
+tries to invoke the selected row.
+
+** Ask for a frame
+In [[file:../crates/core/src/render.rs][render.rs]], =set_buffer("two")= changes the editable tail of the top
+layer and calls =render=. The layer is a Scope, so =render_for_query_change=
+chooses =render_scope=. There are no modifier suggestions, committed
+filters or container. The fresh layer needs a search.
+
+[[file:../crates/core/src/search.rs][search_all]] passes “two”, no local modifiers, conditions, a source router,
+a limit and the addressed flag to =search_scoped=. The single Provider is
+already addressed. Follow the [[file:../crates/provider/src/lib.rs][trait defaults]] through =search_under= and
+=search_limited= to the stdin implementation of =search=.
+
+** Separate a match from a possible answer
+=shows= compares lowercased text. Only the second line matches. The
+Provider clones that Item into =SearchResult.items= and leaves =reason=
+empty. A second, case-sensitive check sees that a primary already equals
+the original input. It therefore skips the synthetic typed answer.
+
+| Query | Matching input | Extra typed answer | Why |
+|-------+----------------+--------------------+-------------------------|
+| two   | two            | none               | exact primary           |
+| tw    | two            | tw                 | partial match           |
+| TWO   | two            | TWO                | different spelling      |
+| xyz   | none           | xyz                | free text enabled       |
+| empty | one, two       | none               | blank text is excluded  |
+
+These rows were checked against the binary. For
+an actual empty listing try the following. With no input and no query
+there is neither a match nor a typed answer.
+
+#+begin_src sh
+env -u MANIFOLD_PROVIDER target/debug/manifold-cli </dev/null
+#+end_src
+
+** Turn the result into a row
+Core applies conditions and sorts using Provider weights. A typed answer
+gets -1. =join_sightings= has nothing to fold here. [[file:../crates/core/src/items.rs][item_card_spec]]
+takes the initial hints and [[file:../crates/core/src/lib.rs][card_spec_from_hints]] copies the display
+fields. The [[file:../crates/core/src/render.rs][presentation]] borrows the prepared views from Core.
+Back in =main= the following excerpt hands them to the terminal.
+
+#+begin_src rust
+frontend.present(
+    presentation.entry,
+    presentation.panel,
+    presentation.cards,
+    presentation.sections,
+    presentation.hints,
+);
+#+end_src
+
+[[file:../crates/frontends/cli/src/lib.rs][CliFrontend::present]] takes its flat branch and prints the glyph, a space
+and two, then a newline. The process returns. The [[file:../crates/providers/stdin/src/lib.rs][stdin tests]] isolate
+the exact-match rule in =typing_exactly_a_line_does_not_offer_it_twice=.
+For the other possible outcome, compare [[file:implementation/actions.org][choosing a line]] and the
+[[file:../crates/bin/wiring/tests/choose.rs][end-to-end chooser fixture]]. A caller waiting for bytes needs a writer
+and an activation, neither of which printing a listing provides.
+
+* Read the workspace by responsibility
+The [[file:../Cargo.toml][workspace manifest]] lists 88 packages. Singular role crates define
+interfaces. Plural directories hold implementations. The extra libraries
+include [[file:../crates/config/src/lib.rs][configuration]], [[file:../crates/desktop-entry/src/lib.rs][desktop entry parsing]] and the [[file:../crates/system-catalogue/src/lib.rs][system catalogue]].
+The [[file:../crates/integrators/sandbox/src/bin/test_worker.rs][sandbox test worker]] is a test helper.
+Four worker packages live under crates/bin. The PipeWire worker is
+instead a binary target in the [[file:../crates/integrators/pipewire/Cargo.toml][PipeWire package]]. Its
+[[file:../crates/integrators/pipewire/examples/audio_confinement.rs][confinement]] and [[file:../crates/integrators/pipewire/examples/private_graph/main.rs][private graph]] examples are isolated experiments.
+They are separate from the desktop launch path.
+
+* What changes when the window closes?
+The [[file:../crates/bin/manifold-daemon/src/main.rs][daemon]] accepts a systemd listener or binds its own. The [[file:../crates/session/src/server.rs][server]]
+checks peers and negotiates a session. Host methods complete defaults,
+open or reuse a Core and apply launch context. A newer launcher can
+replace an older launcher while the toasts keep running. A [[file:implementation/protocols.org][hardware
+connection]] has separate binding state and lifetime.
+
+The window sends intents and visibility, receives frames and learns when
+something live has changed. [[file:implementation/core.org][Reset]] separates a new interaction from the
+indices kept warm. A bad session version can be refused before any search.
+A missing source can instead affect a single section of a valid frame.
+An absent daemon ends a named Wayland launch. These failures occur at
+different boundaries, so start with the [[file:implementation/consumers.org][consumer]] that observed them.

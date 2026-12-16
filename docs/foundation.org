@@ -1,0 +1,101 @@
+#+title: Manifold Foundation
+#+startup: showall
+
+* Identity and purpose
+
+Manifold is a contextual framework for discovering, understanding and
+interacting with things across computing environments.
+
+It provides a common semantic layer between information, resources,
+capabilities and the applications through which people interact with them.
+
+Launchers, search engines, graphical applications and automation platforms
+are possible applications of this model.
+
+* The Item
+
+An Item is a representation of something meaningful within Manifold.
+
+An Item may represent a resource, entity, measurement, state, collection,
+executable definition or other concept. Its subject may be transient.
+An Item need not contain the entirety of its subject or assume ownership
+of the underlying resource or state.
+
+Items carry identity, provenance and structured semantic information.
+Their meaning emerges through their properties, schemas, relationships
+and supported capabilities. A type alone need not determine that meaning.
+
+An Item is independent of how it is discovered, displayed or interacted with.
+
+* Discovery
+
+Discovery is the process through which Items become available within a
+particular context.
+
+Search is one form of discovery. Others include browsing, enumeration,
+following relationships, contextual requests and changes in the surrounding
+environment. Discovery can occur without a text query or a conventional
+list of results.
+
+* Actions
+
+Actions describe things that can be done within Manifold.
+
+They may operate on Items, selections or contextual information. Their
+applicability depends on the meaning, capabilities and circumstances of
+their subjects.
+
+Items and Actions are distinct concepts. An executable definition may
+itself be represented as an Item. Executing it is a separate act.
+
+* Context
+
+Context describes the circumstances in which discovery, interpretation
+and interaction occur.
+
+It helps determine what information is relevant, what behaviour is
+applicable and what capabilities are available. These decisions need not
+be permanently embedded within Items.
+
+The same Item may participate in different contexts and support different
+interactions as a result.
+
+* Composition and responsibility
+
+Manifold separates discovery, interpretation, access to external systems,
+coordination of behaviour and presentation through five principal roles.
+
+| Role       | Responsibility                                                      |
+|------------+---------------------------------------------------------------------|
+| Core       | Coordinates discovery, context, composition and execution.           |
+| Provider   | Discovers and describes Items within a domain.                        |
+| Adapter    | Derives meaning, capabilities and behaviour from semantic information. |
+| Integrator | Provides access to external systems, information and capabilities.   |
+| Consumer   | Uses Manifold's semantic model to realise an experience or application. |
+
+Shared semantic information allows independently developed components
+to contribute to the same interaction. A component may recognise and act
+upon an Item through the information it exposes without knowing which
+component originally produced it.
+
+* Presentation and interaction
+
+Manifold exposes semantic information and interaction capabilities
+independently of any particular presentation technology.
+
+Consumers determine how that information is organised, rendered and
+interacted with. An Item might appear as a search result, a card, a
+system indicator, a Stream Deck key, a terminal entry or something with
+no visual representation whatsoever.
+
+Presentation contributions may inform consumers without prescribing
+their implementation.
+
+* Extensibility
+
+Manifold is an open, compositional system.
+
+New domains, schemas, capabilities and consumers should be expressible
+without requiring Core to understand their domain-specific meaning.
+
+Extensibility emerges from shared contracts and semantic composition.

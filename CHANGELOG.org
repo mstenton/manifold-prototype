@@ -1,0 +1,17 @@
+#+title: Manifold changes
+#+startup: showall
+
+* Unreleased
+** Added
+- Guided Rust walkthrough, ten implementation chapters and consumer
+  guides, including the desktop shell and StreamController.
+- [[file:docs/roadmap.org][Working notebook]], [[file:docs/decisions.org][decisions]], [[file:docs/reports.org][reports]] and an [[file:docs/archive/index.org][auditable Org archive]].
+
+** Changed
+- [[file:README.org][README]] now starts with a desktop-free example. [[file:agent.org][Agent guidance]]
+  points to a short foundation and separate implementation evidence.
+- Project documentation moved to native Org. Runtime behaviour is unchanged.
+
+** Removed
+- Superseded Markdown entry points, frontend manuals and historical
+  documents from their former locations. Their contents remain in the archive.

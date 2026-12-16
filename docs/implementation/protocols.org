@@ -1,0 +1,90 @@
+#+title: Protocols
+#+startup: overview
+#+options: ^:nil
+
+* Which values actually cross a process boundary?
+A request can be an ordinary Rust method argument. Start with Choose.
+Then compare the launcher and a hardware binding, both using the same
+socket. The examples below were checked against a temporary daemon.
+The sample epoch is illustrative.
+
+** Inside one process
+[[file:../../crates/protocols/src/choose.rs][ChooseRequest]] carries domain data.
+
+#+begin_src rust
+pub struct ChooseRequest {
+    pub lines: Vec<String>,
+}
+#+end_src
+
+[[file:../../crates/adapters/choice/src/lib.rs][ChoiceAdapter::invoke]] puts it into a boxed payload under request kind
+=choose-lines=. The Rust type is erased at the shared boundary.
+[[file:../../crates/integrators/stdout/src/lib.rs][StdoutIntegrator::invoke]] uses =downcast_ref= to borrow the expected
+type. A mismatch returns Unavailable::Failed. Success returns
+Outcome::Succeeded. Only the answer bytes reach stdout. The analogous
+read path uses SourceRequest and SourceResponse. For a worker, inspect
+[[file:../../crates/integrators/sandbox/src/lib.rs][Codec::new]] and [[file:../../crates/integrators/sandbox/src/wire.rs][worker wire types]]. They translate known payloads
+to JSON over pipes. A boxed pointer has no meaning in the other process.
+
+** Launcher on a Unix stream
+[[file:../../crates/session/src/socket.rs][socket::path]] uses =$XDG_RUNTIME_DIR/manifold/daemon.sock=. The
+directory is private and the peer UID is checked. [[file:../../crates/session/src/wire.rs][write and read_limited]]
+frame Serde JSON with a newline. Clean EOF between records returns
+Ok(None). A truncated record, invalid JSON or oversized input fails.
+The normal limit is 8 MiB, with 65,536 bytes for hardware. During
+negotiation only the recognised Hello prefix gets the larger allowance.
+See [[file:../../crates/session/src/server.rs][read_loop and handle]].
+
+A minimal launcher request for the counter, using protocol version 1,
+looks like this on one line.
+
+#+begin_src json
+{"Hello":{"version":1,"role":"Launcher","providers":"counter","start":null,"attach":false,"initial_query":null,"environment":null}}
+#+end_src
+
+A successful opener receives Welcome containing a [[file:../../crates/session/src/lib.rs][Frame]]. A real launcher
+may supply its environment as byte vectors. Keep that data out of logs.
+For an example of a complete response, changing only the version to 2
+against this server produces the following refusal and closes the session.
+
+#+begin_src json
+{"Refused":"this is protocol version 1; the client speaks 2"}
+#+end_src
+
+| Request or event | Consequence |
+|------------------+--------------------------------------------------|
+| Resolve(Key) | Resolved carries an optional Intent for the current layer |
+| Intent | Ack gives exited, buffer_empty and cursor |
+| Render | Frame supplies the current owned view |
+| Visibility | Client reports visible cards and panel state |
+| Changed | Server signals that a new frame is due |
+
+A unit variant such as Render is the JSON string ="Render"=. The split
+between Ack and Frame permits several edits before the next expensive
+render. Read [[file:../../frontends/quickshell/Session.qml][pump and accept]] alongside the Rust enums. Run
+=a_real_frame_survives_the_wire_unchanged= and the wire truncation tests
+when editing a field. A Rust round trip alone cannot check QML decoding.
+
+** A hardware session
+[[file:../../frontends/streamcontroller/client.py][Client.call]] sends a Surface envelope. A minimal negotiation requesting
+only measurements could look like this.
+
+#+begin_src json
+{"Surface":{"id":1,"epoch":null,"op":{"SurfaceHello":{"versions":[1],"features":["measure"]}}}}
+#+end_src
+
+Illustrative reply with a stand-in epoch of 42 follows.
+
+#+begin_src json
+{"Surface":{"id":1,"result":{"version":1,"epoch":42,"features":["measure"]}}}
+#+end_src
+
+Use increasing IDs and the returned epoch. [[file:../../crates/session/src/surface.rs][Surface::apply]] rejects a
+stale epoch. Discover lists candidates, Bind allocates a target revision,
+Watch requests fields and Invoke carries the binding and revision. Release
+ends demand. Changes and meter samples can arrive while awaiting a reply.
+The Python client separates them from replies matched by ID. Errors use
+an error field in place of result. A wrong initial operation or invalid
+request can close the connection. [[file:../../crates/bin/manifold-daemon/src/surfaces.rs][domain]] restricts permitted actions and
+argument shapes. See =unknown_fields_and_duplicate_keys_never_enter_the_session=
+and [[file:../../scripts/test_surface_frontend.py][the Python fixtures]] before extending either end.

@@ -1,0 +1,46 @@
+#+title: Context
+#+startup: overview
+#+options: ^:nil
+
+* Why does the same prompt open on different subjects?
+Imagine asking about the window in front of you. A browser can recognise
+its own window and start you among its tabs. You can still address Files.
+Three kinds of state explain this without a single all-purpose context
+object.
+
+** At launch
+[[file:../../crates/bin/manifold-wayland/src/main.rs][run_remote]] translates MANIFOLD_ATTACH into a Hello flag. The
+[[file:../../crates/bin/manifold-daemon/src/main.rs][daemon's Host::begin]] sets the launcher environment for child programs,
+then asks Core to attach if requested. [[file:../../crates/core/src/session.rs][Core::attach]] makes an attachment
+source request. Missing service, wrong payload or no window can leave it
+without an attachment. When a window exists the implementation uses
+the following iterator on the ordered Providers.
+
+#+begin_src rust
+.position(|provider| provider.attach(window, &source))
+#+end_src
+
+The result is an optional index. Iteration stops at the first success.
+[[file:../../crates/providers/browser/src/lib.rs][BrowserProvider::attach]] checks application identity and can remember
+a window ID. [[file:../../crates/core/src/completion.rs][scope_authors]] prefers a committed scope and ignores the
+implicit root for a pending argument. Run [[file:../../crates/core/tests/attach.rs][the three attachment fixtures]]
+if changing precedence. They distinguish a claim, an override and a miss.
+
+** During navigation
+[[file:../../crates/bin/wiring/src/lib.rs][begin_with]] can prepend a sole scope and append a preset expression.
+=Core::begin= completes tokens one at a time, stops at the first one that
+fails to commit and pins the successful prefix. Backspace cannot edit
+away that floor. A scope typed later is ordinary interaction state.
+The [[file:../../crates/core/src/layer.rs][layer]] also remembers a container, cursor and selection. Enter on one
+line and Enter with several selected lines produce different requests.
+A destination picker holds the original subject while the new layer
+searches for an argument. See [[file:actions.org][Actions]].
+
+** As the world changes
+A displayed action may depend on external facts. [[file:../../crates/core/src/invocation.rs][check_premises and
+fresh_premises]] distinguish offering from execution. A visible card can
+also acquire live data through a lease. Visibility changes the work Core
+asks for. It does not rewrite the underlying Item's identity.
+[[file:../../crates/bin/manifold-daemon/tests/daemon.rs][a_live_value_on_a_visible_card_is_pushed_without_being_asked]] exercises
+this boundary. On the next launch [[file:core.org][reset_session]] clears the attachment and
+interaction. Test that transition too when adding launch-specific state.

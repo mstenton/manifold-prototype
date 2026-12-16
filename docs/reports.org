@@ -1,0 +1,111 @@
+#+title: Investigations
+#+startup: overview
+#+options: ^:nil
+
+* Documentation reset and discovery audit
+:PROPERTIES:
+:CUSTOM_ID: reset
+:END:
+[2026-12-16] Reviewed =7132742c95d8409de536a09c05de05556812af06=
+
+** Question and scope
+Can a reader reproduce an interaction and still find the evidence behind
+older claims? Compared the tracked tree, manifests, packaging, CI, scripts,
+consumer entry points, registration and search code with the prior manuals
+and [[file:archive/notes/domain-consolidation-machinery.org][domain consolidation investigation]]. Older [[file:archive/reports/audio-baseline.org][audio]] and
+[[file:archive/reports/system-baseline.org][system]] measurements remain historical.
+
+** Evidence and findings
+- The previous README described a narrower CLI. [[file:../crates/bin/manifold-cli/src/main.rs][main]] defaults to stdin
+  and recognises four explicit names. Its role vectors differ from
+  [[file:../crates/bin/wiring/src/lib.rs][desktop wiring]]. The [[file:architecture.org::#two][walkthrough]] uses that difference.
+- The earlier distinction between registered and eligible Providers
+  survives. The roster and routing have changed. See [[file:implementation/discovery.org][discovery]] and the
+  [[file:../crates/core/tests/entry.rs][entry tests]]. The old [[file:archive/notes/sightings-and-things.org][sightings experiment]] has a concrete
+  [[file:../crates/core/src/search.rs][join_sightings]] implementation with a single-recognition rule.
+- A subject can support actions across domains, but this does not imply
+  a universal ID, a schema language or an independent action directory.
+  [[file:../crates/core/tests/invocation_routing.rs][Routing tests]] retain the offering Adapter even for matching action IDs.
+
+** Preservation and limits
+The [[file:archive/index.org][inventory]] maps 130 converted documents. The remaining tracked
+Markdown is the emoji attribution notice. No tracked changelog or
+separate discovery-named report was found. Six distinct historical
+targets were already absent, including the old players Provider and
+Quickshell Chords.qml. They are marked unresolved in their records.
+
+Historical paths in source comments, the CI comment and the budget
+script's documentation use the former names. Resolve docs/notes and
+docs/decisions through the same subdirectory under docs/archive, replacing
+the Markdown suffix with .org. These references are prose. No build,
+installer or include depends on the replaced documents. Keeping the
+diff to documentation leaves those citations and local tool state intact.
+Tools that auto-load CLAUDE.md need to be directed to [[file:../agent.org][agent.org]].
+
+** Conclusion
+Use the active chapters for present behaviour and the original record
+for why a particular idea was considered. A green test of a specific
+interaction cannot establish every possibility described in the foundation.
+
+** Verification at handoff
+- The initial tree was clean. The [[file:../Cargo.toml][workspace]] built with the locked graph.
+  The [[file:../agent.org][agent guide's]] Clippy command passed. The CI test selection and
+  separate sandbox tests together reported 1,172 passed, 22 ignored
+  and zero failed. The focused recording and modifier runs also passed.
+- The formatting check failed on existing line wrapping in
+  [[file:../crates/bin/manifold-daemon/tests/audio_baseline.rs][audio_baseline.rs]] around lines 273 and 313. That file was left intact.
+- Built each documented binary. Checked the CLI query variants, empty
+  input, timing output, counter and a raw one-shot frame. The config
+  checker accepted both the isolated disable example and the combined
+  TOML samples. Doctor returned 1 without a daemon and 0 with a private
+  daemon. A counter Hello returned Welcome, version 2 was refused and
+  SurfaceHello negotiated measure. The isolated system preview reported
+  127 discoverable measurements with an empty page directory on this host.
+- The offscreen QML run reported 9 passes. Python audio preview, surface
+  frontend, settings and system surface suites passed 2, 19, 20 and 3
+  tests respectively. The private audio surface suite had a failure
+  described [[file:reports.org::#balance-detail][below]]. Temporary services lacked the desktop notification bus.
+- Compared ordered text against Git, fenced bodies, task states, table
+  rows, archive destinations and the original PNG blob. Checked the
+  supplied foundation byte for byte. Batch Emacs parsed, folded and exported the 158 Org files.
+  Reviewed samples included tables, source and archived headings. Local paths, named targets and block pairs were checked
+  separately. External sites and historical line accuracy were not audited.
+- No installation, compositor session, interactive keyboard or Deck
+  trial, live web request or desktop latency measurement was performed.
+  A raw one-shot checks rendering only. The standalone PipeWire
+  experiments and ignored environment-specific tests were not run.
+
+* Where did the observed balance levels go?
+:PROPERTIES:
+:CUSTOM_ID: balance-detail
+:END:
+[2026-12-16] Reviewed =7132742c95d8409de536a09c05de05556812af06=
+
+** Question and scope
+Does the hardware snapshot retain the levels expected by the private
+balance test? Compared the Python assertion, the Rust Provider and the
+hardware projection on a synthetic graph. This exercise uses the
+external MonolithAudio MPRIS fixture referenced by [[file:../scripts/audio-private][audio-private]].
+
+** Evidence
+The first attempt with a disposable parent HOME hid the external
+fixture. With the normal parent home the wrapper could launch its
+own private services. Of 12 tests, 11 passed. The following isolated
+rerun reproduced the same failure.
+
+#+begin_src sh
+scripts/audio-private python3 -B scripts/test_audio_surface.py SurfaceTests.test_z_balance_explicit_restore_after_restart
+#+end_src
+
+[[file:../scripts/test_audio_surface.py][The assertion]] expected “Observed 0.00% / 100.00%”. The returned details
+were “In sync”, the two device names, position and bases, and “Desired
+0.00% / 100.00%”. The assertion failed before the restart.
+
+** Finding and limits
+[[file:../crates/providers/audio/src/balance.rs][balance::card]] appends observed levels after those four fields when
+levels are available. [[file:../crates/session/src/surface.rs][surface::card]] takes the first four supporting
+and trailing strings combined. With this shape even a supplied fifth
+string cannot reach the assertion. The snapshot alone cannot establish
+whether a fifth string was populated, whether the physical levels were
+correct or whether restoration after restart works. No behaviour or
+test expectations were changed.

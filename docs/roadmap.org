@@ -1,0 +1,58 @@
+#+title: Manifold Roadmap
+#+startup: overview
+#+todo: TODO ACTIVE | DONE
+#+tags: core items discovery actions providers adapters integrators consumers research
+
+* Focus
+** DONE Documentation reset
+See the [[file:reports.org::#reset][migration audit]]. The next focus is Marcus’s choice.
+
+* Next
+
+* Proposals
+** Follow one subject across domains                         :items:providers:
+Take a download found again by Files. Which information should follow it
+when I ask about the file from the browser? Compare a link to the file
+with a single combined card. A link keeps both contexts visible but
+adds navigation. Joining saves a step but can hide which subject an
+Action will affect. Try the same thought experiment with two songs
+claiming the same path.
+
+Start with [[file:implementation/items.org][Item construction]], [[file:archive/notes/sightings-and-things.org][the original experiment]] and
+[[file:../crates/core/tests/sightings.rs][what the fixtures actually preserve]].
+
+** Review discovery from the user's side                         :discovery:
+What do I expect to find from an empty prompt, a scoped prompt and a
+physical control? Try the same subject in each. Compare the benefit
+of surfacing more possibilities with the cost of exposing private
+history or waking a service while typing. Keep [[file:implementation/discovery.org][the current gates]] handy.
+
+* Ideas
+** What could follow a selection?                                 :consumers:
+[[file:consumers/streamcontroller.org][Deck controls]] already follow saved targets. What could the keys offer
+when I select a photograph without changing the focused application?
+
+** A reading beside its explanation                              :integrators:
+[[file:../crates/providers/system/src/lib.rs][System]] already has live readings. Could I move from a surprising
+temperature to a note about the device and back to the same graph?
+
+** Emacs as a place to ask                                        :consumers:
+[[file:../crates/providers/editor/src/lib.rs][Editor]] can already surface buffers and agenda entries. What would
+it feel like to ask Manifold from an Org link and return to point?
+
+* Open questions
+- What evidence makes two observations the same subject across Providers?
+  What changes when the path is reused?
+- Is a single measurement an Item of its own, a value on a reading, or
+  part of a series? Compare [[file:archive/notes/system-devices-and-readings.org][devices and readings]] and [[file:archive/decisions/2026-12-16-system-measurements.org][measurement history]].
+- Should Music follow an active non-MPD player? [[file:archive/notes/mpris-parked.org::#open-question][The parked question]]
+  survives the addition of players under Audio.
+- How should a relational filter choose its anchor? See [[file:archive/notes/modifier-open-questions.org][the original
+  questions and recorded answers]].
+
+* Deferred
+The [[file:archive/notes/incremental-search.org][incremental search proposal]] was set aside pending measurements.
+Live reruns already exist. The historical question concerns splitting
+a search itself. [[file:archive/notes/deferred-player-sections.org][Dynamic player sections]] were parked pending a concrete
+need for multiple player sections in Music. These are historical reasons,
+not commitments to resume either proposal.

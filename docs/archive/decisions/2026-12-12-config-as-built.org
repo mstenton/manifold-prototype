@@ -1,0 +1,41 @@
+#+title: Historical • docs/decisions/2026-12-12-config-as-built.md
+#+startup: overview
+#+options: ^:nil
+
+* Historical record
+:PROPERTIES:
+:CUSTOM_ID: record
+:END:
+Original path =docs/decisions/2026-12-12-config-as-built.md= at =7132742=. [[file:../index.org][Inventory]]
+
+** Config, as built
+:PROPERTIES:
+:CUSTOM_ID: config-as-built
+:END:
+
+- *Date:* 2026-12-12
+- *Status:* in force
+- *Governs:* §14, §12.5
+
+*** The rule
+:PROPERTIES:
+:CUSTOM_ID: the-rule
+:END:
+
+=$XDG_CONFIG_HOME/manifold/config.toml=; absent means the complete default. A bad entry is skipped and reported, never fatal. A file others can write is not read. Config can turn Providers off and add saved searches and commands; it cannot add Providers, roles, facets or Layer kinds (§14). Commands are argv with a closed list of placeholders (={path}=, ={name}=) and a fixed program; nothing is passed to a shell. The file is read again when it changes, and takes effect on the next launch.
+
+*** Decisions inside it
+:PROPERTIES:
+:CUSTOM_ID: decisions-inside-it
+:END:
+
+The user wins on a name collision, and the card shows its origin. Per-Provider settings, when built, are validated against a schema the Provider declares. Commands declare an outcome (run, copy, show), all built ([[file:2026-12-14-command-output.org][command output]]). =[keys]= moves or removes an action's Ctrl key; =[[preset]]= names a way of opening a session.
+
+Full reasoning, the grammar as it is, and what was probed: =docs/notes/config-and-query-language.md=.
+
+*** Revisit if
+:PROPERTIES:
+:CUSTOM_ID: revisit-if
+:END:
+
+A setting is wanted that cannot be validated against a declared schema.

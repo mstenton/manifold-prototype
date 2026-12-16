@@ -1,0 +1,102 @@
+#+title: Actions
+#+startup: overview
+#+options: ^:nil
+
+* How does pressing Enter put beta into another program's pipe?
+The [[file:../architecture.org::#two][CLI walkthrough]] ends with a printed row. A chooser has another job.
+It must write the answer without the glyph and tell its caller whether
+any choice was made. Read [[file:../../crates/bin/wiring/tests/choose.rs][enter_answers_with_the_line_under_the_cursor_and_ends_the_session]].
+The fixture replaces stdout with a shared in-memory writer.
+
+#+begin_src rust
+let (mut core, written, chosen) = session("alpha\nbeta\ngamma\n");
+core.handle_intent(Intent::CursorDown);
+assert_eq!(core.handle_intent(Intent::Activate), IntentOutcome::Exited);
+assert_eq!(*written.0.lock().unwrap(), b"beta\n");
+#+end_src
+
+** Find the subject and offer
+In a real frontend [[file:../../crates/core/src/bindings.rs][fixed_binding]] maps Down to CursorDown and Enter to
+Activate. Ctrl+Space toggles selection. Ctrl+A requests the action list
+even when a default exists. In [[file:../../crates/core/src/intents.rs][handle_intent]], follow activate through
+activate_in_scope to activate_item_card. A control or modifier can take
+an earlier branch. A pending picker consumes the candidate as an argument
+before its own default gets a chance.
+
+CursorDown puts beta under the cursor. With no explicit selection that
+line is the subject. With a selection the fixture shows listing order
+wins over toggle order. [[file:../../crates/adapters/choice/src/lib.rs][ChoiceAdapter::default_for_kinds]] associates
+Line with choose. [[file:../../crates/core/src/invocation.rs][default_action_for]] requires a common kind and then
+finds the matching ID among actual offers. A registration alone cannot
+force an inapplicable action. See [[file:adapters.org][how offers merge]].
+
+** Separate a declaration from a call
+The Action has a label, performer, exposure, disposition and optional
+requirements. =dispatch_action= can handle a Core effect such as pinning
+directly. For an external action it can hold a PendingArgument including
+the adapter index and a copy of the subject. File Copy asks for a
+destination carrying path and container facets. Picking a directory fills
+that argument. It does not change which file is being copied.
+
+Choose has no argument or premises. =invoke_action= reaches
+=invoke_via_integrator=. The originating Adapter builds one ChooseRequest
+containing all answers. Its =answer= helper uses a text answer attribute
+when present, otherwise the primary. Index format could therefore send
+“1” for beta. [[file:../../crates/integrators/stdout/src/lib.rs][StdoutIntegrator::invoke]] appends a newline per line,
+writes and flushes before setting the shared chosen flag.
+
+** Read both results
+=Outcome::Succeeded= describes the operation. =IntentOutcome::Exited=
+describes the loop. Dismiss exits even on a broken pipe. DismissOnSuccess
+and Stay have different rules. [[file:../../crates/bin/wiring/src/lib.rs][exit_status]] can distinguish leaving a
+piped session without a recorded answer from success. This explains why
+the test checks the bytes, the flag and the loop result separately.
+
+Changing output formatting belongs near the answer construction. Rerun
+the index, multi-selection, strict and columns cases in the chooser suite.
+For failure handling read =a_closed_pipe_is_a_failure_and_no_choice= in
+the stdout crate and [[file:../../crates/core/tests/invocation_routing.rs][failed_default_action_is_presented_on_its_scope_item]].
+
+* Why can a song offer “Delete file”?
+:PROPERTIES:
+:CUSTOM_ID: folded-action
+:END:
+This is a useful second reading exercise because the visible Item does
+not even carry the path facet. Run the [[file:../../crates/core/tests/sightings.rs][sightings fixture]]. It creates
+and removes a disposable tune.flac in a test directory.
+
+#+begin_src sh
+cargo test --locked -p manifold-core --test sightings a_song_stands_for_its_file_and_can_still_delete_it
+#+end_src
+
+1. Inspect the fixture's Library. The song has ID “song”, primary
+   “Tune”, and empty facets and attributes. The Library recognises a
+   path via its sighting method. The real [[file:../../crates/providers/music/src/lib.rs][MusicProvider::sighting]]
+   instead needs a path-valued music-file attribute. [[file:../../crates/providers/files/src/lib.rs][Files]] reports a
+   raw path for kind File. The test controls recognition independently
+   of a running MPD server.
+2. After [[file:discovery.org][joining]], only Tune is visible. [[file:../../crates/core/src/items.rs][push_item_layer_for]] includes
+   actions from [[file:../../crates/core/src/invocation.rs][borrow_actions]]. Follow the slice pattern below.
+
+#+begin_src rust
+let [leader] = subject else {
+    return Vec::new();
+};
+#+end_src
+
+Exactly one leading Item is required. For that leader, Core looks up
+folded sightings. It skips each sighting's default and IDs the leader
+already offers. For the rest it creates a temporary display ID and
+adds the sighting's kind to the label. The lookup behind the temporary
+ID retains the original Action, Adapter index and file Item.
+
+3. In =activate_bid_action= the lookup restores the actual subject.
+   The confirmation step still applies. The fixture checks that the
+   file exists after the first activation and is gone only after
+   confirmation.
+
+Two meanings of “borrow” meet here. Rust's borrowed slice limits access
+to the caller's data. The displayed action is borrowed in the ordinary
+sense that it came from another sighting. Core actually clones the file
+Item to retain the invocation target. If you changed only the card label,
+the last filesystem assertion would still tell you which subject acted.

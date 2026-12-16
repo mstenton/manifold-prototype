@@ -1,0 +1,32 @@
+#+title: manifold-cli — one listing
+#+startup: showall
+#+options: ^:nil
+
+* How can I inspect a search without opening a window?
+Build with =cargo build --locked -p manifold-cli=. The [[file:../../crates/bin/manifold-cli/src/main.rs][binary]] reads
+standard input to EOF by default. The first argument alone becomes the
+whole query. Quote a multiword query. No argument asks for everything.
+
+#+begin_src sh
+printf 'one\ntwo\n' | env -u MANIFOLD_PROVIDER MANIFOLD_TIMING=1 target/debug/manifold-cli tw
+#+end_src
+
+Expect the matching line followed by a candidate for the text you typed.
+Timing fields in microseconds go to stderr. The [[file:../../crates/bin/manifold-cli/tests/timing.rs][process tests]] check the
+separation. See the [[file:../architecture.org::#two][exact match walkthrough]] before treating stdout as
+a filtered copy of your input.
+
+* Change the source
+MANIFOLD_PROVIDER accepts a comma-separated list drawn from files,
+repository, counter and music. An empty value is an unknown name.
+Unset it to read stdin. This binary uses its own registration vectors
+and bypasses the desktop configuration. Try the self-contained counter.
+
+#+begin_src sh
+MANIFOLD_PROVIDER=counter target/debug/manifold-cli
+#+end_src
+
+[[file:../../crates/frontends/cli/src/lib.rs][CliFrontend]] prints headings where present, glyph and primary text,
+and unavailable reasons. It ignores selection, hints and input events.
+The counter cannot visibly tick after the process exits. Compare the
+[[file:raw.org][interactive terminal]] and [[file:../implementation/consumers.org][shared presentation contract]].

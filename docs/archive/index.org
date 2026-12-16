@@ -1,0 +1,164 @@
+#+title: Historical inventory
+#+startup: overview
+
+These are historical documents from =7132742c95d8409de536a09c05de05556812af06=.
+Dates, conclusions, instructions and disagreements belong to their original
+contexts. Use [[file:../index.org][the active guide]] for current behaviour. Old paths in prose
+and original line ranges are citations to that revision or earlier work.
+Links open surviving files. Source lines may have drifted since a review.
+Missing targets are labelled unresolved.
+
+* Routing
+The previous README and working agreement feed [[file:../../README.org][README]] and [[file:../../agent.org][agent guidance]].
+The two frontend manuals feed [[file:../consumers/quickshell.org][Quickshell]] and [[file:../consumers/streamcontroller.org][StreamController]].
+The old model remains here alongside its decisions, notes and evidence.
+The [[file:../foundation.org][new foundation]] and [[file:../architecture.org][code walkthrough]] separate intent from implementation.
+There was no tracked changelog. The empty docs/notes/.gitkeep is retired.
+The [[file:../../crates/providers/emoji/NOTICE.md][emoji data notice]] remains beside its data for attribution and the
+[[file:../../reports/audio-dial-preview.png][preview PNG]] stays at its original path. Ignored local tool state is outside
+this inventory.
+
+
+* Root
+- [[file:CLAUDE.org::#record][CLAUDE.md]]
+- [[file:README.org::#record][README.md]]
+
+* Decisions
+- [[file:decisions/2026-12-11-panel-waits-on-late-picture.org::#record][docs/decisions/2026-12-11-panel-waits-on-late-picture.md]]
+- [[file:decisions/2026-12-11-whole-listing-lease.org::#record][docs/decisions/2026-12-11-whole-listing-lease.md]]
+- [[file:decisions/2026-12-12-audience-is-a-framework.org::#record][docs/decisions/2026-12-12-audience-is-a-framework.md]]
+- [[file:decisions/2026-12-12-busy-note-in-the-entry.org::#record][docs/decisions/2026-12-12-busy-note-in-the-entry.md]]
+- [[file:decisions/2026-12-12-config-as-built.org::#record][docs/decisions/2026-12-12-config-as-built.md]]
+- [[file:decisions/2026-12-12-cursor-cycle.org::#record][docs/decisions/2026-12-12-cursor-cycle.md]]
+- [[file:decisions/2026-12-12-daemon-required.org::#record][docs/decisions/2026-12-12-daemon-required.md]]
+- [[file:decisions/2026-12-12-integrators-out-of-process.org::#record][docs/decisions/2026-12-12-integrators-out-of-process.md]]
+- [[file:decisions/2026-12-12-keys-are-asked.org::#record][docs/decisions/2026-12-12-keys-are-asked.md]]
+- [[file:decisions/2026-12-12-live-and-pinned.org::#record][docs/decisions/2026-12-12-live-and-pinned.md]]
+- [[file:decisions/2026-12-12-notification-server.org::#record][docs/decisions/2026-12-12-notification-server.md]]
+- [[file:decisions/2026-12-12-panel-window-view.org::#record][docs/decisions/2026-12-12-panel-window-view.md]]
+- [[file:decisions/2026-12-12-picture-after-card.org::#record][docs/decisions/2026-12-12-picture-after-card.md]]
+- [[file:decisions/2026-12-12-pinned-surface.org::#record][docs/decisions/2026-12-12-pinned-surface.md]]
+- [[file:decisions/2026-12-12-programs-run-in-the-launchers-environment.org::#record][docs/decisions/2026-12-12-programs-run-in-the-launchers-environment.md]]
+- [[file:decisions/2026-12-12-provider-capabilities.org::#record][docs/decisions/2026-12-12-provider-capabilities.md]]
+- [[file:decisions/2026-12-12-residency-did-not-reopen.org::#record][docs/decisions/2026-12-12-residency-did-not-reopen.md]]
+- [[file:decisions/2026-12-12-saved-queries-say-what-they-mean.org::#record][docs/decisions/2026-12-12-saved-queries-say-what-they-mean.md]]
+- [[file:decisions/2026-12-12-security-is-structural.org::#record][docs/decisions/2026-12-12-security-is-structural.md]]
+- [[file:decisions/2026-12-12-shell-is-the-frontend.org::#record][docs/decisions/2026-12-12-shell-is-the-frontend.md]]
+- [[file:decisions/2026-12-12-spec-and-decision-log.org::#record][docs/decisions/2026-12-12-spec-and-decision-log.md]]
+- [[file:decisions/2026-12-12-subscription-families.org::#record][docs/decisions/2026-12-12-subscription-families.md]]
+- [[file:decisions/2026-12-14-command-output.org::#record][docs/decisions/2026-12-14-command-output.md]]
+- [[file:decisions/2026-12-14-worker-credential.org::#record][docs/decisions/2026-12-14-worker-credential.md]]
+- [[file:decisions/2026-12-14-workspaces.org::#record][docs/decisions/2026-12-14-workspaces.md]]
+- [[file:decisions/2026-12-15-audio-meter-leases.org::#record][docs/decisions/2026-12-15-audio-meter-leases.md]]
+- [[file:decisions/2026-12-15-audio-scope.org::#record][docs/decisions/2026-12-15-audio-scope.md]]
+- [[file:decisions/2026-12-15-balance-ownership.org::#record][docs/decisions/2026-12-15-balance-ownership.md]]
+- [[file:decisions/2026-12-15-private-graph.org::#record][docs/decisions/2026-12-15-private-graph.md]]
+- [[file:decisions/2026-12-15-surface-meter.org::#record][docs/decisions/2026-12-15-surface-meter.md]]
+- [[file:decisions/2026-12-15-surface-sessions.org::#record][docs/decisions/2026-12-15-surface-sessions.md]]
+- [[file:decisions/2026-12-15-worker-values.org::#record][docs/decisions/2026-12-15-worker-values.md]]
+- [[file:decisions/2026-12-16-balance-pairs-from-surfaces.org::#record][docs/decisions/2026-12-16-balance-pairs-from-surfaces.md]]
+- [[file:decisions/2026-12-16-system-measurements.org::#record][docs/decisions/2026-12-16-system-measurements.md]]
+- [[file:decisions/README.org::#record][docs/decisions/README.md]]
+
+* Foundation
+- [[file:foundation/00-index.org::#record][docs/foundation/00-index.md]]
+- [[file:foundation/01-identity.org::#record][docs/foundation/01-identity.md]]
+- [[file:foundation/02-vocabulary.org::#record][docs/foundation/02-vocabulary.md]]
+- [[file:foundation/03-primitives.org::#record][docs/foundation/03-primitives.md]]
+- [[file:foundation/04-roles.org::#record][docs/foundation/04-roles.md]]
+- [[file:foundation/05-invariants.org::#record][docs/foundation/05-invariants.md]]
+- [[file:foundation/06-context.org::#record][docs/foundation/06-context.md]]
+- [[file:foundation/07-content-arrival.org::#record][docs/foundation/07-content-arrival.md]]
+- [[file:foundation/08-scope.org::#record][docs/foundation/08-scope.md]]
+- [[file:foundation/09-layers-and-composition.org::#record][docs/foundation/09-layers-and-composition.md]]
+- [[file:foundation/10-cards.org::#record][docs/foundation/10-cards.md]]
+- [[file:foundation/11-actions.org::#record][docs/foundation/11-actions.md]]
+- [[file:foundation/12-completion.org::#record][docs/foundation/12-completion.md]]
+- [[file:foundation/13-inspection-and-references.org::#record][docs/foundation/13-inspection-and-references.md]]
+- [[file:foundation/14-extension-and-config.org::#record][docs/foundation/14-extension-and-config.md]]
+- [[file:foundation/15-non-goals.org::#record][docs/foundation/15-non-goals.md]]
+- [[file:foundation/16-rejected-alternatives.org::#record][docs/foundation/16-rejected-alternatives.md]]
+- [[file:foundation/17-first-implementation.org::#record][docs/foundation/17-first-implementation.md]]
+
+* Frontends/quickshell
+- [[file:frontends/quickshell/README.org::#record][frontends/quickshell/README.md]]
+
+* Frontends/streamcontroller
+- [[file:frontends/streamcontroller/README.org::#record][frontends/streamcontroller/README.md]]
+
+* Notes
+- [[file:notes/attribute-value-kinds.org::#record][docs/notes/attribute-value-kinds.md]]
+- [[file:notes/audio-parity.org::#record][docs/notes/audio-parity.md]]
+- [[file:notes/audio-progress.org::#record][docs/notes/audio-progress.md]]
+- [[file:notes/audio-stack.org::#record][docs/notes/audio-stack.md]]
+- [[file:notes/capability-facts.org::#record][docs/notes/capability-facts.md]]
+- [[file:notes/codebase-review-progress.org::#record][docs/notes/codebase-review-progress.md]]
+- [[file:notes/codebase-review.org::#record][docs/notes/codebase-review.md]]
+- [[file:notes/config-and-query-language.org::#record][docs/notes/config-and-query-language.md]]
+- [[file:notes/conformance.org::#record][docs/notes/conformance.md]]
+- [[file:notes/container-facet-identity.org::#record][docs/notes/container-facet-identity.md]]
+- [[file:notes/cover-art.org::#record][docs/notes/cover-art.md]]
+- [[file:notes/daemon-considerations.org::#record][docs/notes/daemon-considerations.md]]
+- [[file:notes/daemon-measurement.org::#record][docs/notes/daemon-measurement.md]]
+- [[file:notes/daemon-protocol-plan.org::#record][docs/notes/daemon-protocol-plan.md]]
+- [[file:notes/declarative-modifiers.org::#record][docs/notes/declarative-modifiers.md]]
+- [[file:notes/deferred-per-member-validation.org::#record][docs/notes/deferred-per-member-validation.md]]
+- [[file:notes/deferred-player-sections.org::#record][docs/notes/deferred-player-sections.md]]
+- [[file:notes/dmenu-choose.org::#record][docs/notes/dmenu-choose.md]]
+- [[file:notes/domain-consolidation-content.org::#record][docs/notes/domain-consolidation-content.md]]
+- [[file:notes/domain-consolidation-desktop.org::#record][docs/notes/domain-consolidation-desktop.md]]
+- [[file:notes/domain-consolidation-machinery.org::#record][docs/notes/domain-consolidation-machinery.md]]
+- [[file:notes/file-classification-measurement.org::#record][docs/notes/file-classification-measurement.md]]
+- [[file:notes/games-first-frame.org::#record][docs/notes/games-first-frame.md]]
+- [[file:notes/incremental-search.org::#record][docs/notes/incremental-search.md]]
+- [[file:notes/integrator-classification.org::#record][docs/notes/integrator-classification.md]]
+- [[file:notes/item-layer-cost.org::#record][docs/notes/item-layer-cost.md]]
+- [[file:notes/item-layer-picture.org::#record][docs/notes/item-layer-picture.md]]
+- [[file:notes/latency-baseline.org::#record][docs/notes/latency-baseline.md]]
+- [[file:notes/latency-global-session.org::#record][docs/notes/latency-global-session.md]]
+- [[file:notes/live-and-pinned.org::#record][docs/notes/live-and-pinned.md]]
+- [[file:notes/live-card-gauges.org::#record][docs/notes/live-card-gauges.md]]
+- [[file:notes/modifier-open-questions.org::#record][docs/notes/modifier-open-questions.md]]
+- [[file:notes/modifier-presentation.org::#record][docs/notes/modifier-presentation.md]]
+- [[file:notes/mpris-parked.org::#record][docs/notes/mpris-parked.md]]
+- [[file:notes/ordering-gap.org::#record][docs/notes/ordering-gap.md]]
+- [[file:notes/out-of-process-integrators.org::#record][docs/notes/out-of-process-integrators.md]]
+- [[file:notes/plugin-system.org::#record][docs/notes/plugin-system.md]]
+- [[file:notes/probe-freshness.org::#record][docs/notes/probe-freshness.md]]
+- [[file:notes/ranked-completion-candidates.org::#record][docs/notes/ranked-completion-candidates.md]]
+- [[file:notes/registry-placement.org::#record][docs/notes/registry-placement.md]]
+- [[file:notes/renderer-measurement.org::#record][docs/notes/renderer-measurement.md]]
+- [[file:notes/repository-layout.org::#record][docs/notes/repository-layout.md]]
+- [[file:notes/request-protocol-migration.org::#record][docs/notes/request-protocol-migration.md]]
+- [[file:notes/resize-model-measurement.org::#record][docs/notes/resize-model-measurement.md]]
+- [[file:notes/section-ordering.org::#record][docs/notes/section-ordering.md]]
+- [[file:notes/shared-modifiers.org::#record][docs/notes/shared-modifiers.md]]
+- [[file:notes/sightings-and-things.org::#record][docs/notes/sightings-and-things.md]]
+- [[file:notes/stdin-first-frame.org::#record][docs/notes/stdin-first-frame.md]]
+- [[file:notes/streaming-stdin.org::#record][docs/notes/streaming-stdin.md]]
+- [[file:notes/surface-protocol.org::#record][docs/notes/surface-protocol.md]]
+- [[file:notes/system-devices-and-readings.org::#record][docs/notes/system-devices-and-readings.md]]
+- [[file:notes/system-parity.org::#record][docs/notes/system-parity.md]]
+- [[file:notes/system-progress.org::#record][docs/notes/system-progress.md]]
+- [[file:notes/system-stack.org::#record][docs/notes/system-stack.md]]
+- [[file:notes/text-stack-measurement.org::#record][docs/notes/text-stack-measurement.md]]
+- [[file:notes/typed-values.org::#record][docs/notes/typed-values.md]]
+- [[file:notes/unserved-subscription.org::#record][docs/notes/unserved-subscription.md]]
+- [[file:notes/visuals-to-revisit.org::#record][docs/notes/visuals-to-revisit.md]]
+
+* Reports
+- [[file:reports/audio-baseline.org::#record][reports/audio-baseline.md]]
+- [[file:reports/audio-confinement.org::#record][reports/audio-confinement.md]]
+- [[file:reports/audio-phase-0.org::#record][reports/audio-phase-0.md]]
+- [[file:reports/audio-phase-1.org::#record][reports/audio-phase-1.md]]
+- [[file:reports/audio-phase-2.org::#record][reports/audio-phase-2.md]]
+- [[file:reports/audio-phase-3.org::#record][reports/audio-phase-3.md]]
+- [[file:reports/audio-phase-4.org::#record][reports/audio-phase-4.md]]
+- [[file:reports/audio-phase-7.org::#record][reports/audio-phase-7.md]]
+- [[file:reports/audio-pressure-and-ownership.org::#record][reports/audio-pressure-and-ownership.md]]
+- [[file:reports/audio-preview.org::#record][reports/audio-preview.md]]
+- [[file:reports/audio-private-graph.org::#record][reports/audio-private-graph.md]]
+- [[file:reports/audio-scenes.org::#record][reports/audio-scenes.md]]
+- [[file:reports/system-baseline.org::#record][reports/system-baseline.md]]
+- [[file:reports/system-cutover.org::#record][reports/system-cutover.md]]
+- [[file:reports/system-trial.org::#record][reports/system-trial.md]]

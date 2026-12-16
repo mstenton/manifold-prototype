@@ -1,0 +1,38 @@
+#+title: Historical • docs/notes/system-progress.md
+#+startup: overview
+#+options: ^:nil
+
+* Historical record
+:PROPERTIES:
+:CUSTOM_ID: record
+:END:
+Original path =docs/notes/system-progress.md= at =7132742=. [[file:../index.org][Inventory]]
+
+** System handoff · 16 December 2026
+:PROPERTIES:
+:CUSTOM_ID: system-handoff--16-december-2026
+:END:
+
+[[file:../reports/system-trial.org][Trial evidence and rollback]] ·
+[[file:system-parity.org][Checklist]] · [[file:system-stack.org][Roadmap]] ·
+[[file:../decisions/2026-12-16-system-measurements.org][Decision]]
+
+*Status migration complete on 16 December.* The user accepted the dial
+trial and requested full migration including the normal key fix. See
+[[file:../reports/system-cutover.org][cutover and rollback]]. The active plugin
+contains System and Audio. Quickshell card presentations are unchanged.
+
+The roadmap predates [[file:../decisions/2026-12-12-subscription-families.org][subscription families]].
+The original family type remains in protocols. Additional Linux source
+descriptors live in system-catalogue. Kernel addresses remain valid local
+subscriptions. Persistent selectors use a separate identity.
+
+Build both binaries with
+=cargo build -p manifold-daemon -p manifold-system-worker= before running
+=python3 -B scripts/test_system_surface.py= and
+=python3 -B scripts/system_preview.py=. Both use private sockets. The preview
+reads active pages and prints counts only.
+
+The current page set is migrated. The physical key image still needs
+visual confirmation on the Deck. The remaining catalogue and expansion
+tasks are independent of the cutover.
