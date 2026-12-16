@@ -57,7 +57,7 @@ Item {
     readonly property int bodyHeight: note !== "" ? 30 : Math.max(dominant ? 100 : (large ? 72 : 0), hasWell ? Theme.tallRowHeight : 0, lines === 0 ? Theme.rowHeight : 39 + 16 * lines)
     readonly property int leading: hasWell ? (dominant ? 138 : (large ? 118 : 62)) : 44
     readonly property bool sparkTrailing: series !== null && series.prominence === "Accessory"
-    readonly property int gaugeWidth: meter !== null ? 56 : (sparkTrailing ? 64 : 0)
+    readonly property int gaugeWidth: meter !== null ? 56 + (wordedMeter ? meterSlot.width + 8 : 0) : (sparkTrailing ? 64 : 0)
     implicitHeight: (heading !== "" ? 22 : 0) + bodyHeight
 
     function utf8(text) {
@@ -88,8 +88,14 @@ Item {
         const found = spec && spec.supporting_matches ? spec.supporting_matches.filter(m => m[0] === index).map(m => m[1]) : [];
         return found;
     }
+    // The words of a meter are a live value that changes width as it moves, so
+    // they get a slot of their own, sized for the widest reading, and the
+    // other markers keep theirs (§10.5: updates never reflow).
+    readonly property bool wordedMeter: meter !== null && spec && spec.markers && meter.text < spec.markers.length
+    readonly property string meterWords: wordedMeter ? spec.markers[meter.text] : ""
     readonly property string markerText: {
         const list = spec && spec.markers ? spec.markers.slice() : [];
+        if (wordedMeter) list.splice(meter.text, 1);
         if (unavailable) list.push("unavailable: " + Logic.why(card.unavailable));
         return list.join(" ");
     }
@@ -313,10 +319,10 @@ Item {
             // A bar filled to a fraction, or a small graph, before the markers.
             Item {
                 visible: root.gaugeWidth > 0
-                anchors.right: markers.left
+                anchors.right: meterWordsText.visible ? meterWordsText.left : markers.left
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                width: root.gaugeWidth - 8
+                width: 48
                 height: 18
                 Rectangle {
                     visible: root.meter !== null
@@ -340,6 +346,34 @@ Item {
                     tint: Theme.status(root.status ? root.status.level : "")
                 }
             }
+            TextMetrics {
+                id: levelSlot
+                font.family: Theme.family
+                font.pixelSize: Theme.smallSize
+                text: "100%"
+            }
+            TextMetrics {
+                id: meterSlot
+                font.family: Theme.family
+                font.pixelSize: Theme.smallSize
+                text: "-99 dB"
+            }
+            Text {
+                id: meterWordsText
+                renderType: Text.NativeRendering
+                font.hintingPreference: Font.PreferFullHinting
+                visible: root.wordedMeter
+                anchors.right: markers.left
+                anchors.rightMargin: markers.text === "" ? 0 : 8
+                anchors.verticalCenter: parent.verticalCenter
+                width: meterSlot.width
+                horizontalAlignment: Text.AlignRight
+                text: root.meterWords
+                textFormat: Text.PlainText
+                color: Theme.muted
+                font.family: Theme.family
+                font.pixelSize: Theme.smallSize
+            }
             Text {
                 renderType: Text.NativeRendering
                 font.hintingPreference: Font.PreferFullHinting
@@ -347,6 +381,10 @@ Item {
                 anchors.right: parent.right
                 anchors.rightMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
+                // Beside a meter the level has a slot of its own width, so the bars
+                // of every row stand at the same place.
+                width: root.wordedMeter ? Math.max(implicitWidth, levelSlot.width) : implicitWidth
+                horizontalAlignment: Text.AlignRight
                 text: root.markerText
                 textFormat: Text.PlainText
                 color: Theme.muted
