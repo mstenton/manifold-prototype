@@ -16,7 +16,11 @@ Item {
     // Opening from nothing the pill's own growth is the whole movement; its
     // sections are simply there. Only once it is up do they open and close by
     // their own height, or each would wait for the pill and then move again.
-    Behavior on amount { enabled: root.settled; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutQuart } }
+    Behavior on amount {
+        id: reveal
+        enabled: root.settled
+        NumberAnimation { duration: reveal.targetValue ? Theme.grow : Theme.dismiss; easing.type: Easing.OutCubic }
+    }
 
     visible: amount > 0.001
     clip: true

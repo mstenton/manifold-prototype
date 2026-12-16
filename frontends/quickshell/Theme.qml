@@ -30,7 +30,8 @@ QtObject {
     readonly property bool still: !!Quickshell.env("MANIFOLD_REDUCED_MOTION")
     readonly property int animate: still ? 0 : 130
     // The bar growing into a prompt is the largest movement there is.
-    readonly property int grow: still ? 0 : 140
+    readonly property int grow: still ? 0 : 180
+    readonly property int dismiss: still ? 0 : 90
     function status(level) {
         switch (level) {
         case "Good": return "#8cc890";

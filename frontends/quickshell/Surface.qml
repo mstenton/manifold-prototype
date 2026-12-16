@@ -158,7 +158,7 @@ PanelWindow {
 
     // Always mapped. Mapping a layer surface, and the keyboard grab with it, is
     // a round trip to the compositor that would otherwise come after every press;
-    // closed, the pill has no size, so the input region is empty and the screen
+    // closed, the input region is empty even during the fade, so the screen
     // beneath is untouched.
     visible: true
     color: "transparent"
@@ -169,7 +169,14 @@ PanelWindow {
     anchors.bottom: true
     implicitWidth: Theme.width + 24
     // Clicks outside the pill belong to whatever is beneath.
-    mask: Region { item: pill }
+    mask: Region { item: hitArea }
+    Item {
+        id: hitArea
+        x: pill.x
+        y: pill.y
+        width: window.open ? pill.width : 0
+        height: window.open ? pill.height : 0
+    }
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "manifold-shell"
@@ -301,7 +308,7 @@ PanelWindow {
     }
     // What the bar showed, kept while it closes.
     property var heldGlance: []
-    onCurrentChanged: if (barring) heldGlance = current
+    onCurrentChanged: if (barring && current.length > 0) heldGlance = current
     // Once everything asked has been answered, a session that was opened on an
     // item and has nothing committed is not on that item: it was backed out of,
     // or it had gone before it could be committed. Either way what would show is
@@ -359,7 +366,7 @@ PanelWindow {
         // It closes where it is, and goes back up once it has gone.
         if (lowered) settle.restart();
     }
-    Timer { id: settle; interval: Theme.grow + 60; onTriggered: window.lowered = false }
+    Timer { id: settle; interval: Theme.dismiss; onTriggered: window.lowered = false }
 
     // What leases are held is what is on screen, so a card that is not shown is
     // not being kept live (§6.2).
@@ -538,23 +545,37 @@ PanelWindow {
         // Every position and size is a whole number of pixels, always: text at
         // a fraction of a pixel is redrawn differently from frame to frame and
         // seems to wobble as it moves.
-        property real goalWidth: window.open ? window.targetWidth : 0
-        property real goalHeight: window.open ? column.implicitHeight + 2 * Theme.padding : 0
+        // Hold the last rendered frame and its dimensions through dismissal.
+        // Input and sessions can close immediately without emptying the fade.
+        property real presence: window.open ? 1 : 0
+        Behavior on presence {
+            id: transition
+            NumberAnimation {
+                duration: transition.targetValue ? Theme.grow : Theme.dismiss
+                easing.type: transition.targetValue ? Easing.OutCubic : Easing.InQuad
+            }
+        }
+        opacity: presence
+        visible: window.open || presence > 0
+        property real goalWidth: 0
+        property real goalHeight: 0
+        Binding on goalWidth {
+            when: window.open
+            value: window.targetWidth
+            restoreMode: Binding.RestoreNone
+        }
+        Binding on goalHeight {
+            when: window.open
+            value: column.implicitHeight + 2 * Theme.padding
+            restoreMode: Binding.RestoreNone
+        }
         property real goalTop: window.lowered ? window.focusTop : window.restingTop
-        // From nothing outwards: closed it has no size, and it opens in both
-        // directions at once from its top centre, round until it has room to be
-        // less so.
-        // Asked for, it appears at its size; a toast still grows into view.
-        Behavior on goalWidth { enabled: pill.height >= 40 || !window.typing; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutQuart } }
-        // It grows from nothing and shrinks to nothing itself; between those its
-        // sections open and close by their own heights, and it follows them.
-        Behavior on goalHeight { enabled: (pill.height < 40 && !window.typing) || !window.open; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutQuart } }
-        // It travels only when it is already there; opening, it appears in place.
-        Behavior on goalTop { enabled: pill.height > 24; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
+        Behavior on goalWidth { enabled: pill.presence > 0 && window.open; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
+        Behavior on goalTop { enabled: pill.presence > 0 && window.open; NumberAnimation { duration: Theme.grow; easing.type: Easing.OutCubic } }
         width: Math.round(goalWidth)
         height: Math.round(goalHeight)
         x: Math.round((parent.width - width) / 2)
-        y: Math.round(goalTop)
+        y: Math.round(goalTop - 8 * (1 - presence))
         // The corner a pill with room would have, eased where it changes; the
         // radius itself follows the height so it is never rounder than it fits.
         property real roundest: window.barring && window.current.length === 0 ? Theme.pillRadius : Theme.radius + 4
@@ -573,6 +594,7 @@ PanelWindow {
             // only while moving it would change look as it settles. A layer is
             // plain greyscale throughout.
             layer.enabled: true
+            layer.live: window.open
             layer.effect: MultiEffect { maskEnabled: true; maskSource: shape }
             Column {
                 id: column
@@ -582,9 +604,7 @@ PanelWindow {
                 y: Theme.padding
                 width: window.targetWidth - 2 * Theme.padding
                 spacing: 0
-                readonly property bool settled: pill.height >= 40 && window.open
-                opacity: window.open ? 1 : 0
-                Behavior on opacity { enabled: !window.typing; NumberAnimation { duration: window.open ? Theme.grow : Theme.animate; easing.type: Easing.InQuad } }
+                readonly property bool settled: pill.presence > 0 && window.open
 
                 // The bar: the time, and the few things worth a glance.
                 Item {
@@ -648,7 +668,7 @@ PanelWindow {
                 // The bar's lines: what is pinned and standing, then what is
                 // waiting. Tab takes the one the keys are on.
                 Reveal {
-                    shown: window.barring && !window.expanded
+                    shown: window.barring && !window.expanded && window.current.length > 0
                     gap: window.typing ? 8 : 0
                     Column {
                         width: parent.width
