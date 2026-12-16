@@ -31,11 +31,28 @@ measure with [[file:scripts/budget][scripts/budget]] and its =--window= mode on 
 Report missing measurements. Explain any limit change. A skipped test
 provides no acceptance evidence.
 
+* Date project records
+Use inactive Org timestamps in Pacific/Auckland local time. Date the
+event itself. Check Git history when backfilling and flag uncertain dates.
+Include a time only when the sequence matters, such as in an incident
+or measurement log.
+
+- In the [[file:CHANGELOG.org][changelog]], group meaningful changes under Unreleased. Use a
+  second-level heading such as =[2026-12-16] Audio balance= and third-level
+  headings such as Added, Changed, Fixed or Removed. Explain the effect
+  and why it matters. Combine related commits in one entry.
+- Date [[file:docs/decisions.org][decisions]] and later revisions separately. Preserve the original
+  rationale and status history.
+- Date [[file:docs/reports.org][investigations]] and identify the Git revision reviewed. Append
+  dated follow-ups when new evidence changes a finding.
+- Dates are optional in the [[file:docs/roadmap.org][notebook]]. Leave personal notes intact.
+  Git tracks revisions to the foundation, architecture and guides.
+  Skip routine last-updated stamps there.
+
 * Leave a reviewable change
 Respect existing edits and personal notes verbatim. The [[file:docs/roadmap.org][notebook]] gives
 context only. Keep drafts there, outside the foundation. Update affected
-chapters, consumer instructions and [[file:CHANGELOG.org][changes]] alongside behaviour. Link
+chapters and consumer instructions alongside behaviour. Link
 source and tests, explain consequential Rust idioms and distinguish
-observations from proposals. Record investigations in [[file:docs/reports.org][reports]] and lasting
-choices in [[file:docs/decisions.org][decisions]]. Stage named paths explicitly. Commit completed work
+observations from proposals. Stage named paths explicitly. Commit completed work
 in logical units unless instructed otherwise. Report unfinished work.

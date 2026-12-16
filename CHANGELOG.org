@@ -2,20 +2,28 @@
 #+startup: showall
 
 * Unreleased
-** Added
+
+** [2026-12-16] Documentation reset
+*** Added
 - Guided Rust walkthrough, ten implementation chapters and consumer
   guides, including the desktop shell and StreamController.
 - [[file:docs/roadmap.org][Working notebook]], [[file:docs/decisions.org][decisions]], [[file:docs/reports.org][reports]] and an [[file:docs/archive/index.org][auditable Org archive]].
 
-** Changed
+*** Changed
 - [[file:README.org][README]] now starts with a desktop-free example. [[file:agent.org][Agent guidance]]
   points to a short foundation and separate implementation evidence.
 - Project documentation moved to native Org. Runtime behaviour is unchanged.
 
-** Fixed
+*** Removed
+- Superseded Markdown entry points, frontend manuals and historical
+  documents from their former locations. Their contents remain in the archive.
+
+** [2026-12-16] Audio balance
+*** Fixed
 - Audio balance cards now show desired and observed levels together so
   the hardware snapshot retains both readings and the paired device names.
 
-** Removed
-- Superseded Markdown entry points, frontend manuals and historical
-  documents from their former locations. Their contents remain in the archive.
+** [2026-12-16] Project records
+*** Changed
+- Grouped unreleased changes by date and topic so related changes can be
+  read together. [[file:agent.org][Agent guidance]] explains when to date each type of record.
