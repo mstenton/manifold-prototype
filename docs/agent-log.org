@@ -1,0 +1,46 @@
+#+title: Manifold agent handoff
+#+startup: overview
+#+todo: ACTIVE BLOCKED | DONE
+#+options: ^:nil
+
+Read [[file:../agent.org::#handoff][the handoff rules]] before editing. Open tasks come first. A DONE
+entry needs no action. Git retains earlier checkpoints that were committed.
+
+* ACTIVE Establish agent continuity
+:PROPERTIES:
+:CUSTOM_ID: agent-continuity
+:STARTED: [2026-12-16 21:07]
+:UPDATED: [2026-12-16 21:09]
+:BASE_REVISION: 1a89eb4
+:END:
+
+** Objective
+Let a fresh session resume substantial work using a short, shared Org record.
+
+** Agreed scope
+Overhaul agent.org, add the tracked log and discovery pointers, verify,
+commit and leave a clean tree. No runtime changes or new planning tasks.
+
+** Progress
+- [X] Check Git and tool discovery.
+- [X] Write the agreement and link it into the reading guide.
+- [ ] Exercise recovery and completion, then verify Git state.
+
+** Findings
+Codex and Claude Code are installed. Both need a path to the same guide.
+
+** Working tree
+Clean at start. Modified agent.org, docs/index.org and CHANGELOG.org.
+New AGENTS.md, CLAUDE.md and docs/agent-log.org. Stage these six paths together.
+
+** Verification
+Checked the starting revision and both tools' documented entry points.
+Emacs parsed the log and both open states and exported all 159 Org files.
+Checked links. A disposable clone exposed intervening commits, staged,
+unstaged and untracked work after a stale checkpoint.
+
+** Next action
+After committing the guide, record that revision in the DONE summary and check status.
+
+** References
+- [[file:../agent.org][Working agreement]]

@@ -28,3 +28,5 @@ Use [[file:consumers/manifold.org][diagnostics]] for configuration and [[file:co
 
 * Keep track
 [[file:roadmap.org][Marcus’s notebook]] · [[file:decisions.org][Decisions]] · [[file:reports.org][Reports]] · [[file:../CHANGELOG.org][Changes]] · [[file:archive/index.org][Historical inventory]] · [[file:../agent.org][Agent guide]]
+
+For interrupted work, start with the [[file:../agent.org::#handoff][handoff rules]] and [[file:agent-log.org][current agent log]].

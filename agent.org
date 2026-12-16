@@ -1,22 +1,165 @@
 #+title: Working in Manifold
-#+startup: showall
+#+startup: overview
 #+options: ^:nil
 
-* Before editing
-Read the [[file:docs/foundation.org][foundation]], [[file:docs/architecture.org][call path]] and relevant [[file:docs/index.org][chapters]]. Follow definitions
-and tests at the current revision. Old § references point into the
-[[file:docs/archive/foundation/00-index.org][historical model]]. Check [[file:docs/archive/foundation/05-invariants.org][invariants]] and, before adding a mechanism,
-[[file:docs/archive/foundation/16-rejected-alternatives.org][earlier alternatives]]. Treat the [[file:docs/archive/index.org][archive]] as history. Surface conflicts
-between intent and observed behaviour explicitly.
+* Start or resume
+Read this guide and the open entries in [[file:docs/agent-log.org][the handoff log]]. The root
+[[file:AGENTS.md][Codex]] and [[file:CLAUDE.md][Claude Code]] files point here. Keep the agreement in one place.
 
-Keep Providers and Adapters independent. Route external program protocols,
-processes and service connections through Integrators. Session transport
-has its own crate. Check the [[file:crates/bin/manifold-cli/tests/role_dependencies.rs][dependency test]] for the subset enforced.
-Keep a text or glyph path and check it in a terminal first. Explain the
-reason for a boundary change, the prior choice and the evidence together.
+From the repository root, establish which checkout you have. Use
+=command ls= where ls is aliased.
 
-* Verify from the workspace root
-Use =command ls= where ls is aliased. Follow [[file:.github/workflows/ci.yml][CI]] with a recent stable toolchain.
+#+begin_src sh
+git status --short --branch
+git rev-parse HEAD
+git diff --stat
+git diff --cached --stat
+#+end_src
+
+Match the current request to an ACTIVE or BLOCKED entry. A new request
+may change the scope. Leave unrelated work and personal notes intact.
+A log entry alone never authorises more work. With no matching task,
+start from the user's request.
+
+** Recover after interruption
+Compare BASE_REVISION with HEAD. Inspect the intervening commits and
+the relevant staged, unstaged and untracked files. A checkpoint can
+lag behind an edit or a successful commit. Check the actual diff before
+repeating a step. If histories diverged, inspect the branch and common
+ancestor before carrying any conclusions across.
+
+Confirm which changes belong to this task. Check whether a process is
+still running and whether a side effect already occurred before retrying
+it. A missing reply is inconclusive. Recheck any result whose inputs
+changed. Correct the checkpoint and resume at the first unfinished step.
+If ownership or intent is unclear, preserve the work, record the specific
+uncertainty and ask only for the decision needed to proceed.
+
+* Know what to trust
+- The [[file:docs/foundation.org][foundation]] explains purpose and role boundaries. Use the
+  [[file:docs/architecture.org][walkthrough]] and [[file:docs/index.org][chapter index]] to locate the relevant code.
+- Current definitions, call sites and tests establish behaviour. Follow
+  a real input to its observable effect. Explain discrepancies with the
+  intended model, including tests that establish only part of a claim.
+- [[file:docs/decisions.org][Decisions]] record accepted choices. [[file:docs/reports.org][Reports]] preserve evidence within
+  a stated scope and revision. The [[file:docs/roadmap.org][notebook]] belongs to Marcus. Its ideas
+  and priorities provide context. Preserve personal writing verbatim.
+- Old § citations refer to the [[file:docs/archive/foundation/00-index.org][archived model]]. Check relevant [[file:docs/archive/foundation/05-invariants.org][invariants]]
+  and [[file:docs/archive/foundation/16-rejected-alternatives.org][earlier alternatives]] before proposing a new mechanism. Treat
+  historical claims as leads to verify.
+
+Read only the sections needed for the change. Search for symbols and
+specific tests before loading whole modules or historical reports.
+
+* Work with Marcus
+Marcus wants to understand and maintain the framework. For substantial
+work, state the intended outcome, scope, approach and how you will know
+it worked. Explain consequential choices while they can still influence
+the implementation. Identify assumptions and challenge them with evidence,
+including assumptions in existing code. Label proposals clearly.
+
+Teach through the actual interaction. For example, when explaining a
+clone, identify the owner, what must outlive the borrow and what copying
+costs. Show where a reader could change the behaviour and which test
+would catch a mistake. Keep routine updates short.
+
+** Engineering boundaries
+Prefer straightforward Rust and existing contracts. Check the dependency
+graph before adding a crate or abstraction. Keep Providers and Adapters
+independent. Look for shared semantic information that lets an Adapter
+act without naming the originating Provider. External program protocols,
+processes and service connections belong in Integrators. Session
+transport has its own crate. See the [[file:crates/bin/manifold-cli/tests/role_dependencies.rs][dependency test]] for the subset
+enforced. Keep a text or glyph path and check it in a terminal first.
+
+For a boundary change, name the prior choice, the problem and the
+evidence for changing it. Record accepted reasoning alongside the work.
+Measure performance claims on an appropriate fixture.
+
+* Keep a handoff
+:PROPERTIES:
+:CUSTOM_ID: handoff
+:END:
+Use [[file:docs/agent-log.org][docs/agent-log.org]] for multi-stage tasks or work expensive to
+reconstruct. Skip trivial edits. Keep one top-level entry per open task,
+with the current one first. Copy this outline, filling every field with
+real state. When copying raw Org, remove the escape comma before each
+heading star. Use “None” or “Not run” where appropriate. Links in the log
+are relative to docs/. Keep the CUSTOM_ID stable and unique.
+
+#+begin_example
+,* ACTIVE Short task name
+:PROPERTIES:
+:CUSTOM_ID: short-task-name
+:STARTED: [YYYY-MM-DD HH:MM]
+:UPDATED: [YYYY-MM-DD HH:MM]
+:BASE_REVISION: starting Git hash
+:END:
+
+,** Objective
+Observable outcome and completion criterion.
+,** Agreed scope
+Authorised changes, exclusions and constraints.
+,** Progress
+- [X] Completed step
+- [ ] Remaining step
+,** Findings
+Evidence, decisions already agreed and unresolved questions.
+,** Working tree
+Task files, staged state, relevant commits and unrelated edits to preserve.
+,** Verification
+Commands or tests, results, failures and checks still needed.
+,** Next action
+One concrete safe step, or the blocker and what clears it.
+,** References
+Relative links to the relevant source, test or record.
+#+end_example
+
+** Checkpoint while work is recoverable
+Create the entry before substantial edits. Update it in place at a phase
+boundary, a material change of direction, a blocker and before a planned
+handoff or context reset. Refresh UPDATED each time. Keep STARTED and
+BASE_REVISION fixed. Use ACTIVE while progressing. Switch to BLOCKED
+when progress depends on something specific and return to ACTIVE once
+it clears. Save to disk promptly. Abrupt stops may allow no final update.
+
+Aim for 300–600 words or fewer per open task. Retain the objective,
+constraints, evidence and next step when shortening. Link to detail.
+Exclude transcripts, raw output, credentials, private reasoning and
+personal data. Avoid one entry per command or model.
+
+An uncommitted checkpoint survives only in that working tree. Include
+the log with a coherent commit before transferring work between
+checkouts. Identify any remaining local-only changes explicitly. Never
+claim another checkout contains unstaged work.
+
+** Close the entry
+Move durable knowledge into the appropriate records. Replace the open
+body with a DONE summary of about 50–100 words. Keep the properties,
+refresh UPDATED and add RESULT_REVISION for the completed work. Record
+the outcome, verification and any remaining limits. Commit the summary
+after the implementation if needed to reference its hash. Keep only
+the latest completed summary below open work. Retire an older summary
+once committed and unreferenced. Never prune open work or personal notes.
+
+* Update the project record
+Use inactive Org timestamps in Pacific/Auckland local time. Date the
+event itself. Verify backfilled dates against Git and flag uncertainty.
+Use minutes for handoffs and other time-sensitive evidence.
+
+- Group meaningful [[file:CHANGELOG.org][changes]] under Unreleased with second-level headings
+  like =[2026-12-16] Audio balance=. Use Added, Changed, Fixed or Removed
+  below each topic. Explain the effect and combine related commits.
+- Date decisions and revisions separately. Retain prior status and
+  rationale. Date investigations, identify the reviewed revision and
+  append follow-ups when evidence changes.
+- Notebook dates are optional. Keep exploratory notes outside the
+  foundation. Update affected chapters and consumer guides alongside
+  behaviour. Link definitions and tests. Git records routine revisions.
+
+* Verify and finish
+Run focused checks first. Reproduce bugs before fixing them and retain
+regression coverage. For workspace changes follow [[file:.github/workflows/ci.yml][CI]] on stable Rust.
 
 #+begin_src sh
 cargo build --workspace --locked
@@ -25,34 +168,15 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --exclude manifold-integrator-sandbox
 #+end_src
 
-Include the sandbox locally on Landlock ABI 9 or later. Run relevant
-frontend fixtures too. For Core, Provider or frontend performance changes,
-measure with [[file:scripts/budget][scripts/budget]] and its =--window= mode on a suitable desktop.
-Report missing measurements. Explain any limit change. A skipped test
-provides no acceptance evidence.
+Include sandbox tests locally on Landlock ABI 9 or later. Run relevant
+frontend fixtures with disposable inputs and isolated services. For Core,
+Provider or frontend performance changes use [[file:scripts/budget][scripts/budget]] and its
+=--window= mode on a suitable desktop. Explain limit changes and report
+missing measurements. For Org changes check links, IDs, block structure,
+folding and examples. Keep automatic execution disabled.
 
-* Date project records
-Use inactive Org timestamps in Pacific/Auckland local time. Date the
-event itself. Check Git history when backfilling and flag uncertain dates.
-Include a time only when the sequence matters, such as in an incident
-or measurement log.
-
-- In the [[file:CHANGELOG.org][changelog]], group meaningful changes under Unreleased. Use a
-  second-level heading such as =[2026-12-16] Audio balance= and third-level
-  headings such as Added, Changed, Fixed or Removed. Explain the effect
-  and why it matters. Combine related commits in one entry.
-- Date [[file:docs/decisions.org][decisions]] and later revisions separately. Preserve the original
-  rationale and status history.
-- Date [[file:docs/reports.org][investigations]] and identify the Git revision reviewed. Append
-  dated follow-ups when new evidence changes a finding.
-- Dates are optional in the [[file:docs/roadmap.org][notebook]]. Leave personal notes intact.
-  Git tracks revisions to the foundation, architecture and guides.
-  Skip routine last-updated stamps there.
-
-* Leave a reviewable change
-Respect existing edits and personal notes verbatim. The [[file:docs/roadmap.org][notebook]] gives
-context only. Keep drafts there, outside the foundation. Update affected
-chapters and consumer instructions alongside behaviour. Link
-source and tests, explain consequential Rust idioms and distinguish
-observations from proposals. Stage named paths explicitly. Commit completed work
-in logical units unless instructed otherwise. Report unfinished work.
+Review the complete diff and check whitespace. Stage named paths
+explicitly. Commit completed work in logical units unless instructed
+otherwise. Check final status. Report the result, revision, checks,
+failures, skipped coverage and any uncommitted work. Never discard
+unrelated edits to obtain a clean tree.

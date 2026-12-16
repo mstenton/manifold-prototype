@@ -27,3 +27,13 @@
 *** Changed
 - Grouped unreleased changes by date and topic so related changes can be
   read together. [[file:agent.org][Agent guidance]] explains when to date each type of record.
+
+** [2026-12-16] Agent handoffs
+*** Added
+- A [[file:docs/agent-log.org][shared handoff log]] records unfinished work, evidence and the next
+  safe step across sessions. Codex and Claude Code entry points direct
+  agents to the same [[file:agent.org][working agreement]].
+
+*** Changed
+- The guide now covers recovery from interruptions, selective reading,
+  collaboration with Marcus and verification before handoff.
